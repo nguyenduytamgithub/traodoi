@@ -1044,7 +1044,8 @@ def _join_context_payload(
             },
             "binding": {
                 "agent": agent,
-                "session_id": _untrusted_preview(binding["session_id"]),
+                # Hooks use this exact CAS identity for their health receipt.
+                "session_id": binding["session_id"],
                 "generation": binding["generation"],
                 "last_seen": binding["last_seen"],
             },

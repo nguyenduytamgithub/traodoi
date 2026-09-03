@@ -50,6 +50,74 @@ def waiter_lock_path(
     return paths.home / "waiters" / (hashlib.sha256(identity).hexdigest() + ".lock")
 
 
+def _degrade_exact_owner(
+    registry: BindingRegistry | None,
+    context: Any,
+    binding: Mapping[str, Any] | None,
+    *,
+    checked_at: float,
+) -> None:
+    if registry is None or context is None or binding is None:
+        return
+    try:
+        registry.update_adapter_receipt(
+            context.project_root,
+            context.channel_id,
+            "claude",
+            expected_session_id=binding["session_id"],
+            expected_generation=binding["generation"],
+            adapter_receipt={
+                "adapter": "claude_hooks",
+                "session_id": binding["session_id"],
+                "generation": binding["generation"],
+                "verified": False,
+                "healthy": False,
+                "checked_at": checked_at,
+                "error": "claude Stop adapter failed",
+            },
+            now=checked_at,
+        )
+    except Exception:
+        pass
+
+
+def _mark_known_wake_failed(
+    outbox: WakeOutbox | None,
+    context: Any,
+    binding: Mapping[str, Any] | None,
+    wake: Mapping[str, Any] | None,
+    dispatch: Mapping[str, Any] | None,
+    *,
+    checked_at: float,
+) -> None:
+    """Record a certain pre-reminder failure without retrying in this process."""
+
+    if outbox is None or context is None or binding is None or wake is None:
+        return
+    try:
+        owned = dispatch
+        if owned is None:
+            owned = outbox.begin_dispatch(
+                context.channel_id,
+                "claude",
+                binding["generation"],
+                wake_id=wake["wake_id"],
+                now=checked_at,
+            )
+        if owned is not None:
+            outbox.mark_failed(
+                context.channel_id,
+                "claude",
+                binding["generation"],
+                wake_id=wake["wake_id"],
+                dispatch_id=owned["dispatch_id"],
+                error="claude Stop adapter failed",
+                now=checked_at,
+            )
+    except Exception:
+        pass
+
+
 def wait_for_claude_wake(
     payload: Any,
     *,
@@ -68,6 +136,13 @@ def wait_for_claude_wake(
     if max_wait < 0:
         raise ValueError("max_wait must be non-negative")
     paths = RuntimePaths.resolve() if paths is None else paths
+    context = None
+    registry = None
+    binding = None
+    outbox = None
+    wake = None
+    dispatch = None
+    current_time = time.time()
     try:
         context = resolve_app_context(paths)
         if context is None:
@@ -116,19 +191,39 @@ def wait_for_claude_wake(
                     now=current_time,
                 )
                 if wake is not None and wake_has_unread_opponent(paths, "claude", wake):
-                    if outbox.mark_dispatched(
+                    dispatch = outbox.begin_dispatch(
                         context.channel_id,
                         "claude",
                         binding["generation"],
                         wake_id=wake["wake_id"],
                         now=current_time,
+                    )
+                    if dispatch is not None and outbox.mark_dispatched(
+                        context.channel_id,
+                        "claude",
+                        binding["generation"],
+                        wake_id=wake["wake_id"],
+                        dispatch_id=dispatch["dispatch_id"],
+                        now=current_time,
                     ):
                         return True
+                    dispatch = None
                 elapsed = clock() - started
                 if elapsed >= max_wait:
                     return False
                 sleep(min(poll_interval, max_wait - elapsed))
     except Exception:
+        _degrade_exact_owner(
+            registry, context, binding, checked_at=current_time
+        )
+        _mark_known_wake_failed(
+            outbox,
+            context,
+            binding,
+            wake,
+            dispatch,
+            checked_at=current_time,
+        )
         return False
 
 

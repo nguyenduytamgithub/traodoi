@@ -1134,12 +1134,20 @@ class TraoDoiJoinOutputAtomicityTests(unittest.TestCase):
         covered = outbox.claim_wake(
             self.channel, "codex", 1, upto_event=2, now=100.0
         )
+        dispatch = outbox.begin_dispatch(
+            self.channel,
+            "codex",
+            1,
+            wake_id=covered["wake_id"],
+            now=100.0,
+        )
         self.assertTrue(
             outbox.mark_dispatched(
                 self.channel,
                 "codex",
                 1,
                 wake_id=covered["wake_id"],
+                dispatch_id=dispatch["dispatch_id"],
                 now=100.0,
             )
         )

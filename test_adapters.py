@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -103,8 +104,16 @@ class AdapterStateTests(unittest.TestCase):
                 "codex",
                 1,
                 wake_id="wrong",
+                dispatch_id="wrong",
                 now=101.0,
             )
+        )
+        dispatch = self.outbox.begin_dispatch(
+            self.channel,
+            "codex",
+            1,
+            wake_id=wake["wake_id"],
+            now=101.0,
         )
         self.assertTrue(
             self.outbox.mark_failed(
@@ -112,6 +121,7 @@ class AdapterStateTests(unittest.TestCase):
                 "codex",
                 1,
                 wake_id=wake["wake_id"],
+                dispatch_id=dispatch["dispatch_id"],
                 error="exit 7",
                 now=101.0,
             )
@@ -277,6 +287,110 @@ class AdapterStateTests(unittest.TestCase):
         self.assertEqual("ambiguous", wake["state"])
         self.assertNotIn("raw secret", wake["last_error"])
 
+    def test_concurrent_codex_dispatch_has_one_runner_and_monotonic_coalescing(self):
+        original = self.claim()
+        entered = threading.Event()
+        release = threading.Event()
+        calls = []
+        results = []
+
+        def runner(argv, **_kwargs):
+            calls.append(argv)
+            if len(calls) == 1:
+                entered.set()
+                self.assertTrue(release.wait(timeout=5))
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        def worker():
+            results.append(self.dispatch(runner=runner))
+
+        first = threading.Thread(target=worker)
+        first.start()
+        self.assertTrue(entered.wait(timeout=5))
+        coalesced = self.outbox.claim_wake(
+            self.channel, "codex", 1, upto_event=20, now=101.0
+        )
+        second = threading.Thread(target=worker)
+        second.start()
+        second.join(timeout=5)
+        self.assertFalse(second.is_alive())
+        release.set()
+        first.join(timeout=5)
+
+        self.assertEqual(1, len(calls))
+        self.assertEqual(1, sum(result is not None for result in results))
+        self.assertEqual(original["wake_id"], coalesced["wake_id"])
+        self.assertFalse(coalesced["created"])
+        self.assertEqual("dispatching", coalesced["state"])
+        self.assertEqual(20, coalesced["upto_event"])
+        persisted = self.outbox.get_wake(self.channel, "codex", 1)
+        self.assertEqual("dispatched", persisted["state"])
+        self.assertEqual(20, persisted["upto_event"])
+        self.assertIsNotNone(persisted["dispatch_id"])
+
+    def test_stale_dispatch_claim_becomes_ambiguous_and_cannot_run_again(self):
+        wake = self.claim()
+        dispatch = self.outbox.begin_dispatch(
+            self.channel,
+            "codex",
+            1,
+            wake_id=wake["wake_id"],
+            now=100.0,
+        )
+
+        self.assertIsNone(
+            self.outbox.begin_dispatch(
+                self.channel,
+                "codex",
+                1,
+                wake_id=wake["wake_id"],
+                now=200.0,
+            )
+        )
+        persisted = self.outbox.get_wake(self.channel, "codex", 1)
+        self.assertEqual("ambiguous", persisted["state"])
+        self.assertEqual(dispatch["dispatch_id"], persisted["dispatch_id"])
+        self.assertFalse(
+            self.outbox.mark_dispatched(
+                self.channel,
+                "codex",
+                1,
+                wake_id=wake["wake_id"],
+                dispatch_id="wrong",
+                now=201.0,
+            )
+        )
+
+    def test_takeover_after_dispatch_claim_cannot_queue_stale_session(self):
+        self.claim()
+        calls = []
+        original_begin = bridge.WakeOutbox.begin_dispatch
+
+        def begin_then_takeover(outbox, *args, **kwargs):
+            dispatch = original_begin(outbox, *args, **kwargs)
+            self.registry.bind(
+                self.project,
+                self.channel,
+                "codex",
+                "new-session",
+                adapter_receipt={"verified": False, "healthy": False},
+                takeover=True,
+            )
+            return dispatch
+
+        with patch.object(
+            bridge.WakeOutbox, "begin_dispatch", new=begin_then_takeover
+        ):
+            result = self.dispatch(
+                runner=lambda argv, **_kwargs: calls.append(argv)
+            )
+
+        self.assertIsNone(result)
+        self.assertEqual([], calls)
+        stale = self.outbox.get_wake(self.channel, "codex", 1)
+        self.assertEqual("pending", stale["state"])
+        self.assertIsNotNone(stale["next_retry_at"])
+
 
 class ClaudeHookTests(unittest.TestCase):
     def setUp(self):
@@ -306,6 +420,30 @@ class ClaudeHookTests(unittest.TestCase):
             "cwd": str(self.project),
             "source": "startup",
         }
+
+    def _mark_healthy(self, binding=None, *, checked_at=None):
+        binding = self.binding if binding is None else binding
+        checked_at = (
+            binding["last_seen"] + 1.0 if checked_at is None else checked_at
+        )
+        self.assertTrue(
+            self.registry.update_adapter_receipt(
+                self.project,
+                self.channel,
+                "claude",
+                expected_session_id=binding["session_id"],
+                expected_generation=binding["generation"],
+                adapter_receipt={
+                    "adapter": "claude_hooks",
+                    "session_id": binding["session_id"],
+                    "generation": binding["generation"],
+                    "verified": True,
+                    "healthy": True,
+                    "checked_at": checked_at,
+                },
+                now=checked_at,
+            )
+        )
 
     def test_session_start_returns_bounded_context_and_exact_healthy_receipt(self):
         from hooks import claude_session_start
@@ -337,6 +475,38 @@ class ClaudeHookTests(unittest.TestCase):
             },
             receipt,
         )
+
+    def test_session_start_join_result_carries_exact_long_session_identity(self):
+        from hooks import claude_session_start
+
+        long_session = "session-" + ("x" * 300)
+        binding = self.registry.bind(
+            self.project,
+            self.channel,
+            "claude",
+            long_session,
+            adapter_receipt={"verified": False, "healthy": False},
+            takeover=True,
+        )
+        payload = dict(self.payload, session_id=long_session)
+
+        result = claude_session_start.handle_session_start(
+            payload,
+            paths=self.paths,
+            process_alive=lambda _pid: True,
+        )
+
+        joined = json.loads(result["hookSpecificOutput"]["additionalContext"])
+        self.assertEqual(
+            long_session,
+            joined["untrusted_channel_data"]["binding"]["session_id"],
+        )
+        receipt = self.registry.get(self.project, self.channel, "claude")[
+            "adapter_receipt"
+        ]
+        self.assertEqual(binding["generation"], receipt["generation"])
+        self.assertEqual(long_session, receipt["session_id"])
+        self.assertTrue(receipt["healthy"])
 
     def test_session_start_noops_without_state_theft_for_occupied_or_invalid_input(self):
         from hooks import claude_session_start
@@ -378,6 +548,118 @@ class ClaudeHookTests(unittest.TestCase):
             "joined",
             json.loads(result["hookSpecificOutput"]["additionalContext"])["status"],
         )
+
+    def test_session_start_receipt_uses_join_identity_and_cannot_bless_aba_owner(self):
+        from hooks import claude_session_start
+
+        def runner(_argv, **_kwargs):
+            self.registry.bind(
+                self.project,
+                self.channel,
+                "claude",
+                "other-session",
+                adapter_receipt={"verified": False, "healthy": False},
+                takeover=True,
+            )
+            self.registry.bind(
+                self.project,
+                self.channel,
+                "claude",
+                "claude-session",
+                adapter_receipt={"verified": False, "healthy": False},
+                takeover=True,
+            )
+            joined = {
+                "status": "joined",
+                "untrusted_channel_data": {
+                    "binding": {
+                        "session_id": "claude-session",
+                        "generation": 1,
+                    }
+                },
+            }
+            return SimpleNamespace(
+                returncode=0,
+                stdout=json.dumps(joined),
+                stderr="",
+            )
+
+        result = claude_session_start.handle_session_start(
+            self.payload,
+            paths=self.paths,
+            runner=runner,
+            process_alive=lambda _pid: True,
+        )
+
+        self.assertIn("hookSpecificOutput", result)
+        current = self.registry.get(self.project, self.channel, "claude")
+        self.assertEqual(3, current["generation"])
+        self.assertFalse(current["adapter_receipt"]["verified"])
+        self.assertFalse(current["adapter_receipt"]["healthy"])
+
+    def test_session_start_execution_exception_degrades_exact_owner(self):
+        from hooks import claude_session_start
+
+        self._mark_healthy()
+
+        def failed_runner(_argv, **_kwargs):
+            raise OSError("raw internal failure")
+
+        result = claude_session_start.handle_session_start(
+            self.payload,
+            paths=self.paths,
+            runner=failed_runner,
+            process_alive=lambda _pid: True,
+        )
+
+        self.assertEqual({}, result)
+        receipt = self.registry.get(self.project, self.channel, "claude")[
+            "adapter_receipt"
+        ]
+        self.assertFalse(receipt["verified"])
+        self.assertFalse(receipt["healthy"])
+        self.assertEqual("claude SessionStart adapter failed", receipt["error"])
+        self.assertNotIn("raw internal", receipt["error"])
+
+    def test_session_start_exception_cannot_downgrade_new_generation(self):
+        from hooks import claude_session_start
+
+        self._mark_healthy()
+
+        def aba_failed_runner(_argv, **_kwargs):
+            self.registry.bind(
+                self.project,
+                self.channel,
+                "claude",
+                "other-session",
+                adapter_receipt={"verified": False, "healthy": False},
+                takeover=True,
+            )
+            current = self.registry.bind(
+                self.project,
+                self.channel,
+                "claude",
+                "claude-session",
+                adapter_receipt={"verified": False, "healthy": False},
+                takeover=True,
+            )
+            self._mark_healthy(current)
+            raise OSError("old hook failed")
+
+        self.assertEqual(
+            {},
+            claude_session_start.handle_session_start(
+                self.payload,
+                paths=self.paths,
+                runner=aba_failed_runner,
+                process_alive=lambda _pid: True,
+            ),
+        )
+
+        current = self.registry.get(self.project, self.channel, "claude")
+        self.assertEqual(3, current["generation"])
+        self.assertTrue(current["adapter_receipt"]["verified"])
+        self.assertTrue(current["adapter_receipt"]["healthy"])
 
     def test_invalid_session_hook_subprocess_is_stdout_json_only(self):
         script = Path(__file__).with_name("hooks") / "claude_session_start.py"
@@ -498,6 +780,77 @@ class ClaudeHookTests(unittest.TestCase):
                     process_alive=lambda _pid: True,
                 )
             )
+
+    def test_stop_exception_degrades_owner_and_marks_known_wake_failed(self):
+        from hooks import claude_stop
+
+        self._mark_healthy()
+        upto = self._append_message("codex")
+        outbox = bridge.WakeOutbox(self.paths.wake_outbox_path)
+        wake = outbox.claim_wake(self.channel, "claude", 1, upto_event=upto)
+
+        with patch.object(
+            claude_stop,
+            "wake_has_unread_opponent",
+            side_effect=OSError("raw journal failure"),
+        ):
+            result = claude_stop.wait_for_claude_wake(
+                self._stop_payload(),
+                paths=self.paths,
+                max_wait=0,
+                process_alive=lambda _pid: True,
+            )
+
+        self.assertFalse(result)
+        receipt = self.registry.get(self.project, self.channel, "claude")[
+            "adapter_receipt"
+        ]
+        self.assertFalse(receipt["verified"])
+        self.assertFalse(receipt["healthy"])
+        self.assertEqual("claude Stop adapter failed", receipt["error"])
+        persisted = outbox.get_wake(self.channel, "claude", 1)
+        self.assertEqual(wake["wake_id"], persisted["wake_id"])
+        self.assertEqual("pending", persisted["state"])
+        self.assertEqual(1, persisted["attempts"])
+        self.assertIsNotNone(persisted["next_retry_at"])
+
+    def test_stop_stale_owner_cannot_downgrade_new_generation(self):
+        from hooks import claude_stop
+
+        self._mark_healthy()
+        upto = self._append_message("codex")
+        bridge.WakeOutbox(self.paths.wake_outbox_path).claim_wake(
+            self.channel, "claude", 1, upto_event=upto
+        )
+
+        def aba_failure(*_args, **_kwargs):
+            current = self.registry.bind(
+                self.project,
+                self.channel,
+                "claude",
+                "new-session",
+                adapter_receipt={"verified": False, "healthy": False},
+                takeover=True,
+            )
+            self._mark_healthy(current)
+            raise OSError("old waiter failed")
+
+        with patch.object(
+            claude_stop, "wake_has_unread_opponent", side_effect=aba_failure
+        ):
+            self.assertFalse(
+                claude_stop.wait_for_claude_wake(
+                    self._stop_payload(),
+                    paths=self.paths,
+                    max_wait=0,
+                    process_alive=lambda _pid: True,
+                )
+            )
+
+        current = self.registry.get(self.project, self.channel, "claude")
+        self.assertEqual(2, current["generation"])
+        self.assertTrue(current["adapter_receipt"]["verified"])
+        self.assertTrue(current["adapter_receipt"]["healthy"])
 
 
 if __name__ == "__main__":

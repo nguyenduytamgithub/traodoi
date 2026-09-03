@@ -34,6 +34,39 @@ def _valid_payload(payload: Any) -> bool:
     return payload.get("source") is None or isinstance(payload.get("source"), str)
 
 
+def _degrade_exact_owner(
+    registry: BindingRegistry | None,
+    context: Any,
+    binding: Mapping[str, Any] | None,
+    *,
+    checked_at: float,
+) -> None:
+    """Best-effort health write for only the owner that this hook observed."""
+
+    if registry is None or context is None or binding is None:
+        return
+    try:
+        registry.update_adapter_receipt(
+            context.project_root,
+            context.channel_id,
+            "claude",
+            expected_session_id=binding["session_id"],
+            expected_generation=binding["generation"],
+            adapter_receipt={
+                "adapter": "claude_hooks",
+                "session_id": binding["session_id"],
+                "generation": binding["generation"],
+                "verified": False,
+                "healthy": False,
+                "checked_at": checked_at,
+                "error": "claude SessionStart adapter failed",
+            },
+            now=checked_at,
+        )
+    except Exception:
+        pass
+
+
 def handle_session_start(
     payload: Any,
     *,
@@ -48,6 +81,9 @@ def handle_session_start(
         return {}
     paths = RuntimePaths.resolve() if paths is None else paths
     checked_at = time.time() if now is None else float(now)
+    context = None
+    registry = None
+    failure_binding = None
     try:
         context = resolve_app_context(paths)
         if context is None:
@@ -57,14 +93,19 @@ def handle_session_start(
         )
         if cwd_key[0] != context.project_root:
             return {}
+        registry = BindingRegistry(paths.bindings_path)
+        observed_binding = registry.get(
+            context.project_root, context.channel_id, "claude"
+        )
+        if observed_binding is None:
+            return {}
+        if observed_binding["session_id"] == payload["session_id"]:
+            failure_binding = observed_binding
         if not AppLease.is_live(
             paths.app_lease_path,
             now=checked_at,
             process_alive=process_alive,
         ):
-            return {}
-        registry = BindingRegistry(paths.bindings_path)
-        if registry.get(context.project_root, context.channel_id, "claude") is None:
             return {}
         environment = os.environ.copy()
         environment["TRAODOI_HOME"] = str(paths.home)
@@ -93,14 +134,49 @@ def handle_session_start(
             env=environment,
         )
         if completed.returncode != 0 or not completed.stdout.strip():
+            _degrade_exact_owner(
+                registry, context, failure_binding, checked_at=checked_at
+            )
             return {}
         joined = json.loads(completed.stdout)
+        if isinstance(joined, dict) and joined.get("status") in {
+            "unconfigured",
+            "app_inactive",
+            "unbound",
+            "missing_session",
+            "occupied",
+        }:
+            return {}
         if not isinstance(joined, dict) or joined.get("status") != "joined":
+            _degrade_exact_owner(
+                registry, context, failure_binding, checked_at=checked_at
+            )
+            return {}
+        channel_data = joined.get("untrusted_channel_data")
+        used_binding = (
+            channel_data.get("binding") if isinstance(channel_data, dict) else None
+        )
+        used_generation = (
+            used_binding.get("generation") if isinstance(used_binding, dict) else None
+        )
+        if (
+            not isinstance(used_binding, dict)
+            or used_binding.get("session_id") != payload["session_id"]
+            or isinstance(used_generation, bool)
+            or not isinstance(used_generation, int)
+            or used_generation <= 0
+        ):
+            _degrade_exact_owner(
+                registry, context, failure_binding, checked_at=checked_at
+            )
             return {}
         context_text = json.dumps(
             joined, ensure_ascii=False, separators=(",", ":")
         )
         if len(context_text) > 8_500:
+            _degrade_exact_owner(
+                registry, context, failure_binding, checked_at=checked_at
+            )
             return {}
         hook_result = {
             "hookSpecificOutput": {
@@ -111,28 +187,29 @@ def handle_session_start(
         # The join output and cursor are already committed. Receipt health must
         # never suppress that delivered context if its observational write fails.
         try:
-            binding = registry.get(context.project_root, context.channel_id, "claude")
-            if binding is not None and binding["session_id"] == payload["session_id"]:
-                registry.update_adapter_receipt(
-                    context.project_root,
-                    context.channel_id,
-                    "claude",
-                    expected_session_id=binding["session_id"],
-                    expected_generation=binding["generation"],
-                    adapter_receipt={
-                        "adapter": "claude_hooks",
-                        "session_id": binding["session_id"],
-                        "generation": binding["generation"],
-                        "verified": True,
-                        "healthy": True,
-                        "checked_at": checked_at,
-                    },
-                    now=checked_at,
-                )
+            registry.update_adapter_receipt(
+                context.project_root,
+                context.channel_id,
+                "claude",
+                expected_session_id=used_binding["session_id"],
+                expected_generation=used_generation,
+                adapter_receipt={
+                    "adapter": "claude_hooks",
+                    "session_id": used_binding["session_id"],
+                    "generation": used_generation,
+                    "verified": True,
+                    "healthy": True,
+                    "checked_at": checked_at,
+                },
+                now=checked_at,
+            )
         except Exception:
             pass
         return hook_result
     except Exception:
+        _degrade_exact_owner(
+            registry, context, failure_binding, checked_at=checked_at
+        )
         return {}
 
 

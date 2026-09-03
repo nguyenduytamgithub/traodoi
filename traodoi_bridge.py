@@ -38,6 +38,7 @@ _MAX_CLEAN_TOKEN_TTL_SECONDS = 300.0
 _DEFAULT_RECEIPT_TTL_SECONDS = 120.0
 _DEFAULT_BINDING_TTL_SECONDS = 120.0
 _DEFAULT_PRESENCE_TTL_SECONDS = 30.0
+_DEFAULT_DISPATCH_STALE_SECONDS = 30.0
 
 
 class InvalidStateError(RuntimeError):
@@ -1596,7 +1597,7 @@ def _validate_wake_record(key_text: str, record: Any) -> dict[str, Any]:
         or upto_event <= 0
     ):
         raise InvalidStateError("Invalid persisted wake upto_event")
-    if record["state"] not in {"pending", "dispatched", "ambiguous"}:
+    if record["state"] not in {"pending", "dispatching", "dispatched", "ambiguous"}:
         raise InvalidStateError("Invalid persisted wake state")
     _validate_timestamp(record["created_at"], "created_at")
     attempts = record["attempts"]
@@ -1610,6 +1611,16 @@ def _validate_wake_record(key_text: str, record: Any) -> dict[str, Any]:
     dispatched_at = record.get("dispatched_at")
     if dispatched_at is not None:
         _validate_timestamp(dispatched_at, "dispatched_at")
+    dispatch_id = record.get("dispatch_id")
+    if dispatch_id is not None:
+        _validate_uuid(dispatch_id, "dispatch_id")
+    started_at = record.get("started_at")
+    if started_at is not None:
+        _validate_timestamp(started_at, "started_at")
+    if record["state"] == "dispatching" and (
+        dispatch_id is None or started_at is None
+    ):
+        raise InvalidStateError("Dispatching wake is missing ownership fields")
     return record
 
 
@@ -1683,16 +1694,15 @@ class WakeOutbox:
                 if current is None
                 else max(upto_event, current["upto_event"])
             )
-            if current is not None and current["state"] == "pending":
+            if current is not None and current["state"] in {
+                "pending",
+                "dispatching",
+                "ambiguous",
+            }:
                 if covered_upto_event > current["upto_event"]:
                     current["upto_event"] = covered_upto_event
                     changed = True
                 if changed:
-                    write_mapping_atomic(self.path, state)
-                return {**copy.deepcopy(current), "created": False}
-            if current is not None and current["state"] == "ambiguous":
-                if covered_upto_event > current["upto_event"]:
-                    current["upto_event"] = covered_upto_event
                     write_mapping_atomic(self.path, state)
                 return {**copy.deepcopy(current), "created": False}
 
@@ -1708,6 +1718,8 @@ class WakeOutbox:
                 "last_error": None,
                 "next_retry_at": None,
                 "dispatched_at": None,
+                "dispatch_id": None,
+                "started_at": None,
             }
             state["wakes"][key_text] = record
             write_mapping_atomic(self.path, state)
@@ -1742,7 +1754,7 @@ class WakeOutbox:
             return None
         return wake
 
-    def mark_dispatched(
+    def begin_dispatch(
         self,
         channel_id: str,
         agent: str,
@@ -1750,12 +1762,63 @@ class WakeOutbox:
         *,
         wake_id: str,
         now: float | None = None,
+        stale_after: float = _DEFAULT_DISPATCH_STALE_SECONDS,
+    ) -> dict[str, Any] | None:
+        """Atomically own one dispatch attempt before any external side effect."""
+
+        key_text = _wake_key_text(_wake_key(channel_id, agent, generation))
+        if not isinstance(wake_id, str) or not wake_id:
+            raise ValueError("wake_id must be non-empty")
+        timestamp = _timestamp(now)
+        stale_seconds = _validate_ttl(stale_after, "stale_after")
+        with _exclusive_file_lock(self.path, timeout=self.lock_timeout):
+            state = _load_wake_state(self.path)
+            wake = state["wakes"].get(key_text)
+            if wake is None or wake["wake_id"] != wake_id:
+                return None
+            if wake["state"] == "dispatching":
+                started_at = wake.get("started_at")
+                if (
+                    isinstance(started_at, (int, float))
+                    and not isinstance(started_at, bool)
+                    and timestamp - float(started_at) > stale_seconds
+                ):
+                    wake["state"] = "ambiguous"
+                    wake["last_error"] = "dispatch owner ended without a durable result"
+                    wake["next_retry_at"] = None
+                    write_mapping_atomic(self.path, state)
+                return None
+            if wake["state"] != "pending":
+                return None
+            next_retry_at = wake.get("next_retry_at")
+            if next_retry_at is not None and timestamp < next_retry_at:
+                return None
+            wake["state"] = "dispatching"
+            wake["dispatch_id"] = str(uuid.uuid4())
+            wake["started_at"] = timestamp
+            wake["attempts"] += 1
+            wake["last_error"] = None
+            wake["next_retry_at"] = None
+            wake["dispatched_at"] = None
+            write_mapping_atomic(self.path, state)
+            return copy.deepcopy(wake)
+
+    def mark_dispatched(
+        self,
+        channel_id: str,
+        agent: str,
+        generation: int,
+        *,
+        wake_id: str,
+        dispatch_id: str,
+        now: float | None = None,
     ) -> bool:
         return self._finish_attempt(
             channel_id,
             agent,
             generation,
             wake_id=wake_id,
+            dispatch_id=dispatch_id,
             state="dispatched",
             error=None,
             now=now,
@@ -1768,6 +1831,7 @@ class WakeOutbox:
         generation: int,
         *,
         wake_id: str,
+        dispatch_id: str,
         error: str,
         ambiguous: bool = False,
         now: float | None = None,
@@ -1781,6 +1845,7 @@ class WakeOutbox:
             agent,
             generation,
             wake_id=wake_id,
+            dispatch_id=dispatch_id,
             state="ambiguous" if ambiguous else "pending",
             error=error,
             now=now,
@@ -1793,6 +1858,7 @@ class WakeOutbox:
         generation: int,
         *,
         wake_id: str,
+        dispatch_id: str,
         state: str,
         error: str | None,
         now: float | None,
@@ -1800,6 +1866,8 @@ class WakeOutbox:
         key_text = _wake_key_text(_wake_key(channel_id, agent, generation))
         if not isinstance(wake_id, str) or not wake_id:
             raise ValueError("wake_id must be non-empty")
+        if not isinstance(dispatch_id, str) or not dispatch_id:
+            raise ValueError("dispatch_id must be non-empty")
         timestamp = _timestamp(now)
         with _exclusive_file_lock(self.path, timeout=self.lock_timeout):
             persisted = _load_wake_state(self.path)
@@ -1807,10 +1875,10 @@ class WakeOutbox:
             if (
                 wake is None
                 or wake["wake_id"] != wake_id
-                or wake["state"] != "pending"
+                or wake["state"] != "dispatching"
+                or wake.get("dispatch_id") != dispatch_id
             ):
                 return False
-            wake["attempts"] += 1
             wake["state"] = state
             wake["last_error"] = error
             wake["dispatched_at"] = timestamp if state == "dispatched" else None
@@ -1973,15 +2041,44 @@ def dispatch_codex_pending_once(
     if expected_generation is not None and binding["generation"] != expected_generation:
         return None
     outbox = WakeOutbox(paths.wake_outbox_path)
-    wake = outbox.pending_wake(
-        channel_id,
-        "codex",
-        binding["generation"],
-        now=timestamp,
-    )
+    wake = outbox.get_wake(channel_id, "codex", binding["generation"])
     if wake is None:
         return None
 
+    # A takeover between wake selection and execution must not queue the old session.
+    current = registry.get(project_root, channel_id, "codex")
+    if (
+        current is None
+        or current["session_id"] != binding["session_id"]
+        or current["generation"] != binding["generation"]
+    ):
+        return None
+    dispatch = outbox.begin_dispatch(
+        channel_id,
+        "codex",
+        binding["generation"],
+        wake_id=wake["wake_id"],
+        now=timestamp,
+    )
+    if dispatch is None:
+        return None
+    wake = dispatch
+    current = registry.get(project_root, channel_id, "codex")
+    if (
+        current is None
+        or current["session_id"] != binding["session_id"]
+        or current["generation"] != binding["generation"]
+    ):
+        outbox.mark_failed(
+            channel_id,
+            "codex",
+            binding["generation"],
+            wake_id=wake["wake_id"],
+            dispatch_id=wake["dispatch_id"],
+            error="binding changed before codex queue dispatch",
+            now=timestamp,
+        )
+        return None
     binary = resolve_binary("codex")
     if not binary:
         error = "codex executable was not found"
@@ -2001,19 +2098,11 @@ def dispatch_codex_pending_once(
             "codex",
             binding["generation"],
             wake_id=wake["wake_id"],
+            dispatch_id=wake["dispatch_id"],
             error=error,
             now=timestamp,
         )
         return {"state": "failed", "wake_id": wake["wake_id"]} if marked else None
-
-    # A takeover between wake selection and execution must not queue the old session.
-    current = registry.get(project_root, channel_id, "codex")
-    if (
-        current is None
-        or current["session_id"] != binding["session_id"]
-        or current["generation"] != binding["generation"]
-    ):
-        return None
     token = (
         f"[TRAODOI_WAKE] channel={_safe_wake_channel(channel_id)} "
         f"upto={wake['upto_event']}; run standalone traodoi join now"
@@ -2058,6 +2147,7 @@ def dispatch_codex_pending_once(
             "codex",
             binding["generation"],
             wake_id=wake["wake_id"],
+            dispatch_id=wake["dispatch_id"],
             error=error,
             ambiguous=True,
             now=timestamp,
@@ -2088,6 +2178,7 @@ def dispatch_codex_pending_once(
             "codex",
             binding["generation"],
             wake_id=wake["wake_id"],
+            dispatch_id=wake["dispatch_id"],
             error=error,
             ambiguous=True,
             now=timestamp,
@@ -2121,6 +2212,7 @@ def dispatch_codex_pending_once(
             "codex",
             binding["generation"],
             wake_id=wake["wake_id"],
+            dispatch_id=wake["dispatch_id"],
             error=error,
             now=timestamp,
         )
@@ -2131,6 +2223,7 @@ def dispatch_codex_pending_once(
         "codex",
         binding["generation"],
         wake_id=wake["wake_id"],
+        dispatch_id=wake["dispatch_id"],
         now=timestamp,
     )
     if not marked:
