@@ -1,7 +1,8 @@
 # TraoDoi connected bridge acceptance
 
-Acceptance executed 2026-09-04 on Windows with Python 3.14. “Automated” means
-the named regression ran against a disposable runtime. No campaign,
+Automated acceptance was executed 2026-09-04 on Windows with Python 3.14.
+“Automated” means the named regression ran against a disposable runtime. This
+review build has not received final live queue/cutover approval. No campaign,
 Playwright, Firebase or live Codex queue was invoked.
 
 ## T01–T14 matrix
@@ -11,27 +12,27 @@ Playwright, Firebase or live Codex queue was invoked.
 | T01 | Unbound zero wake | **PASS — automated** | `test_traodoi_bridge.RecipientWakeTests.test_unbound_disabled_and_dead_app_recipients_are_not_claimed` and `test_traodoi.TraoDoiGovernanceTests.test_unconfigured_runtime_is_a_true_wake_noop`. |
 | T02 | App lease expiry/close | **PASS — automated** | `test_traodoi_bridge.AppLeaseTests.test_is_live_rejects_stale_heartbeat_and_dead_process`, `test_missing_lease_is_not_live_and_close_is_a_safe_noop`, and `test_old_owner_cannot_heartbeat_over_or_close_new_lease`. |
 | T03 | Claude automatic context | **PASS — automated** | `test_adapters.ClaudeHookTests.test_session_start_returns_bounded_context_and_exact_healthy_receipt` proves official `SessionStart` output with bounded `additionalContext`; invalid/unbound cases return `{}`. Current cutover intentionally has no guessed Claude binding. |
-| T04 | Codex first-turn join | **PASS — automated/configured** | `test_traodoi.TraoDoiConnectedCliTests.test_same_session_join_refreshes_without_generation_bump_and_uses_saved_context`; the installed user-level managed block instructs the first real turn and every wake to run standalone `join`. A recursive live call to this accepting task was deliberately excluded. |
+| T04 | Codex first-turn join | **PASS — automated/configured** | `test_traodoi.TraoDoiConnectedCliTests.test_same_session_join_refreshes_without_generation_bump_and_uses_saved_context` and `test_wake_id_join_uses_durable_project_context_after_app_switch`; the managed block distinguishes cwd-based first turn from opaque wake-id join. A recursive live call to this accepting task was deliberately excluded. |
 | T05 | One active chat | **PASS — automated** | `test_traodoi_bridge.BindingRegistryTests.test_different_session_conflicts_without_explicit_takeover`, `test_explicit_takeover_changes_session_and_increments_generation`, and stale-owner CAS tests. |
 | T06 | Ten-message coalescing while busy | **PASS — automated** | `test_traodoi_bridge.WakeOutboxTests.test_ten_claims_for_same_generation_coalesce_to_one_pending_wake` and `test_adapters.AdapterStateTests.test_concurrent_codex_dispatch_has_one_runner_and_monotonic_coalescing`. |
 | T07 | Post-snapshot delivery | **PASS — automated** | `test_traodoi_bridge.CursorDeliveryContinuationTests.test_message_appended_after_snapshot_remains_unread` and `test_traodoi.TraoDoiJoinOutputAtomicityTests.test_join_barrier_never_acks_past_reserved_unseen_lower_sequence`. |
-| T08 | STOP priority metadata | **PASS — automated/installed** | `test_install.InstallerTests.test_install_preserves_unrelated_content_and_uses_exact_exec_form_paths` proves the official `Stop` command uses `asyncRewake: true` and timeout `32400`; `test_adapters.ClaudeHookTests.test_stop_dispatches_one_opponent_wake_and_same_wake_cannot_repeat` proves one opponent wake. The installer does not invent a non-standard `priority` key. Actual settings contain exactly one managed Stop entry with those values. |
+| T08 | Claude Stop asyncRewake metadata | **PASS — automated/configured** | `test_install.InstallerTests.test_install_preserves_unrelated_content_and_uses_exact_exec_form_paths` proves the official `Stop` command uses `asyncRewake: true` and timeout `32400`; `test_adapters.ClaudeHookTests.test_stop_dispatches_one_opponent_wake_and_same_wake_cannot_repeat` proves one opponent wake. No unsupported priority field is invented. |
 | T09 | GUI crash | **PASS — automated** | `test_traodoi.TraoDoiViewLifecycleTests.test_activation_occurs_once_before_runtime_and_failure_closes_new_lease`, `test_failed_tk_initialization_does_not_take_over_first_live_lease`, and `test_widget_construction_failure_does_not_take_over_first_live_lease` prove failed startup or runtime releases/does not steal the lease. |
-| T10 | Codex queue | **PASS — automated/fake E2E** | `test_adapters.AdapterStateTests.test_codex_success_uses_exact_argv_and_short_safe_token` and `test_takeover_during_version_probe_cannot_queue_stale_session`; disposable `codex.cmd` smoke returned `state=dispatched`, `adapter=codex_queue`, `version=codex-cli task6-fake`, `healthy=true`, one queue invocation and no raw message. No live queue targeted this task. |
+| T10 | Codex queue | **PASS — automated/fake E2E; live unverified** | `test_adapters.AdapterStateTests.test_codex_success_uses_exact_argv_and_short_safe_token`, `test_explorer_path_resolver_finds_deterministic_local_codex_binary`, and the guarded takeover regressions prove opaque token argv, desktop binary discovery, and endpoint ordering. No live queue targeted this task. |
 | T11 | Claude 8h idle | **UNVERIFIED — DEGRADED** | Stop metadata is configured for 32,400 seconds and short waiter behavior is tested, but no real eight-hour idle run was performed. Timeout configuration is not treated as proof. |
 | T12 | Malformed JSON | **PASS — automated** | `test_install.InstallerTests.test_malformed_claude_json_is_refused_without_mutation`, `test_traodoi_bridge.StorageContractTests.test_read_mapping_rejects_non_mapping_json_roots`, `test_traodoi_bridge.CursorDeliveryTests.test_corrupt_or_non_mapping_jsonl_is_degraded_and_cursor_is_byte_identical`, and `test_adapters.ClaudeHookTests.test_invalid_session_hook_subprocess_is_stdout_json_only`. |
-| T13 | Transactional rollback | **PASS — automated** | `test_install.InstallerTests.test_second_write_failure_rolls_back_both_files_to_exact_bytes` and `test_write_and_rollback_failures_are_both_reported`. |
+| T13 | Transactional rollback | **PASS — automated** | `test_install.InstallerTests.test_second_write_failure_rolls_back_both_files_to_exact_bytes`, `test_concurrent_edit_after_first_write_is_preserved_during_rollback`, and `test_compare_before_second_write_preserves_external_edit`. |
 | T14 | One-use clean token | **PASS — automated** | `test_traodoi_bridge.BindingRegistryTests.test_clean_join_token_claim_is_atomic_and_one_use`, the two-process one-winner test, and `test_traodoi.TraoDoiConnectedCliTests.test_different_session_auto_claims_exactly_one_pending_clean_token`. |
 
 ## Test and smoke evidence
 
-- Fourteen representative acceptance regressions named in the matrix:
+- Prior Task 6 representative acceptance subset:
   `Ran 14 tests in 0.667s`, `OK`.
 - Normal environment: `python -m unittest discover -p "test_*.py"` →
-  final run `Ran 153 tests in 14.121s`, `OK`.
-- Temporary runtime
-  `C:\Users\Admin\AppData\Local\Temp\traodoi-task6-f22f99cc4b7d45908376539228eb09a0`:
-  the same command → `Ran 153 tests in 14.208s`, `OK`.
+  final review run `Ran 166 tests in 39.965s`, `OK`.
+- Final temporary runtime:
+  `C:\Users\Admin\AppData\Local\Temp\traodoi-final-cc30620733034138b6f077be7124a14e`
+  ran the same command → `Ran 166 tests in 39.760s`, `OK`.
 - Disposable adapter runtime
   `C:\Users\Admin\AppData\Local\Temp\traodoi-task6-smoke-26160eb35c0d4dfb802628962f545e96`:
   a fake executable handled `--version` and one queue request. It was the only
@@ -81,7 +82,11 @@ this is one runtime, not two copies.
   10), one managed `Stop` command (`asyncRewake=true`, timeout 32400), and one
   Codex marker block. Post-install hashes are
   `3F9FDE2920E4714897699706478D3CC58D52D9452D5BE22D606FE730727FF7C5`
-  and `51BA3146A00D77D7E0C1E5985499A9D5E612C85D7DE6F439DB32BFB5A7966A2F`.
+  and (after the exact wake-id rule update)
+  `1CD4C33E7134EA4C08563561DFCE42A1E195D54001C73F7EEDC2A1EDB6787876`.
+  The review reinstall changed only Codex AGENTS and created
+  `C:\Users\Admin\.codex\AGENTS.md.traodoi-backup-20260904-053056`;
+  its immediate second run was byte-identical with no backup.
 - Saved context uses standalone project
   `C:\Users\Admin\Desktop\CODE\traodoi`, channel
   `20260904-0034-hien-tai-ca-2-eu-ket-noi-chua-tot-toi-ap`. Codex session
@@ -93,7 +98,11 @@ this is one runtime, not two copies.
   authoritative id from the intended Claude Code session, run the explicit
   `bind --as claude` command while this GUI is open, then open/resume that same
   session once so its official `SessionStart` hook joins and verifies receipt.
-- Visible standalone GUI PID `38000` owns the matching live lease. Only after
+- The original cutover GUI PID was `38000`. After this review passed automated
+  tests and the wake outbox was confirmed absent, it was replaced by visible
+  standalone GUI PID `33844`; exactly one matching view process owns the lease,
+  its heartbeat advances, the Codex binding remains the standalone project at
+  generation 1/DEGRADED, Claude remains unbound, and no live queue ran. Only after
   that proof, legacy GUI PID `22512`, legacy watcher PID `38204`, and its exact
   wrapper chain `28852`, `33876`, `41688` were stopped. The still-open legacy
   Claude session started one replacement watcher; its exact PID `27576` and
@@ -107,3 +116,10 @@ T11 is deliberately not accepted. A real eight-hour Claude idle reactivation
 must complete before changing it from `UNVERIFIED/DEGRADED`. A live Codex queue
 to the current task should be exercised only from an outer operator boundary,
 not recursively from the task performing this acceptance.
+
+The legacy minute heartbeat remains installed as a rollback-only mechanism
+pending that outer-boundary proof. This review does not claim it was deleted;
+root/operator owns the later removal. The user-level managed files must be
+reinstalled from the reviewed checkout before live proof, and any resulting
+fresh backup paths must be recorded without rewriting the historical evidence
+above.

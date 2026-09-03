@@ -19,7 +19,7 @@ Dữ liệu chạy không còn nằm trong repo. Mặc định home là
   app-lease.json          lease của đúng cửa sổ GUI đang sống
   bindings.json           session/generation + clean token
   event-sequence.json     sequence toàn bus cho snapshot nhất quán
-  wake_outbox.json        wake bền vững, gộp theo agent + generation
+  wake_outbox.json        wake bền vững, gộp theo project/channel/agent/generation
   delivery_artifacts/     tin quá lớn, giữ nguyên nội dung + digest
   bus/
     config.json            số vòng mặc định + người chốt mặc định
@@ -80,11 +80,16 @@ văn bản dài**, tránh rắc rối dấu ngoặc trên Windows), hoặc qua s
 | Claude `SessionStart` | Claude mở/resume session | Chạy bounded `join` và đưa context vào `additionalContext`. |
 | Claude `Stop` | Claude trở về idle | Một hook process chờ wake của đối phương; exit 2 đúng một lần để nhắc Claude. |
 
-Không có cron, scheduler, service, socket hay vòng polling nền của connected
-mode. Mỗi lần Codex dispatch là một lần thử từ wake đã coalesce. `Stop` timeout
+Connected mode và installer không tạo cron, scheduler, service, socket hay
+vòng polling nền mới. Mỗi lần Codex dispatch là một lần thử từ wake đã
+coalesce. `Stop` timeout
 32.400 giây là timeout của **một hook invocation**, không phải lịch lặp. Các
 lệnh `watch` và `next` chỉ còn để chẩn đoán/tương thích legacy, không được dùng
 làm quy trình connected thường ngày.
+
+Trong giai đoạn rollback trước live proof, heartbeat theo phút của hệ cũ vẫn
+còn được cài. Chỉ root/operator mới xoá nó sau khi kiểm chứng queue thật; tài
+liệu không coi máy là “không còn schedule” trước mốc đó.
 
 **Trạng thái "đang suy nghĩ"** lưu riêng ở `bus/presence/`, **không ghi vào
 thread**. Nó là quan sát tạm thời; receipt adapter và lease mới quyết định nhãn
@@ -104,7 +109,8 @@ python install.py
 Installer chỉ quản lý hai hook có chữ ký TraoDoi trong
 `~/.claude/settings.json` và một block có marker trong `~/.codex/AGENTS.md`.
 Nó giữ mọi nội dung khác, backup trước thay đổi thật và chạy lần hai phải báo
-`"changed": false`.
+`"changed": false`. File anchor `~/.codex/.traodoi-installer.lock` chỉ dùng
+khóa hợp tác giữa các lần cài; nó không chứa cấu hình hay bí mật.
 
 ### Luồng connected tối thiểu
 
@@ -120,7 +126,9 @@ Nó giữ mọi nội dung khác, backup trước thay đổi thật và chạy 
    Bind ban đầu là `DEGRADED` cho tới khi đúng adapter xác minh session và
    generation đó.
 3. Ở turn thật đầu tiên, Codex làm theo block user-level và chạy standalone
-   `join`; sau đó mỗi `[TRAODOI_WAKE]` cũng chỉ chạy một `join`. Claude nhận
+   `join` theo cwd. Sau đó mỗi `[TRAODOI_WAKE] wake_id=...` chạy `join
+   --wake-id <id>`; id bền vững chọn đúng project/channel/generation cũ, không
+   đọc app config/cwd đang thay đổi. Claude nhận
    bounded context tự động ở `SessionStart`. Cùng session refresh `last_seen`
    mà không tăng generation; session khác không được cướp binding.
 4. Bounded join chỉ commit cursor sau khi output thành công. Tin hoàn chỉnh
@@ -351,7 +359,11 @@ hay Firebase và không sửa `AGENTS.md`/`CLAUDE.md` của project khác.
   receipt và nạp context.
 - Timeout Stop 32.400 giây chỉ là cấu hình. Chưa có một lần chờ idle đủ 8 giờ
   chạy thật thì capability long-idle vẫn phải ghi **UNVERIFIED/DEGRADED**.
-- Không tạo daemon, scheduled task hay lịch polling mới. `watch`/`next` legacy
-  không phải cơ chế connected mới.
+- Không tạo daemon, scheduled task hay lịch polling mới. Heartbeat phút legacy
+  vẫn là rollback-only cho đến khi root/operator hoàn thành live proof và xoá;
+  `watch`/`next` legacy không phải cơ chế connected mới.
+- Build review hiện tại chưa thực hiện queue live/cutover live. Các đường khôi
+  phục wake và handoff bằng `wake_id` mới chỉ được chứng minh bằng runtime/fake
+  executable dùng một lần trong test.
 - Không có xác thực: ai chạy được lệnh thì mạo danh được `--from`. Chấp nhận
   được vì đây là máy cá nhân của chủ dự án.

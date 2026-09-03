@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import math
 import os
@@ -779,6 +780,23 @@ class BindingRegistry:
         with _exclusive_file_lock(self.path, timeout=self.lock_timeout):
             yield _load_binding_state(self.path)
 
+    @contextmanager
+    def endpoint_guard(
+        self,
+        project_root: str | os.PathLike[str],
+        channel_id: str,
+        agent: str,
+    ):
+        """Serialize ownership transitions and wake side effects per endpoint."""
+
+        key_text = _binding_key_text(
+            self.canonical_key(project_root, channel_id, agent)
+        )
+        digest = hashlib.sha256(key_text.encode("utf-8")).hexdigest()
+        target = self.path.with_name(f"{self.path.name}.endpoint-{digest}")
+        with _exclusive_file_lock(target, timeout=self.lock_timeout):
+            yield
+
     def get(
         self,
         project_root: str | os.PathLike[str],
@@ -822,31 +840,32 @@ class BindingRegistry:
         timestamp = _timestamp(now)
         if not isinstance(takeover, bool):
             raise ValueError("takeover must be a boolean")
-        with self._transaction() as state:
-            current = state["bindings"].get(key_text)
-            if current is None:
-                generation = 1
-            elif current["session_id"] == session_id:
-                generation = current["generation"]
-            else:
-                if not takeover:
-                    raise BindingConflictError(
-                        f"Binding already belongs to session {current['session_id']}"
-                    )
-                generation = current["generation"] + 1
-            binding = {
-                "project_root": key[0],
-                "channel_id": key[1],
-                "agent": key[2],
-                "session_id": session_id,
-                "generation": generation,
-                "enabled": True,
-                "last_seen": timestamp,
-                "adapter_receipt": _adapter_receipt(adapter_receipt, current),
-            }
-            state["bindings"][key_text] = binding
-            write_mapping_atomic(self.path, state)
-            return copy.deepcopy(binding)
+        with self.endpoint_guard(*key):
+            with self._transaction() as state:
+                current = state["bindings"].get(key_text)
+                if current is None:
+                    generation = 1
+                elif current["session_id"] == session_id:
+                    generation = current["generation"]
+                else:
+                    if not takeover:
+                        raise BindingConflictError(
+                            f"Binding already belongs to session {current['session_id']}"
+                        )
+                    generation = current["generation"] + 1
+                binding = {
+                    "project_root": key[0],
+                    "channel_id": key[1],
+                    "agent": key[2],
+                    "session_id": session_id,
+                    "generation": generation,
+                    "enabled": True,
+                    "last_seen": timestamp,
+                    "adapter_receipt": _adapter_receipt(adapter_receipt, current),
+                }
+                state["bindings"][key_text] = binding
+                write_mapping_atomic(self.path, state)
+                return copy.deepcopy(binding)
 
     def disable(
         self,
@@ -871,26 +890,27 @@ class BindingRegistry:
         ):
             raise ValueError("expected_generation must be a positive integer")
         timestamp = _timestamp(now)
-        with self._transaction() as state:
-            binding = state["bindings"].get(key_text)
-            if binding is None or not binding["enabled"]:
-                return False
-            if (
-                binding["session_id"] != expected_session_id
-                or binding["generation"] != expected_generation
-            ):
-                return False
-            binding["enabled"] = False
-            binding["last_seen"] = timestamp
-            token_ids = [
-                token_id
-                for token_id, record in state["clean_join_tokens"].items()
-                if _clean_token_from_record(token_id, record).binding_key == key
-            ]
-            for token_id in token_ids:
-                del state["clean_join_tokens"][token_id]
-            write_mapping_atomic(self.path, state)
-            return True
+        with self.endpoint_guard(*key):
+            with self._transaction() as state:
+                binding = state["bindings"].get(key_text)
+                if binding is None or not binding["enabled"]:
+                    return False
+                if (
+                    binding["session_id"] != expected_session_id
+                    or binding["generation"] != expected_generation
+                ):
+                    return False
+                binding["enabled"] = False
+                binding["last_seen"] = timestamp
+                token_ids = [
+                    token_id
+                    for token_id, record in state["clean_join_tokens"].items()
+                    if _clean_token_from_record(token_id, record).binding_key == key
+                ]
+                for token_id in token_ids:
+                    del state["clean_join_tokens"][token_id]
+                write_mapping_atomic(self.path, state)
+                return True
 
     def update_adapter_receipt(
         self,
@@ -1008,16 +1028,17 @@ class BindingRegistry:
         timestamp = _timestamp(now)
         if not isinstance(token_id, str):
             raise CleanJoinError("Unknown clean-join token")
-        with self._transaction() as state:
-            return self._claim_clean_join_locked(
-                state,
-                key,
-                key_text,
-                token_id,
-                new_session_id,
-                adapter_receipt,
-                timestamp,
-            )
+        with self.endpoint_guard(*key):
+            with self._transaction() as state:
+                return self._claim_clean_join_locked(
+                    state,
+                    key,
+                    key_text,
+                    token_id,
+                    new_session_id,
+                    adapter_receipt,
+                    timestamp,
+                )
 
     def claim_available_clean_join(
         self,
@@ -1035,35 +1056,36 @@ class BindingRegistry:
         key_text = _binding_key_text(key)
         new_session_id = _validate_session_id(new_session_id, "new_session_id")
         timestamp = _timestamp(now)
-        with self._transaction() as state:
-            binding = state["bindings"].get(key_text)
-            valid_token_ids = []
-            for token_id, token_record in state["clean_join_tokens"].items():
-                token = _clean_token_from_record(token_id, token_record)
-                if (
-                    token.binding_key == key
-                    and binding is not None
-                    and binding["enabled"]
-                    and timestamp < token.expires_at
-                    and binding["generation"] == token.expected_generation
-                    and binding["session_id"] != new_session_id
-                ):
-                    valid_token_ids.append(token_id)
-            if not valid_token_ids:
-                return None
-            if len(valid_token_ids) != 1:
-                raise CleanJoinError(
-                    "Clean join requires exactly one valid token for this binding"
+        with self.endpoint_guard(*key):
+            with self._transaction() as state:
+                binding = state["bindings"].get(key_text)
+                valid_token_ids = []
+                for token_id, token_record in state["clean_join_tokens"].items():
+                    token = _clean_token_from_record(token_id, token_record)
+                    if (
+                        token.binding_key == key
+                        and binding is not None
+                        and binding["enabled"]
+                        and timestamp < token.expires_at
+                        and binding["generation"] == token.expected_generation
+                        and binding["session_id"] != new_session_id
+                    ):
+                        valid_token_ids.append(token_id)
+                if not valid_token_ids:
+                    return None
+                if len(valid_token_ids) != 1:
+                    raise CleanJoinError(
+                        "Clean join requires exactly one valid token for this binding"
+                    )
+                return self._claim_clean_join_locked(
+                    state,
+                    key,
+                    key_text,
+                    valid_token_ids[0],
+                    new_session_id,
+                    adapter_receipt,
+                    timestamp,
                 )
-            return self._claim_clean_join_locked(
-                state,
-                key,
-                key_text,
-                valid_token_ids[0],
-                new_session_id,
-                adapter_receipt,
-                timestamp,
-            )
 
     def _claim_clean_join_locked(
         self,
@@ -1593,31 +1615,39 @@ def deliver_unread(
         return delivered
 
 
-def _wake_key(channel_id: str, agent: str, generation: int) -> tuple[str, str, int]:
+def _wake_key(
+    project_root: str | os.PathLike[str] | None,
+    channel_id: str,
+    agent: str,
+    generation: int,
+) -> tuple[str, str, str, int]:
+    canonical_project = _canonical_project_root(
+        Path.cwd() if project_root is None else project_root
+    )
     if not isinstance(channel_id, str) or not channel_id.strip():
         raise ValueError("channel_id must be non-empty")
     if agent not in {"claude", "codex"}:
         raise ValueError("agent must be 'claude' or 'codex'")
     if isinstance(generation, bool) or not isinstance(generation, int) or generation <= 0:
         raise ValueError("generation must be a positive integer")
-    return channel_id, agent, generation
+    return canonical_project, channel_id, agent, generation
 
 
-def _wake_key_text(key: tuple[str, str, int]) -> str:
+def _wake_key_text(key: tuple[str, str, str, int]) -> str:
     return json.dumps(list(key), ensure_ascii=False, separators=(",", ":"))
 
 
-def _wake_key_from_text(value: Any) -> tuple[str, str, int]:
+def _wake_key_from_text(value: Any) -> tuple[str, str, str, int]:
     if not isinstance(value, str):
         raise InvalidStateError("Invalid persisted wake key")
     try:
         parts = json.loads(value)
     except json.JSONDecodeError as exc:
         raise InvalidStateError("Invalid persisted wake key") from exc
-    if not isinstance(parts, list) or len(parts) != 3:
+    if not isinstance(parts, list) or len(parts) != 4:
         raise InvalidStateError("Invalid persisted wake key")
     try:
-        key = _wake_key(parts[0], parts[1], parts[2])
+        key = _wake_key(parts[0], parts[1], parts[2], parts[3])
     except (TypeError, ValueError) as exc:
         raise InvalidStateError("Invalid persisted wake key") from exc
     if _wake_key_text(key) != value:
@@ -1630,6 +1660,7 @@ def _validate_wake_record(key_text: str, record: Any) -> dict[str, Any]:
         raise InvalidStateError("Persisted wake must be a mapping")
     required = {
         "wake_id",
+        "project_root",
         "channel_id",
         "agent",
         "generation",
@@ -1642,7 +1673,12 @@ def _validate_wake_record(key_text: str, record: Any) -> dict[str, Any]:
     if not required.issubset(record):
         raise InvalidStateError("Persisted wake is missing required fields")
     key = _wake_key_from_text(key_text)
-    if (record["channel_id"], record["agent"], record["generation"]) != key:
+    if (
+        record["project_root"],
+        record["channel_id"],
+        record["agent"],
+        record["generation"],
+    ) != key:
         raise InvalidStateError("Persisted wake fields do not match its key")
     _validate_uuid(record["wake_id"], "wake_id")
     upto_event = record["upto_event"]
@@ -1703,10 +1739,23 @@ class WakeOutbox:
         self,
         path: str | os.PathLike[str],
         *,
+        default_project_root: str | os.PathLike[str] | None = None,
         lock_timeout: float = _FILE_LOCK_TIMEOUT_SECONDS,
     ) -> None:
         self.path = Path(path)
+        self.default_project_root = (
+            None
+            if default_project_root is None
+            else _canonical_project_root(default_project_root)
+        )
         self.lock_timeout = float(lock_timeout)
+
+    def _project(self, project_root: str | os.PathLike[str] | None) -> str:
+        if project_root is not None:
+            return _canonical_project_root(project_root)
+        if self.default_project_root is not None:
+            return self.default_project_root
+        return _canonical_project_root(Path.cwd())
 
     def claim_wake(
         self,
@@ -1714,10 +1763,11 @@ class WakeOutbox:
         agent: str,
         generation: int,
         *,
+        project_root: str | os.PathLike[str] | None = None,
         upto_event: int,
         now: float | None = None,
     ) -> dict[str, Any]:
-        key = _wake_key(channel_id, agent, generation)
+        key = _wake_key(self._project(project_root), channel_id, agent, generation)
         if (
             isinstance(upto_event, bool)
             or not isinstance(upto_event, int)
@@ -1732,15 +1782,15 @@ class WakeOutbox:
             recipient_keys = [
                 _wake_key_from_text(old_key_text)
                 for old_key_text in state["wakes"]
-                if _wake_key_from_text(old_key_text)[:2] == key[:2]
+                if _wake_key_from_text(old_key_text)[:3] == key[:3]
             ]
-            if any(old_key[2] > generation for old_key in recipient_keys):
+            if any(old_key[3] > generation for old_key in recipient_keys):
                 raise StaleWakeGenerationError(
                     "A newer wake generation already exists for this recipient"
                 )
             for old_key_text in list(state["wakes"]):
                 old_key = _wake_key_from_text(old_key_text)
-                if old_key[:2] == key[:2] and old_key[2] < generation:
+                if old_key[:3] == key[:3] and old_key[3] < generation:
                     del state["wakes"][old_key_text]
                     changed = True
             current = state["wakes"].get(key_text)
@@ -1760,9 +1810,18 @@ class WakeOutbox:
                 if changed:
                     write_mapping_atomic(self.path, state)
                 return {**copy.deepcopy(current), "created": False}
+            if (
+                current is not None
+                and current["state"] == "dispatched"
+                and covered_upto_event <= current["upto_event"]
+            ):
+                if changed:
+                    write_mapping_atomic(self.path, state)
+                return {**copy.deepcopy(current), "created": False}
 
             record = {
                 "wake_id": str(uuid.uuid4()),
+                "project_root": key[0],
                 "channel_id": channel_id,
                 "agent": agent,
                 "generation": generation,
@@ -1785,12 +1844,31 @@ class WakeOutbox:
         channel_id: str,
         agent: str,
         generation: int,
+        *,
+        project_root: str | os.PathLike[str] | None = None,
     ) -> dict[str, Any] | None:
-        key_text = _wake_key_text(_wake_key(channel_id, agent, generation))
+        key_text = _wake_key_text(
+            _wake_key(self._project(project_root), channel_id, agent, generation)
+        )
         with _exclusive_file_lock(self.path, timeout=self.lock_timeout):
             state = _load_wake_state(self.path)
             wake = state["wakes"].get(key_text)
             return None if wake is None else copy.deepcopy(wake)
+
+    def get_wake_by_id(self, wake_id: str) -> dict[str, Any] | None:
+        """Resolve one opaque wake id without consulting mutable app context."""
+
+        _validate_uuid(wake_id, "wake_id")
+        with _exclusive_file_lock(self.path, timeout=self.lock_timeout):
+            state = _load_wake_state(self.path)
+            matches = [
+                copy.deepcopy(wake)
+                for wake in state["wakes"].values()
+                if wake["wake_id"] == wake_id
+            ]
+        if len(matches) > 1:
+            raise InvalidStateError("Duplicate persisted wake id")
+        return matches[0] if matches else None
 
     def pending_wake(
         self,
@@ -1798,10 +1876,13 @@ class WakeOutbox:
         agent: str,
         generation: int,
         *,
+        project_root: str | os.PathLike[str] | None = None,
         now: float | None = None,
     ) -> dict[str, Any] | None:
         timestamp = _timestamp(now)
-        wake = self.get_wake(channel_id, agent, generation)
+        wake = self.get_wake(
+            channel_id, agent, generation, project_root=project_root
+        )
         if wake is None or wake["state"] != "pending":
             return None
         next_retry_at = wake.get("next_retry_at")
@@ -1815,13 +1896,16 @@ class WakeOutbox:
         agent: str,
         generation: int,
         *,
+        project_root: str | os.PathLike[str] | None = None,
         wake_id: str,
         now: float | None = None,
         stale_after: float = _DEFAULT_DISPATCH_STALE_SECONDS,
     ) -> dict[str, Any] | None:
         """Atomically own one dispatch attempt before any external side effect."""
 
-        key_text = _wake_key_text(_wake_key(channel_id, agent, generation))
+        key_text = _wake_key_text(
+            _wake_key(self._project(project_root), channel_id, agent, generation)
+        )
         if not isinstance(wake_id, str) or not wake_id:
             raise ValueError("wake_id must be non-empty")
         timestamp = _timestamp(now)
@@ -1864,6 +1948,7 @@ class WakeOutbox:
         agent: str,
         generation: int,
         *,
+        project_root: str | os.PathLike[str] | None = None,
         wake_id: str,
         dispatch_id: str,
         now: float | None = None,
@@ -1872,6 +1957,7 @@ class WakeOutbox:
             channel_id,
             agent,
             generation,
+            project_root=project_root,
             wake_id=wake_id,
             dispatch_id=dispatch_id,
             state="dispatched",
@@ -1885,6 +1971,7 @@ class WakeOutbox:
         agent: str,
         generation: int,
         *,
+        project_root: str | os.PathLike[str] | None = None,
         wake_id: str,
         dispatch_id: str,
         error: str,
@@ -1899,6 +1986,7 @@ class WakeOutbox:
             channel_id,
             agent,
             generation,
+            project_root=project_root,
             wake_id=wake_id,
             dispatch_id=dispatch_id,
             state="ambiguous" if ambiguous else "pending",
@@ -1912,13 +2000,16 @@ class WakeOutbox:
         agent: str,
         generation: int,
         *,
+        project_root: str | os.PathLike[str] | None,
         wake_id: str,
         dispatch_id: str,
         state: str,
         error: str | None,
         now: float | None,
     ) -> bool:
-        key_text = _wake_key_text(_wake_key(channel_id, agent, generation))
+        key_text = _wake_key_text(
+            _wake_key(self._project(project_root), channel_id, agent, generation)
+        )
         if not isinstance(wake_id, str) or not wake_id:
             raise ValueError("wake_id must be non-empty")
         if not isinstance(dispatch_id, str) or not dispatch_id:
@@ -1951,9 +2042,13 @@ class WakeOutbox:
         agent: str,
         generation: int,
         *,
+        project_root: str | os.PathLike[str] | None = None,
         upto_event: int,
+        wake_id: str | None = None,
     ) -> bool:
-        key_text = _wake_key_text(_wake_key(channel_id, agent, generation))
+        key_text = _wake_key_text(
+            _wake_key(self._project(project_root), channel_id, agent, generation)
+        )
         if (
             isinstance(upto_event, bool)
             or not isinstance(upto_event, int)
@@ -1963,7 +2058,11 @@ class WakeOutbox:
         with _exclusive_file_lock(self.path, timeout=self.lock_timeout):
             state = _load_wake_state(self.path)
             wake = state["wakes"].get(key_text)
-            if wake is None or wake["upto_event"] > upto_event:
+            if (
+                wake is None
+                or (wake_id is not None and wake["wake_id"] != wake_id)
+                or wake["upto_event"] > upto_event
+            ):
                 return False
             del state["wakes"][key_text]
             write_mapping_atomic(self.path, state)
@@ -1975,9 +2074,10 @@ class WakeOutbox:
         agent: str,
         generation: int,
         *,
+        project_root: str | os.PathLike[str] | None = None,
         wake_id: str,
     ) -> bool:
-        key = _wake_key(channel_id, agent, generation)
+        key = _wake_key(self._project(project_root), channel_id, agent, generation)
         if not isinstance(wake_id, str) or not wake_id:
             raise ValueError("wake_id must be non-empty")
         key_text = _wake_key_text(key)
@@ -2003,6 +2103,8 @@ def wake_has_unread_opponent(
     if not isinstance(wake, Mapping):
         raise ValueError("wake must be a mapping")
     upto_event = wake.get("upto_event")
+    project_root = wake.get("project_root")
+    channel_id = wake.get("channel_id")
     if (
         isinstance(upto_event, bool)
         or not isinstance(upto_event, int)
@@ -2024,6 +2126,8 @@ def wake_has_unread_opponent(
             if (
                 message_index > seen
                 and message.get("from") != agent
+                and message.get("project_root") == project_root
+                and message.get("channel_id") == channel_id
                 and isinstance(event_seq, int)
                 and not isinstance(event_seq, bool)
                 and event_seq <= upto_event
@@ -2092,6 +2196,73 @@ def probe_codex_version(
     return lines[0] if lines else None
 
 
+def resolve_codex_binary(name: str = "codex") -> str | None:
+    """Resolve Codex for terminals first, then the narrow desktop install root."""
+
+    resolved = shutil.which(name)
+    if resolved:
+        return resolved
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    if not local_app_data:
+        return None
+    install_root = Path(local_app_data) / "OpenAI" / "Codex" / "bin"
+    candidates = sorted(
+        (
+            path.resolve(strict=False)
+            for path in install_root.glob("*/codex.exe")
+            if path.is_file()
+        ),
+        key=lambda path: str(path).casefold(),
+        reverse=True,
+    )
+    return str(candidates[0]) if candidates else None
+
+
+def _invoke_codex_queue_guarded(
+    registry: BindingRegistry,
+    paths: RuntimePaths,
+    project_root: str | os.PathLike[str],
+    channel_id: str,
+    binding: Mapping[str, Any],
+    argv: list[str],
+    *,
+    runner: Callable[..., Any],
+    timeout: float,
+    now: float,
+    process_alive: Callable[[int], bool] | None,
+) -> tuple[str, Any | None]:
+    """Make the final owner check and external queue call one endpoint epoch."""
+
+    with registry.endpoint_guard(project_root, channel_id, "codex"):
+        current = registry.get(project_root, channel_id, "codex")
+        if not AppLease.is_live(
+            paths.app_lease_path, now=now, process_alive=process_alive
+        ):
+            return "lease_ended", None
+        if (
+            current is None
+            or current["session_id"] != binding["session_id"]
+            or current["generation"] != binding["generation"]
+        ):
+            return "binding_changed", None
+        try:
+            completed = runner(
+                argv,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                shell=False,
+            )
+        except (subprocess.TimeoutExpired, TimeoutError):
+            return "timeout", None
+        except OSError:
+            return "oserror", None
+        except Exception:
+            return "unknown", None
+        return "completed", completed
+
+
 def dispatch_codex_pending_once(
     paths: RuntimePaths,
     *,
@@ -2099,7 +2270,7 @@ def dispatch_codex_pending_once(
     channel_id: str,
     expected_session_id: str | None = None,
     expected_generation: int | None = None,
-    resolve_binary: Callable[[str], str | None] = shutil.which,
+    resolve_binary: Callable[[str], str | None] = resolve_codex_binary,
     version_probe: Callable[[str], str | None] = probe_codex_version,
     runner: Callable[..., Any] = subprocess.run,
     now: float | None = None,
@@ -2123,8 +2294,13 @@ def dispatch_codex_pending_once(
         return None
     if expected_generation is not None and binding["generation"] != expected_generation:
         return None
-    outbox = WakeOutbox(paths.wake_outbox_path)
-    wake = outbox.get_wake(channel_id, "codex", binding["generation"])
+    outbox = WakeOutbox(paths.wake_outbox_path, default_project_root=project_root)
+    wake = outbox.get_wake(
+        channel_id,
+        "codex",
+        binding["generation"],
+        project_root=project_root,
+    )
     if wake is None:
         return None
 
@@ -2140,6 +2316,7 @@ def dispatch_codex_pending_once(
         channel_id,
         "codex",
         binding["generation"],
+        project_root=project_root,
         wake_id=wake["wake_id"],
         now=timestamp,
     )
@@ -2156,6 +2333,7 @@ def dispatch_codex_pending_once(
             channel_id,
             "codex",
             binding["generation"],
+            project_root=project_root,
             wake_id=wake["wake_id"],
             dispatch_id=wake["dispatch_id"],
             error="binding changed before codex queue dispatch",
@@ -2180,6 +2358,7 @@ def dispatch_codex_pending_once(
             channel_id,
             "codex",
             binding["generation"],
+            project_root=project_root,
             wake_id=wake["wake_id"],
             dispatch_id=wake["dispatch_id"],
             error=error,
@@ -2212,6 +2391,7 @@ def dispatch_codex_pending_once(
             channel_id,
             "codex",
             binding["generation"],
+            project_root=project_root,
             wake_id=wake["wake_id"],
             dispatch_id=wake["dispatch_id"],
             error=error,
@@ -2220,36 +2400,9 @@ def dispatch_codex_pending_once(
         return {"state": "failed", "wake_id": wake["wake_id"]} if marked else None
     version = version.strip()
     timestamp = _timestamp(now)
-    current = registry.get(project_root, channel_id, "codex")
-    lease_is_live = AppLease.is_live(
-        paths.app_lease_path,
-        now=timestamp,
-        process_alive=process_alive,
-    )
-    if (
-        not lease_is_live
-        or current is None
-        or current["session_id"] != binding["session_id"]
-        or current["generation"] != binding["generation"]
-    ):
-        error = (
-            "app lease ended before codex queue dispatch"
-            if not lease_is_live
-            else "binding changed before codex queue dispatch"
-        )
-        outbox.mark_failed(
-            channel_id,
-            "codex",
-            binding["generation"],
-            wake_id=wake["wake_id"],
-            dispatch_id=wake["dispatch_id"],
-            error=error,
-            now=timestamp,
-        )
-        return None
     token = (
-        f"[TRAODOI_WAKE] channel={_safe_wake_channel(channel_id)} "
-        f"upto={wake['upto_event']}; run standalone traodoi join now"
+        f"[TRAODOI_WAKE] wake_id={wake['wake_id']}; "
+        "run standalone traodoi join --wake-id now"
     )
     argv = [
         binary,
@@ -2259,16 +2412,36 @@ def dispatch_codex_pending_once(
         "--message",
         token,
     ]
-    try:
-        completed = runner(
-            argv,
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            shell=False,
+    outcome, completed = _invoke_codex_queue_guarded(
+        registry,
+        paths,
+        project_root,
+        channel_id,
+        binding,
+        argv,
+        runner=runner,
+        timeout=timeout,
+        now=timestamp,
+        process_alive=process_alive,
+    )
+    if outcome in {"lease_ended", "binding_changed"}:
+        error = (
+            "app lease ended before codex queue dispatch"
+            if outcome == "lease_ended"
+            else "binding changed before codex queue dispatch"
         )
-    except (subprocess.TimeoutExpired, TimeoutError):
+        outbox.mark_failed(
+            channel_id,
+            "codex",
+            binding["generation"],
+            project_root=project_root,
+            wake_id=wake["wake_id"],
+            dispatch_id=wake["dispatch_id"],
+            error=error,
+            now=timestamp,
+        )
+        return None
+    if outcome == "timeout":
         error = "codex queue outcome is ambiguous after timeout"
         registry.update_adapter_receipt(
             project_root,
@@ -2290,6 +2463,7 @@ def dispatch_codex_pending_once(
             channel_id,
             "codex",
             binding["generation"],
+            project_root=project_root,
             wake_id=wake["wake_id"],
             dispatch_id=wake["dispatch_id"],
             error=error,
@@ -2297,9 +2471,7 @@ def dispatch_codex_pending_once(
             now=timestamp,
         )
         return {"state": "ambiguous", "wake_id": wake["wake_id"]} if marked else None
-    except OSError:
-        completed = None
-    except Exception:
+    if outcome == "unknown":
         error = "codex queue outcome is ambiguous after runner failure"
         registry.update_adapter_receipt(
             project_root,
@@ -2321,6 +2493,7 @@ def dispatch_codex_pending_once(
             channel_id,
             "codex",
             binding["generation"],
+            project_root=project_root,
             wake_id=wake["wake_id"],
             dispatch_id=wake["dispatch_id"],
             error=error,
@@ -2329,10 +2502,10 @@ def dispatch_codex_pending_once(
         )
         return {"state": "ambiguous", "wake_id": wake["wake_id"]} if marked else None
 
-    if completed is None or completed.returncode != 0:
+    if outcome == "oserror" or completed.returncode != 0:
         error = (
             "codex queue could not be started"
-            if completed is None
+            if outcome == "oserror"
             else f"codex queue exited {completed.returncode}"
         )
         registry.update_adapter_receipt(
@@ -2355,6 +2528,7 @@ def dispatch_codex_pending_once(
             channel_id,
             "codex",
             binding["generation"],
+            project_root=project_root,
             wake_id=wake["wake_id"],
             dispatch_id=wake["dispatch_id"],
             error=error,
@@ -2366,6 +2540,7 @@ def dispatch_codex_pending_once(
         channel_id,
         "codex",
         binding["generation"],
+        project_root=project_root,
         wake_id=wake["wake_id"],
         dispatch_id=wake["dispatch_id"],
         now=timestamp,
@@ -2415,7 +2590,7 @@ def queue_recipient_wakes(
         return []
 
     registry = BindingRegistry(paths.bindings_path)
-    outbox = WakeOutbox(paths.wake_outbox_path)
+    outbox = WakeOutbox(paths.wake_outbox_path, default_project_root=project_root)
     claims = []
     for agent in ("claude", "codex"):
         if agent == sender:
@@ -2434,6 +2609,7 @@ def queue_recipient_wakes(
                 channel_id,
                 agent,
                 binding["generation"],
+                project_root=project_root,
                 upto_event=upto_event,
                 now=now,
             )
@@ -2447,6 +2623,100 @@ def queue_recipient_wakes(
                 channel_id,
                 agent,
                 binding["generation"],
+                project_root=project_root,
+                wake_id=claim["wake_id"],
+            )
+            continue
+        claims.append(claim)
+    return claims
+
+
+def _unread_opponent_upto(
+    paths: RuntimePaths,
+    agent: str,
+    project_root: str | os.PathLike[str],
+    channel_id: str,
+) -> int:
+    """Snapshot the highest unread opponent event without advancing a cursor."""
+
+    cursor_path = paths.bus_path / "cursors" / f"{agent}.json"
+    canonical_project = _canonical_project_root(project_root)
+    with _exclusive_file_lock(cursor_path):
+        cursor = _load_cursor_state(cursor_path)
+        with _exclusive_file_lock(paths.event_sequence_path):
+            upto = 0
+            threads_path = paths.bus_path / "threads"
+            if not threads_path.is_dir():
+                return 0
+            for thread_path in sorted(threads_path.glob("*.jsonl")):
+                thread_id = thread_path.name[:-6]
+                messages = _validated_delivery_messages(
+                    tuple(read_jsonl_strict(thread_path)), thread_id=thread_id
+                )
+                seen = cursor.get(thread_id, 0)
+                for index, message in enumerate(messages, start=1):
+                    event_seq = message.get("event_seq")
+                    if (
+                        index > seen
+                        and message.get("from") != agent
+                        and message.get("project_root") == canonical_project
+                        and message.get("channel_id") == channel_id
+                        and isinstance(event_seq, int)
+                        and not isinstance(event_seq, bool)
+                    ):
+                        upto = max(upto, event_seq)
+            return upto
+
+
+def reconcile_recipient_wakes(
+    paths: RuntimePaths,
+    *,
+    project_root: str | os.PathLike[str],
+    channel_id: str,
+    agents: tuple[str, ...] = ("claude", "codex"),
+    now: float | None = None,
+    process_alive: Callable[[int], bool] | None = None,
+) -> list[dict[str, Any]]:
+    """Rebuild coalesced wakes from durable unread events while the app is live."""
+
+    if any(agent not in {"claude", "codex"} for agent in agents):
+        raise ValueError("agents must contain only 'claude' or 'codex'")
+    if not AppLease.is_live(
+        paths.app_lease_path, now=now, process_alive=process_alive
+    ):
+        return []
+    registry = BindingRegistry(paths.bindings_path)
+    outbox = WakeOutbox(paths.wake_outbox_path, default_project_root=project_root)
+    claims = []
+    for agent in agents:
+        binding = registry.get(project_root, channel_id, agent)
+        if binding is None:
+            continue
+        upto = _unread_opponent_upto(paths, agent, project_root, channel_id)
+        if not upto:
+            continue
+        try:
+            claim = outbox.claim_wake(
+                channel_id,
+                agent,
+                binding["generation"],
+                project_root=project_root,
+                upto_event=upto,
+                now=now,
+            )
+        except StaleWakeGenerationError:
+            continue
+        current = registry.get(project_root, channel_id, agent)
+        if (
+            current is None
+            or current["session_id"] != binding["session_id"]
+            or current["generation"] != binding["generation"]
+        ):
+            outbox.clear_wake(
+                channel_id,
+                agent,
+                binding["generation"],
+                project_root=project_root,
                 wake_id=claim["wake_id"],
             )
             continue

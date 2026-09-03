@@ -45,6 +45,7 @@ from traodoi_bridge import (
     deliver_unread,
     dispatch_codex_pending_once,
     queue_recipient_wakes,
+    reconcile_recipient_wakes,
     resolve_app_context,
     save_app_context,
     write_mapping_atomic,
@@ -257,9 +258,26 @@ def _thread_path(thread_id):
     return os.path.join(THREADS, f"{thread_id}.jsonl")
 
 
+class _EventSequence(int):
+    def __new__(cls, value, context=None):
+        instance = int.__new__(cls, value)
+        instance.context = context
+        return instance
+
+
 def _append(path, record):
     """Ghi mot event co sequence duy nhat tren toan bus va tra ve sequence."""
-    return EventJournal(RUNTIME_PATHS.event_sequence_path).append(path, record)
+    try:
+        context = resolve_app_context(RUNTIME_PATHS)
+    except Exception:
+        # Adapter context is observational; never block the durable chat append.
+        context = None
+    persisted = dict(record)
+    if context is not None and persisted.get("kind") in {"message", "decision"}:
+        persisted["project_root"] = context.project_root
+        persisted["channel_id"] = context.channel_id
+    event_seq = EventJournal(RUNTIME_PATHS.event_sequence_path).append(path, persisted)
+    return _EventSequence(event_seq, context)
 
 
 def _dispatch_codex_wake_best_effort(paths, context, *, dispatcher=None):
@@ -287,9 +305,40 @@ def _dispatch_codex_wake_best_effort(paths, context, *, dispatcher=None):
         return None
 
 
+def _reconcile_wakes_best_effort(paths, context, *, reconciler=None):
+    """Recover missing recipient wakes from durable unread events."""
+
+    try:
+        reconcile = reconcile_recipient_wakes if reconciler is None else reconciler
+        return reconcile(
+            paths,
+            project_root=context.project_root,
+            channel_id=context.channel_id,
+        )
+    except Exception as exc:
+        print(
+            f"CANH BAO DEGRADED: khong khoi phuc duoc wake ({exc}).",
+            file=sys.stderr,
+        )
+        return []
+
+
+def _safe_refresh_cycle(refresh, schedule_next, report_error):
+    """Run one GUI refresh and always retain the future safe callback."""
+
+    try:
+        refresh()
+    except Exception:
+        report_error()
+    finally:
+        schedule_next()
+
+
 def _queue_wakes_best_effort(sender, event_seq, *, codex_dispatcher=None):
     try:
-        context = resolve_app_context(RUNTIME_PATHS)
+        context = getattr(event_seq, "context", None)
+        if context is None:
+            context = resolve_app_context(RUNTIME_PATHS)
         if context is None:
             return []
         claims = queue_recipient_wakes(
@@ -666,14 +715,18 @@ def _covered_event_upto(snapshots, advance_to):
     return coverage
 
 
-def _ack_wake_coverage(paths, context, binding, agent, upto_event):
+def _ack_wake_coverage(
+    paths, context, binding, agent, upto_event, *, wake_id=None
+):
     if not upto_event:
         return False
     return WakeOutbox(paths.wake_outbox_path).acknowledge_covered(
         context.channel_id,
         agent,
         binding["generation"],
+        project_root=context.project_root,
         upto_event=upto_event,
+        wake_id=wake_id,
     )
 
 
@@ -1173,7 +1226,26 @@ def _ordered_unread_entries(agent, snapshots):
 
 def cmd_join(args):
     paths = RUNTIME_PATHS
-    if args.project is not None and args.channel is None:
+    wake_id = getattr(args, "wake_id", None)
+    wake = None
+    if wake_id is not None:
+        try:
+            wake = WakeOutbox(paths.wake_outbox_path).get_wake_by_id(wake_id)
+        except (TypeError, ValueError):
+            wake = None
+        if wake is None or wake["agent"] != args.agent:
+            return _join_noop(
+                "wake_unavailable",
+                "Wake is missing or belongs to another agent.",
+                quiet=bool(args.quiet_unbound),
+                as_json=bool(args.json),
+            )
+        context = resolve_app_context(
+            paths,
+            project_root=wake["project_root"],
+            channel_id=wake["channel_id"],
+        )
+    elif args.project is not None and args.channel is None:
         saved_context = resolve_app_context(paths)
         if saved_context is None:
             context = None
@@ -1218,6 +1290,17 @@ def cmd_join(args):
             "missing_session",
             f"No session id is available for {args.agent}.",
             quiet=False,
+            as_json=bool(args.json),
+        )
+
+    if wake is not None and (
+        binding["session_id"] != session_id
+        or binding["generation"] != wake["generation"]
+    ):
+        return _join_noop(
+            "wake_stale",
+            "Wake no longer belongs to this exact session generation.",
+            quiet=bool(args.quiet_unbound),
             as_json=bool(args.json),
         )
 
@@ -1359,6 +1442,7 @@ def cmd_join(args):
             binding,
             args.agent,
             coverage["upto"],
+            wake_id=None if wake is None else wake["wake_id"],
         )
     except Exception as exc:
         # Cursor/output are already durable. Ack health is observational only.
@@ -1815,6 +1899,7 @@ def _run_constructed_view(args, paths, on_ready, root, tk, ttk):
                 context_var.set(
                     f"Dự án: {context.project_root}   |   Kênh: {context.channel_id}"
                 )
+                _reconcile_wakes_best_effort(paths, context)
                 _dispatch_codex_wake_best_effort(paths, context)
                 statuses = _connection_statuses(paths, context)
                 status_var.set("   |   ".join(
@@ -1907,7 +1992,6 @@ def _run_constructed_view(args, paths, on_ready, root, tk, ttk):
                 tuple(get_presence(a).get("state") for a in ("claude", "codex")),
             )
             if sig == state_ref.get("sig"):
-                root.after(max(1000, int(args.interval) * 1000), refresh)
                 return
             # Nguoi doc dang o day thi moi tu cuon xuong tiep. Dang doc o tren
             # thi giu nguyen cho ho.
@@ -1957,17 +2041,13 @@ def _run_constructed_view(args, paths, on_ready, root, tk, ttk):
                 text.see("end")
             else:
                 text.yview_moveto(y_top)
-        root.after(max(1000, int(args.interval) * 1000), refresh)
-
     def safe_refresh():
         """pythonw khong co console: loi im lang se lam app 'dung hinh'.
 
         Ghi loi ra bus/view_error.log va van hen vong sau, de mot loi
         thoang qua khong giet ca o xem.
         """
-        try:
-            refresh()
-        except Exception:
+        def report_error():
             import traceback
             try:
                 _ensure_dirs()
@@ -1979,7 +2059,14 @@ def _run_constructed_view(args, paths, on_ready, root, tk, ttk):
                     )
             except OSError:
                 pass
-            root.after(max(1000, int(args.interval) * 1000), safe_refresh)
+
+        _safe_refresh_cycle(
+            refresh,
+            lambda: root.after(
+                max(1000, int(args.interval) * 1000), safe_refresh
+            ),
+            report_error,
+        )
 
     return _run_ready_view_runtime(
         root,
@@ -2115,6 +2202,7 @@ def build_parser():
     join.add_argument("--project")
     join.add_argument("--channel")
     join.add_argument("--session")
+    join.add_argument("--wake-id")
     join.add_argument("--json", action="store_true")
     join.add_argument(
         "--full",

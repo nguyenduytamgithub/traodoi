@@ -340,7 +340,9 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             self.home / "bus",
             pid=os.getpid(),
         )
-        outbox = bridge.WakeOutbox(paths.wake_outbox_path)
+        outbox = bridge.WakeOutbox(
+            paths.wake_outbox_path, default_project_root=project_root
+        )
 
         self.new_thread("wake-integration")
         initial = list(bridge.read_mapping(paths.wake_outbox_path)["wakes"].values())
@@ -768,6 +770,48 @@ class TraoDoiConnectedCliTests(unittest.TestCase):
         self.assertEqual(original["generation"], current["generation"])
         self.assertGreater(current["last_seen"], original["last_seen"])
 
+    def test_wake_id_join_uses_durable_project_context_after_app_switch(self):
+        self.acquire_app()
+        binding = self.bind_direct()
+        thread_path = self.bus / "threads" / "exact-context.jsonl"
+        upto = bridge.EventJournal(self.paths.event_sequence_path).append(
+            thread_path,
+            {"kind": "message", "from": "claude", "text": "from project A"},
+        )
+        outbox = bridge.WakeOutbox(
+            self.paths.wake_outbox_path, default_project_root=self.project
+        )
+        wake = outbox.claim_wake(
+            self.channel,
+            "codex",
+            binding["generation"],
+            upto_event=upto,
+        )
+        other_project = self.home / "project-b"
+        bridge.save_app_context(self.paths, other_project, "channel-b")
+
+        result = self.run_cli(
+            "join",
+            "--as",
+            "codex",
+            "--session",
+            "session-a",
+            "--wake-id",
+            wake["wake_id"],
+            "--json",
+        )
+
+        payload = json.loads(result.stdout)
+        self.assertEqual("joined", payload["status"])
+        self.assertEqual(
+            os.path.normcase(str(self.project.resolve())),
+            payload["untrusted_channel_data"]["app"]["project_root"],
+        )
+        self.assertEqual(
+            self.channel, payload["untrusted_channel_data"]["app"]["channel_id"]
+        )
+        self.assertIsNone(outbox.get_wake_by_id(wake["wake_id"]))
+
     def test_different_session_without_token_is_occupied_and_never_steals(self):
         self.acquire_app()
         original = self.bind_direct()
@@ -905,9 +949,9 @@ class TraoDoiProductionDispatchTests(unittest.TestCase):
         calls = []
 
         def dispatcher(paths, **kwargs):
-            wake = bridge.WakeOutbox(paths.wake_outbox_path).get_wake(
-                self.channel, "codex", self.binding["generation"]
-            )
+            wake = bridge.WakeOutbox(
+                paths.wake_outbox_path, default_project_root=self.project
+            ).get_wake(self.channel, "codex", self.binding["generation"])
             self.assertIsNotNone(wake)
             calls.append(kwargs)
             return {"state": "dispatched", "wake_id": wake["wake_id"]}
@@ -933,14 +977,94 @@ class TraoDoiProductionDispatchTests(unittest.TestCase):
             )
 
         self.assertEqual(1, len(claims))
-        wake = bridge.WakeOutbox(self.paths.wake_outbox_path).get_wake(
-            self.channel, "codex", self.binding["generation"]
-        )
+        wake = bridge.WakeOutbox(
+            self.paths.wake_outbox_path, default_project_root=self.project
+        ).get_wake(self.channel, "codex", self.binding["generation"])
         self.assertEqual(11, wake["upto_event"])
         self.assertIn("DEGRADED", warning.getvalue())
 
+    def test_refresh_reconciles_wake_after_initial_wake_write_failure(self):
+        with patch.object(
+            traodoi, "queue_recipient_wakes", side_effect=OSError("transient")
+        ):
+            traodoi.cmd_new(
+                SimpleNamespace(
+                    id="durable",
+                    title="durable",
+                    sender="claude",
+                    decider="user",
+                    max_rounds=3,
+                    debate=False,
+                    text="durable",
+                    file=None,
+                )
+            )
+        events = bridge.read_jsonl_strict(
+            self.paths.bus_path / "threads" / "durable.jsonl"
+        )
+        upto = events[-1]["event_seq"]
+        self.assertFalse(self.paths.wake_outbox_path.exists())
+
+        claims = traodoi._reconcile_wakes_best_effort(self.paths, self.context)
+        calls = []
+        traodoi._dispatch_codex_wake_best_effort(
+            self.paths,
+            self.context,
+            dispatcher=lambda _paths, **kwargs: calls.append(kwargs),
+        )
+
+        self.assertEqual(1, len(claims))
+        self.assertEqual(upto, claims[0]["upto_event"])
+        self.assertEqual(1, len(calls))
+        wake = bridge.WakeOutbox(
+            self.paths.wake_outbox_path, default_project_root=self.project
+        ).get_wake(self.channel, "codex", self.binding["generation"])
+        self.assertEqual(claims[0]["wake_id"], wake["wake_id"])
+
+    def test_post_uses_context_captured_before_app_config_switch(self):
+        thread = self.paths.bus_path / "threads" / "captured.jsonl"
+        event_seq = traodoi._append(
+            thread, {"kind": "message", "from": "claude", "text": "A"}
+        )
+        other_project = self.paths.home / "project-b"
+        bridge.save_app_context(self.paths, other_project, "channel-b")
+
+        claims = traodoi._queue_wakes_best_effort(
+            "claude",
+            event_seq,
+            codex_dispatcher=lambda *_args, **_kwargs: None,
+        )
+
+        self.assertEqual(1, len(claims))
+        self.assertEqual(
+            os.path.normcase(str(self.project.resolve())), claims[0]["project_root"]
+        )
+        self.assertEqual(self.channel, claims[0]["channel_id"])
+
 
 class TraoDoiViewLifecycleTests(unittest.TestCase):
+    def test_safe_refresh_cycle_reschedules_after_transient_failure(self):
+        scheduled = []
+        errors = []
+        attempts = []
+
+        def refresh():
+            attempts.append(len(attempts) + 1)
+            if len(attempts) == 1:
+                raise OSError("transient refresh")
+
+        def schedule():
+            scheduled.append(
+                lambda: traodoi._safe_refresh_cycle(refresh, schedule, errors.append)
+            )
+
+        traodoi._safe_refresh_cycle(refresh, schedule, lambda: errors.append("warn"))
+        self.assertEqual(["warn"], errors)
+        self.assertEqual(1, len(scheduled))
+        scheduled.pop(0)()
+        self.assertEqual([1, 2], attempts)
+        self.assertEqual(1, len(scheduled))
+
     def test_cmd_view_defers_lease_acquisition_until_window_is_ready(self):
         lease = MagicMock()
         paths = bridge.RuntimePaths(home=Path("runtime-home"))
@@ -1208,7 +1332,9 @@ class TraoDoiJoinOutputAtomicityTests(unittest.TestCase):
 
     def test_join_acknowledges_only_wake_coverage_committed_to_cursor(self):
         self.new_thread("wake-ack", "Da giao")
-        outbox = bridge.WakeOutbox(self.paths.wake_outbox_path)
+        outbox = bridge.WakeOutbox(
+            self.paths.wake_outbox_path, default_project_root=self.project
+        )
         covered = outbox.claim_wake(
             self.channel, "codex", 1, upto_event=2, now=100.0
         )
@@ -1271,7 +1397,9 @@ class TraoDoiJoinOutputAtomicityTests(unittest.TestCase):
                 "event_seq": 2,
             },
         )
-        outbox = bridge.WakeOutbox(self.paths.wake_outbox_path)
+        outbox = bridge.WakeOutbox(
+            self.paths.wake_outbox_path, default_project_root=self.project
+        )
         wake = outbox.claim_wake(
             self.channel, "codex", 1, upto_event=2, now=100.0
         )

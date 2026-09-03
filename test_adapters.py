@@ -34,13 +34,16 @@ class AdapterStateTests(unittest.TestCase):
             pid=os.getpid(),
             now=100.0,
         )
-        self.outbox = bridge.WakeOutbox(self.paths.wake_outbox_path)
+        self.outbox = bridge.WakeOutbox(
+            self.paths.wake_outbox_path, default_project_root=self.project
+        )
 
     def claim(self, upto=10, now=100.0):
         return self.outbox.claim_wake(
             self.channel,
             "codex",
             self.binding["generation"],
+            project_root=self.project,
             upto_event=upto,
             now=now,
         )
@@ -272,7 +275,7 @@ class AdapterStateTests(unittest.TestCase):
                 "--thread",
                 "codex-session",
                 "--message",
-                "[TRAODOI_WAKE] channel=channel_one_unsafe upto=10; run standalone traodoi join now",
+                f"[TRAODOI_WAKE] wake_id={result['wake_id']}; run standalone traodoi join --wake-id now",
             ],
             calls[0][0],
         )
@@ -293,8 +296,73 @@ class AdapterStateTests(unittest.TestCase):
         )
         self.assertEqual(
             "dispatched",
-            self.outbox.get_wake(self.channel, "codex", 1)["state"],
+            self.outbox.get_wake(
+                self.channel, "codex", 1, project_root=self.project
+            )["state"],
         )
+
+    def test_explorer_path_resolver_finds_deterministic_local_codex_binary(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            local = Path(temp_dir)
+            older = local / "OpenAI" / "Codex" / "bin" / "1.2" / "codex.exe"
+            newer = local / "OpenAI" / "Codex" / "bin" / "2.0" / "codex.exe"
+            older.parent.mkdir(parents=True)
+            newer.parent.mkdir(parents=True)
+            older.write_bytes(b"old")
+            newer.write_bytes(b"new")
+            with patch.dict(os.environ, {"LOCALAPPDATA": str(local)}):
+                with patch.object(bridge.shutil, "which", return_value=None):
+                    resolved = bridge.resolve_codex_binary("codex")
+
+        self.assertEqual(str(newer.resolve()), resolved)
+
+    def test_project_scoped_wake_ids_do_not_collide(self):
+        other_project = self.paths.home / "other project"
+        first = self.claim()
+        second = self.outbox.claim_wake(
+            self.channel,
+            "codex",
+            1,
+            project_root=other_project,
+            upto_event=20,
+        )
+
+        self.assertNotEqual(first["wake_id"], second["wake_id"])
+        self.assertEqual(
+            os.path.normcase(str(self.project.resolve())),
+            self.outbox.get_wake_by_id(first["wake_id"])["project_root"],
+        )
+        self.assertEqual(
+            os.path.normcase(str(other_project.resolve())),
+            self.outbox.get_wake_by_id(second["wake_id"])["project_root"],
+        )
+
+    def test_reconcile_recovers_missing_wake_from_durable_unread_event(self):
+        thread = self.paths.bus_path / "threads" / "t1.jsonl"
+        upto = bridge.EventJournal(self.paths.event_sequence_path).append(
+            thread,
+            {
+                "kind": "message",
+                "from": "claude",
+                "text": "durable",
+                "project_root": os.path.normcase(str(self.project.resolve())),
+                "channel_id": self.channel,
+            },
+        )
+
+        claims = bridge.reconcile_recipient_wakes(
+            self.paths,
+            project_root=self.project,
+            channel_id=self.channel,
+            agents=("codex",),
+            now=100.0,
+            process_alive=lambda _pid: True,
+        )
+
+        self.assertEqual(1, len(claims))
+        self.assertEqual(upto, claims[0]["upto_event"])
+        self.assertEqual(os.path.normcase(str(self.project.resolve())), claims[0]["project_root"])
+        self.assertFalse((self.paths.bus_path / "cursors" / "codex.json").exists())
 
     def test_nonzero_exit_uses_bounded_exponential_backoff(self):
         self.claim()
@@ -592,6 +660,48 @@ class AdapterStateTests(unittest.TestCase):
         stale = self.outbox.get_wake(self.channel, "codex", 1)
         self.assertEqual("pending", stale["state"])
         self.assertIsNotNone(stale["next_retry_at"])
+
+    def test_takeover_waits_while_final_check_and_queue_side_effect_are_guarded(self):
+        self.claim()
+        runner_entered = threading.Event()
+        release_runner = threading.Event()
+        takeover_done = threading.Event()
+        calls = []
+
+        def runner(argv, **_kwargs):
+            calls.append(argv)
+            runner_entered.set()
+            self.assertTrue(release_runner.wait(timeout=5))
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        dispatch_thread = threading.Thread(
+            target=lambda: self.dispatch(runner=runner)
+        )
+        dispatch_thread.start()
+        self.assertTrue(runner_entered.wait(timeout=5))
+
+        def takeover():
+            self.registry.bind(
+                self.project,
+                self.channel,
+                "codex",
+                "new-session",
+                adapter_receipt={"verified": False, "healthy": False},
+                takeover=True,
+            )
+            takeover_done.set()
+
+        takeover_thread = threading.Thread(target=takeover)
+        takeover_thread.start()
+        self.assertFalse(takeover_done.wait(timeout=0.2))
+        release_runner.set()
+        dispatch_thread.join(timeout=5)
+        takeover_thread.join(timeout=5)
+
+        self.assertFalse(dispatch_thread.is_alive())
+        self.assertFalse(takeover_thread.is_alive())
+        self.assertEqual(1, len(calls))
+        self.assertTrue(takeover_done.is_set())
 
     def test_app_close_during_version_probe_cannot_queue_wake(self):
         self.claim()
@@ -932,14 +1042,22 @@ class ClaudeHookTests(unittest.TestCase):
         thread_path = self.paths.bus_path / "threads" / "thread-1.jsonl"
         return bridge.EventJournal(self.paths.event_sequence_path).append(
             thread_path,
-            {"kind": "message", "from": sender, "text": "raw secret"},
+            {
+                "kind": "message",
+                "from": sender,
+                "text": "raw secret",
+                "project_root": os.path.normcase(str(self.project.resolve())),
+                "channel_id": self.channel,
+            },
         )
 
     def test_stop_dispatches_one_opponent_wake_and_same_wake_cannot_repeat(self):
         from hooks import claude_stop
 
         upto = self._append_message("codex")
-        wake = bridge.WakeOutbox(self.paths.wake_outbox_path).claim_wake(
+        wake = bridge.WakeOutbox(
+            self.paths.wake_outbox_path, default_project_root=self.project
+        ).claim_wake(
             self.channel, "claude", 1, upto_event=upto
         )
 
@@ -958,17 +1076,89 @@ class ClaudeHookTests(unittest.TestCase):
 
         self.assertTrue(first)
         self.assertFalse(second)
-        persisted = bridge.WakeOutbox(self.paths.wake_outbox_path).get_wake(
+        persisted = bridge.WakeOutbox(
+            self.paths.wake_outbox_path, default_project_root=self.project
+        ).get_wake(
             self.channel, "claude", 1
         )
         self.assertEqual(wake["wake_id"], persisted["wake_id"])
         self.assertEqual("dispatched", persisted["state"])
 
+    def test_stop_reconciles_missing_wake_from_durable_opponent_event(self):
+        from hooks import claude_stop
+
+        upto = self._append_message("codex")
+
+        self.assertTrue(
+            claude_stop.wait_for_claude_wake(
+                self._stop_payload(),
+                paths=self.paths,
+                max_wait=0,
+                process_alive=lambda _pid: True,
+            )
+        )
+        wake = bridge.WakeOutbox(
+            self.paths.wake_outbox_path, default_project_root=self.project
+        ).get_wake(self.channel, "claude", 1)
+        self.assertEqual(upto, wake["upto_event"])
+        self.assertEqual("dispatched", wake["state"])
+
+    def test_stop_takeover_waits_until_guarded_reminder_side_effect_finishes(self):
+        from hooks import claude_stop
+
+        self._append_message("codex")
+        scan_entered = threading.Event()
+        release_scan = threading.Event()
+        reminder_emitted = threading.Event()
+        takeover_done = threading.Event()
+
+        def scan(*_args, **_kwargs):
+            scan_entered.set()
+            self.assertTrue(release_scan.wait(timeout=5))
+            return True
+
+        waiter = threading.Thread(
+            target=lambda: claude_stop.wait_for_claude_wake(
+                self._stop_payload(),
+                paths=self.paths,
+                max_wait=0,
+                process_alive=lambda _pid: True,
+                on_wake=reminder_emitted.set,
+            )
+        )
+        with patch.object(claude_stop, "wake_has_unread_opponent", side_effect=scan):
+            waiter.start()
+            self.assertTrue(scan_entered.wait(timeout=5))
+
+            def takeover():
+                self.registry.bind(
+                    self.project,
+                    self.channel,
+                    "claude",
+                    "new-session",
+                    takeover=True,
+                )
+                takeover_done.set()
+
+            taker = threading.Thread(target=takeover)
+            taker.start()
+            self.assertFalse(takeover_done.wait(timeout=0.2))
+            release_scan.set()
+            waiter.join(timeout=5)
+            taker.join(timeout=5)
+
+        self.assertTrue(reminder_emitted.is_set())
+        self.assertTrue(takeover_done.is_set())
+        self.assertFalse(waiter.is_alive())
+        self.assertFalse(taker.is_alive())
+
     def test_stop_suppresses_self_only_and_exits_after_app_close_or_generation_change(self):
         from hooks import claude_stop
 
         upto = self._append_message("claude")
-        outbox = bridge.WakeOutbox(self.paths.wake_outbox_path)
+        outbox = bridge.WakeOutbox(
+            self.paths.wake_outbox_path, default_project_root=self.project
+        )
         outbox.claim_wake(self.channel, "claude", 1, upto_event=upto)
         self.assertFalse(
             claude_stop.wait_for_claude_wake(
@@ -1031,7 +1221,9 @@ class ClaudeHookTests(unittest.TestCase):
         healthy_at = self.binding["last_seen"] + 1.0
         self._mark_healthy(checked_at=healthy_at)
         upto = self._append_message("codex")
-        outbox = bridge.WakeOutbox(self.paths.wake_outbox_path)
+        outbox = bridge.WakeOutbox(
+            self.paths.wake_outbox_path, default_project_root=self.project
+        )
         wake = outbox.claim_wake(self.channel, "claude", 1, upto_event=upto)
 
         with patch.object(
@@ -1065,7 +1257,9 @@ class ClaudeHookTests(unittest.TestCase):
 
         self._mark_healthy()
         upto = self._append_message("codex")
-        bridge.WakeOutbox(self.paths.wake_outbox_path).claim_wake(
+        bridge.WakeOutbox(
+            self.paths.wake_outbox_path, default_project_root=self.project
+        ).claim_wake(
             self.channel, "claude", 1, upto_event=upto
         )
 
@@ -1082,7 +1276,7 @@ class ClaudeHookTests(unittest.TestCase):
             raise OSError("old waiter failed")
 
         with patch.object(
-            claude_stop, "wake_has_unread_opponent", side_effect=aba_failure
+            claude_stop, "reconcile_recipient_wakes", side_effect=aba_failure
         ):
             self.assertFalse(
                 claude_stop.wait_for_claude_wake(

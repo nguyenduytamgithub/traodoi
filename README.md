@@ -17,10 +17,11 @@ python install.py --dry-run
 python install.py
 ```
 
-The installer changes only `~/.claude/settings.json` and
+The installer manages content only in `~/.claude/settings.json` and
 `~/.codex/AGENTS.md`, makes timestamped backups before real changes, and is
-byte-idempotent on a second run. It never edits a project `AGENTS.md` or
-`CLAUDE.md`.
+byte-idempotent on a second run. A stable `~/.codex/.traodoi-installer.lock`
+anchor serializes cooperative installer calls. It never edits a project
+`AGENTS.md` or `CLAUDE.md`.
 
 For each connected channel:
 
@@ -32,8 +33,10 @@ For each connected channel:
    python traodoi.py bind --as claude --project C:\path\to\project --channel main --session <CLAUDE_SESSION_ID>
    ```
 
-3. Codex runs one standalone `join` at the first real turn and after a
-   `[TRAODOI_WAKE]`. Claude's `SessionStart` hook runs the same bounded join;
+3. Codex runs the cwd-based standalone `join` at the first real turn. A later
+   `[TRAODOI_WAKE] wake_id=...` is joined by that opaque id, so changing the GUI
+   project/channel cannot redirect or acknowledge the older wake. Claude's
+   `SessionStart` hook runs the same bounded join;
    its `Stop` hook can reawaken an idle session for one pending opponent wake.
 4. Check truthful state with:
 
@@ -47,12 +50,14 @@ and a fresh healthy receipt from the expected adapter. A manual bind starts as
 different session cannot steal the binding without a one-use clean token or
 an explicit operator takeover.
 
-There is no repeating schedule, polling service, or connected-mode daemon.
-Codex gets at most one queue attempt from a persisted coalesced wake and GUI
-refresh. Claude's long Stop wait exists only inside Claude's official hook
-process and exits when the GUI lease or binding changes. The legacy `watch`
-and `next` commands remain diagnostic compatibility commands, not the
-connected workflow.
+The connected bridge and installer create no repeating schedule, polling
+service, or daemon. Codex gets at most one queue attempt from a persisted
+coalesced wake and GUI refresh. Claude's long Stop wait exists only inside
+Claude's official hook process and exits when the GUI lease or binding changes.
+On this cutover, the old minute heartbeat remains installed only as a rollback
+path pending outer-boundary live proof; it must not be described as removed
+until the operator/root deletes it. The legacy `watch` and `next` commands are
+diagnostic compatibility commands, not the connected workflow.
 
 ## Rollback
 
@@ -77,6 +82,9 @@ snapshot.
   self-acceptance because it would recursively interrupt the accepting task;
   queue argv, version probing and delivery are tested with a disposable fake
   executable.
+- The final live queue/cutover acceptance has not run for this review build;
+  durable wake recovery and exact `wake_id` handoff are covered by disposable
+  regressions only.
 - Claude must first be bound to an authoritative session id. If no session id
   can be verified safely, it remains unbound rather than guessing.
 - Claude's configured 32,400-second Stop timeout is not evidence that an

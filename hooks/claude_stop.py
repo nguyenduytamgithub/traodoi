@@ -17,6 +17,7 @@ from traodoi_bridge import (  # noqa: E402
     BindingRegistry,
     RuntimePaths,
     WakeOutbox,
+    reconcile_recipient_wakes,
     resolve_app_context,
     try_process_lock,
     wake_has_unread_opponent,
@@ -101,6 +102,7 @@ def _mark_known_wake_failed(
                 context.channel_id,
                 "claude",
                 binding["generation"],
+                project_root=context.project_root,
                 wake_id=wake["wake_id"],
                 now=checked_at,
             )
@@ -109,6 +111,7 @@ def _mark_known_wake_failed(
                 context.channel_id,
                 "claude",
                 binding["generation"],
+                project_root=context.project_root,
                 wake_id=wake["wake_id"],
                 dispatch_id=owned["dispatch_id"],
                 error="claude Stop adapter failed",
@@ -128,6 +131,7 @@ def wait_for_claude_wake(
     wall_clock: Callable[[], float] = time.time,
     sleep: Callable[[float], None] = time.sleep,
     process_alive: Callable[[int], bool] | None = None,
+    on_wake: Callable[[], None] | None = None,
 ) -> bool:
     if not _valid_payload(payload):
         return False
@@ -166,7 +170,10 @@ def wait_for_claude_wake(
             if not acquired:
                 return False
             started = clock()
-            outbox = WakeOutbox(paths.wake_outbox_path)
+            outbox = WakeOutbox(
+                paths.wake_outbox_path,
+                default_project_root=context.project_root,
+            )
             while True:
                 current_time = wall_clock()
                 if not AppLease.is_live(
@@ -175,39 +182,63 @@ def wait_for_claude_wake(
                     process_alive=process_alive,
                 ):
                     return False
-                current = registry.get(
-                    context.project_root, context.channel_id, "claude"
-                )
-                if (
-                    current is None
-                    or current["session_id"] != binding["session_id"]
-                    or current["generation"] != binding["generation"]
-                ):
-                    return False
-                wake = outbox.pending_wake(
-                    context.channel_id,
-                    "claude",
-                    binding["generation"],
+                reconcile_recipient_wakes(
+                    paths,
+                    project_root=context.project_root,
+                    channel_id=context.channel_id,
+                    agents=("claude",),
                     now=current_time,
+                    process_alive=process_alive,
                 )
-                if wake is not None and wake_has_unread_opponent(paths, "claude", wake):
-                    dispatch = outbox.begin_dispatch(
+                with registry.endpoint_guard(
+                    context.project_root, context.channel_id, "claude"
+                ):
+                    current = registry.get(
+                        context.project_root, context.channel_id, "claude"
+                    )
+                    if (
+                        current is None
+                        or current["session_id"] != binding["session_id"]
+                        or current["generation"] != binding["generation"]
+                    ):
+                        return False
+                    if not AppLease.is_live(
+                        paths.app_lease_path,
+                        now=current_time,
+                        process_alive=process_alive,
+                    ):
+                        return False
+                    wake = outbox.pending_wake(
                         context.channel_id,
                         "claude",
                         binding["generation"],
-                        wake_id=wake["wake_id"],
+                        project_root=context.project_root,
                         now=current_time,
                     )
-                    if dispatch is not None and outbox.mark_dispatched(
-                        context.channel_id,
-                        "claude",
-                        binding["generation"],
-                        wake_id=wake["wake_id"],
-                        dispatch_id=dispatch["dispatch_id"],
-                        now=current_time,
+                    if wake is not None and wake_has_unread_opponent(
+                        paths, "claude", wake
                     ):
-                        return True
-                    dispatch = None
+                        dispatch = outbox.begin_dispatch(
+                            context.channel_id,
+                            "claude",
+                            binding["generation"],
+                            project_root=context.project_root,
+                            wake_id=wake["wake_id"],
+                            now=current_time,
+                        )
+                        if dispatch is not None and outbox.mark_dispatched(
+                            context.channel_id,
+                            "claude",
+                            binding["generation"],
+                            project_root=context.project_root,
+                            wake_id=wake["wake_id"],
+                            dispatch_id=dispatch["dispatch_id"],
+                            now=current_time,
+                        ):
+                            if on_wake is not None:
+                                on_wake()
+                            return True
+                        dispatch = None
                 elapsed = clock() - started
                 if elapsed >= max_wait:
                     return False
@@ -232,9 +263,11 @@ def main() -> int:
         payload = json.loads(sys.stdin.read())
     except (json.JSONDecodeError, UnicodeError):
         return 0
-    if wait_for_claude_wake(payload):
+    def emit_reminder() -> None:
         sys.stderr.write(_REMINDER + "\n")
         sys.stderr.flush()
+
+    if wait_for_claude_wake(payload, on_wake=emit_reminder):
         return 2
     return 0
 

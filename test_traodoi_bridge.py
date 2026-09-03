@@ -572,11 +572,11 @@ class WakeOutboxTests(unittest.TestCase):
             "channel-1", "codex", 3, upto_event=12, now=102.0
         )
 
-        self.assertTrue(reclaimed["created"])
-        self.assertNotEqual(dispatched["wake_id"], reclaimed["wake_id"])
+        self.assertFalse(reclaimed["created"])
+        self.assertEqual(dispatched["wake_id"], reclaimed["wake_id"])
         self.assertEqual(10, reclaimed["upto_event"])
-        self.assertFalse(raised["created"])
-        self.assertEqual(reclaimed["wake_id"], raised["wake_id"])
+        self.assertTrue(raised["created"])
+        self.assertNotEqual(reclaimed["wake_id"], raised["wake_id"])
         self.assertEqual(12, raised["upto_event"])
         wakes = list(read_mapping(self.path)["wakes"].values())
         self.assertEqual(1, len(wakes))

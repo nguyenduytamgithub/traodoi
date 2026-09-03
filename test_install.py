@@ -1,5 +1,7 @@
 import json
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -87,6 +89,8 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(1, agents.count("TRAODOI_CONNECT_END"))
         self.assertIn("CODEX_THREAD_ID", agents)
         self.assertIn("[TRAODOI_WAKE]", agents)
+        self.assertIn('--project "<current cwd>"', agents)
+        self.assertIn('--wake-id "<wake_id>"', agents)
         self.assertNotIn("schedule", agents.lower())
         self.assertEqual(2, len(report["backups"]))
         for backup in report["backups"]:
@@ -184,18 +188,17 @@ class InstallerTests(unittest.TestCase):
         self.prepare_existing()
         original_settings = self.settings_path.read_bytes()
         original_agents = self.agents_path.read_bytes()
-        real_write = install._atomic_write_text
+        real_write = install._atomic_write_bytes
 
-        def fail_after_partial_second_write(path, text):
+        def fail_second_write(path, content):
             if path == self.agents_path:
-                path.write_bytes(b"partial second write")
                 raise OSError("injected second write failure")
-            return real_write(path, text)
+            return real_write(path, content)
 
         with patch.object(
             install,
-            "_atomic_write_text",
-            side_effect=fail_after_partial_second_write,
+            "_atomic_write_bytes",
+            side_effect=fail_second_write,
         ):
             with self.assertRaisesRegex(OSError, "injected second write failure"):
                 self.run_prepare()
@@ -215,17 +218,17 @@ class InstallerTests(unittest.TestCase):
 
     def test_write_and_rollback_failures_are_both_reported(self):
         self.prepare_existing()
-        real_write = install._atomic_write_text
+        real_write = install._atomic_write_bytes
 
-        def fail_second_write(path, text):
+        def fail_second_write(path, content):
             if path == self.agents_path:
                 raise OSError("write failure")
-            return real_write(path, text)
+            return real_write(path, content)
 
         with (
             patch.object(
                 install,
-                "_atomic_write_text",
+                "_atomic_write_bytes",
                 side_effect=fail_second_write,
             ),
             patch.object(
@@ -235,9 +238,107 @@ class InstallerTests(unittest.TestCase):
             ),
         ):
             with self.assertRaisesRegex(
-                RuntimeError, "write failure.*rollback failed.*rollback failure"
+                RuntimeError, "write failure.*rollback partial/failed.*rollback failure"
             ):
                 self.run_prepare()
+
+    def test_concurrent_edit_after_first_write_is_preserved_during_rollback(self):
+        self.prepare_existing()
+        original_agents = self.agents_path.read_bytes()
+        real_write = install._atomic_write_bytes
+
+        def edit_first_then_fail_second(path, content):
+            if path == self.agents_path:
+                self.settings_path.write_bytes(b"external concurrent settings\n")
+                raise OSError("second write failed")
+            return real_write(path, content)
+
+        with patch.object(
+            install,
+            "_atomic_write_bytes",
+            side_effect=edit_first_then_fail_second,
+        ):
+            with self.assertRaisesRegex(
+                RuntimeError, "concurrent edit preserved.*backups="
+            ):
+                self.run_prepare()
+
+        self.assertEqual(
+            b"external concurrent settings\n", self.settings_path.read_bytes()
+        )
+        self.assertEqual(original_agents, self.agents_path.read_bytes())
+
+    def test_compare_before_second_write_preserves_external_edit(self):
+        self.prepare_existing()
+        original_settings = self.settings_path.read_bytes()
+        real_write = install._atomic_write_bytes
+
+        def edit_second_after_first_write(path, content):
+            result = real_write(path, content)
+            if path == self.settings_path:
+                self.agents_path.write_bytes(b"external concurrent agents\n")
+            return result
+
+        with patch.object(
+            install,
+            "_atomic_write_bytes",
+            side_effect=edit_second_after_first_write,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "concurrent edit detected"):
+                self.run_prepare()
+
+        self.assertEqual(original_settings, self.settings_path.read_bytes())
+        self.assertEqual(
+            b"external concurrent agents\n", self.agents_path.read_bytes()
+        )
+
+    def test_cooperative_install_calls_are_serialized_by_dedicated_lock(self):
+        self.prepare_existing()
+        first_write_entered = threading.Event()
+        release_first = threading.Event()
+        second_finished = threading.Event()
+        failures = []
+        real_write = install._atomic_write_bytes
+        owner = {"thread": None}
+
+        def blocking_write(path, content):
+            if owner["thread"] == threading.get_ident() and not first_write_entered.is_set():
+                first_write_entered.set()
+                if not release_first.wait(timeout=5):
+                    raise TimeoutError("test did not release first install")
+            return real_write(path, content)
+
+        def first_install():
+            owner["thread"] = threading.get_ident()
+            try:
+                self.run_prepare()
+            except BaseException as exc:
+                failures.append(exc)
+
+        def second_install():
+            try:
+                self.run_prepare()
+            except BaseException as exc:
+                failures.append(exc)
+            finally:
+                second_finished.set()
+
+        with patch.object(install, "_atomic_write_bytes", side_effect=blocking_write):
+            first = threading.Thread(target=first_install)
+            second = threading.Thread(target=second_install)
+            first.start()
+            self.assertTrue(first_write_entered.wait(timeout=5))
+            second.start()
+            time.sleep(0.2)
+            self.assertFalse(second_finished.is_set())
+            release_first.set()
+            first.join(timeout=5)
+            second.join(timeout=5)
+
+        self.assertEqual([], failures)
+        self.assertTrue(second_finished.is_set())
+        self.assertFalse(first.is_alive())
+        self.assertFalse(second.is_alive())
 
     def test_uninstall_removes_only_traodoi_entries_and_marker_block(self):
         self.prepare_existing()
