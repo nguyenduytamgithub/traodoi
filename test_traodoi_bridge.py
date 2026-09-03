@@ -135,10 +135,92 @@ class RuntimePathsTests(unittest.TestCase):
 
         paths = RuntimePaths(home=home)
 
+        self.assertEqual(home / "bus", paths.bus_path)
+        self.assertEqual(home / "app_config.json", paths.app_config_path)
         self.assertEqual(home / "app-lease.json", paths.app_lease_path)
         self.assertEqual(home / "bindings.json", paths.bindings_path)
         self.assertEqual(home / "event-sequence.json", paths.event_sequence_path)
         self.assertEqual(home / "wake_outbox.json", paths.wake_outbox_path)
+
+
+class AppContextTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        self.home = Path(self.temp_dir.name)
+        self.paths = RuntimePaths(home=self.home)
+        self.project = self.home / "project"
+
+    def test_absent_context_is_an_opt_in_noop(self):
+        self.assertIsNone(bridge.resolve_app_context(self.paths, environ={}))
+        self.assertFalse(self.paths.app_config_path.exists())
+
+    def test_saved_context_is_canonical_validated_and_round_trips(self):
+        context = bridge.save_app_context(
+            self.paths,
+            self.project / "nested" / "..",
+            "channel-1",
+        )
+
+        self.assertEqual(self.project.resolve(), Path(context.project_root))
+        self.assertEqual("channel-1", context.channel_id)
+        self.assertEqual(context, bridge.resolve_app_context(self.paths, environ={}))
+
+    def test_invalid_config_is_typed_instead_of_silently_ignored(self):
+        invalid_values = (
+            [],
+            {"schema_version": 1, "project_root": "", "channel_id": "channel-1"},
+            {"schema_version": 1, "project_root": str(self.project)},
+            {"schema_version": 2, "project_root": str(self.project), "channel_id": "channel-1"},
+        )
+        for invalid in invalid_values:
+            with self.subTest(invalid=invalid):
+                self.paths.app_config_path.write_text(
+                    json.dumps(invalid),
+                    encoding="utf-8",
+                )
+                with self.assertRaises(InvalidStateError):
+                    bridge.resolve_app_context(self.paths, environ={})
+
+    def test_explicit_then_environment_context_override_saved_config(self):
+        bridge.save_app_context(self.paths, self.project, "saved")
+        environment_project = self.home / "environment-project"
+        explicit_project = self.home / "explicit-project"
+
+        from_environment = bridge.resolve_app_context(
+            self.paths,
+            environ={
+                "TRAODOI_PROJECT_ROOT": str(environment_project),
+                "TRAODOI_CHANNEL_ID": "environment",
+            },
+        )
+        explicit = bridge.resolve_app_context(
+            self.paths,
+            project_root=explicit_project,
+            channel_id="explicit",
+            environ={
+                "TRAODOI_PROJECT_ROOT": str(environment_project),
+                "TRAODOI_CHANNEL_ID": "environment",
+            },
+        )
+
+        self.assertEqual(environment_project.resolve(), Path(from_environment.project_root))
+        self.assertEqual("environment", from_environment.channel_id)
+        self.assertEqual(explicit_project.resolve(), Path(explicit.project_root))
+        self.assertEqual("explicit", explicit.channel_id)
+
+    def test_partial_explicit_or_environment_context_is_rejected(self):
+        with self.assertRaises(ValueError):
+            bridge.resolve_app_context(
+                self.paths,
+                project_root=self.project,
+                environ={},
+            )
+        with self.assertRaises(ValueError):
+            bridge.resolve_app_context(
+                self.paths,
+                environ={"TRAODOI_CHANNEL_ID": "channel-only"},
+            )
 
 
 class StorageContractTests(unittest.TestCase):
@@ -1637,6 +1719,155 @@ class BindingRegistryTests(unittest.TestCase):
         final_binding = self.registry.get(self.project_root, "channel-1", "codex")
         self.assertEqual(winners[0][1], final_binding["session_id"])
         self.assertEqual(2, final_binding["generation"])
+
+    def test_available_clean_join_claims_the_only_valid_token_without_its_id(self):
+        self.registry.bind(
+            self.project_root, "channel-1", "codex", "session-a", now=100.0
+        )
+        expired = self.registry.issue_clean_join_token(
+            self.project_root,
+            "channel-1",
+            "codex",
+            ttl_seconds=5.0,
+            now=90.0,
+        )
+        available = self.registry.issue_clean_join_token(
+            self.project_root,
+            "channel-1",
+            "codex",
+            ttl_seconds=30.0,
+            now=100.0,
+        )
+
+        claimed = self.registry.claim_available_clean_join(
+            self.project_root,
+            "channel-1",
+            "codex",
+            "session-b",
+            now=110.0,
+            adapter_receipt={"verified": False, "healthy": False},
+        )
+
+        self.assertEqual("session-b", claimed["session_id"])
+        self.assertEqual(2, claimed["generation"])
+        persisted = read_mapping(self.bindings_path)["clean_join_tokens"]
+        self.assertIn(expired.token_id, persisted)
+        self.assertNotIn(available.token_id, persisted)
+
+    def test_available_clean_join_none_does_not_steal_or_mutate(self):
+        original = self.registry.bind(
+            self.project_root, "channel-1", "codex", "session-a", now=100.0
+        )
+        before = self.bindings_path.read_bytes()
+
+        claimed = self.registry.claim_available_clean_join(
+            self.project_root, "channel-1", "codex", "session-b", now=110.0
+        )
+
+        self.assertIsNone(claimed)
+        self.assertEqual(before, self.bindings_path.read_bytes())
+        self.assertEqual(
+            original,
+            self.registry.get(self.project_root, "channel-1", "codex"),
+        )
+
+    def test_available_clean_join_rejects_multiple_valid_tokens_without_mutation(self):
+        self.registry.bind(
+            self.project_root, "channel-1", "codex", "session-a", now=100.0
+        )
+        for _index in range(2):
+            self.registry.issue_clean_join_token(
+                self.project_root, "channel-1", "codex", now=100.0
+            )
+        before = self.bindings_path.read_bytes()
+
+        with self.assertRaisesRegex(bridge.CleanJoinError, "exactly one"):
+            self.registry.claim_available_clean_join(
+                self.project_root, "channel-1", "codex", "session-b", now=110.0
+            )
+
+        self.assertEqual(before, self.bindings_path.read_bytes())
+
+
+class AgentConnectionStatusTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        self.home = Path(self.temp_dir.name)
+        self.paths = RuntimePaths(home=self.home)
+        self.project = self.home / "project"
+        self.registry = bridge.BindingRegistry(self.paths.bindings_path)
+
+    def status(self, *, presence=None, now=101.0):
+        return bridge.agent_connection_status(
+            self.paths,
+            self.project,
+            "channel-1",
+            "codex",
+            presence=presence,
+            now=now,
+            process_alive=lambda _pid: True,
+        )
+
+    def test_status_matrix_is_truthful_about_lease_binding_and_adapter(self):
+        self.assertEqual("DISCONNECTED", self.status()["label"])
+        bridge.AppLease.acquire(
+            self.paths.app_lease_path,
+            self.paths.bus_path,
+            pid=123,
+            now=100.0,
+        )
+        self.assertEqual("DISCONNECTED", self.status()["label"])
+
+        self.registry.bind(
+            self.project,
+            "channel-1",
+            "codex",
+            "session-a",
+            adapter_receipt={"verified": False, "healthy": False},
+            now=100.0,
+        )
+        degraded = self.status()
+        self.assertEqual("DEGRADED", degraded["label"])
+        self.assertIn("unverified", degraded["reason"].lower())
+        self.assertEqual(100.0, degraded["last_seen"])
+
+        self.registry.bind(
+            self.project,
+            "channel-1",
+            "codex",
+            "session-a",
+            adapter_receipt={"verified": True, "healthy": True},
+            now=102.0,
+        )
+        connected = self.status(now=103.0)
+        self.assertEqual("CONNECTED", connected["label"])
+        self.assertNotIn("pid", connected["reason"].lower())
+
+        busy = self.status(presence={"state": "thinking"}, now=103.0)
+        self.assertEqual("BUSY", busy["label"])
+        self.assertIn("thinking", busy["reason"].lower())
+
+        self.registry.bind(
+            self.project,
+            "channel-1",
+            "codex",
+            "session-a",
+            adapter_receipt={
+                "verified": True,
+                "healthy": False,
+                "reason": "adapter check failed",
+            },
+            now=104.0,
+        )
+        unhealthy = self.status(now=105.0)
+        self.assertEqual("DEGRADED", unhealthy["label"])
+        self.assertEqual("adapter check failed", unhealthy["reason"])
+
+        self.paths.app_lease_path.unlink()
+        disconnected = self.status(now=106.0)
+        self.assertEqual("DISCONNECTED", disconnected["label"])
+        self.assertIn("app", disconnected["reason"].lower())
 
 
 if __name__ == "__main__":

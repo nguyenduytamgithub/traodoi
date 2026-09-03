@@ -59,6 +59,14 @@ class RuntimePaths:
     home: Path
 
     @property
+    def bus_path(self) -> Path:
+        return self.home / "bus"
+
+    @property
+    def app_config_path(self) -> Path:
+        return self.home / "app_config.json"
+
+    @property
     def app_lease_path(self) -> Path:
         return self.home / "app-lease.json"
 
@@ -439,6 +447,85 @@ def _canonical_project_root(project_root: str | os.PathLike[str]) -> str:
     return os.path.normcase(str(resolved))
 
 
+@dataclass(frozen=True, slots=True)
+class AppContext:
+    project_root: str
+    channel_id: str
+
+
+def _app_context(project_root: str | os.PathLike[str], channel_id: str) -> AppContext:
+    if not isinstance(channel_id, str) or not channel_id.strip():
+        raise ValueError("channel_id must be non-empty")
+    return AppContext(
+        project_root=_canonical_project_root(project_root),
+        channel_id=channel_id,
+    )
+
+
+def _load_saved_app_context(paths: RuntimePaths) -> AppContext | None:
+    if not paths.app_config_path.exists():
+        return None
+    state = _read_persisted_mapping(paths.app_config_path)
+    if (
+        type(state.get("schema_version")) is not int
+        or state["schema_version"] != _SCHEMA_VERSION
+        or "project_root" not in state
+        or "channel_id" not in state
+    ):
+        raise InvalidStateError("Invalid app_config schema")
+    try:
+        context = _app_context(state["project_root"], state["channel_id"])
+    except (TypeError, ValueError) as exc:
+        raise InvalidStateError("Invalid app_config context") from exc
+    if context.project_root != state["project_root"]:
+        raise InvalidStateError("app_config project_root is not canonical")
+    return context
+
+
+def save_app_context(
+    paths: RuntimePaths,
+    project_root: str | os.PathLike[str],
+    channel_id: str,
+) -> AppContext:
+    context = _app_context(project_root, channel_id)
+    write_mapping_atomic(
+        paths.app_config_path,
+        {
+            "schema_version": _SCHEMA_VERSION,
+            "project_root": context.project_root,
+            "channel_id": context.channel_id,
+        },
+    )
+    return context
+
+
+def resolve_app_context(
+    paths: RuntimePaths,
+    *,
+    project_root: str | os.PathLike[str] | None = None,
+    channel_id: str | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> AppContext | None:
+    """Resolve one opt-in context without inferring it from this repository."""
+
+    if project_root is not None or channel_id is not None:
+        if project_root is None or channel_id is None:
+            raise ValueError("project_root and channel_id must be provided together")
+        return _app_context(project_root, channel_id)
+
+    environment = os.environ if environ is None else environ
+    env_project = environment.get("TRAODOI_PROJECT_ROOT")
+    env_channel = environment.get("TRAODOI_CHANNEL_ID")
+    if env_project is not None or env_channel is not None:
+        if env_project is None or env_channel is None:
+            raise ValueError(
+                "TRAODOI_PROJECT_ROOT and TRAODOI_CHANNEL_ID must be set together"
+            )
+        return _app_context(env_project, env_channel)
+
+    return _load_saved_app_context(paths)
+
+
 def _canonical_binding_key(
     project_root: str | os.PathLike[str],
     channel_id: str,
@@ -646,6 +733,19 @@ class BindingRegistry:
                 return None
             return copy.deepcopy(binding)
 
+    def inspect(
+        self,
+        project_root: str | os.PathLike[str],
+        channel_id: str,
+        agent: str,
+    ) -> dict[str, Any] | None:
+        """Return a validated binding including disabled records for diagnostics."""
+
+        key_text = _binding_key_text(self.canonical_key(project_root, channel_id, agent))
+        with self._transaction() as state:
+            binding = state["bindings"].get(key_text)
+            return None if binding is None else copy.deepcopy(binding)
+
     def bind(
         self,
         project_root: str | os.PathLike[str],
@@ -797,35 +897,170 @@ class BindingRegistry:
         if not isinstance(token_id, str):
             raise CleanJoinError("Unknown clean-join token")
         with self._transaction() as state:
-            token_record = state["clean_join_tokens"].get(token_id)
-            if token_record is None:
-                raise CleanJoinError("Unknown or already consumed clean-join token")
-            token = _clean_token_from_record(token_id, token_record)
+            return self._claim_clean_join_locked(
+                state,
+                key,
+                key_text,
+                token_id,
+                new_session_id,
+                adapter_receipt,
+                timestamp,
+            )
+
+    def claim_available_clean_join(
+        self,
+        project_root: str | os.PathLike[str],
+        channel_id: str,
+        agent: str,
+        new_session_id: str,
+        *,
+        adapter_receipt: Mapping[str, Any] | None = None,
+        now: float | None = None,
+    ) -> dict[str, Any] | None:
+        """Atomically claim the sole valid clean token for a newly opened chat."""
+
+        key = self.canonical_key(project_root, channel_id, agent)
+        key_text = _binding_key_text(key)
+        new_session_id = _validate_session_id(new_session_id, "new_session_id")
+        timestamp = _timestamp(now)
+        with self._transaction() as state:
             binding = state["bindings"].get(key_text)
-            if token.binding_key != key:
-                raise CleanJoinError("Clean-join token belongs to another binding")
-            if binding is None or not binding["enabled"]:
-                raise CleanJoinError("Binding is not enabled")
-            if timestamp >= token.expires_at:
-                raise CleanJoinError("Clean-join token has expired")
-            if binding["generation"] != token.expected_generation:
-                raise CleanJoinError("Clean-join generation no longer matches")
-            if binding["session_id"] == new_session_id:
-                raise CleanJoinError("Clean-join session must be new")
-            claimed = {
-                "project_root": key[0],
-                "channel_id": key[1],
-                "agent": key[2],
-                "session_id": new_session_id,
-                "generation": binding["generation"] + 1,
-                "enabled": True,
-                "last_seen": timestamp,
-                "adapter_receipt": _adapter_receipt(adapter_receipt, binding),
-            }
-            state["bindings"][key_text] = claimed
-            del state["clean_join_tokens"][token_id]
-            write_mapping_atomic(self.path, state)
-            return copy.deepcopy(claimed)
+            valid_token_ids = []
+            for token_id, token_record in state["clean_join_tokens"].items():
+                token = _clean_token_from_record(token_id, token_record)
+                if (
+                    token.binding_key == key
+                    and binding is not None
+                    and binding["enabled"]
+                    and timestamp < token.expires_at
+                    and binding["generation"] == token.expected_generation
+                    and binding["session_id"] != new_session_id
+                ):
+                    valid_token_ids.append(token_id)
+            if not valid_token_ids:
+                return None
+            if len(valid_token_ids) != 1:
+                raise CleanJoinError(
+                    "Clean join requires exactly one valid token for this binding"
+                )
+            return self._claim_clean_join_locked(
+                state,
+                key,
+                key_text,
+                valid_token_ids[0],
+                new_session_id,
+                adapter_receipt,
+                timestamp,
+            )
+
+    def _claim_clean_join_locked(
+        self,
+        state: dict[str, Any],
+        key: tuple[str, str, str],
+        key_text: str,
+        token_id: str,
+        new_session_id: str,
+        adapter_receipt: Mapping[str, Any] | None,
+        timestamp: float,
+    ) -> dict[str, Any]:
+        token_record = state["clean_join_tokens"].get(token_id)
+        if token_record is None:
+            raise CleanJoinError("Unknown or already consumed clean-join token")
+        token = _clean_token_from_record(token_id, token_record)
+        binding = state["bindings"].get(key_text)
+        if token.binding_key != key:
+            raise CleanJoinError("Clean-join token belongs to another binding")
+        if binding is None or not binding["enabled"]:
+            raise CleanJoinError("Binding is not enabled")
+        if timestamp >= token.expires_at:
+            raise CleanJoinError("Clean-join token has expired")
+        if binding["generation"] != token.expected_generation:
+            raise CleanJoinError("Clean-join generation no longer matches")
+        if binding["session_id"] == new_session_id:
+            raise CleanJoinError("Clean-join session must be new")
+        claimed = {
+            "project_root": key[0],
+            "channel_id": key[1],
+            "agent": key[2],
+            "session_id": new_session_id,
+            "generation": binding["generation"] + 1,
+            "enabled": True,
+            "last_seen": timestamp,
+            "adapter_receipt": _adapter_receipt(adapter_receipt, binding),
+        }
+        state["bindings"][key_text] = claimed
+        del state["clean_join_tokens"][token_id]
+        write_mapping_atomic(self.path, state)
+        return copy.deepcopy(claimed)
+
+
+def agent_connection_status(
+    paths: RuntimePaths,
+    project_root: str | os.PathLike[str],
+    channel_id: str,
+    agent: str,
+    *,
+    presence: Mapping[str, Any] | None = None,
+    now: float | None = None,
+    process_alive: Callable[[int], bool] | None = None,
+) -> dict[str, Any]:
+    registry = BindingRegistry(paths.bindings_path)
+    binding = registry.inspect(project_root, channel_id, agent)
+    last_seen = None if binding is None else binding["last_seen"]
+    if not AppLease.is_live(
+        paths.app_lease_path,
+        now=now,
+        process_alive=process_alive,
+    ):
+        return {
+            "agent": agent,
+            "label": "DISCONNECTED",
+            "reason": "TraoDoi app is not live",
+            "last_seen": last_seen,
+        }
+    if binding is None:
+        return {
+            "agent": agent,
+            "label": "DISCONNECTED",
+            "reason": "agent is not bound",
+            "last_seen": None,
+        }
+    if not binding["enabled"]:
+        return {
+            "agent": agent,
+            "label": "DISCONNECTED",
+            "reason": "binding is disabled",
+            "last_seen": last_seen,
+        }
+
+    receipt = binding["adapter_receipt"]
+    if receipt.get("verified") is not True:
+        return {
+            "agent": agent,
+            "label": "DEGRADED",
+            "reason": str(receipt.get("reason") or "adapter is unverified"),
+            "last_seen": last_seen,
+        }
+    if receipt.get("healthy") is not True:
+        return {
+            "agent": agent,
+            "label": "DEGRADED",
+            "reason": str(receipt.get("reason") or "adapter is unhealthy"),
+            "last_seen": last_seen,
+        }
+    if isinstance(presence, Mapping) and presence.get("state") == "thinking":
+        return {
+            "agent": agent,
+            "label": "BUSY",
+            "reason": "legacy presence is thinking",
+            "last_seen": last_seen,
+        }
+    return {
+        "agent": agent,
+        "label": "CONNECTED",
+        "reason": "adapter verified and healthy",
+        "last_seen": last_seen,
+    }
 
 
 def _load_event_sequence_state(path: Path) -> dict[str, Any]:

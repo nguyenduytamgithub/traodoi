@@ -9,8 +9,11 @@ Dim shell, fso, folder, scriptPath, pyw, command
 Set shell = CreateObject("WScript.Shell")
 Set fso = CreateObject("Scripting.FileSystemObject")
 
-folder = fso.GetParentFolderName(WScript.ScriptFullName)
-scriptPath = folder & "\traodoi.py"
+folder = fso.GetAbsolutePathName(fso.GetParentFolderName(WScript.ScriptFullName))
+scriptPath = fso.GetAbsolutePathName(folder & "\traodoi.py")
+If Not fso.FileExists(scriptPath) Then
+    WScript.Quit 2
+End If
 shell.CurrentDirectory = folder
 
 ' Uu tien pythonw ben canh python dang dung; khong co thi de he thong tu tim.

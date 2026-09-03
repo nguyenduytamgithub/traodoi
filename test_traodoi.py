@@ -6,7 +6,7 @@ import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import traodoi_bridge as bridge
 import traodoi
@@ -17,6 +17,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp_dir.cleanup)
         self.home = Path(self.temp_dir.name)
+        self.bus = self.home / "bus"
         self.script = Path(__file__).with_name("traodoi.py")
         self.env = os.environ.copy()
         self.env["TRAODOI_HOME"] = str(self.home)
@@ -55,7 +56,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         )
 
     def events(self, thread_id):
-        path = self.home / "threads" / f"{thread_id}.jsonl"
+        path = self.bus / "threads" / f"{thread_id}.jsonl"
         return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
     def test_agent_agree_waits_for_user_decider_instead_of_closing(self):
@@ -252,7 +253,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         )
 
         self.assertIn("chu du an", (denied.stdout + denied.stderr).lower())
-        self.assertFalse((self.home / "threads" / "self-decider.jsonl").exists())
+        self.assertFalse((self.bus / "threads" / "self-decider.jsonl").exists())
 
         self.run_cli(
             "new",
@@ -297,11 +298,11 @@ class TraoDoiGovernanceTests(unittest.TestCase):
 
     def test_read_reports_degraded_and_does_not_advance_on_corrupt_jsonl(self):
         self.new_thread("corrupt-read")
-        cursor_path = self.home / "cursors" / "codex.json"
+        cursor_path = self.bus / "cursors" / "codex.json"
         cursor_path.parent.mkdir(parents=True, exist_ok=True)
         original = b'{"corrupt-read":0}\n'
         cursor_path.write_bytes(original)
-        thread_path = self.home / "threads" / "corrupt-read.jsonl"
+        thread_path = self.bus / "threads" / "corrupt-read.jsonl"
         with thread_path.open("a", encoding="utf-8") as handle:
             handle.write("{not-json}\n")
 
@@ -429,6 +430,7 @@ class TraoDoiWakeOrderingTests(unittest.TestCase):
         self.home = Path(self.temp_dir.name)
         self.paths_patch = patch.multiple(
             traodoi,
+            RUNTIME_PATHS=bridge.RuntimePaths(home=self.home),
             BUS=str(self.home),
             THREADS=str(self.home / "threads"),
             CURSORS=str(self.home / "cursors"),
@@ -584,6 +586,360 @@ class TraoDoiWakeOrderingTests(unittest.TestCase):
         self.assertEqual("closed", observations[0]["status"])
         self.assertEqual("meta_update", observations[0]["last_kind"])
         self.assertEqual(observations[0]["last_event_seq"], observations[0]["upto_event"])
+
+
+class TraoDoiConnectedCliTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        self.home = Path(self.temp_dir.name)
+        self.bus = self.home / "bus"
+        self.paths = bridge.RuntimePaths(home=self.home)
+        self.project = self.home / "project"
+        self.channel = "channel-1"
+        self.script = Path(__file__).with_name("traodoi.py")
+        self.env = os.environ.copy()
+        self.env["TRAODOI_HOME"] = str(self.home)
+        self.env.pop("TRAODOI_PROJECT_ROOT", None)
+        self.env.pop("TRAODOI_CHANNEL_ID", None)
+        self.env.pop("CODEX_THREAD_ID", None)
+        self.env.pop("CLAUDE_SESSION_ID", None)
+
+    def run_cli(self, *args, success=True, env=None):
+        result = subprocess.run(
+            [sys.executable, str(self.script), *args],
+            cwd=self.script.parent,
+            env=self.env if env is None else env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        if success and result.returncode != 0:
+            self.fail(result.stdout + result.stderr)
+        if not success and result.returncode == 0:
+            self.fail("Lenh le ra phai bi tu choi: " + result.stdout)
+        return result
+
+    def acquire_app(self):
+        return bridge.AppLease.acquire(
+            self.paths.app_lease_path,
+            self.paths.bus_path,
+            pid=os.getpid(),
+        )
+
+    def bind_direct(self, agent="codex", session="session-a", receipt=None):
+        return bridge.BindingRegistry(self.paths.bindings_path).bind(
+            self.project,
+            self.channel,
+            agent,
+            session,
+            adapter_receipt=(
+                {"verified": False, "healthy": False}
+                if receipt is None
+                else receipt
+            ),
+        )
+
+    def test_parser_exposes_bind_unbind_join_and_status_contracts(self):
+        parser = traodoi.build_parser()
+
+        bind = parser.parse_args([
+            "bind", "--as", "codex", "--project", str(self.project),
+            "--channel", self.channel, "--session", "session-a", "--takeover",
+        ])
+        join = parser.parse_args(["join", "--as", "claude", "--json", "--quiet-unbound"])
+        unbind = parser.parse_args([
+            "unbind", "--as", "codex", "--project", str(self.project),
+            "--channel", self.channel, "--session", "session-a", "--generation", "3",
+        ])
+        status = parser.parse_args([
+            "status", "--project", str(self.project), "--channel", self.channel,
+        ])
+
+        self.assertTrue(bind.takeover)
+        self.assertEqual("claude", join.agent)
+        self.assertTrue(join.json)
+        self.assertEqual(3, unbind.generation)
+        self.assertEqual(self.channel, status.channel)
+
+    def test_bind_requires_live_app_and_persists_unverified_context(self):
+        denied = self.run_cli(
+            "bind", "--as", "codex", "--project", str(self.project),
+            "--channel", self.channel, "--session", "session-a", success=False,
+        )
+        self.assertIn("app", (denied.stdout + denied.stderr).lower())
+        self.assertFalse(self.paths.bindings_path.exists())
+
+        self.acquire_app()
+        accepted = self.run_cli(
+            "bind", "--as", "codex", "--project", str(self.project),
+            "--channel", self.channel, "--session", "session-a",
+        )
+
+        self.assertIn("DEGRADED", accepted.stdout)
+        binding = bridge.BindingRegistry(self.paths.bindings_path).get(
+            self.project, self.channel, "codex"
+        )
+        self.assertEqual("session-a", binding["session_id"])
+        self.assertIs(binding["adapter_receipt"]["verified"], False)
+        context = bridge.resolve_app_context(self.paths, environ={})
+        self.assertEqual(self.project.resolve(), Path(context.project_root))
+        self.assertEqual(self.channel, context.channel_id)
+
+    def test_unbind_is_compare_and_swap_and_stale_owner_cannot_disable(self):
+        self.acquire_app()
+        self.run_cli(
+            "bind", "--as", "codex", "--project", str(self.project),
+            "--channel", self.channel, "--session", "session-a",
+        )
+
+        stale = self.run_cli(
+            "unbind", "--as", "codex", "--project", str(self.project),
+            "--channel", self.channel, "--session", "session-old",
+            "--generation", "1", success=False,
+        )
+        self.assertIn("owner", (stale.stdout + stale.stderr).lower())
+        self.assertIsNotNone(
+            bridge.BindingRegistry(self.paths.bindings_path).get(
+                self.project, self.channel, "codex"
+            )
+        )
+
+        self.run_cli(
+            "unbind", "--as", "codex", "--project", str(self.project),
+            "--channel", self.channel, "--session", "session-a",
+            "--generation", "1",
+        )
+        self.assertIsNone(
+            bridge.BindingRegistry(self.paths.bindings_path).get(
+                self.project, self.channel, "codex"
+            )
+        )
+
+    def test_join_quietly_noops_when_unconfigured_unbound_or_app_dead(self):
+        unconfigured = self.run_cli(
+            "join", "--as", "codex", "--session", "session-a", "--quiet-unbound"
+        )
+        self.assertEqual("", unconfigured.stdout + unconfigured.stderr)
+
+        self.acquire_app()
+        unbound = self.run_cli(
+            "join", "--as", "codex", "--project", str(self.project),
+            "--channel", self.channel, "--session", "session-a", "--quiet-unbound",
+        )
+        self.assertEqual("", unbound.stdout + unbound.stderr)
+
+        self.bind_direct()
+        self.paths.app_lease_path.unlink()
+        dead = self.run_cli(
+            "join", "--as", "codex", "--project", str(self.project),
+            "--channel", self.channel, "--session", "session-a", "--quiet-unbound",
+        )
+        self.assertEqual("", dead.stdout + dead.stderr)
+
+    def test_same_session_join_refreshes_without_generation_bump_and_uses_saved_context(self):
+        self.acquire_app()
+        bridge.save_app_context(self.paths, self.project, self.channel)
+        original = self.bind_direct()
+        env = dict(self.env)
+        env["CODEX_THREAD_ID"] = "session-a"
+
+        result = self.run_cli("join", "--as", "codex", "--json", env=env)
+
+        payload = json.loads(result.stdout)
+        self.assertEqual("joined", payload["status"])
+        self.assertEqual(1, payload["binding"]["generation"])
+        current = bridge.BindingRegistry(self.paths.bindings_path).get(
+            self.project, self.channel, "codex"
+        )
+        self.assertEqual(original["generation"], current["generation"])
+        self.assertGreater(current["last_seen"], original["last_seen"])
+
+    def test_different_session_without_token_is_occupied_and_never_steals(self):
+        self.acquire_app()
+        original = self.bind_direct()
+
+        result = self.run_cli(
+            "join", "--as", "codex", "--project", str(self.project),
+            "--channel", self.channel, "--session", "session-b", "--json",
+        )
+
+        payload = json.loads(result.stdout)
+        self.assertEqual("occupied", payload["status"])
+        self.assertEqual(
+            original,
+            bridge.BindingRegistry(self.paths.bindings_path).get(
+                self.project, self.channel, "codex"
+            ),
+        )
+
+    def test_different_session_auto_claims_exactly_one_pending_clean_token(self):
+        self.acquire_app()
+        self.bind_direct()
+        bridge.BindingRegistry(self.paths.bindings_path).issue_clean_join_token(
+            self.project, self.channel, "codex"
+        )
+
+        result = self.run_cli(
+            "join", "--as", "codex", "--project", str(self.project),
+            "--channel", self.channel, "--session", "session-b", "--json",
+        )
+
+        payload = json.loads(result.stdout)
+        self.assertEqual("joined", payload["status"])
+        self.assertEqual(2, payload["binding"]["generation"])
+        self.assertEqual("session-b", payload["binding"]["session_id"])
+
+    def test_join_context_contains_rules_open_summaries_and_global_unread_order(self):
+        self.acquire_app()
+        self.bind_direct()
+        for thread_id, text in (("z-first", "Tin thu nhat"), ("a-second", "Tin thu hai")):
+            self.run_cli(
+                "new", "--id", thread_id, "--title", thread_id,
+                "--from", "user", "--text", text,
+            )
+
+        result = self.run_cli(
+            "join", "--as", "codex", "--project", str(self.project),
+            "--channel", self.channel, "--session", "session-a", "--json",
+        )
+
+        payload = json.loads(result.stdout)
+        self.assertEqual(self.channel, payload["app"]["channel_id"])
+        self.assertEqual("codex", payload["role"]["agent"])
+        self.assertTrue(payload["governance_rules"])
+        self.assertEqual(
+            {"z-first", "a-second"},
+            {summary["thread_id"] for summary in payload["open_threads"]},
+        )
+        self.assertEqual(
+            ["Tin thu nhat", "Tin thu hai"],
+            [message["text"] for message in payload["unread"]],
+        )
+
+    def test_status_cli_prints_only_truthful_agent_labels(self):
+        self.acquire_app()
+        self.bind_direct("claude", "claude-a")
+        self.bind_direct(
+            "codex", "codex-a", {"verified": True, "healthy": True}
+        )
+        presence = self.bus / "presence"
+        presence.mkdir(parents=True)
+        (presence / "codex.json").write_text(
+            json.dumps({"state": "thinking"}), encoding="utf-8"
+        )
+
+        result = self.run_cli(
+            "status", "--project", str(self.project), "--channel", self.channel
+        )
+
+        self.assertIn("CLAUDE DEGRADED", result.stdout)
+        self.assertIn("CODEX BUSY", result.stdout)
+        self.assertNotIn("PID", result.stdout.upper())
+
+
+class TraoDoiViewLifecycleTests(unittest.TestCase):
+    def test_cmd_view_always_closes_only_the_lease_it_acquired(self):
+        lease = MagicMock()
+        paths = bridge.RuntimePaths(home=Path("runtime-home"))
+        args = SimpleNamespace(interval=2)
+        with (
+            patch.object(traodoi.RuntimePaths, "resolve", return_value=paths),
+            patch.object(traodoi.AppLease, "acquire", return_value=lease) as acquire,
+            patch.object(traodoi, "_run_view_window", return_value=0) as run_window,
+        ):
+            result = traodoi.cmd_view(args)
+
+        self.assertEqual(0, result)
+        acquire.assert_called_once_with(paths.app_lease_path, paths.bus_path)
+        run_window.assert_called_once_with(args, paths, lease)
+        lease.close.assert_called_once_with()
+
+    def test_heartbeat_stops_and_exits_window_after_takeover_loses_lease(self):
+        scheduled = []
+        root = MagicMock()
+        root.after.side_effect = lambda delay, callback: scheduled.append((delay, callback))
+        lease = MagicMock()
+        lease.heartbeat.return_value = False
+
+        stop = traodoi._start_view_lease_heartbeat(root, lease, root.destroy)
+
+        self.assertLessEqual(scheduled[0][0], 5000)
+        scheduled[0][1]()
+        lease.heartbeat.assert_called_once_with()
+        root.destroy.assert_called_once_with()
+        self.assertEqual(1, len(scheduled))
+        stop()
+        lease.close.assert_called_once_with()
+
+    def test_clean_session_issues_one_token_for_each_enabled_agent_binding(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            paths = bridge.RuntimePaths(home=Path(temp_dir))
+            context = bridge.save_app_context(
+                paths, Path(temp_dir) / "project", "channel-1"
+            )
+            registry = bridge.BindingRegistry(paths.bindings_path)
+            claude = registry.bind(
+                context.project_root, context.channel_id, "claude", "claude-a"
+            )
+            registry.bind(
+                context.project_root, context.channel_id, "codex", "codex-a"
+            )
+            registry.disable(
+                context.project_root,
+                context.channel_id,
+                "claude",
+                expected_session_id=claude["session_id"],
+                expected_generation=claude["generation"],
+            )
+
+            issued = traodoi._issue_clean_session_tokens(paths, context)
+
+            self.assertEqual(["codex"], [item.agent for item in issued])
+            tokens = bridge.read_mapping(paths.bindings_path)["clean_join_tokens"]
+            self.assertEqual(1, len(tokens))
+
+
+class TraoDoiJoinOutputAtomicityTests(unittest.TestCase):
+    def test_output_failure_does_not_advance_join_cursor(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            home = Path(temp_dir)
+            bus = home / "bus"
+            paths = bridge.RuntimePaths(home=home)
+            project = home / "project"
+            patcher = patch.multiple(
+                traodoi,
+                RUNTIME_PATHS=paths,
+                BUS=str(bus),
+                THREADS=str(bus / "threads"),
+                CURSORS=str(bus / "cursors"),
+                PRESENCE=str(bus / "presence"),
+                CONFIG_PATH=str(bus / "config.json"),
+                EVENTS=str(bus / "events.log"),
+            )
+            with patcher:
+                bridge.AppLease.acquire(paths.app_lease_path, paths.bus_path)
+                bridge.BindingRegistry(paths.bindings_path).bind(
+                    project, "channel-1", "codex", "session-a"
+                )
+                with patch.object(traodoi, "_queue_wakes_best_effort", return_value=[]):
+                    traodoi.cmd_new(SimpleNamespace(
+                        id="atomic-output", title="Atomic", sender="user",
+                        decider="user", max_rounds=3, debate=False,
+                        text="Khong duoc mat", file=None,
+                    ))
+                cursor_path = bus / "cursors" / "codex.json"
+
+                with patch.object(
+                    traodoi.sys.stdout, "write", side_effect=OSError("output failed")
+                ):
+                    with self.assertRaisesRegex(OSError, "output failed"):
+                        traodoi.cmd_join(SimpleNamespace(
+                            agent="codex", project=str(project), channel="channel-1",
+                            session="session-a", json=True, quiet_unbound=False,
+                        ))
+
+                self.assertFalse(cursor_path.exists())
 
 
 if __name__ == "__main__":

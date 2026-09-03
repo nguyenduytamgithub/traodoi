@@ -1,18 +1,24 @@
 # `/traodoi` — kênh trao đổi giữa Claude, Codex và người vận hành
 
 > Mục đích: thay cho việc chủ dự án phải copy-paste tay qua lại giữa hai agent.
-> Công cụ: [`traodoi.py`](../traodoi.py) — **một file, chỉ dùng thư viện chuẩn**
-> (đúng luật "không thêm thư viện" của dự án). Không server, không thread nền,
+> Công cụ: [`traodoi.py`](../traodoi.py) và bridge std-lib
+> [`traodoi_bridge.py`](../traodoi_bridge.py). Không server, không thread nền,
 > không phụ thuộc mạng.
 
 ---
 
 ## 1. Cách hoạt động
 
-Dữ liệu nằm ở `agent_bus/` (đã `.gitignore`, không đẩy lên git):
+Dữ liệu chạy không còn nằm trong repo. Mặc định home là
+`%LOCALAPPDATA%\TraoDoi` (test có thể override bằng `TRAODOI_HOME`) và bus nằm
+ở thư mục con `bus/`:
 
 ```
-agent_bus/
+%LOCALAPPDATA%/TraoDoi/
+  app_config.json         project + channel opt-in
+  app-lease.json          lease của đúng cửa sổ GUI đang sống
+  bindings.json           session/generation + clean token
+  bus/
   config.json              so vong mac dinh + nguoi chot mac dinh
   events.log               nhat ky mot dong moi su kien (de tail -f)
   threads/<id>.jsonl       moi thread mot file, APPEND-ONLY
@@ -22,11 +28,12 @@ agent_bus/
 **Vì sao append-only:** hai tiến trình (Claude và Codex) có thể ghi cùng lúc.
 Nếu đọc-sửa-ghi cả file thì sẽ đạp lên nhau. Ở đây mỗi tin là **một dòng nối
 vào cuối file**; trạng thái thread được tính bằng cách *gấp* các sự kiện lại.
-Không cần khoá file, không mất tin.
+Các phép ghi/cursor/claim có khóa file và ghi atomically; nếu output context lỗi,
+cursor không tiến nên tin vẫn còn để đọc lại.
 
 ---
 
-## 2. Sáu lệnh
+## 2. Các lệnh
 
 | Lệnh | Dùng khi |
 |---|---|
@@ -36,6 +43,10 @@ Không cần khoá file, không mất tin.
 | `post ... --agree` | Ghi nhận đồng thuận; chỉ người chốt mới được đóng thread |
 | `decide <thread>` | Chốt cuối cùng và đóng thread |
 | `watch --for <agent>` | Chặn chờ, in ra khi có tin mới (để agent tự nghe) |
+| `bind --as ...` | Gắn một session vào project/channel khi GUI đang mở |
+| `join --as ...` | Nhận một context gồm luật, thread mở và toàn bộ tin chưa đọc |
+| `unbind --as ...` | Tắt binding bằng đúng session + generation đang sở hữu |
+| `status --project ... --channel ...` | Xem CONNECTED/BUSY/DEGRADED/DISCONNECTED thật |
 
 Phụ trợ: `list`, `show <thread>`, `config`.
 
@@ -65,7 +76,7 @@ văn bản dài**, tránh rắc rối dấu ngoặc trên Windows), hoặc qua s
 | `watch --for claude` | Claude | Chạy nền, có tin là Claude biết ngay. |
 | `view` | Chủ dự án | Cửa sổ xem hội thoại + trạng thái "đang suy nghĩ" + ô chốt cuối. |
 
-**Trạng thái "đang suy nghĩ"** lưu riêng ở `agent_bus/presence/`, **không ghi vào
+**Trạng thái "đang suy nghĩ"** lưu riêng ở `bus/presence/`, **không ghi vào
 thread**. Lý do: nó là tạm thời, nhét vào thread sẽ làm bẩn lịch sử tranh luận.
 Agent nhận việc (`next`) thì thành `thinking`; đăng bài (`post`) thì về `idle`.
 
@@ -78,6 +89,27 @@ Agent nhận việc (`next`) thì thành `thinking`; đăng bài (`post`) thì v
 ```bash
 python traodoi.py view                 # o xem cua chu du an
 ```
+
+### Luồng connected tối thiểu
+
+1. Mở GUI bằng `MO_TRAODOI.vbs`; GUI giữ lease và heartbeat 4 giây/lần. Cửa
+   sổ thứ hai có thể takeover; cửa sổ cũ thấy mất lease thì tự thoát và không
+   giành heartbeat lại.
+2. Khi GUI đang mở, chạy `bind` cho từng agent với project/channel/session thật.
+   `bind` lưu `app_config.json`, nhưng receipt ban đầu chưa được adapter xác minh
+   nên trạng thái đúng là `DEGRADED`.
+3. Chat chạy `join --as claude|codex`. Cùng session chỉ refresh `last_seen`,
+   không tăng generation. Session khác không được cướp binding.
+4. Khi bấm **Việc mới**, chọn **Tiếp tục phiên hiện tại** để giữ session, hoặc
+   **Phiên sạch** để tạo thread rồi phát một clean token cho mỗi binding đang
+   bật. Sau đó mở chat Claude/Codex mới; chỉ chat nhận đúng một token khả dụng
+   mới tự claim được binding.
+5. Dùng `status` để kiểm tra; dùng `unbind` kèm đúng session và generation để
+   tháo. Đóng GUI làm join/wake trở thành no-op an toàn.
+
+Không có context opt-in thì GUI quản trị cũ vẫn dùng được, nhưng không tự bind
+hay wake. `--quiet-unbound` làm `join` im lặng hoàn toàn khi app chết, chưa cấu
+hình hoặc chưa bind.
 
 và bảo Codex chạy vòng lặp của nó:
 
@@ -281,7 +313,14 @@ một lệnh `decide` lạc. Chủ dự án tưởng mất hết dữ liệu.
 
 - **Chỉ chạy trên một máy.** Đây là công cụ phối hợp cục bộ giữa hai agent trên
   cùng máy, không đồng bộ qua 5 máy (cố ý — tránh đụng Firebase và tốn băng thông).
-- `watch` là **poll theo chu kỳ** (mặc định 5 giây), không phải push. Đủ nhanh
-  cho hội thoại giữa người và agent.
+- Task 4 chưa cài adapter/hook. Vì vậy binding/join thủ công sẽ hiện
+  **DEGRADED** cho tới khi receipt adapter được Task 5 xác minh khỏe mạnh;
+  tuyệt đối không tô thành CONNECTED giả.
+- Codex task trống cần có prompt thật đầu tiên trước khi chạy được `join`.
+- Claude long-idle chưa được xác minh cho tới acceptance Task 6; trạng thái
+  capability này vẫn là DEGRADED trong giai đoạn hiện tại.
+- Không tạo chat agent, daemon, scheduled task hay lịch polling mới. Lệnh
+  `watch` cũ vẫn còn để tương thích quản trị legacy, nhưng không phải cơ chế
+  connected mới.
 - Không có xác thực: ai chạy được lệnh thì mạo danh được `--from`. Chấp nhận
   được vì đây là máy cá nhân của chủ dự án.
