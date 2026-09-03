@@ -916,28 +916,93 @@ class TraoDoiViewLifecycleTests(unittest.TestCase):
                 bridge.read_mapping(paths.app_lease_path)["instance_id"],
             )
 
-    def test_ready_window_closes_its_own_lease_in_finally(self):
-        paths = bridge.RuntimePaths(home=Path("runtime-home"))
-        args = SimpleNamespace(interval=2)
+    def test_widget_construction_failure_does_not_take_over_first_live_lease(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            paths = bridge.RuntimePaths(home=Path(temp_dir))
+            first = bridge.AppLease.acquire(
+                paths.app_lease_path,
+                paths.bus_path,
+                pid=os.getpid(),
+                now=100.0,
+            )
+            root = MagicMock()
+            root.winfo_screenwidth.return_value = 1280
+            root.winfo_screenheight.return_value = 900
+            fake_tk = SimpleNamespace(
+                Tk=MagicMock(return_value=root),
+                Frame=MagicMock(side_effect=RuntimeError("widget failed")),
+                TclError=RuntimeError,
+                ttk=SimpleNamespace(),
+            )
+            on_ready = MagicMock(
+                side_effect=lambda: bridge.AppLease.acquire(
+                    paths.app_lease_path,
+                    paths.bus_path,
+                    pid=os.getpid(),
+                    now=101.0,
+                )
+            )
+
+            with patch.dict(sys.modules, {"tkinter": fake_tk}):
+                with self.assertRaisesRegex(RuntimeError, "widget failed"):
+                    traodoi._run_view_window(
+                        SimpleNamespace(interval=2), paths, on_ready
+                    )
+
+            on_ready.assert_not_called()
+            self.assertTrue(first.heartbeat(now=102.0))
+            self.assertEqual(
+                first.instance_id,
+                bridge.read_mapping(paths.app_lease_path)["instance_id"],
+            )
+
+    def test_activation_occurs_once_before_runtime_and_failure_closes_new_lease(self):
+        self.assertTrue(hasattr(traodoi, "_run_ready_view_runtime"))
         root = MagicMock()
-        fake_tk = SimpleNamespace(Tk=MagicMock(return_value=root), ttk=SimpleNamespace())
         lease = MagicMock()
-        on_ready = MagicMock(return_value=lease)
+        events = []
+
+        def activate():
+            events.append("activate")
+            return lease
+
+        on_ready = MagicMock(side_effect=activate)
+        lease.close.side_effect = lambda: events.append("close")
+        root.protocol.side_effect = lambda *_args: events.append("protocol")
+
+        def start_heartbeat(*_args):
+            events.append("heartbeat")
+            return lambda: events.append("stop")
+
+        def safe_refresh():
+            events.append("refresh")
+
+        def mainloop():
+            events.append("mainloop")
+            raise RuntimeError("runtime failed")
+
+        root.mainloop.side_effect = mainloop
 
         with (
-            patch.dict(sys.modules, {"tkinter": fake_tk}),
             patch.object(
                 traodoi,
-                "_run_constructed_view",
-                side_effect=RuntimeError("view failed"),
-                create=True,
+                "_start_view_lease_heartbeat",
+                side_effect=start_heartbeat,
             ),
         ):
-            with self.assertRaisesRegex(RuntimeError, "view failed"):
-                traodoi._run_view_window(args, paths, on_ready)
+            with self.assertRaisesRegex(RuntimeError, "runtime failed"):
+                traodoi._run_ready_view_runtime(
+                    root,
+                    on_ready=on_ready,
+                    safe_refresh=safe_refresh,
+                )
 
         on_ready.assert_called_once_with()
         lease.close.assert_called_once_with()
+        self.assertEqual(
+            ["protocol", "activate", "heartbeat", "refresh", "mainloop", "stop", "close"],
+            events,
+        )
 
     def test_heartbeat_stops_and_exits_window_after_takeover_loses_lease(self):
         scheduled = []

@@ -1323,6 +1323,29 @@ def _start_view_lease_heartbeat(root, lease, on_lost, interval_ms=4000):
     return stop
 
 
+def _run_ready_view_runtime(root, *, on_ready, safe_refresh):
+    """Activate ownership only after every fallible view setup step succeeded."""
+
+    stop_heartbeat = lambda: None
+
+    def close_window():
+        stop_heartbeat()
+        root.destroy()
+
+    root.protocol("WM_DELETE_WINDOW", close_window)
+    lease = on_ready()
+    try:
+        stop_heartbeat = _start_view_lease_heartbeat(
+            root, lease, root.destroy
+        )
+        safe_refresh()
+        root.mainloop()
+    finally:
+        stop_heartbeat()
+        lease.close()
+    return 0
+
+
 def cmd_view(args):
     paths = RuntimePaths.resolve()
     return _run_view_window(
@@ -1341,14 +1364,10 @@ def _run_view_window(args, paths, on_ready):
         raise SystemExit("Khong co tkinter tren may nay.")
 
     root = tk.Tk()
-    lease = on_ready()
-    try:
-        return _run_constructed_view(args, paths, lease, root, tk, ttk)
-    finally:
-        lease.close()
+    return _run_constructed_view(args, paths, on_ready, root, tk, ttk)
 
 
-def _run_constructed_view(args, paths, lease, root, tk, ttk):
+def _run_constructed_view(args, paths, on_ready, root, tk, ttk):
     """O xem don gian: nhin la biet hai agent dang noi gi va ai dang nghi."""
     root.title("Trao doi - Claude / Codex")
     # Do kich thuoc THAT cua man hinh roi tru taskbar. Truoc day dat cung
@@ -1379,16 +1398,6 @@ def _run_constructed_view(args, paths, lease, root, tk, ttk):
             pass
 
     root.after(100, bring_to_front)
-
-    def close_window():
-        stop_heartbeat()
-        try:
-            root.destroy()
-        except tk.TclError:
-            pass
-
-    stop_heartbeat = _start_view_lease_heartbeat(root, lease, root.destroy)
-    root.protocol("WM_DELETE_WINDOW", close_window)
 
     top = tk.Frame(root)
     top.pack(fill="x", padx=8, pady=6)
@@ -1851,12 +1860,11 @@ def _run_constructed_view(args, paths, lease, root, tk, ttk):
                 pass
             root.after(max(1000, int(args.interval) * 1000), safe_refresh)
 
-    safe_refresh()
-    try:
-        root.mainloop()
-    finally:
-        stop_heartbeat()
-    return 0
+    return _run_ready_view_runtime(
+        root,
+        on_ready=on_ready,
+        safe_refresh=safe_refresh,
+    )
 
 
 def cmd_config(args):
