@@ -1799,12 +1799,12 @@ class AgentConnectionStatusTests(unittest.TestCase):
         self.project = self.home / "project"
         self.registry = bridge.BindingRegistry(self.paths.bindings_path)
 
-    def status(self, *, presence=None, now=101.0):
+    def status(self, *, agent="codex", presence=None, now=101.0):
         return bridge.agent_connection_status(
             self.paths,
             self.project,
             "channel-1",
-            "codex",
+            agent,
             presence=presence,
             now=now,
             process_alive=lambda _pid: True,
@@ -1816,11 +1816,14 @@ class AgentConnectionStatusTests(unittest.TestCase):
     @staticmethod
     def receipt(*, session="session-a", generation=1, checked_at=100.0, healthy=True):
         return {
+            "adapter": "codex_queue",
             "verified": True,
             "healthy": healthy,
             "session_id": session,
             "generation": generation,
             "checked_at": checked_at,
+            "binary": "C:/fake/codex.exe",
+            "version": "codex-cli 1.0",
         }
 
     def test_status_matrix_is_truthful_about_lease_binding_and_adapter(self):
@@ -1871,11 +1874,14 @@ class AgentConnectionStatusTests(unittest.TestCase):
             "codex",
             "session-a",
             adapter_receipt={
+                "adapter": "codex_queue",
                 "verified": True,
                 "healthy": False,
                 "session_id": "session-a",
                 "generation": 1,
                 "checked_at": 104.0,
+                "binary": "C:/fake/codex.exe",
+                "version": "codex-cli 1.0",
                 "reason": "adapter check failed",
             },
             now=104.0,
@@ -1915,6 +1921,88 @@ class AgentConnectionStatusTests(unittest.TestCase):
 
                 self.assertEqual("DEGRADED", status["label"])
                 self.assertIn("identity", status["reason"].lower())
+
+    def test_connected_requires_exact_adapter_and_codex_binary_version(self):
+        bridge.AppLease.acquire(
+            self.paths.app_lease_path,
+            self.paths.bus_path,
+            pid=123,
+            now=100.0,
+        )
+        complete = self.receipt()
+        invalid_receipts = []
+        for missing in ("binary", "version"):
+            receipt = dict(complete)
+            del receipt[missing]
+            invalid_receipts.append(receipt)
+        invalid_receipts.append({**complete, "adapter": "claude_hooks"})
+
+        for receipt in invalid_receipts:
+            with self.subTest(receipt=receipt):
+                self.registry.bind(
+                    self.project,
+                    "channel-1",
+                    "codex",
+                    "session-a",
+                    adapter_receipt=receipt,
+                    now=100.0,
+                )
+                self.assertEqual("DEGRADED", self.status()["label"])
+
+        self.registry.bind(
+            self.project,
+            "channel-1",
+            "codex",
+            "session-a",
+            adapter_receipt=complete,
+            now=100.0,
+        )
+        self.assertEqual("CONNECTED", self.status()["label"])
+
+    def test_claude_connected_requires_claude_hooks_adapter_identity(self):
+        bridge.AppLease.acquire(
+            self.paths.app_lease_path,
+            self.paths.bus_path,
+            pid=123,
+            now=100.0,
+        )
+        receipt = {
+            "adapter": "claude_hooks",
+            "verified": True,
+            "healthy": True,
+            "session_id": "claude-session",
+            "generation": 1,
+            "checked_at": 100.0,
+        }
+        self.registry.bind(
+            self.project,
+            "channel-1",
+            "claude",
+            "claude-session",
+            adapter_receipt=receipt,
+            now=100.0,
+        )
+        self.assertEqual("CONNECTED", self.status(agent="claude")["label"])
+
+        self.registry.bind(
+            self.project,
+            "channel-1",
+            "claude",
+            "claude-session",
+            adapter_receipt={**receipt, "adapter": "codex_queue"},
+            now=100.0,
+        )
+        self.assertEqual("DEGRADED", self.status(agent="claude")["label"])
+
+        self.registry.bind(
+            self.project,
+            "channel-1",
+            "claude",
+            "claude-session",
+            adapter_receipt={**receipt, "binary": "unexpected"},
+            now=100.0,
+        )
+        self.assertEqual("DEGRADED", self.status(agent="claude")["label"])
 
     def test_stale_or_unparseable_receipt_and_binding_are_degraded(self):
         bridge.AppLease.acquire(

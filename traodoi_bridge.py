@@ -11,7 +11,7 @@ import tempfile
 import time
 import uuid
 from collections.abc import Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -932,8 +932,16 @@ class BindingRegistry:
                 session_id=expected_session_id,
                 generation=expected_generation,
             )
+            previous_checked_at = _observed_timestamp(
+                binding["adapter_receipt"].get("checked_at")
+            )
+            if (
+                previous_checked_at is not None
+                and receipt["checked_at"] < previous_checked_at
+            ):
+                return False
             binding["adapter_receipt"] = receipt
-            binding["last_seen"] = timestamp
+            binding["last_seen"] = max(binding["last_seen"], timestamp)
             write_mapping_atomic(self.path, state)
             return True
 
@@ -1167,6 +1175,25 @@ def agent_connection_status(
             "reason": "adapter receipt identity does not match the binding",
             "last_seen": last_seen,
         }
+    expected_adapter = "codex_queue" if agent == "codex" else "claude_hooks"
+    if receipt.get("adapter") != expected_adapter:
+        return {
+            "agent": agent,
+            "label": "DEGRADED",
+            "reason": "adapter receipt type does not match the agent",
+            "last_seen": last_seen,
+        }
+    if agent == "codex" and any(
+        not isinstance(receipt.get(field_name), str)
+        or not receipt[field_name].strip()
+        for field_name in ("binary", "version")
+    ):
+        return {
+            "agent": agent,
+            "label": "DEGRADED",
+            "reason": "codex executable or version verification is missing",
+            "last_seen": last_seen,
+        }
     if receipt.get("healthy") is not True:
         return {
             "agent": agent,
@@ -1176,6 +1203,23 @@ def agent_connection_status(
                 or receipt.get("reason")
                 or "adapter is unhealthy"
             ),
+            "last_seen": last_seen,
+        }
+    expected_fields = {
+        "adapter",
+        "session_id",
+        "generation",
+        "verified",
+        "healthy",
+        "checked_at",
+    }
+    if agent == "codex":
+        expected_fields.update({"binary", "version"})
+    if set(receipt) != expected_fields:
+        return {
+            "agent": agent,
+            "label": "DEGRADED",
+            "reason": "healthy adapter receipt fields are not exact",
             "last_seen": last_seen,
         }
     if not _is_fresh_timestamp(binding["last_seen"], checked_now, binding_ttl):
@@ -1453,6 +1497,7 @@ def deliver_unread(
     output: Callable[[str], Any],
     peek: bool = False,
     lock_timeout: float = _FILE_LOCK_TIMEOUT_SECONDS,
+    sequence_path: str | os.PathLike[str] | None = None,
 ) -> int:
     """Strictly snapshot, render, output and then commit one agent cursor."""
 
@@ -1474,30 +1519,40 @@ def deliver_unread(
         snapshots: list[DeliveryThreadSnapshot] = []
         next_cursor = dict(cursor)
         delivered = 0
-        for thread_id, thread_path in sorted(normalized_paths):
-            events = read_jsonl_strict(thread_path)
-            messages = _validated_delivery_messages(
-                events,
-                thread_id=thread_id,
-            )
-            seen = cursor.get(thread_id, 0)
-            unread = tuple(
-                message
-                for index, message in enumerate(messages, start=1)
-                if index > seen and message.get("from") != agent
-            )
-            snapshots.append(
-                DeliveryThreadSnapshot(
+        barrier = (
+            nullcontext()
+            if sequence_path is None
+            else _exclusive_file_lock(Path(sequence_path), timeout=lock_timeout)
+        )
+        # Lock order is cursor -> bus sequence -> sorted thread. Event writers
+        # take bus sequence -> thread and never take a cursor lock, so a reader
+        # cannot observe a later cross-thread sequence while an earlier append
+        # is still between reservation and persistence.
+        with barrier:
+            for thread_id, thread_path in sorted(normalized_paths):
+                events = read_jsonl_strict(thread_path)
+                messages = _validated_delivery_messages(
+                    events,
                     thread_id=thread_id,
-                    events=tuple(events),
-                    messages=messages,
-                    unread=unread,
-                    seen=seen,
-                    upto_message=len(messages),
                 )
-            )
-            if len(messages) > seen:
-                next_cursor[thread_id] = len(messages)
+                seen = cursor.get(thread_id, 0)
+                unread = tuple(
+                    message
+                    for index, message in enumerate(messages, start=1)
+                    if index > seen and message.get("from") != agent
+                )
+                snapshots.append(
+                    DeliveryThreadSnapshot(
+                        thread_id=thread_id,
+                        events=tuple(events),
+                        messages=messages,
+                        unread=unread,
+                        seen=seen,
+                        upto_message=len(messages),
+                    )
+                )
+                if len(messages) > seen:
+                    next_cursor[thread_id] = len(messages)
 
         rendered = render(tuple(snapshots))
         if isinstance(rendered, DeliveryOutput):
@@ -1991,12 +2046,13 @@ def _codex_receipt(
     binary: str | None = None,
     error: str | None = None,
     version: str | None = None,
+    verified: bool = True,
 ) -> dict[str, Any]:
     receipt = {
         "adapter": "codex_queue",
         "session_id": binding["session_id"],
         "generation": binding["generation"],
-        "verified": True,
+        "verified": verified,
         "healthy": healthy,
         "checked_at": checked_at,
     }
@@ -2009,6 +2065,33 @@ def _codex_receipt(
     return receipt
 
 
+def probe_codex_version(
+    binary: str,
+    *,
+    runner: Callable[..., Any] = subprocess.run,
+    timeout: float = 5.0,
+) -> str | None:
+    """Verify one resolved Codex executable without invoking a shell."""
+
+    if not isinstance(binary, str) or not binary:
+        raise ValueError("binary must be non-empty")
+    try:
+        completed = runner(
+            [binary, "--version"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            shell=False,
+        )
+    except Exception:
+        return None
+    if completed.returncode != 0 or not isinstance(completed.stdout, str):
+        return None
+    lines = [line.strip() for line in completed.stdout.splitlines() if line.strip()]
+    return lines[0] if lines else None
+
+
 def dispatch_codex_pending_once(
     paths: RuntimePaths,
     *,
@@ -2017,11 +2100,11 @@ def dispatch_codex_pending_once(
     expected_session_id: str | None = None,
     expected_generation: int | None = None,
     resolve_binary: Callable[[str], str | None] = shutil.which,
+    version_probe: Callable[[str], str | None] = probe_codex_version,
     runner: Callable[..., Any] = subprocess.run,
     now: float | None = None,
     timeout: float = 10.0,
     process_alive: Callable[[int], bool] | None = None,
-    version: str | None = None,
 ) -> dict[str, Any] | None:
     """Attempt at most one eligible Codex queue wake without a shell."""
 
@@ -2103,6 +2186,39 @@ def dispatch_codex_pending_once(
             now=timestamp,
         )
         return {"state": "failed", "wake_id": wake["wake_id"]} if marked else None
+    try:
+        version = version_probe(binary)
+    except Exception:
+        version = None
+    if not isinstance(version, str) or not version.strip():
+        error = "codex version probe failed"
+        registry.update_adapter_receipt(
+            project_root,
+            channel_id,
+            "codex",
+            expected_session_id=binding["session_id"],
+            expected_generation=binding["generation"],
+            adapter_receipt=_codex_receipt(
+                binding,
+                checked_at=timestamp,
+                healthy=False,
+                binary=binary,
+                error=error,
+                verified=False,
+            ),
+            now=timestamp,
+        )
+        marked = outbox.mark_failed(
+            channel_id,
+            "codex",
+            binding["generation"],
+            wake_id=wake["wake_id"],
+            dispatch_id=wake["dispatch_id"],
+            error=error,
+            now=timestamp,
+        )
+        return {"state": "failed", "wake_id": wake["wake_id"]} if marked else None
+    version = version.strip()
     token = (
         f"[TRAODOI_WAKE] channel={_safe_wake_channel(channel_id)} "
         f"upto={wake['upto_event']}; run standalone traodoi join now"

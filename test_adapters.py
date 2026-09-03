@@ -45,7 +45,14 @@ class AdapterStateTests(unittest.TestCase):
             now=now,
         )
 
-    def dispatch(self, *, runner, now=100.0, resolver=lambda _name: "C:/fake/codex.exe"):
+    def dispatch(
+        self,
+        *,
+        runner,
+        now=100.0,
+        resolver=lambda _name: "C:/fake/codex.exe",
+        version_probe=lambda _binary: "codex-cli test-version",
+    ):
         self.lease.heartbeat(now=now)
         return bridge.dispatch_codex_pending_once(
             self.paths,
@@ -54,6 +61,7 @@ class AdapterStateTests(unittest.TestCase):
             expected_session_id=self.binding["session_id"],
             expected_generation=self.binding["generation"],
             resolve_binary=resolver,
+            version_probe=version_probe,
             runner=runner,
             now=now,
             process_alive=lambda _pid: True,
@@ -95,6 +103,105 @@ class AdapterStateTests(unittest.TestCase):
         updated = self.registry.get(self.project, self.channel, "codex")
         self.assertEqual(receipt, updated["adapter_receipt"])
         self.assertEqual(101.0, updated["last_seen"])
+
+    def test_older_failure_cannot_replace_newer_healthy_receipt(self):
+        newer = {
+            "adapter": "codex_queue",
+            "session_id": "codex-session",
+            "generation": 1,
+            "verified": True,
+            "healthy": True,
+            "checked_at": 110.0,
+            "binary": "C:/fake/codex.exe",
+            "version": "codex-cli 1.0",
+        }
+        older = {
+            **newer,
+            "healthy": False,
+            "checked_at": 105.0,
+            "error": "older probe failed",
+        }
+
+        self.assertTrue(
+            self.registry.update_adapter_receipt(
+                self.project,
+                self.channel,
+                "codex",
+                expected_session_id="codex-session",
+                expected_generation=1,
+                adapter_receipt=newer,
+                now=110.0,
+            )
+        )
+        self.assertFalse(
+            self.registry.update_adapter_receipt(
+                self.project,
+                self.channel,
+                "codex",
+                expected_session_id="codex-session",
+                expected_generation=1,
+                adapter_receipt=older,
+                now=120.0,
+            )
+        )
+        self.assertEqual(
+            newer,
+            self.registry.get(self.project, self.channel, "codex")[
+                "adapter_receipt"
+            ],
+        )
+
+    def test_older_success_cannot_replace_newer_failed_receipt(self):
+        newer = {
+            "adapter": "codex_queue",
+            "session_id": "codex-session",
+            "generation": 1,
+            "verified": True,
+            "healthy": False,
+            "checked_at": 110.0,
+            "binary": "C:/fake/codex.exe",
+            "version": "codex-cli 1.0",
+            "error": "newer queue failure",
+        }
+        older = {
+            "adapter": "codex_queue",
+            "session_id": "codex-session",
+            "generation": 1,
+            "verified": True,
+            "healthy": True,
+            "checked_at": 105.0,
+            "binary": "C:/fake/codex.exe",
+            "version": "codex-cli 1.0",
+        }
+
+        self.assertTrue(
+            self.registry.update_adapter_receipt(
+                self.project,
+                self.channel,
+                "codex",
+                expected_session_id="codex-session",
+                expected_generation=1,
+                adapter_receipt=newer,
+                now=110.0,
+            )
+        )
+        self.assertFalse(
+            self.registry.update_adapter_receipt(
+                self.project,
+                self.channel,
+                "codex",
+                expected_session_id="codex-session",
+                expected_generation=1,
+                adapter_receipt=older,
+                now=120.0,
+            )
+        )
+        self.assertEqual(
+            newer,
+            self.registry.get(self.project, self.channel, "codex")[
+                "adapter_receipt"
+            ],
+        )
 
     def test_outbox_dispatch_failure_and_coverage_are_exact_cas(self):
         wake = self.claim()
@@ -180,6 +287,7 @@ class AdapterStateTests(unittest.TestCase):
                 "healthy": True,
                 "checked_at": 100.0,
                 "binary": "C:/fake/codex.exe",
+                "version": "codex-cli test-version",
             },
             persisted["adapter_receipt"],
         )
@@ -273,6 +381,53 @@ class AdapterStateTests(unittest.TestCase):
         ]
         self.assertFalse(receipt["healthy"])
         self.assertEqual("codex executable was not found", receipt["error"])
+
+    def test_codex_version_probe_uses_exact_argv_without_shell(self):
+        calls = []
+
+        def runner(argv, **kwargs):
+            calls.append((argv, kwargs))
+            return SimpleNamespace(
+                returncode=0,
+                stdout="codex-cli 0.151.0-alpha.7.2\n",
+                stderr="",
+            )
+
+        version = bridge.probe_codex_version(
+            "C:/Program Files/Codex/codex.exe",
+            runner=runner,
+            timeout=4.0,
+        )
+
+        self.assertEqual("codex-cli 0.151.0-alpha.7.2", version)
+        self.assertEqual(
+            ["C:/Program Files/Codex/codex.exe", "--version"],
+            calls[0][0],
+        )
+        self.assertEqual(4.0, calls[0][1]["timeout"])
+        self.assertIs(calls[0][1]["shell"], False)
+
+    def test_failed_version_probe_degrades_and_backs_off_without_queue(self):
+        self.claim()
+        queue_calls = []
+
+        result = self.dispatch(
+            runner=lambda argv, **_kwargs: queue_calls.append(argv),
+            version_probe=lambda _binary: None,
+        )
+
+        self.assertEqual("failed", result["state"])
+        self.assertEqual([], queue_calls)
+        wake = self.outbox.get_wake(self.channel, "codex", 1)
+        self.assertEqual("pending", wake["state"])
+        self.assertEqual(101.0, wake["next_retry_at"])
+        receipt = self.registry.get(self.project, self.channel, "codex")[
+            "adapter_receipt"
+        ]
+        self.assertFalse(receipt["verified"])
+        self.assertFalse(receipt["healthy"])
+        self.assertEqual("codex version probe failed", receipt["error"])
+        self.assertNotIn("version", receipt)
 
     def test_unknown_runner_outcome_is_ambiguous_without_raw_error_or_retry(self):
         self.claim()
@@ -600,7 +755,8 @@ class ClaudeHookTests(unittest.TestCase):
     def test_session_start_execution_exception_degrades_exact_owner(self):
         from hooks import claude_session_start
 
-        self._mark_healthy()
+        healthy_at = self.binding["last_seen"] + 1.0
+        self._mark_healthy(checked_at=healthy_at)
 
         def failed_runner(_argv, **_kwargs):
             raise OSError("raw internal failure")
@@ -609,6 +765,7 @@ class ClaudeHookTests(unittest.TestCase):
             self.payload,
             paths=self.paths,
             runner=failed_runner,
+            now=healthy_at + 1.0,
             process_alive=lambda _pid: True,
         )
 
@@ -784,7 +941,8 @@ class ClaudeHookTests(unittest.TestCase):
     def test_stop_exception_degrades_owner_and_marks_known_wake_failed(self):
         from hooks import claude_stop
 
-        self._mark_healthy()
+        healthy_at = self.binding["last_seen"] + 1.0
+        self._mark_healthy(checked_at=healthy_at)
         upto = self._append_message("codex")
         outbox = bridge.WakeOutbox(self.paths.wake_outbox_path)
         wake = outbox.claim_wake(self.channel, "claude", 1, upto_event=upto)
@@ -798,6 +956,7 @@ class ClaudeHookTests(unittest.TestCase):
                 self._stop_payload(),
                 paths=self.paths,
                 max_wait=0,
+                wall_clock=lambda: healthy_at + 1.0,
                 process_alive=lambda _pid: True,
             )
 

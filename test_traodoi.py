@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from types import SimpleNamespace
@@ -23,6 +24,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         self.script = Path(__file__).with_name("traodoi.py")
         self.env = os.environ.copy()
         self.env["TRAODOI_HOME"] = str(self.home)
+        self.env["PATH"] = str(Path(sys.executable).parent)
 
     def run_cli(self, *args, success=True):
         result = subprocess.run(
@@ -602,6 +604,9 @@ class TraoDoiConnectedCliTests(unittest.TestCase):
         self.script = Path(__file__).with_name("traodoi.py")
         self.env = os.environ.copy()
         self.env["TRAODOI_HOME"] = str(self.home)
+        # Production wake wiring is enabled by default. Keep subprocess tests
+        # hermetic: this PATH contains Python but no real Codex executable.
+        self.env["PATH"] = str(Path(sys.executable).parent)
         self.env.pop("TRAODOI_PROJECT_ROOT", None)
         self.env.pop("TRAODOI_CHANNEL_ID", None)
         self.env.pop("CODEX_THREAD_ID", None)
@@ -839,11 +844,14 @@ class TraoDoiConnectedCliTests(unittest.TestCase):
             "codex",
             "codex-a",
             {
+                "adapter": "codex_queue",
                 "verified": True,
                 "healthy": True,
                 "session_id": "codex-a",
                 "generation": 1,
                 "checked_at": time.time(),
+                "binary": "C:/fake/codex.exe",
+                "version": "codex-cli test-version",
             },
         )
         presence = self.bus / "presence"
@@ -860,6 +868,76 @@ class TraoDoiConnectedCliTests(unittest.TestCase):
         self.assertIn("CLAUDE DEGRADED", result.stdout)
         self.assertIn("CODEX BUSY", result.stdout)
         self.assertNotIn("PID", result.stdout.upper())
+
+
+class TraoDoiProductionDispatchTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        self.paths = bridge.RuntimePaths(home=Path(self.temp_dir.name))
+        self.project = self.paths.home / "project"
+        self.channel = "channel-1"
+        self.context = bridge.save_app_context(
+            self.paths, self.project, self.channel
+        )
+        bridge.AppLease.acquire(
+            self.paths.app_lease_path,
+            self.paths.bus_path,
+            pid=os.getpid(),
+        )
+        self.binding = bridge.BindingRegistry(self.paths.bindings_path).bind(
+            self.project, self.channel, "codex", "codex-session"
+        )
+        self.paths_patch = patch.multiple(
+            traodoi,
+            RUNTIME_PATHS=self.paths,
+            BUS=str(self.paths.bus_path),
+            THREADS=str(self.paths.bus_path / "threads"),
+            CURSORS=str(self.paths.bus_path / "cursors"),
+            PRESENCE=str(self.paths.bus_path / "presence"),
+            CONFIG_PATH=str(self.paths.bus_path / "config.json"),
+            EVENTS=str(self.paths.bus_path / "events.log"),
+        )
+        self.paths_patch.start()
+        self.addCleanup(self.paths_patch.stop)
+
+    def test_wake_persistence_calls_one_injected_codex_dispatch_attempt(self):
+        calls = []
+
+        def dispatcher(paths, **kwargs):
+            wake = bridge.WakeOutbox(paths.wake_outbox_path).get_wake(
+                self.channel, "codex", self.binding["generation"]
+            )
+            self.assertIsNotNone(wake)
+            calls.append(kwargs)
+            return {"state": "dispatched", "wake_id": wake["wake_id"]}
+
+        claims = traodoi._queue_wakes_best_effort(
+            "claude", 9, codex_dispatcher=dispatcher
+        )
+
+        self.assertEqual(1, len(claims))
+        self.assertEqual(1, len(calls))
+        self.assertEqual("codex-session", calls[0]["expected_session_id"])
+        self.assertEqual(1, calls[0]["expected_generation"])
+
+    def test_dispatch_exception_warns_without_losing_persisted_wake(self):
+        warning = io.StringIO()
+
+        def failed_dispatcher(_paths, **_kwargs):
+            raise OSError("queue unavailable")
+
+        with patch.object(traodoi.sys, "stderr", warning):
+            claims = traodoi._queue_wakes_best_effort(
+                "claude", 11, codex_dispatcher=failed_dispatcher
+            )
+
+        self.assertEqual(1, len(claims))
+        wake = bridge.WakeOutbox(self.paths.wake_outbox_path).get_wake(
+            self.channel, "codex", self.binding["generation"]
+        )
+        self.assertEqual(11, wake["upto_event"])
+        self.assertIn("DEGRADED", warning.getvalue())
 
 
 class TraoDoiViewLifecycleTests(unittest.TestCase):
@@ -1174,6 +1252,107 @@ class TraoDoiJoinOutputAtomicityTests(unittest.TestCase):
         self.assertEqual("joined", json.loads(output)["status"])
         cursor = bridge.read_mapping(self.bus / "cursors" / "codex.json")
         self.assertEqual(1, cursor["wake-ack-degraded"])
+
+    def test_join_barrier_never_acks_past_reserved_unseen_lower_sequence(self):
+        threads_path = self.bus / "threads"
+        threads_path.mkdir(parents=True, exist_ok=True)
+        lower_path = threads_path / "a-lower.jsonl"
+        lower_path.write_bytes(b"")
+        later_path = threads_path / "z-later.jsonl"
+        bridge.append_jsonl(
+            later_path,
+            {
+                "kind": "message",
+                "from": "user",
+                "at": "2026-09-04T12:00:00+07:00",
+                "round": 0,
+                "agree": False,
+                "text": "later",
+                "event_seq": 2,
+            },
+        )
+        outbox = bridge.WakeOutbox(self.paths.wake_outbox_path)
+        wake = outbox.claim_wake(
+            self.channel, "codex", 1, upto_event=2, now=100.0
+        )
+        dispatch = outbox.begin_dispatch(
+            self.channel,
+            "codex",
+            1,
+            wake_id=wake["wake_id"],
+            now=100.0,
+        )
+        self.assertTrue(
+            outbox.mark_dispatched(
+                self.channel,
+                "codex",
+                1,
+                wake_id=wake["wake_id"],
+                dispatch_id=dispatch["dispatch_id"],
+                now=100.0,
+            )
+        )
+
+        original_append = bridge.append_jsonl
+        lower_reserved = threading.Event()
+        release_lower = threading.Event()
+        join_started = threading.Event()
+        join_finished = threading.Event()
+        failures = []
+
+        def blocking_append(path, record):
+            if Path(path) == lower_path:
+                lower_reserved.set()
+                if not release_lower.wait(timeout=5):
+                    raise TimeoutError("test did not release lower append")
+            return original_append(path, record)
+
+        def write_lower():
+            try:
+                bridge.EventJournal(self.paths.event_sequence_path).append(
+                    lower_path,
+                    {
+                        "kind": "message",
+                        "from": "user",
+                        "at": "2026-09-04T11:59:59+07:00",
+                        "round": 0,
+                        "agree": False,
+                        "text": "lower",
+                    },
+                )
+            except BaseException as exc:
+                failures.append(exc)
+
+        def join_codex():
+            join_started.set()
+            try:
+                self.join()
+            except BaseException as exc:
+                failures.append(exc)
+            finally:
+                join_finished.set()
+
+        with patch.object(bridge, "append_jsonl", side_effect=blocking_append):
+            writer = threading.Thread(target=write_lower)
+            joiner = threading.Thread(target=join_codex)
+            writer.start()
+            self.assertTrue(lower_reserved.wait(timeout=5))
+            joiner.start()
+            self.assertTrue(join_started.wait(timeout=5))
+            try:
+                self.assertFalse(join_finished.wait(timeout=0.2))
+                self.assertIsNotNone(
+                    outbox.get_wake(self.channel, "codex", 1)
+                )
+            finally:
+                release_lower.set()
+                writer.join(timeout=5)
+                joiner.join(timeout=5)
+
+        self.assertFalse(writer.is_alive())
+        self.assertFalse(joiner.is_alive())
+        self.assertEqual([], failures)
+        self.assertIsNone(outbox.get_wake(self.channel, "codex", 1))
 
     def test_join_project_only_uses_saved_channel_for_codex_instruction(self):
         bridge.save_app_context(self.paths, self.project, self.channel)

@@ -13,13 +13,18 @@ from typing import Any
 
 TRAODOI_CONNECT_START = "<!-- TRAODOI_CONNECT_START -->"
 TRAODOI_CONNECT_END = "<!-- TRAODOI_CONNECT_END -->"
+TRAODOI_HOOK_SIGNATURE = "--traodoi-managed-hook-v1"
 
 
 def _hook_command(python_executable: str, script: Path, *, stop: bool) -> dict[str, Any]:
     command = {
         "type": "command",
         "command": python_executable,
-        "args": [str(script.resolve(strict=False))],
+        "args": [
+            str(script.resolve(strict=False)),
+            TRAODOI_HOOK_SIGNATURE,
+            "Stop" if stop else "SessionStart",
+        ],
         "timeout": 32_400 if stop else 10,
     }
     if stop:
@@ -28,10 +33,12 @@ def _hook_command(python_executable: str, script: Path, *, stop: bool) -> dict[s
 
 
 def _is_own_hook(command: Any, expected: dict[str, Any]) -> bool:
+    args = command.get("args") if isinstance(command, dict) else None
     return (
         isinstance(command, dict)
         and command.get("type") == "command"
-        and command.get("args") == expected["args"]
+        and isinstance(args, list)
+        and args[1:] == expected["args"][1:]
     )
 
 
@@ -167,21 +174,32 @@ def _read_settings(path: Path) -> dict[str, Any]:
     return value
 
 
-def _atomic_write_text(path: Path, text: str) -> None:
+def _atomic_write_bytes(path: Path, content: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temp_name = tempfile.mkstemp(
         dir=path.parent, prefix=f".{path.name}.", suffix=".tmp"
     )
     temp_path = Path(temp_name)
     try:
-        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(text)
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temp_path, path)
     except BaseException:
         temp_path.unlink(missing_ok=True)
         raise
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    _atomic_write_bytes(path, text.encode("utf-8"))
+
+
+def _restore_snapshot(path: Path, original: bytes | None) -> None:
+    if original is None:
+        path.unlink(missing_ok=True)
+    else:
+        _atomic_write_bytes(path, original)
 
 
 def _backup(path: Path, stamp: str) -> Path | None:
@@ -215,6 +233,10 @@ def prepare_user_install(
         raise ValueError("python_executable must be non-empty")
     settings_path = user_home / ".claude" / "settings.json"
     agents_path = user_home / ".codex" / "AGENTS.md"
+    originals = {
+        settings_path: settings_path.read_bytes() if settings_path.exists() else None,
+        agents_path: agents_path.read_bytes() if agents_path.exists() else None,
+    }
 
     settings = _read_settings(settings_path)
     existing_agents = (
@@ -260,10 +282,34 @@ def prepare_user_install(
             backup = _backup(path, stamp)
             if backup is not None:
                 report["backups"].append(str(backup))
-    if settings_changed:
-        _atomic_write_text(settings_path, settings_text)
-    if agents_changed:
-        _atomic_write_text(agents_path, next_agents)
+    changed_paths = [
+        path
+        for path, path_changed in (
+            (settings_path, settings_changed),
+            (agents_path, agents_changed),
+        )
+        if path_changed
+    ]
+    try:
+        if settings_changed:
+            _atomic_write_text(settings_path, settings_text)
+        if agents_changed:
+            _atomic_write_text(agents_path, next_agents)
+    except BaseException as write_error:
+        rollback_errors = []
+        for path in reversed(changed_paths):
+            try:
+                _restore_snapshot(path, originals[path])
+            except BaseException as rollback_error:
+                rollback_errors.append((path, rollback_error))
+        if rollback_errors:
+            details = "; ".join(
+                f"{path}: {error}" for path, error in rollback_errors
+            )
+            raise RuntimeError(
+                f"install write failed ({write_error}); rollback failed ({details})"
+            ) from write_error
+        raise
     return report
 
 

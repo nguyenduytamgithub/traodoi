@@ -43,6 +43,7 @@ from traodoi_bridge import (
     WakeOutbox,
     agent_connection_status,
     deliver_unread,
+    dispatch_codex_pending_once,
     queue_recipient_wakes,
     resolve_app_context,
     save_app_context,
@@ -261,18 +262,50 @@ def _append(path, record):
     return EventJournal(RUNTIME_PATHS.event_sequence_path).append(path, record)
 
 
-def _queue_wakes_best_effort(sender, event_seq):
+def _dispatch_codex_wake_best_effort(paths, context, *, dispatcher=None):
+    """Attempt one pending Codex wake; delivery failures stay observational."""
+
+    try:
+        binding = BindingRegistry(paths.bindings_path).get(
+            context.project_root, context.channel_id, "codex"
+        )
+        if binding is None:
+            return None
+        dispatch = dispatch_codex_pending_once if dispatcher is None else dispatcher
+        return dispatch(
+            paths,
+            project_root=context.project_root,
+            channel_id=context.channel_id,
+            expected_session_id=binding["session_id"],
+            expected_generation=binding["generation"],
+        )
+    except Exception as exc:
+        print(
+            f"CANH BAO DEGRADED: khong dispatch duoc Codex wake ({exc}).",
+            file=sys.stderr,
+        )
+        return None
+
+
+def _queue_wakes_best_effort(sender, event_seq, *, codex_dispatcher=None):
     try:
         context = resolve_app_context(RUNTIME_PATHS)
         if context is None:
             return []
-        return queue_recipient_wakes(
+        claims = queue_recipient_wakes(
             RUNTIME_PATHS,
             project_root=context.project_root,
             channel_id=context.channel_id,
             sender=sender,
             upto_event=event_seq,
         )
+        if any(claim["agent"] == "codex" for claim in claims):
+            _dispatch_codex_wake_best_effort(
+                RUNTIME_PATHS,
+                context,
+                dispatcher=codex_dispatcher,
+            )
+        return claims
     except Exception as exc:
         # Message/decision is already durable. Wake bookkeeping is observation
         # only and must never roll back or kill a governance command.
@@ -699,6 +732,7 @@ def cmd_read(args):
         render=render,
         output=output,
         peek=bool(args.peek),
+        sequence_path=RUNTIME_PATHS.event_sequence_path,
     )
     if not args.peek:
         try:
@@ -1316,6 +1350,7 @@ def cmd_join(args):
         thread_paths,
         render=render,
         output=output,
+        sequence_path=paths.event_sequence_path,
     )
     try:
         _ack_wake_coverage(
@@ -1780,6 +1815,7 @@ def _run_constructed_view(args, paths, on_ready, root, tk, ttk):
                 context_var.set(
                     f"Dự án: {context.project_root}   |   Kênh: {context.channel_id}"
                 )
+                _dispatch_codex_wake_best_effort(paths, context)
                 statuses = _connection_statuses(paths, context)
                 status_var.set("   |   ".join(
                     f"{item['agent'].upper()} {item['label']} - {item['reason']}"

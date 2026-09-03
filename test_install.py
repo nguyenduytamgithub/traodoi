@@ -2,6 +2,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import install
 
@@ -60,14 +61,23 @@ class InstallerTests(unittest.TestCase):
             {
                 "type": "command",
                 "command": self.python,
-                "args": [str((self.repo / "hooks" / "claude_session_start.py").resolve())],
+                "args": [
+                    str((self.repo / "hooks" / "claude_session_start.py").resolve()),
+                    install.TRAODOI_HOOK_SIGNATURE,
+                    "SessionStart",
+                ],
                 "timeout": 10,
             },
             session,
         )
         self.assertEqual(self.python, stop["command"])
         self.assertEqual(
-            [str((self.repo / "hooks" / "claude_stop.py").resolve())], stop["args"]
+            [
+                str((self.repo / "hooks" / "claude_stop.py").resolve()),
+                install.TRAODOI_HOOK_SIGNATURE,
+                "Stop",
+            ],
+            stop["args"],
         )
         self.assertEqual(32_400, stop["timeout"])
         self.assertIs(stop["asyncRewake"], True)
@@ -113,11 +123,121 @@ class InstallerTests(unittest.TestCase):
             for entry in settings["hooks"]["SessionStart"]
             for command in entry["hooks"]
             if command.get("args") == [
-                str((self.repo / "hooks" / "claude_session_start.py").resolve())
+                str((self.repo / "hooks" / "claude_session_start.py").resolve()),
+                install.TRAODOI_HOOK_SIGNATURE,
+                "SessionStart",
             ]
         ]
         self.assertEqual(1, len(own_session))
         self.assertEqual(new_python, own_session[0]["command"])
+
+    def test_reinstall_from_moved_checkout_replaces_stale_managed_hooks(self):
+        self.prepare_existing()
+        old_repo = Path(self.temp_dir.name) / "old checkout"
+        new_repo = Path(self.temp_dir.name) / "new checkout"
+        old_repo.mkdir()
+        new_repo.mkdir()
+        install.prepare_user_install(
+            home=self.home,
+            repo_root=old_repo,
+            python_executable=self.python,
+            now="20260904-120001",
+        )
+
+        install.prepare_user_install(
+            home=self.home,
+            repo_root=new_repo,
+            python_executable=self.python,
+            now="20260904-120002",
+        )
+
+        settings = json.loads(self.settings_path.read_text(encoding="utf-8"))
+        expected_scripts = {
+            "SessionStart": "claude_session_start.py",
+            "Stop": "claude_stop.py",
+        }
+        for event_name, script_name in expected_scripts.items():
+            commands = [
+                command
+                for entry in settings["hooks"][event_name]
+                for command in entry["hooks"]
+                if isinstance(command.get("args"), list)
+                and command["args"]
+                and Path(command["args"][0]).name == script_name
+            ]
+            with self.subTest(event_name=event_name):
+                self.assertEqual(1, len(commands))
+                self.assertEqual(
+                    str((new_repo / "hooks" / script_name).resolve()),
+                    commands[0]["args"][0],
+                )
+                self.assertEqual(
+                    [install.TRAODOI_HOOK_SIGNATURE, event_name],
+                    commands[0]["args"][1:],
+                )
+        self.assertEqual(
+            "keep",
+            settings["hooks"]["SessionStart"][0]["hooks"][0]["command"],
+        )
+
+    def test_second_write_failure_rolls_back_both_files_to_exact_bytes(self):
+        self.prepare_existing()
+        original_settings = self.settings_path.read_bytes()
+        original_agents = self.agents_path.read_bytes()
+        real_write = install._atomic_write_text
+
+        def fail_after_partial_second_write(path, text):
+            if path == self.agents_path:
+                path.write_bytes(b"partial second write")
+                raise OSError("injected second write failure")
+            return real_write(path, text)
+
+        with patch.object(
+            install,
+            "_atomic_write_text",
+            side_effect=fail_after_partial_second_write,
+        ):
+            with self.assertRaisesRegex(OSError, "injected second write failure"):
+                self.run_prepare()
+
+        self.assertEqual(original_settings, self.settings_path.read_bytes())
+        self.assertEqual(original_agents, self.agents_path.read_bytes())
+        self.assertTrue(
+            self.settings_path.with_name(
+                "settings.json.traodoi-backup-20260904-120000"
+            ).exists()
+        )
+        self.assertTrue(
+            self.agents_path.with_name(
+                "AGENTS.md.traodoi-backup-20260904-120000"
+            ).exists()
+        )
+
+    def test_write_and_rollback_failures_are_both_reported(self):
+        self.prepare_existing()
+        real_write = install._atomic_write_text
+
+        def fail_second_write(path, text):
+            if path == self.agents_path:
+                raise OSError("write failure")
+            return real_write(path, text)
+
+        with (
+            patch.object(
+                install,
+                "_atomic_write_text",
+                side_effect=fail_second_write,
+            ),
+            patch.object(
+                install,
+                "_restore_snapshot",
+                side_effect=OSError("rollback failure"),
+            ),
+        ):
+            with self.assertRaisesRegex(
+                RuntimeError, "write failure.*rollback failed.*rollback failure"
+            ):
+                self.run_prepare()
 
     def test_uninstall_removes_only_traodoi_entries_and_marker_block(self):
         self.prepare_existing()
