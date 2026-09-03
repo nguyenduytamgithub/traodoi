@@ -27,6 +27,16 @@ import sys
 import time
 import unicodedata
 from datetime import datetime, timezone
+from pathlib import Path
+
+from traodoi_bridge import (
+    DegradedStateError,
+    EventJournal,
+    InvalidStateError,
+    RuntimePaths,
+    deliver_unread,
+    queue_recipient_wakes,
+)
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 # Kiem thu PHAI tro sang thu muc khac bang bien moi truong TRAODOI_HOME.
@@ -236,12 +246,29 @@ def _thread_path(thread_id):
 
 
 def _append(path, record):
-    """Ghi mot dong JSON. Mo che do 'a' nen kernel noi duoi file, khong dap."""
-    line = json.dumps(record, ensure_ascii=False) + "\n"
-    with open(path, "a", encoding="utf-8", newline="\n") as handle:
-        handle.write(line)
-        handle.flush()
-        os.fsync(handle.fileno())
+    """Ghi mot event co sequence duy nhat tren toan bus va tra ve sequence."""
+    paths = RuntimePaths(home=Path(BUS))
+    return EventJournal(paths.event_sequence_path).append(path, record)
+
+
+def _queue_wakes_best_effort(sender, event_seq):
+    project_root = os.environ.get("TRAODOI_PROJECT_ROOT")
+    channel_id = os.environ.get("TRAODOI_CHANNEL_ID")
+    if not project_root or not channel_id:
+        return []
+    try:
+        return queue_recipient_wakes(
+            RuntimePaths(home=Path(BUS)),
+            project_root=project_root,
+            channel_id=channel_id,
+            sender=sender,
+            upto_event=event_seq,
+        )
+    except Exception as exc:
+        # Message/decision is already durable. Wake bookkeeping is observation
+        # only and must never roll back or kill a governance command.
+        print(f"CANH BAO DEGRADED: khong ghi duoc wake ({exc}).", file=sys.stderr)
+        return []
 
 
 _EVENTS_CACHE = {}
@@ -405,10 +432,11 @@ def cmd_new(args):
         "context": _repo_context(),
         "debate_allowed": bool(getattr(args, "debate", False)),
     })
-    _append(path, {
+    message_seq = _append(path, {
         "kind": "message", "from": args.sender, "at": created,
         "round": 1, "agree": False, "text": body,
     })
+    _queue_wakes_best_effort(args.sender, message_seq)
     _log_event(f"NEW  {thread_id}  <- {args.sender}: {args.title}")
     print(f"Da tao thread: {thread_id}")
     print(f"Vong 1/{int(args.max_rounds or cfg['max_rounds'])} - dang cho ben kia tra loi.")
@@ -466,12 +494,13 @@ def cmd_post(args):
         )
 
     at = _now()
-    _append(_thread_path(args.thread), {
+    message_seq = _append(_thread_path(args.thread), {
         "kind": "message", "from": args.sender, "at": at,
         "round": used + 1 if counts else used, "agree": bool(args.agree),
         "text": body, "head": _repo_context()["head"],
         "counts_round": counts,
     })
+    _queue_wakes_best_effort(args.sender, message_seq)
     set_presence(args.sender, "idle")
     path = _thread_path(args.thread)
     if args.agree and (is_operator or args.sender == state["decider"]):
@@ -523,8 +552,9 @@ def cmd_decide(args):
     body = _text_from_args(args)
     at = _now()
     path = _thread_path(args.thread)
-    _append(path, {"kind": "decision", "from": args.by, "at": at,
-                   "text": body})
+    decision_seq = _append(path, {"kind": "decision", "from": args.by, "at": at,
+                                "text": body})
+    _queue_wakes_best_effort(args.by, decision_seq)
     _append(path, {"kind": "meta_update", "at": at, "status": "closed",
                    "reason": f"chot boi {args.by}"})
     _log_event(f"DECIDE {args.thread} <- {args.by}")
@@ -564,38 +594,53 @@ def _all_thread_ids():
 def cmd_read(args):
     """In cac tin NHAN chua doc cua mot agent, roi danh dau da doc."""
     agent = args.agent
-    cursor = _load_cursor(agent)
-    found = 0
-    for thread_id in _all_thread_ids():
-        state = fold(_read_events(thread_id))
-        seen = int(cursor.get(thread_id, 0))
-        fresh = [
-            (i, m) for i, m in enumerate(state["messages"], start=1)
-            if i > seen and m.get("from") != agent
-        ]
-        if not fresh:
-            continue
-        found += len(fresh)
-        print(context_banner(state))
-        limit = int(state["max_rounds"])
-        used = round_of(state, agent)
-        print("=" * 72)
-        print(f"THREAD {thread_id}  [{state['status']}]  {state['title']}")
-        print(f"  ban da dung {used}/{limit} vong | nguoi chot: {state['decider']}")
-        print("=" * 72)
-        for _, msg in fresh:
-            tag = "CHOT" if msg.get("kind") == "decision" else (
-                "DONG Y" if msg.get("agree") else f"vong {msg.get('round')}"
-            )
-            print(f"\n--- {msg.get('from')} | {msg.get('at')} | {tag} ---")
-            print(msg.get("text", ""))
-        print()
-        if not args.peek:
-            cursor[thread_id] = len(state["messages"])
-    if not args.peek:
-        _save_cursor(agent, cursor)
-    if not found:
-        print(f"Khong co tin moi cho '{agent}'.")
+    thread_paths = {
+        thread_id: _thread_path(thread_id) for thread_id in _all_thread_ids()
+    }
+
+    def render(snapshots):
+        lines = []
+        found = 0
+        for snapshot in snapshots:
+            if not snapshot.unread:
+                continue
+            found += len(snapshot.unread)
+            state = fold(snapshot.events)
+            limit = int(state["max_rounds"])
+            used = round_of(state, agent)
+            lines.extend([
+                context_banner(state),
+                "=" * 72,
+                f"THREAD {snapshot.thread_id}  [{state['status']}]  {state['title']}",
+                f"  ban da dung {used}/{limit} vong | nguoi chot: {state['decider']}",
+                "=" * 72,
+            ])
+            for msg in snapshot.unread:
+                tag = "CHOT" if msg.get("kind") == "decision" else (
+                    "DONG Y" if msg.get("agree") else f"vong {msg.get('round')}"
+                )
+                lines.extend([
+                    "",
+                    f"--- {msg.get('from')} | {msg.get('at')} | {tag} ---",
+                    str(msg.get("text", "")),
+                ])
+            lines.append("")
+        if not found:
+            return f"Khong co tin moi cho '{agent}'.\n"
+        return "\n".join(lines) + "\n"
+
+    def output(text):
+        sys.stdout.write(text)
+        sys.stdout.flush()
+
+    deliver_unread(
+        _cursor_path(agent),
+        agent,
+        thread_paths,
+        render=render,
+        output=output,
+        peek=bool(args.peek),
+    )
     return 0
 
 
@@ -1362,6 +1407,9 @@ def main(argv=None):
 if __name__ == "__main__":
     try:
         sys.exit(main())
+    except (DegradedStateError, InvalidStateError) as exc:
+        print(f"DEGRADED: {exc}", file=sys.stderr)
+        sys.exit(2)
     except KeyboardInterrupt:
         print("\n[traodoi] dung.")
         sys.exit(130)

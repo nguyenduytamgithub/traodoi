@@ -6,6 +6,8 @@ import sys
 import tempfile
 import unittest
 
+import traodoi_bridge as bridge
+
 
 class TraoDoiGovernanceTests(unittest.TestCase):
     def setUp(self):
@@ -266,6 +268,155 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             "nguoi chot: claude",
             self.run_cli("show", "user-appoints-agent").stdout.lower(),
         )
+
+    def test_new_events_receive_monotonic_sequences_without_changing_governance(self):
+        self.new_thread("sequenced")
+        self.run_cli(
+            "post",
+            "sequenced",
+            "--from",
+            "claude",
+            "--text",
+            "Tra loi",
+        )
+        self.run_cli(
+            "decide",
+            "sequenced",
+            "--by",
+            "user",
+            "--text",
+            "Chot",
+        )
+
+        sequences = [event["event_seq"] for event in self.events("sequenced")]
+        self.assertEqual(list(range(1, len(sequences) + 1)), sequences)
+        self.assertIn("[closed]", self.run_cli("show", "sequenced").stdout)
+
+    def test_read_reports_degraded_and_does_not_advance_on_corrupt_jsonl(self):
+        self.new_thread("corrupt-read")
+        cursor_path = self.home / "cursors" / "codex.json"
+        cursor_path.parent.mkdir(parents=True, exist_ok=True)
+        original = b'{"corrupt-read":0}\n'
+        cursor_path.write_bytes(original)
+        thread_path = self.home / "threads" / "corrupt-read.jsonl"
+        with thread_path.open("a", encoding="utf-8") as handle:
+            handle.write("{not-json}\n")
+
+        result = self.run_cli("read", "--for", "codex", success=False)
+
+        self.assertIn("DEGRADED", result.stdout + result.stderr)
+        self.assertEqual(original, cursor_path.read_bytes())
+
+    def test_unconfigured_runtime_is_a_true_wake_noop(self):
+        self.new_thread("unbound-noop")
+
+        self.assertFalse((self.home / "wake_outbox.json").exists())
+
+    def test_new_post_and_decide_claim_only_recipient_wakes(self):
+        project_root = self.home / "project"
+        channel_id = "channel-1"
+        self.env["TRAODOI_PROJECT_ROOT"] = str(project_root)
+        self.env["TRAODOI_CHANNEL_ID"] = channel_id
+        paths = bridge.RuntimePaths(home=self.home)
+        registry = bridge.BindingRegistry(paths.bindings_path)
+        for agent in ("claude", "codex"):
+            registry.bind(
+                project_root,
+                channel_id,
+                agent,
+                f"session-{agent}",
+                now=100.0,
+            )
+        bridge.AppLease.acquire(
+            paths.app_lease_path,
+            self.home / "bus",
+            pid=os.getpid(),
+        )
+        outbox = bridge.WakeOutbox(paths.wake_outbox_path)
+
+        self.new_thread("wake-integration")
+        initial = list(bridge.read_mapping(paths.wake_outbox_path)["wakes"].values())
+        self.assertEqual({"claude", "codex"}, {record["agent"] for record in initial})
+        self.assertTrue(all(record["upto_event"] == 2 for record in initial))
+        for record in initial:
+            self.assertTrue(
+                outbox.clear_wake(
+                    channel_id,
+                    record["agent"],
+                    record["generation"],
+                    wake_id=record["wake_id"],
+                )
+            )
+
+        self.run_cli(
+            "post",
+            "wake-integration",
+            "--from",
+            "claude",
+            "--text",
+            "Tra loi",
+        )
+        after_post = list(bridge.read_mapping(paths.wake_outbox_path)["wakes"].values())
+        self.assertEqual(1, len(after_post))
+        self.assertEqual("codex", after_post[0]["agent"])
+        self.assertEqual(3, after_post[0]["upto_event"])
+        self.assertTrue(
+            outbox.clear_wake(
+                channel_id,
+                "codex",
+                after_post[0]["generation"],
+                wake_id=after_post[0]["wake_id"],
+            )
+        )
+
+        self.run_cli(
+            "decide",
+            "wake-integration",
+            "--by",
+            "user",
+            "--text",
+            "Chot",
+        )
+        after_decide = list(bridge.read_mapping(paths.wake_outbox_path)["wakes"].values())
+        self.assertEqual({"claude", "codex"}, {record["agent"] for record in after_decide})
+        self.assertTrue(all(record["upto_event"] == 4 for record in after_decide))
+
+    def test_wake_bookkeeping_failure_warns_but_keeps_durable_message(self):
+        project_root = self.home / "project"
+        channel_id = "channel-1"
+        self.env["TRAODOI_PROJECT_ROOT"] = str(project_root)
+        self.env["TRAODOI_CHANNEL_ID"] = channel_id
+        paths = bridge.RuntimePaths(home=self.home)
+        bridge.BindingRegistry(paths.bindings_path).bind(
+            project_root,
+            channel_id,
+            "codex",
+            "session-codex",
+            now=100.0,
+        )
+        bridge.AppLease.acquire(
+            paths.app_lease_path,
+            self.home / "bus",
+            pid=os.getpid(),
+        )
+        paths.wake_outbox_path.write_text("[]", encoding="utf-8")
+
+        result = self.run_cli(
+            "new",
+            "--id",
+            "degraded-wake",
+            "--title",
+            "Kiem thu warning",
+            "--from",
+            "user",
+            "--text",
+            "Tin van phai ben",
+        )
+
+        self.assertIn("DEGRADED", result.stdout + result.stderr)
+        messages = [event for event in self.events("degraded-wake") if event["kind"] == "message"]
+        self.assertEqual(["Tin van phai ben"], [message["text"] for message in messages])
+        self.assertEqual([], json.loads(paths.wake_outbox_path.read_text(encoding="utf-8")))
 
 
 if __name__ == "__main__":

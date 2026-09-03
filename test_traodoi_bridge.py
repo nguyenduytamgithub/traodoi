@@ -60,6 +60,48 @@ def _claim_clean_join(
         result_queue.put(("ok", session_id, binding["generation"]))
 
 
+def _append_sequenced_records(
+    sequence_path,
+    thread_path,
+    worker,
+    count,
+    start_event,
+    result_queue,
+):
+    journal = bridge.EventJournal(sequence_path)
+    if not start_event.wait(timeout=10):
+        result_queue.put(("timeout", worker, []))
+        return
+    sequences = [
+        journal.append(
+            thread_path,
+            {"kind": "message", "from": worker, "text": str(index)},
+        )
+        for index in range(count)
+    ]
+    result_queue.put(("ok", worker, sequences))
+
+
+def _deliver_once(cursor_path, thread_path, start_event, result_queue):
+    if not start_event.wait(timeout=10):
+        result_queue.put(("timeout", []))
+        return
+    rendered = []
+
+    def render(snapshots):
+        messages = [message["text"] for snapshot in snapshots for message in snapshot.unread]
+        return "\n".join(messages)
+
+    bridge.deliver_unread(
+        cursor_path,
+        "codex",
+        {"thread-1": thread_path},
+        render=render,
+        output=rendered.append,
+    )
+    result_queue.put(("ok", rendered))
+
+
 class RuntimePathsTests(unittest.TestCase):
     def test_resolve_uses_local_app_data_by_default(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -95,6 +137,8 @@ class RuntimePathsTests(unittest.TestCase):
 
         self.assertEqual(home / "app-lease.json", paths.app_lease_path)
         self.assertEqual(home / "bindings.json", paths.bindings_path)
+        self.assertEqual(home / "event-sequence.json", paths.event_sequence_path)
+        self.assertEqual(home / "wake_outbox.json", paths.wake_outbox_path)
 
 
 class StorageContractTests(unittest.TestCase):
@@ -282,6 +326,472 @@ class StorageContractTests(unittest.TestCase):
             },
             {(record["worker"], record["index"]) for record in records},
         )
+
+
+class EventJournalTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        self.home = Path(self.temp_dir.name)
+        self.sequence_path = self.home / "event-sequence.json"
+
+    def test_append_adds_positive_monotonic_sequence_and_preserves_legacy_lines(self):
+        thread_path = self.home / "threads" / "legacy.jsonl"
+        append_jsonl(thread_path, {"kind": "message", "text": "legacy"})
+        journal = bridge.EventJournal(self.sequence_path)
+
+        first = journal.append(thread_path, {"kind": "message", "text": "one"})
+        second = journal.append(thread_path, {"kind": "decision", "text": "two"})
+
+        records = [json.loads(line) for line in thread_path.read_text(encoding="utf-8").splitlines()]
+        self.assertNotIn("event_seq", records[0])
+        self.assertEqual([1, 2], [first, second])
+        self.assertEqual([1, 2], [record["event_seq"] for record in records[1:]])
+
+    def test_two_processes_never_duplicate_or_reorder_global_sequence(self):
+        thread_path = self.home / "threads" / "shared.jsonl"
+        context = multiprocessing.get_context("spawn")
+        start_event = context.Event()
+        result_queue = context.Queue()
+        workers = ("claude", "codex")
+        per_worker = 12
+        processes = [
+            context.Process(
+                target=_append_sequenced_records,
+                args=(
+                    self.sequence_path,
+                    thread_path,
+                    worker,
+                    per_worker,
+                    start_event,
+                    result_queue,
+                ),
+            )
+            for worker in workers
+        ]
+
+        try:
+            for process in processes:
+                process.start()
+            start_event.set()
+            for process in processes:
+                process.join(timeout=20)
+            for process in processes:
+                self.assertFalse(process.is_alive(), "sequence worker timed out")
+                self.assertEqual(0, process.exitcode)
+            results = [result_queue.get(timeout=5) for _process in processes]
+        finally:
+            for process in processes:
+                if process.is_alive():
+                    process.terminate()
+                    process.join(timeout=5)
+                process.close()
+            result_queue.close()
+            result_queue.join_thread()
+
+        self.assertTrue(all(result[0] == "ok" for result in results))
+        records = [json.loads(line) for line in thread_path.read_text(encoding="utf-8").splitlines()]
+        sequences = [record["event_seq"] for record in records]
+        self.assertEqual(list(range(1, per_worker * len(workers) + 1)), sequences)
+        self.assertEqual(len(sequences), len(set(sequences)))
+
+
+class _CursorDeliveryBase(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        self.home = Path(self.temp_dir.name)
+        self.cursor_path = self.home / "cursors" / "codex.json"
+        self.thread_path = self.home / "threads" / "thread-1.jsonl"
+
+    @staticmethod
+    def _render_texts(snapshots):
+        return "|".join(
+            message["text"]
+            for snapshot in snapshots
+            for message in snapshot.unread
+        )
+
+    def _deliver(self, *, peek=False, render=None, output=None):
+        rendered = []
+        count = bridge.deliver_unread(
+            self.cursor_path,
+            "codex",
+            {"thread-1": self.thread_path},
+            render=render or self._render_texts,
+            output=output or rendered.append,
+            peek=peek,
+        )
+        return count, rendered
+
+
+class CursorDeliveryTests(_CursorDeliveryBase):
+    def test_corrupt_or_non_mapping_jsonl_is_degraded_and_cursor_is_byte_identical(self):
+        invalid_lines = ("{not-json}\n", "[]\n")
+        for invalid_line in invalid_lines:
+            with self.subTest(invalid_line=invalid_line.strip()):
+                self.thread_path.parent.mkdir(parents=True, exist_ok=True)
+                self.thread_path.write_text(invalid_line, encoding="utf-8")
+                self.cursor_path.parent.mkdir(parents=True, exist_ok=True)
+                original = b'{"thread-1":0}\n'
+                self.cursor_path.write_bytes(original)
+
+                with self.assertRaises(bridge.DegradedStateError):
+                    self._deliver()
+
+                self.assertEqual(original, self.cursor_path.read_bytes())
+
+
+class WakeOutboxTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        self.home = Path(self.temp_dir.name)
+        self.path = self.home / "wake_outbox.json"
+        self.outbox = bridge.WakeOutbox(self.path)
+
+    def test_ten_claims_for_same_generation_coalesce_to_one_pending_wake(self):
+        claims = [
+            self.outbox.claim_wake(
+                "channel-1",
+                "codex",
+                3,
+                upto_event=event_seq,
+                now=100.0 + event_seq,
+            )
+            for event_seq in range(1, 11)
+        ]
+
+        self.assertTrue(claims[0]["created"])
+        self.assertTrue(all(not claim["created"] for claim in claims[1:]))
+        self.assertEqual(1, len({claim["wake_id"] for claim in claims}))
+        persisted = read_mapping(self.path)
+        wakes = list(persisted["wakes"].values())
+        self.assertEqual(1, len(wakes))
+        self.assertEqual(10, wakes[0]["upto_event"])
+        self.assertEqual("pending", wakes[0]["state"])
+        self.assertEqual(0, wakes[0]["attempts"])
+        self.assertIsNone(wakes[0]["last_error"])
+
+    def test_clear_requires_exact_wake_id_and_generation(self):
+        claim = self.outbox.claim_wake(
+            "channel-1", "codex", 2, upto_event=8, now=100.0
+        )
+        original = self.path.read_bytes()
+
+        self.assertFalse(
+            self.outbox.clear_wake(
+                "channel-1", "codex", 2, wake_id=str(uuid.uuid4())
+            )
+        )
+        self.assertEqual(original, self.path.read_bytes())
+        self.assertFalse(
+            self.outbox.clear_wake(
+                "channel-1", "codex", 1, wake_id=claim["wake_id"]
+            )
+        )
+        self.assertEqual(original, self.path.read_bytes())
+        self.assertTrue(
+            self.outbox.clear_wake(
+                "channel-1", "codex", 2, wake_id=claim["wake_id"]
+            )
+        )
+        self.assertEqual({}, read_mapping(self.path)["wakes"])
+
+    def test_new_generation_supersedes_old_generation_entry(self):
+        old = self.outbox.claim_wake(
+            "channel-1", "claude", 1, upto_event=4, now=100.0
+        )
+
+        current = self.outbox.claim_wake(
+            "channel-1", "claude", 2, upto_event=5, now=101.0
+        )
+
+        self.assertTrue(current["created"])
+        self.assertNotEqual(old["wake_id"], current["wake_id"])
+        wakes = list(read_mapping(self.path)["wakes"].values())
+        self.assertEqual(1, len(wakes))
+        self.assertEqual(2, wakes[0]["generation"])
+        self.assertFalse(
+            self.outbox.clear_wake(
+                "channel-1", "claude", 1, wake_id=old["wake_id"]
+            )
+        )
+
+    def test_stale_generation_cannot_replace_a_newer_pending_wake(self):
+        current = self.outbox.claim_wake(
+            "channel-1", "codex", 2, upto_event=8, now=101.0
+        )
+        original = self.path.read_bytes()
+
+        with self.assertRaises(bridge.StaleWakeGenerationError):
+            self.outbox.claim_wake(
+                "channel-1", "codex", 1, upto_event=9, now=102.0
+            )
+
+        self.assertEqual(original, self.path.read_bytes())
+        persisted = list(read_mapping(self.path)["wakes"].values())
+        self.assertEqual([current["wake_id"]], [record["wake_id"] for record in persisted])
+
+    def test_malformed_persisted_state_is_typed_and_never_mutated(self):
+        invalid_states = (
+            [],
+            {},
+            {"schema_version": 1, "wakes": []},
+            {
+                "schema_version": 1,
+                "wakes": {
+                    '["channel-1","codex",1]': {
+                        "wake_id": "not-a-uuid",
+                        "channel_id": "channel-1",
+                        "agent": "codex",
+                        "generation": 1,
+                        "upto_event": 1,
+                        "state": "pending",
+                        "created_at": 100.0,
+                        "attempts": 0,
+                        "last_error": None,
+                    }
+                },
+            },
+        )
+        for invalid_state in invalid_states:
+            with self.subTest(invalid_state=invalid_state):
+                original = json.dumps(invalid_state).encode("utf-8")
+                self.path.write_bytes(original)
+
+                with self.assertRaises(InvalidStateError):
+                    self.outbox.claim_wake(
+                        "channel-1", "codex", 1, upto_event=1, now=100.0
+                    )
+                self.assertEqual(original, self.path.read_bytes())
+                with self.assertRaises(InvalidStateError):
+                    self.outbox.clear_wake(
+                        "channel-1", "codex", 1, wake_id=str(uuid.uuid4())
+                    )
+                self.assertEqual(original, self.path.read_bytes())
+
+
+class RecipientWakeTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        self.home = Path(self.temp_dir.name)
+        self.paths = RuntimePaths(home=self.home)
+        self.project_root = self.home / "project"
+        self.channel_id = "channel-1"
+        self.registry = bridge.BindingRegistry(self.paths.bindings_path)
+
+    def _bind(self, agent, session_id=None):
+        return self.registry.bind(
+            self.project_root,
+            self.channel_id,
+            agent,
+            session_id or f"session-{agent}",
+            now=100.0,
+        )
+
+    def _live_app(self):
+        return bridge.AppLease.acquire(
+            self.paths.app_lease_path,
+            self.home / "bus",
+            pid=os.getpid(),
+            now=100.0,
+        )
+
+    def _queue(self, sender, *, expected_generations=None, process_alive=None):
+        return bridge.queue_recipient_wakes(
+            self.paths,
+            project_root=self.project_root,
+            channel_id=self.channel_id,
+            sender=sender,
+            upto_event=9,
+            expected_generations=expected_generations,
+            now=100.0,
+            process_alive=process_alive or (lambda _pid: True),
+        )
+
+    def test_sender_is_filtered_and_only_bound_recipient_is_claimed(self):
+        self._bind("claude")
+        codex = self._bind("codex")
+        self._live_app()
+
+        claims = self._queue("claude")
+
+        self.assertEqual(1, len(claims))
+        self.assertEqual("codex", claims[0]["agent"])
+        self.assertEqual(codex["generation"], claims[0]["generation"])
+
+    def test_unbound_disabled_and_dead_app_recipients_are_not_claimed(self):
+        self._live_app()
+        self.assertEqual([], self._queue("claude"))
+        binding = self._bind("codex")
+        self.assertTrue(
+            self.registry.disable(
+                self.project_root,
+                self.channel_id,
+                "codex",
+                expected_session_id=binding["session_id"],
+                expected_generation=binding["generation"],
+                now=101.0,
+            )
+        )
+        self.assertEqual([], self._queue("claude"))
+
+        self._bind("codex")
+        self.assertEqual([], self._queue("claude", process_alive=lambda _pid: False))
+        self.assertFalse(self.paths.wake_outbox_path.exists())
+
+    def test_binding_generation_mismatch_is_filtered(self):
+        binding = self._bind("codex")
+        self._live_app()
+
+        mismatch = self._queue(
+            "claude",
+            expected_generations={"codex": binding["generation"] + 1},
+        )
+        matching = self._queue(
+            "claude",
+            expected_generations={"codex": binding["generation"]},
+        )
+
+        self.assertEqual([], mismatch)
+        self.assertEqual(1, len(matching))
+
+    def test_notifier_does_not_touch_delivery_cursor(self):
+        self._bind("codex")
+        self._live_app()
+        cursor_path = self.home / "cursors" / "codex.json"
+        cursor_path.parent.mkdir(parents=True)
+        original = b'{"thread-1":7}\n'
+        cursor_path.write_bytes(original)
+
+        self._queue("claude")
+
+        self.assertEqual(original, cursor_path.read_bytes())
+
+
+class CursorDeliveryContinuationTests(_CursorDeliveryBase):
+    def test_concurrent_readers_for_same_agent_deliver_batch_once(self):
+        append_jsonl(
+            self.thread_path,
+            {"kind": "message", "from": "claude", "text": "only once"},
+        )
+        context = multiprocessing.get_context("spawn")
+        start_event = context.Event()
+        result_queue = context.Queue()
+        processes = [
+            context.Process(
+                target=_deliver_once,
+                args=(self.cursor_path, self.thread_path, start_event, result_queue),
+            )
+            for _index in range(2)
+        ]
+
+        try:
+            for process in processes:
+                process.start()
+            start_event.set()
+            for process in processes:
+                process.join(timeout=20)
+            for process in processes:
+                self.assertFalse(process.is_alive(), "delivery worker timed out")
+                self.assertEqual(0, process.exitcode)
+            results = [result_queue.get(timeout=5) for _process in processes]
+        finally:
+            for process in processes:
+                if process.is_alive():
+                    process.terminate()
+                    process.join(timeout=5)
+                process.close()
+            result_queue.close()
+            result_queue.join_thread()
+
+        delivered = [item for status, batches in results if status == "ok" for item in batches]
+        self.assertEqual(1, delivered.count("only once"))
+        self.assertEqual({"thread-1": 1}, read_mapping(self.cursor_path))
+
+    def test_message_appended_after_snapshot_remains_unread(self):
+        append_jsonl(
+            self.thread_path,
+            {"kind": "message", "from": "claude", "text": "first"},
+        )
+
+        def render_then_append(snapshots):
+            append_jsonl(
+                self.thread_path,
+                {"kind": "message", "from": "claude", "text": "second"},
+            )
+            return self._render_texts(snapshots)
+
+        first_count, first_output = self._deliver(render=render_then_append)
+        second_count, second_output = self._deliver()
+
+        self.assertEqual((1, ["first"]), (first_count, first_output))
+        self.assertEqual((1, ["second"]), (second_count, second_output))
+        self.assertEqual({"thread-1": 2}, read_mapping(self.cursor_path))
+
+    def test_output_failure_does_not_advance_cursor(self):
+        append_jsonl(
+            self.thread_path,
+            {"kind": "message", "from": "claude", "text": "retry me"},
+        )
+
+        def fail_output(_text):
+            raise OSError("stdout failed")
+
+        with self.assertRaisesRegex(OSError, "stdout failed"):
+            self._deliver(output=fail_output)
+
+        self.assertFalse(self.cursor_path.exists())
+        self.assertEqual((1, ["retry me"]), self._deliver())
+
+    def test_self_sender_is_filtered_but_cursor_advances_through_snapshot(self):
+        append_jsonl(
+            self.thread_path,
+            {"kind": "message", "from": "codex", "text": "self"},
+        )
+
+        first_count, first_output = self._deliver()
+        append_jsonl(
+            self.thread_path,
+            {"kind": "message", "from": "claude", "text": "other"},
+        )
+        second_count, second_output = self._deliver()
+
+        self.assertEqual((0, [""]), (first_count, first_output))
+        self.assertEqual({"thread-1": 2}, read_mapping(self.cursor_path))
+        self.assertEqual((1, ["other"]), (second_count, second_output))
+
+    def test_peek_delivers_without_creating_or_advancing_cursor(self):
+        append_jsonl(
+            self.thread_path,
+            {"kind": "message", "from": "claude", "text": "still unread"},
+        )
+
+        first = self._deliver(peek=True)
+        second = self._deliver(peek=True)
+
+        self.assertEqual((1, ["still unread"]), first)
+        self.assertEqual(first, second)
+        self.assertFalse(self.cursor_path.exists())
+
+    def test_invalid_cursor_schema_is_rejected_without_mutation(self):
+        append_jsonl(
+            self.thread_path,
+            {"kind": "message", "from": "claude", "text": "hello"},
+        )
+        invalid_values = ([], {"thread-1": -1}, {"thread-1": True}, {"": 0})
+        for invalid_value in invalid_values:
+            with self.subTest(invalid_value=invalid_value):
+                self.cursor_path.parent.mkdir(parents=True, exist_ok=True)
+                original = json.dumps(invalid_value).encode("utf-8")
+                self.cursor_path.write_bytes(original)
+
+                with self.assertRaises(InvalidStateError):
+                    self._deliver()
+
+                self.assertEqual(original, self.cursor_path.read_bytes())
 
 
 class AppLeaseTests(unittest.TestCase):

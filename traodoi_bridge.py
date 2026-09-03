@@ -38,12 +38,20 @@ class InvalidStateError(RuntimeError):
     """Raised when persisted state has an unexpected shape."""
 
 
+class DegradedStateError(RuntimeError):
+    """Raised when durable delivery data cannot be read without losing messages."""
+
+
 class BindingConflictError(RuntimeError):
     """Raised when another enabled session already owns a binding."""
 
 
 class CleanJoinError(RuntimeError):
     """Raised when a clean-join token cannot be claimed safely."""
+
+
+class StaleWakeGenerationError(RuntimeError):
+    """Raised when an obsolete endpoint tries to replace a newer wake."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,6 +65,14 @@ class RuntimePaths:
     @property
     def bindings_path(self) -> Path:
         return self.home / "bindings.json"
+
+    @property
+    def event_sequence_path(self) -> Path:
+        return self.home / "event-sequence.json"
+
+    @property
+    def wake_outbox_path(self) -> Path:
+        return self.home / "wake_outbox.json"
 
     @classmethod
     def resolve(cls) -> RuntimePaths:
@@ -810,6 +826,421 @@ class BindingRegistry:
             del state["clean_join_tokens"][token_id]
             write_mapping_atomic(self.path, state)
             return copy.deepcopy(claimed)
+
+
+def _load_event_sequence_state(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        return {"schema_version": _SCHEMA_VERSION, "last_event_seq": 0}
+    state = _read_persisted_mapping(path)
+    sequence = state.get("last_event_seq")
+    if (
+        type(state.get("schema_version")) is not int
+        or state["schema_version"] != _SCHEMA_VERSION
+        or isinstance(sequence, bool)
+        or not isinstance(sequence, int)
+        or sequence < 0
+    ):
+        raise InvalidStateError("Invalid event sequence state")
+    return state
+
+
+class EventJournal:
+    """Assign one durable bus-wide sequence before appending an event."""
+
+    def __init__(
+        self,
+        sequence_path: str | os.PathLike[str],
+        *,
+        lock_timeout: float = _FILE_LOCK_TIMEOUT_SECONDS,
+    ) -> None:
+        self.sequence_path = Path(sequence_path)
+        self.lock_timeout = float(lock_timeout)
+
+    def append(
+        self,
+        thread_path: str | os.PathLike[str],
+        record: Mapping[str, Any],
+    ) -> int:
+        if not isinstance(record, Mapping):
+            raise ValueError("record must be a mapping")
+        with _exclusive_file_lock(self.sequence_path, timeout=self.lock_timeout):
+            state = _load_event_sequence_state(self.sequence_path)
+            event_seq = state["last_event_seq"] + 1
+            state["last_event_seq"] = event_seq
+            # The reservation is committed before the append. A crash may leave a
+            # gap, but a later writer can never reuse this sequence.
+            write_mapping_atomic(self.sequence_path, state)
+            sequenced = dict(record)
+            sequenced["event_seq"] = event_seq
+            append_jsonl(thread_path, sequenced)
+            return event_seq
+
+
+def read_jsonl_strict(path: str | os.PathLike[str]) -> list[dict[str, Any]]:
+    """Read a complete JSONL snapshot or raise a typed degraded-state error."""
+
+    log_path = Path(path)
+    records: list[dict[str, Any]] = []
+    with _append_lock(log_path):
+        try:
+            handle = log_path.open("r", encoding="utf-8")
+        except FileNotFoundError:
+            return records
+        try:
+            with handle:
+                for line_number, raw in enumerate(handle, start=1):
+                    if not raw.strip():
+                        continue
+                    try:
+                        record = json.loads(raw)
+                    except json.JSONDecodeError as exc:
+                        raise DegradedStateError(
+                            f"Invalid JSONL record in {log_path} at line {line_number}"
+                        ) from exc
+                    if not isinstance(record, dict):
+                        raise DegradedStateError(
+                            f"Non-mapping JSONL record in {log_path} at line {line_number}"
+                        )
+                    records.append(record)
+        except UnicodeDecodeError as exc:
+            raise DegradedStateError(f"Invalid UTF-8 JSONL data in {log_path}") from exc
+    return records
+
+
+def _load_cursor_state(path: Path) -> dict[str, int]:
+    if not path.exists():
+        return {}
+    state = _read_persisted_mapping(path)
+    for thread_id, count in state.items():
+        if (
+            not isinstance(thread_id, str)
+            or not thread_id
+            or isinstance(count, bool)
+            or not isinstance(count, int)
+            or count < 0
+        ):
+            raise InvalidStateError("Invalid delivery cursor state")
+    return state
+
+
+@dataclass(frozen=True, slots=True)
+class DeliveryThreadSnapshot:
+    thread_id: str
+    events: tuple[dict[str, Any], ...]
+    messages: tuple[dict[str, Any], ...]
+    unread: tuple[dict[str, Any], ...]
+    seen: int
+    upto_message: int
+
+
+def deliver_unread(
+    cursor_path: str | os.PathLike[str],
+    agent: str,
+    thread_paths: Mapping[str, str | os.PathLike[str]],
+    *,
+    render: Callable[[tuple[DeliveryThreadSnapshot, ...]], str],
+    output: Callable[[str], Any],
+    peek: bool = False,
+    lock_timeout: float = _FILE_LOCK_TIMEOUT_SECONDS,
+) -> int:
+    """Strictly snapshot, render, output and then commit one agent cursor."""
+
+    if not isinstance(agent, str) or not agent:
+        raise ValueError("agent must be non-empty")
+    if not isinstance(thread_paths, Mapping):
+        raise ValueError("thread_paths must be a mapping")
+    if not isinstance(peek, bool):
+        raise ValueError("peek must be a boolean")
+    normalized_paths: list[tuple[str, Path]] = []
+    for thread_id, thread_path in thread_paths.items():
+        if not isinstance(thread_id, str) or not thread_id:
+            raise ValueError("thread_id must be non-empty")
+        normalized_paths.append((thread_id, Path(thread_path)))
+
+    state_path = Path(cursor_path)
+    with _exclusive_file_lock(state_path, timeout=lock_timeout):
+        cursor = _load_cursor_state(state_path)
+        snapshots: list[DeliveryThreadSnapshot] = []
+        next_cursor = dict(cursor)
+        delivered = 0
+        for thread_id, thread_path in sorted(normalized_paths):
+            events = read_jsonl_strict(thread_path)
+            messages = tuple(
+                record
+                for record in events
+                if record.get("kind") in {"message", "decision"}
+            )
+            seen = cursor.get(thread_id, 0)
+            unread = tuple(
+                message
+                for index, message in enumerate(messages, start=1)
+                if index > seen and message.get("from") != agent
+            )
+            snapshots.append(
+                DeliveryThreadSnapshot(
+                    thread_id=thread_id,
+                    events=tuple(events),
+                    messages=messages,
+                    unread=unread,
+                    seen=seen,
+                    upto_message=len(messages),
+                )
+            )
+            delivered += len(unread)
+            if len(messages) > seen:
+                next_cursor[thread_id] = len(messages)
+
+        rendered = render(tuple(snapshots))
+        if not isinstance(rendered, str):
+            raise TypeError("render must return a string")
+        output(rendered)
+        if not peek and next_cursor != cursor:
+            write_mapping_atomic(state_path, next_cursor)
+        return delivered
+
+
+def _wake_key(channel_id: str, agent: str, generation: int) -> tuple[str, str, int]:
+    if not isinstance(channel_id, str) or not channel_id.strip():
+        raise ValueError("channel_id must be non-empty")
+    if agent not in {"claude", "codex"}:
+        raise ValueError("agent must be 'claude' or 'codex'")
+    if isinstance(generation, bool) or not isinstance(generation, int) or generation <= 0:
+        raise ValueError("generation must be a positive integer")
+    return channel_id, agent, generation
+
+
+def _wake_key_text(key: tuple[str, str, int]) -> str:
+    return json.dumps(list(key), ensure_ascii=False, separators=(",", ":"))
+
+
+def _wake_key_from_text(value: Any) -> tuple[str, str, int]:
+    if not isinstance(value, str):
+        raise InvalidStateError("Invalid persisted wake key")
+    try:
+        parts = json.loads(value)
+    except json.JSONDecodeError as exc:
+        raise InvalidStateError("Invalid persisted wake key") from exc
+    if not isinstance(parts, list) or len(parts) != 3:
+        raise InvalidStateError("Invalid persisted wake key")
+    try:
+        key = _wake_key(parts[0], parts[1], parts[2])
+    except (TypeError, ValueError) as exc:
+        raise InvalidStateError("Invalid persisted wake key") from exc
+    if _wake_key_text(key) != value:
+        raise InvalidStateError("Persisted wake key is not canonical")
+    return key
+
+
+def _validate_wake_record(key_text: str, record: Any) -> dict[str, Any]:
+    if not isinstance(record, dict):
+        raise InvalidStateError("Persisted wake must be a mapping")
+    required = {
+        "wake_id",
+        "channel_id",
+        "agent",
+        "generation",
+        "upto_event",
+        "state",
+        "created_at",
+        "attempts",
+        "last_error",
+    }
+    if not required.issubset(record):
+        raise InvalidStateError("Persisted wake is missing required fields")
+    key = _wake_key_from_text(key_text)
+    if (record["channel_id"], record["agent"], record["generation"]) != key:
+        raise InvalidStateError("Persisted wake fields do not match its key")
+    _validate_uuid(record["wake_id"], "wake_id")
+    upto_event = record["upto_event"]
+    if (
+        isinstance(upto_event, bool)
+        or not isinstance(upto_event, int)
+        or upto_event <= 0
+    ):
+        raise InvalidStateError("Invalid persisted wake upto_event")
+    if record["state"] not in {"pending", "dispatched"}:
+        raise InvalidStateError("Invalid persisted wake state")
+    _validate_timestamp(record["created_at"], "created_at")
+    attempts = record["attempts"]
+    if isinstance(attempts, bool) or not isinstance(attempts, int) or attempts < 0:
+        raise InvalidStateError("Invalid persisted wake attempts")
+    if record["last_error"] is not None and not isinstance(record["last_error"], str):
+        raise InvalidStateError("Invalid persisted wake last_error")
+    return record
+
+
+def _new_wake_state() -> dict[str, Any]:
+    return {"schema_version": _SCHEMA_VERSION, "wakes": {}}
+
+
+def _load_wake_state(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        return _new_wake_state()
+    state = _read_persisted_mapping(path)
+    if (
+        type(state.get("schema_version")) is not int
+        or state["schema_version"] != _SCHEMA_VERSION
+        or not isinstance(state.get("wakes"), dict)
+    ):
+        raise InvalidStateError("Invalid wake outbox schema")
+    for key_text, record in state["wakes"].items():
+        _validate_wake_record(key_text, record)
+    return state
+
+
+class WakeOutbox:
+    def __init__(
+        self,
+        path: str | os.PathLike[str],
+        *,
+        lock_timeout: float = _FILE_LOCK_TIMEOUT_SECONDS,
+    ) -> None:
+        self.path = Path(path)
+        self.lock_timeout = float(lock_timeout)
+
+    def claim_wake(
+        self,
+        channel_id: str,
+        agent: str,
+        generation: int,
+        *,
+        upto_event: int,
+        now: float | None = None,
+    ) -> dict[str, Any]:
+        key = _wake_key(channel_id, agent, generation)
+        if (
+            isinstance(upto_event, bool)
+            or not isinstance(upto_event, int)
+            or upto_event <= 0
+        ):
+            raise ValueError("upto_event must be a positive integer")
+        timestamp = _timestamp(now)
+        key_text = _wake_key_text(key)
+        with _exclusive_file_lock(self.path, timeout=self.lock_timeout):
+            state = _load_wake_state(self.path)
+            changed = False
+            recipient_keys = [
+                _wake_key_from_text(old_key_text)
+                for old_key_text in state["wakes"]
+                if _wake_key_from_text(old_key_text)[:2] == key[:2]
+            ]
+            if any(old_key[2] > generation for old_key in recipient_keys):
+                raise StaleWakeGenerationError(
+                    "A newer wake generation already exists for this recipient"
+                )
+            for old_key_text in list(state["wakes"]):
+                old_key = _wake_key_from_text(old_key_text)
+                if old_key[:2] == key[:2] and old_key[2] < generation:
+                    del state["wakes"][old_key_text]
+                    changed = True
+            current = state["wakes"].get(key_text)
+            if current is not None and current["state"] == "pending":
+                if upto_event > current["upto_event"]:
+                    current["upto_event"] = upto_event
+                    changed = True
+                if changed:
+                    write_mapping_atomic(self.path, state)
+                return {**copy.deepcopy(current), "created": False}
+
+            record = {
+                "wake_id": str(uuid.uuid4()),
+                "channel_id": channel_id,
+                "agent": agent,
+                "generation": generation,
+                "upto_event": upto_event,
+                "state": "pending",
+                "created_at": timestamp,
+                "attempts": 0,
+                "last_error": None,
+            }
+            state["wakes"][key_text] = record
+            write_mapping_atomic(self.path, state)
+            return {**copy.deepcopy(record), "created": True}
+
+    def clear_wake(
+        self,
+        channel_id: str,
+        agent: str,
+        generation: int,
+        *,
+        wake_id: str,
+    ) -> bool:
+        key = _wake_key(channel_id, agent, generation)
+        if not isinstance(wake_id, str) or not wake_id:
+            raise ValueError("wake_id must be non-empty")
+        key_text = _wake_key_text(key)
+        with _exclusive_file_lock(self.path, timeout=self.lock_timeout):
+            state = _load_wake_state(self.path)
+            current = state["wakes"].get(key_text)
+            if current is None or current["wake_id"] != wake_id:
+                return False
+            del state["wakes"][key_text]
+            write_mapping_atomic(self.path, state)
+            return True
+
+
+def queue_recipient_wakes(
+    paths: RuntimePaths,
+    *,
+    project_root: str | os.PathLike[str],
+    channel_id: str,
+    sender: str,
+    upto_event: int,
+    expected_generations: Mapping[str, int] | None = None,
+    now: float | None = None,
+    process_alive: Callable[[int], bool] | None = None,
+) -> list[dict[str, Any]]:
+    """Claim one coalesced wake for each currently valid recipient."""
+
+    if sender not in {"user", "claude", "codex"}:
+        raise ValueError("sender must be 'user', 'claude' or 'codex'")
+    if expected_generations is not None and not isinstance(expected_generations, Mapping):
+        raise ValueError("expected_generations must be a mapping")
+    if not AppLease.is_live(
+        paths.app_lease_path,
+        now=now,
+        process_alive=process_alive,
+    ):
+        return []
+
+    registry = BindingRegistry(paths.bindings_path)
+    outbox = WakeOutbox(paths.wake_outbox_path)
+    claims = []
+    for agent in ("claude", "codex"):
+        if agent == sender:
+            continue
+        binding = registry.get(project_root, channel_id, agent)
+        if binding is None:
+            continue
+        if (
+            expected_generations is not None
+            and agent in expected_generations
+            and expected_generations[agent] != binding["generation"]
+        ):
+            continue
+        try:
+            claim = outbox.claim_wake(
+                channel_id,
+                agent,
+                binding["generation"],
+                upto_event=upto_event,
+                now=now,
+            )
+        except StaleWakeGenerationError:
+            continue
+        # A takeover can race the outbox claim. Remove the now-stale generation
+        # instead of dispatching it to the previous endpoint.
+        current = registry.get(project_root, channel_id, agent)
+        if current is None or current["generation"] != binding["generation"]:
+            outbox.clear_wake(
+                channel_id,
+                agent,
+                binding["generation"],
+                wake_id=claim["wake_id"],
+            )
+            continue
+        claims.append(claim)
+    return claims
 
 
 def append_jsonl(
