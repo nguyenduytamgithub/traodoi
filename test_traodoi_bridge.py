@@ -546,7 +546,15 @@ class BindingRegistryTests(unittest.TestCase):
 
     def test_unbound_and_disabled_bindings_are_inactive_noops(self):
         self.assertIsNone(self.registry.get(self.project_root, "channel-1", "codex"))
-        self.assertFalse(self.registry.disable(self.project_root, "channel-1", "codex"))
+        self.assertFalse(
+            self.registry.disable(
+                self.project_root,
+                "channel-1",
+                "codex",
+                expected_session_id="session-a",
+                expected_generation=1,
+            )
+        )
         active = self.registry.bind(
             self.project_root,
             "channel-1",
@@ -556,7 +564,16 @@ class BindingRegistryTests(unittest.TestCase):
             now=100.0,
         )
 
-        self.assertTrue(self.registry.disable(self.project_root, "channel-1", "codex", now=101.0))
+        self.assertTrue(
+            self.registry.disable(
+                self.project_root,
+                "channel-1",
+                "codex",
+                expected_session_id=active["session_id"],
+                expected_generation=active["generation"],
+                now=101.0,
+            )
+        )
         self.assertIsNone(self.registry.get(self.project_root, "channel-1", "codex"))
         persisted = next(iter(read_mapping(self.bindings_path)["bindings"].values()))
         self.assertEqual(active["session_id"], persisted["session_id"])
@@ -573,7 +590,14 @@ class BindingRegistryTests(unittest.TestCase):
             adapter_receipt={"cursor": "old"},
             now=100.0,
         )
-        self.registry.disable(self.project_root, "channel-1", "codex", now=101.0)
+        self.registry.disable(
+            self.project_root,
+            "channel-1",
+            "codex",
+            expected_session_id=active["session_id"],
+            expected_generation=active["generation"],
+            now=101.0,
+        )
 
         rebound = self.registry.bind(
             self.project_root,
@@ -589,14 +613,21 @@ class BindingRegistryTests(unittest.TestCase):
         self.assertEqual({"cursor": "new"}, rebound["adapter_receipt"])
 
     def test_disabled_binding_different_session_still_conflicts_without_takeover(self):
-        self.registry.bind(
+        active = self.registry.bind(
             self.project_root,
             "channel-1",
             "codex",
             "session-a",
             now=100.0,
         )
-        self.registry.disable(self.project_root, "channel-1", "codex", now=101.0)
+        self.registry.disable(
+            self.project_root,
+            "channel-1",
+            "codex",
+            expected_session_id=active["session_id"],
+            expected_generation=active["generation"],
+            now=101.0,
+        )
         before_bind = self.bindings_path.read_bytes()
 
         with self.assertRaises(bridge.BindingConflictError):
@@ -618,7 +649,14 @@ class BindingRegistryTests(unittest.TestCase):
             "session-a",
             now=100.0,
         )
-        self.registry.disable(self.project_root, "channel-1", "codex", now=101.0)
+        self.registry.disable(
+            self.project_root,
+            "channel-1",
+            "codex",
+            expected_session_id=active["session_id"],
+            expected_generation=active["generation"],
+            now=101.0,
+        )
 
         taken = self.registry.bind(
             self.project_root,
@@ -632,6 +670,115 @@ class BindingRegistryTests(unittest.TestCase):
         self.assertTrue(taken["enabled"])
         self.assertEqual("session-b", taken["session_id"])
         self.assertEqual(active["generation"] + 1, taken["generation"])
+
+    def test_delayed_old_owner_cannot_disable_new_takeover_owner(self):
+        old_binding = self.registry.bind(
+            self.project_root,
+            "channel-1",
+            "codex",
+            "session-a",
+            now=100.0,
+        )
+        new_binding = self.registry.bind(
+            self.project_root,
+            "channel-1",
+            "codex",
+            "session-b",
+            takeover=True,
+            now=101.0,
+        )
+        before_stale_disable = self.bindings_path.read_bytes()
+
+        self.assertFalse(
+            self.registry.disable(
+                self.project_root,
+                "channel-1",
+                "codex",
+                expected_session_id=old_binding["session_id"],
+                expected_generation=old_binding["generation"],
+                now=102.0,
+            )
+        )
+        self.assertEqual(before_stale_disable, self.bindings_path.read_bytes())
+        self.assertEqual(
+            new_binding,
+            self.registry.get(self.project_root, "channel-1", "codex"),
+        )
+        self.assertTrue(
+            self.registry.disable(
+                self.project_root,
+                "channel-1",
+                "codex",
+                expected_session_id=new_binding["session_id"],
+                expected_generation=new_binding["generation"],
+                now=103.0,
+            )
+        )
+        self.assertIsNone(self.registry.get(self.project_root, "channel-1", "codex"))
+
+    def test_disable_invalidates_only_tokens_for_its_binding_key(self):
+        binding = self.registry.bind(
+            self.project_root,
+            "channel-1",
+            "codex",
+            "session-a",
+            now=100.0,
+        )
+        self.registry.bind(
+            self.project_root,
+            "channel-2",
+            "codex",
+            "session-other",
+            now=100.0,
+        )
+        stale_token = self.registry.issue_clean_join_token(
+            self.project_root,
+            "channel-1",
+            "codex",
+            now=100.0,
+        )
+        other_token = self.registry.issue_clean_join_token(
+            self.project_root,
+            "channel-2",
+            "codex",
+            now=100.0,
+        )
+
+        self.assertTrue(
+            self.registry.disable(
+                self.project_root,
+                "channel-1",
+                "codex",
+                expected_session_id=binding["session_id"],
+                expected_generation=binding["generation"],
+                now=101.0,
+            )
+        )
+        persisted_tokens = read_mapping(self.bindings_path)["clean_join_tokens"]
+        self.assertNotIn(stale_token.token_id, persisted_tokens)
+        self.assertIn(other_token.token_id, persisted_tokens)
+
+        rebound = self.registry.bind(
+            self.project_root,
+            "channel-1",
+            "codex",
+            "session-a",
+            now=102.0,
+        )
+        self.assertEqual(binding["generation"], rebound["generation"])
+        before_claim = self.bindings_path.read_bytes()
+
+        with self.assertRaises(bridge.CleanJoinError):
+            self.registry.claim_clean_join(
+                self.project_root,
+                "channel-1",
+                "codex",
+                token_id=stale_token.token_id,
+                new_session_id="session-b",
+                now=103.0,
+            )
+
+        self.assertEqual(before_claim, self.bindings_path.read_bytes())
 
     def test_malformed_registry_state_is_typed_and_not_mutated(self):
         invalid_states = (

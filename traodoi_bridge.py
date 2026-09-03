@@ -679,16 +679,41 @@ class BindingRegistry:
         channel_id: str,
         agent: str,
         *,
+        expected_session_id: str,
+        expected_generation: int,
         now: float | None = None,
     ) -> bool:
-        key_text = _binding_key_text(self.canonical_key(project_root, channel_id, agent))
+        key = self.canonical_key(project_root, channel_id, agent)
+        key_text = _binding_key_text(key)
+        expected_session_id = _validate_session_id(
+            expected_session_id,
+            "expected_session_id",
+        )
+        if (
+            isinstance(expected_generation, bool)
+            or not isinstance(expected_generation, int)
+            or expected_generation <= 0
+        ):
+            raise ValueError("expected_generation must be a positive integer")
         timestamp = _timestamp(now)
         with self._transaction() as state:
             binding = state["bindings"].get(key_text)
             if binding is None or not binding["enabled"]:
                 return False
+            if (
+                binding["session_id"] != expected_session_id
+                or binding["generation"] != expected_generation
+            ):
+                return False
             binding["enabled"] = False
             binding["last_seen"] = timestamp
+            token_ids = [
+                token_id
+                for token_id, record in state["clean_join_tokens"].items()
+                if _clean_token_from_record(token_id, record).binding_key == key
+            ]
+            for token_id in token_ids:
+                del state["clean_join_tokens"][token_id]
             write_mapping_atomic(self.path, state)
             return True
 
