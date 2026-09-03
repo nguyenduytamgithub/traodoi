@@ -424,6 +424,25 @@ class AppLeaseTests(unittest.TestCase):
 
                 self.assertEqual(original, self.lease_path.read_bytes())
 
+    def test_heartbeat_and_close_reject_malformed_owned_lease_without_mutation(self):
+        lease = bridge.AppLease.acquire(
+            self.lease_path,
+            self.bus_path,
+            pid=123,
+            now=100.0,
+        )
+        state = read_mapping(self.lease_path)
+        state["heartbeat_at"] = "invalid"
+        write_mapping_atomic(self.lease_path, state)
+        original = self.lease_path.read_bytes()
+
+        with self.assertRaises(InvalidStateError):
+            lease.heartbeat(now=101.0)
+        with self.assertRaises(InvalidStateError):
+            lease.close()
+
+        self.assertEqual(original, self.lease_path.read_bytes())
+
 
 class BindingRegistryTests(unittest.TestCase):
     def setUp(self):
@@ -545,6 +564,75 @@ class BindingRegistryTests(unittest.TestCase):
         self.assertEqual(active["adapter_receipt"], persisted["adapter_receipt"])
         self.assertFalse(persisted["enabled"])
 
+    def test_disabled_binding_same_session_reenables_without_new_generation(self):
+        active = self.registry.bind(
+            self.project_root,
+            "channel-1",
+            "codex",
+            "session-a",
+            adapter_receipt={"cursor": "old"},
+            now=100.0,
+        )
+        self.registry.disable(self.project_root, "channel-1", "codex", now=101.0)
+
+        rebound = self.registry.bind(
+            self.project_root,
+            "channel-1",
+            "codex",
+            "session-a",
+            adapter_receipt={"cursor": "new"},
+            now=102.0,
+        )
+
+        self.assertTrue(rebound["enabled"])
+        self.assertEqual(active["generation"], rebound["generation"])
+        self.assertEqual({"cursor": "new"}, rebound["adapter_receipt"])
+
+    def test_disabled_binding_different_session_still_conflicts_without_takeover(self):
+        self.registry.bind(
+            self.project_root,
+            "channel-1",
+            "codex",
+            "session-a",
+            now=100.0,
+        )
+        self.registry.disable(self.project_root, "channel-1", "codex", now=101.0)
+        before_bind = self.bindings_path.read_bytes()
+
+        with self.assertRaises(bridge.BindingConflictError):
+            self.registry.bind(
+                self.project_root,
+                "channel-1",
+                "codex",
+                "session-b",
+                now=102.0,
+            )
+
+        self.assertEqual(before_bind, self.bindings_path.read_bytes())
+
+    def test_disabled_binding_explicit_takeover_reenables_and_increments_once(self):
+        active = self.registry.bind(
+            self.project_root,
+            "channel-1",
+            "codex",
+            "session-a",
+            now=100.0,
+        )
+        self.registry.disable(self.project_root, "channel-1", "codex", now=101.0)
+
+        taken = self.registry.bind(
+            self.project_root,
+            "channel-1",
+            "codex",
+            "session-b",
+            takeover=True,
+            now=102.0,
+        )
+
+        self.assertTrue(taken["enabled"])
+        self.assertEqual("session-b", taken["session_id"])
+        self.assertEqual(active["generation"] + 1, taken["generation"])
+
     def test_malformed_registry_state_is_typed_and_not_mutated(self):
         invalid_states = (
             [],
@@ -567,6 +655,96 @@ class BindingRegistryTests(unittest.TestCase):
                     )
 
                 self.assertEqual(original, self.bindings_path.read_bytes())
+
+    def test_malformed_nested_binding_record_is_typed_and_not_mutated(self):
+        self.registry.bind(
+            self.project_root,
+            "channel-1",
+            "codex",
+            "session-a",
+            now=100.0,
+        )
+        state = read_mapping(self.bindings_path)
+        binding = next(iter(state["bindings"].values()))
+        binding["generation"] = False
+        write_mapping_atomic(self.bindings_path, state)
+        original = self.bindings_path.read_bytes()
+
+        with self.assertRaises(InvalidStateError):
+            self.registry.get(self.project_root, "channel-1", "codex")
+        with self.assertRaises(InvalidStateError):
+            self.registry.bind(
+                self.project_root,
+                "channel-1",
+                "codex",
+                "session-a",
+                now=101.0,
+            )
+
+        self.assertEqual(original, self.bindings_path.read_bytes())
+
+    def test_malformed_nested_clean_token_is_typed_and_not_consumed(self):
+        self.registry.bind(
+            self.project_root,
+            "channel-1",
+            "codex",
+            "session-a",
+            now=100.0,
+        )
+        token = self.registry.issue_clean_join_token(
+            self.project_root,
+            "channel-1",
+            "codex",
+            now=100.0,
+        )
+        state = read_mapping(self.bindings_path)
+        state["clean_join_tokens"][token.token_id]["expires_at"] = "invalid"
+        write_mapping_atomic(self.bindings_path, state)
+        original = self.bindings_path.read_bytes()
+
+        with self.assertRaises(InvalidStateError):
+            self.registry.claim_clean_join(
+                self.project_root,
+                "channel-1",
+                "codex",
+                token_id=token.token_id,
+                new_session_id="session-b",
+                now=101.0,
+            )
+
+        self.assertEqual(original, self.bindings_path.read_bytes())
+
+    def test_clean_join_token_ttl_must_be_positive_and_at_most_300_seconds(self):
+        self.registry.bind(
+            self.project_root,
+            "channel-1",
+            "codex",
+            "session-a",
+            now=100.0,
+        )
+        for ttl_seconds in (0.0, -1.0, 300.001):
+            with self.subTest(ttl_seconds=ttl_seconds):
+                before_issue = self.bindings_path.read_bytes()
+
+                with self.assertRaises(ValueError):
+                    self.registry.issue_clean_join_token(
+                        self.project_root,
+                        "channel-1",
+                        "codex",
+                        ttl_seconds=ttl_seconds,
+                        now=100.0,
+                    )
+
+                self.assertEqual(before_issue, self.bindings_path.read_bytes())
+
+        token = self.registry.issue_clean_join_token(
+            self.project_root,
+            "channel-1",
+            "codex",
+            ttl_seconds=300.0,
+            now=100.0,
+        )
+        self.assertEqual(400.0, token.expires_at)
 
     def test_clean_join_token_claim_is_atomic_and_one_use(self):
         self.registry.bind(

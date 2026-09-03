@@ -651,16 +651,14 @@ class BindingRegistry:
             current = state["bindings"].get(key_text)
             if current is None:
                 generation = 1
-            elif current["enabled"] and current["session_id"] != session_id:
+            elif current["session_id"] == session_id:
+                generation = current["generation"]
+            else:
                 if not takeover:
                     raise BindingConflictError(
                         f"Binding already belongs to session {current['session_id']}"
                     )
                 generation = current["generation"] + 1
-            elif not current["enabled"]:
-                generation = current["generation"] + 1
-            else:
-                generation = current["generation"]
             binding = {
                 "project_root": key[0],
                 "channel_id": key[1],
