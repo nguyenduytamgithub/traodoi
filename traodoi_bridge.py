@@ -2219,6 +2219,34 @@ def dispatch_codex_pending_once(
         )
         return {"state": "failed", "wake_id": wake["wake_id"]} if marked else None
     version = version.strip()
+    timestamp = _timestamp(now)
+    current = registry.get(project_root, channel_id, "codex")
+    lease_is_live = AppLease.is_live(
+        paths.app_lease_path,
+        now=timestamp,
+        process_alive=process_alive,
+    )
+    if (
+        not lease_is_live
+        or current is None
+        or current["session_id"] != binding["session_id"]
+        or current["generation"] != binding["generation"]
+    ):
+        error = (
+            "app lease ended before codex queue dispatch"
+            if not lease_is_live
+            else "binding changed before codex queue dispatch"
+        )
+        outbox.mark_failed(
+            channel_id,
+            "codex",
+            binding["generation"],
+            wake_id=wake["wake_id"],
+            dispatch_id=wake["dispatch_id"],
+            error=error,
+            now=timestamp,
+        )
+        return None
     token = (
         f"[TRAODOI_WAKE] channel={_safe_wake_channel(channel_id)} "
         f"upto={wake['upto_event']}; run standalone traodoi join now"

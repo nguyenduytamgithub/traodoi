@@ -546,6 +546,93 @@ class AdapterStateTests(unittest.TestCase):
         self.assertEqual("pending", stale["state"])
         self.assertIsNotNone(stale["next_retry_at"])
 
+    def test_takeover_during_version_probe_cannot_queue_stale_session(self):
+        self.claim()
+        probe_started = threading.Event()
+        release_probe = threading.Event()
+        calls = []
+        results = []
+        failures = []
+
+        def blocking_probe(_binary):
+            probe_started.set()
+            if not release_probe.wait(timeout=5):
+                raise TimeoutError("test did not release version probe")
+            return "codex-cli test-version"
+
+        def dispatch():
+            try:
+                results.append(
+                    self.dispatch(
+                        runner=lambda argv, **_kwargs: calls.append(argv),
+                        version_probe=blocking_probe,
+                    )
+                )
+            except BaseException as exc:
+                failures.append(exc)
+
+        worker = threading.Thread(target=dispatch)
+        worker.start()
+        self.assertTrue(probe_started.wait(timeout=5))
+        self.registry.bind(
+            self.project,
+            self.channel,
+            "codex",
+            "new-session",
+            adapter_receipt={"verified": False, "healthy": False},
+            takeover=True,
+        )
+        release_probe.set()
+        worker.join(timeout=5)
+
+        self.assertFalse(worker.is_alive())
+        self.assertEqual([], failures)
+        self.assertEqual([None], results)
+        self.assertEqual([], calls)
+        stale = self.outbox.get_wake(self.channel, "codex", 1)
+        self.assertEqual("pending", stale["state"])
+        self.assertIsNotNone(stale["next_retry_at"])
+
+    def test_app_close_during_version_probe_cannot_queue_wake(self):
+        self.claim()
+        probe_started = threading.Event()
+        release_probe = threading.Event()
+        calls = []
+        results = []
+        failures = []
+
+        def blocking_probe(_binary):
+            probe_started.set()
+            if not release_probe.wait(timeout=5):
+                raise TimeoutError("test did not release version probe")
+            return "codex-cli test-version"
+
+        def dispatch():
+            try:
+                results.append(
+                    self.dispatch(
+                        runner=lambda argv, **_kwargs: calls.append(argv),
+                        version_probe=blocking_probe,
+                    )
+                )
+            except BaseException as exc:
+                failures.append(exc)
+
+        worker = threading.Thread(target=dispatch)
+        worker.start()
+        self.assertTrue(probe_started.wait(timeout=5))
+        self.assertTrue(self.lease.close())
+        release_probe.set()
+        worker.join(timeout=5)
+
+        self.assertFalse(worker.is_alive())
+        self.assertEqual([], failures)
+        self.assertEqual([None], results)
+        self.assertEqual([], calls)
+        stale = self.outbox.get_wake(self.channel, "codex", 1)
+        self.assertEqual("pending", stale["state"])
+        self.assertIsNotNone(stale["next_retry_at"])
+
 
 class ClaudeHookTests(unittest.TestCase):
     def setUp(self):
