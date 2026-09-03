@@ -11,6 +11,7 @@ import uuid
 from collections.abc import Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
@@ -32,6 +33,9 @@ _SCHEMA_VERSION = 1
 _DEFAULT_LEASE_MAX_AGE_SECONDS = 30.0
 _DEFAULT_CLEAN_TOKEN_TTL_SECONDS = 30.0
 _MAX_CLEAN_TOKEN_TTL_SECONDS = 300.0
+_DEFAULT_RECEIPT_TTL_SECONDS = 120.0
+_DEFAULT_BINDING_TTL_SECONDS = 120.0
+_DEFAULT_PRESENCE_TTL_SECONDS = 30.0
 
 
 class InvalidStateError(RuntimeError):
@@ -81,6 +85,10 @@ class RuntimePaths:
     @property
     def wake_outbox_path(self) -> Path:
         return self.home / "wake_outbox.json"
+
+    @property
+    def delivery_artifacts_path(self) -> Path:
+        return self.home / "delivery_artifacts"
 
     @classmethod
     def resolve(cls) -> RuntimePaths:
@@ -1003,13 +1011,20 @@ def agent_connection_status(
     presence: Mapping[str, Any] | None = None,
     now: float | None = None,
     process_alive: Callable[[int], bool] | None = None,
+    receipt_ttl_seconds: float = _DEFAULT_RECEIPT_TTL_SECONDS,
+    binding_ttl_seconds: float = _DEFAULT_BINDING_TTL_SECONDS,
+    presence_ttl_seconds: float = _DEFAULT_PRESENCE_TTL_SECONDS,
 ) -> dict[str, Any]:
+    checked_now = _timestamp(now)
+    receipt_ttl = _validate_ttl(receipt_ttl_seconds, "receipt_ttl_seconds")
+    binding_ttl = _validate_ttl(binding_ttl_seconds, "binding_ttl_seconds")
+    presence_ttl = _validate_ttl(presence_ttl_seconds, "presence_ttl_seconds")
     registry = BindingRegistry(paths.bindings_path)
     binding = registry.inspect(project_root, channel_id, agent)
     last_seen = None if binding is None else binding["last_seen"]
     if not AppLease.is_live(
         paths.app_lease_path,
-        now=now,
+        now=checked_now,
         process_alive=process_alive,
     ):
         return {
@@ -1041,6 +1056,17 @@ def agent_connection_status(
             "reason": str(receipt.get("reason") or "adapter is unverified"),
             "last_seen": last_seen,
         }
+    if (
+        receipt.get("session_id") != binding["session_id"]
+        or type(receipt.get("generation")) is not int
+        or receipt["generation"] != binding["generation"]
+    ):
+        return {
+            "agent": agent,
+            "label": "DEGRADED",
+            "reason": "adapter receipt identity does not match the binding",
+            "last_seen": last_seen,
+        }
     if receipt.get("healthy") is not True:
         return {
             "agent": agent,
@@ -1048,7 +1074,30 @@ def agent_connection_status(
             "reason": str(receipt.get("reason") or "adapter is unhealthy"),
             "last_seen": last_seen,
         }
-    if isinstance(presence, Mapping) and presence.get("state") == "thinking":
+    if not _is_fresh_timestamp(binding["last_seen"], checked_now, binding_ttl):
+        return {
+            "agent": agent,
+            "label": "DEGRADED",
+            "reason": "binding last_seen is stale",
+            "last_seen": last_seen,
+        }
+    receipt_seen = receipt.get("checked_at", receipt.get("last_seen"))
+    if not _is_fresh_timestamp(receipt_seen, checked_now, receipt_ttl):
+        return {
+            "agent": agent,
+            "label": "DEGRADED",
+            "reason": "adapter receipt freshness is missing or stale",
+            "last_seen": last_seen,
+        }
+    if (
+        isinstance(presence, Mapping)
+        and presence.get("state") == "thinking"
+        and _is_fresh_timestamp(
+            presence.get("last_seen", presence.get("at")),
+            checked_now,
+            presence_ttl,
+        )
+    ):
         return {
             "agent": agent,
             "label": "BUSY",
@@ -1061,6 +1110,43 @@ def agent_connection_status(
         "reason": "adapter verified and healthy",
         "last_seen": last_seen,
     }
+
+
+def _validate_ttl(value: Any, field_name: str) -> float:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value < 0
+    ):
+        raise ValueError(f"{field_name} must be a finite non-negative number")
+    return float(value)
+
+
+def _observed_timestamp(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        if not math.isfinite(value) or value < 0:
+            return None
+        return float(value)
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed.timestamp()
+
+
+def _is_fresh_timestamp(value: Any, now: float, ttl_seconds: float) -> bool:
+    observed = _observed_timestamp(value)
+    if observed is None:
+        return False
+    age = now - observed
+    return 0 <= age <= ttl_seconds
 
 
 def _load_event_sequence_state(path: Path) -> dict[str, Any]:
@@ -1168,12 +1254,98 @@ class DeliveryThreadSnapshot:
     upto_message: int
 
 
+@dataclass(frozen=True, slots=True)
+class DeliveryOutput:
+    """Rendered delivery plus the exact per-thread prefix it represents."""
+
+    text: str
+    advance_to: Mapping[str, int]
+
+
+def _validated_delivery_message(
+    record: Mapping[str, Any],
+    *,
+    thread_id: str,
+    message_index: int,
+) -> dict[str, Any]:
+    """Return a defensive copy of one message safe for delivery rendering."""
+
+    if not isinstance(record, Mapping):
+        raise DegradedStateError(
+            f"Invalid delivery message in {thread_id} at message {message_index}"
+        )
+    kind = record.get("kind")
+    sender = record.get("from")
+    text = record.get("text")
+    if kind not in {"message", "decision"}:
+        raise DegradedStateError(
+            f"Invalid delivery kind in {thread_id} at message {message_index}"
+        )
+    if sender not in {"claude", "codex", "user"}:
+        raise DegradedStateError(
+            f"Invalid delivery sender in {thread_id} at message {message_index}"
+        )
+    if not isinstance(text, str):
+        raise DegradedStateError(
+            f"Invalid delivery text in {thread_id} at message {message_index}"
+        )
+
+    optional_types = {
+        "at": str,
+        "head": str,
+        "agree": bool,
+        "counts_round": bool,
+    }
+    for field_name, expected_type in optional_types.items():
+        if field_name in record and type(record[field_name]) is not expected_type:
+            raise DegradedStateError(
+                f"Invalid delivery {field_name} in {thread_id} "
+                f"at message {message_index}"
+            )
+    for field_name, minimum in (("event_seq", 1), ("round", 0)):
+        if field_name not in record:
+            continue
+        value = record[field_name]
+        if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+            raise DegradedStateError(
+                f"Invalid delivery {field_name} in {thread_id} "
+                f"at message {message_index}"
+            )
+    return dict(record)
+
+
+def _validated_delivery_messages(
+    events: tuple[dict[str, Any], ...] | list[dict[str, Any]],
+    *,
+    thread_id: str,
+) -> tuple[dict[str, Any], ...]:
+    messages = []
+    allowed_event_kinds = {"meta", "meta_update", "message", "decision"}
+    for record in events:
+        kind = record.get("kind")
+        if not isinstance(kind, str) or kind not in allowed_event_kinds:
+            raise DegradedStateError(f"Invalid event kind in {thread_id}")
+        if kind not in {"message", "decision"}:
+            continue
+        messages.append(
+            _validated_delivery_message(
+                record,
+                thread_id=thread_id,
+                message_index=len(messages) + 1,
+            )
+        )
+    return tuple(messages)
+
+
 def deliver_unread(
     cursor_path: str | os.PathLike[str],
     agent: str,
     thread_paths: Mapping[str, str | os.PathLike[str]],
     *,
-    render: Callable[[tuple[DeliveryThreadSnapshot, ...]], str],
+    render: Callable[
+        [tuple[DeliveryThreadSnapshot, ...]],
+        str | DeliveryOutput,
+    ],
     output: Callable[[str], Any],
     peek: bool = False,
     lock_timeout: float = _FILE_LOCK_TIMEOUT_SECONDS,
@@ -1200,10 +1372,9 @@ def deliver_unread(
         delivered = 0
         for thread_id, thread_path in sorted(normalized_paths):
             events = read_jsonl_strict(thread_path)
-            messages = tuple(
-                record
-                for record in events
-                if record.get("kind") in {"message", "decision"}
+            messages = _validated_delivery_messages(
+                events,
+                thread_id=thread_id,
             )
             seen = cursor.get(thread_id, 0)
             unread = tuple(
@@ -1221,14 +1392,43 @@ def deliver_unread(
                     upto_message=len(messages),
                 )
             )
-            delivered += len(unread)
             if len(messages) > seen:
                 next_cursor[thread_id] = len(messages)
 
         rendered = render(tuple(snapshots))
-        if not isinstance(rendered, str):
-            raise TypeError("render must return a string")
-        output(rendered)
+        if isinstance(rendered, DeliveryOutput):
+            if not isinstance(rendered.text, str):
+                raise TypeError("DeliveryOutput.text must be a string")
+            if not isinstance(rendered.advance_to, Mapping):
+                raise TypeError("DeliveryOutput.advance_to must be a mapping")
+            snapshot_by_id = {snapshot.thread_id: snapshot for snapshot in snapshots}
+            if any(thread_id not in snapshot_by_id for thread_id in rendered.advance_to):
+                raise ValueError("DeliveryOutput contains an unknown thread")
+            next_cursor = dict(cursor)
+            delivered = 0
+            for snapshot in snapshots:
+                advanced = rendered.advance_to.get(snapshot.thread_id, snapshot.seen)
+                if (
+                    isinstance(advanced, bool)
+                    or not isinstance(advanced, int)
+                    or advanced < snapshot.seen
+                    or advanced > snapshot.upto_message
+                ):
+                    raise ValueError("DeliveryOutput contains an invalid cursor prefix")
+                if advanced > snapshot.seen:
+                    next_cursor[snapshot.thread_id] = advanced
+                    delivered += sum(
+                        1
+                        for message in snapshot.messages[snapshot.seen:advanced]
+                        if message.get("from") != agent
+                    )
+            rendered_text = rendered.text
+        elif isinstance(rendered, str):
+            delivered = sum(len(snapshot.unread) for snapshot in snapshots)
+            rendered_text = rendered
+        else:
+            raise TypeError("render must return a string or DeliveryOutput")
+        output(rendered_text)
         if not peek and next_cursor != cursor:
             write_mapping_atomic(state_path, next_cursor)
         return delivered

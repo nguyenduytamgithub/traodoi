@@ -44,7 +44,7 @@ cursor không tiến nên tin vẫn còn để đọc lại.
 | `decide <thread>` | Chốt cuối cùng và đóng thread |
 | `watch --for <agent>` | Chặn chờ, in ra khi có tin mới (để agent tự nghe) |
 | `bind --as ...` | Gắn một session vào project/channel khi GUI đang mở |
-| `join --as ...` | Nhận một context gồm luật, thread mở và toàn bộ tin chưa đọc |
+| `join --as ...` | Nhận context có giới hạn an toàn gồm luật, thread mở và tiền tố tin chưa đọc |
 | `unbind --as ...` | Tắt binding bằng đúng session + generation đang sở hữu |
 | `status --project ... --channel ...` | Xem CONNECTED/BUSY/DEGRADED/DISCONNECTED thật |
 
@@ -99,7 +99,11 @@ python traodoi.py view                 # o xem cua chu du an
    `bind` lưu `app_config.json`, nhưng receipt ban đầu chưa được adapter xác minh
    nên trạng thái đúng là `DEGRADED`.
 3. Chat chạy `join --as claude|codex`. Cùng session chỉ refresh `last_seen`,
-   không tăng generation. Session khác không được cướp binding.
+   không tăng generation. Session khác không được cướp binding. Mặc định output
+   dưới ngưỡng an toàn: tin hoàn chỉnh chưa vừa sẽ còn unread cho lần sau; một
+   tin riêng lẻ quá lớn được ghi nguyên vẹn vào `delivery_artifacts/` rồi context
+   chỉ mang path + digest. Chỉ dùng `--full` khi chủ động xuất tay, không dùng
+   trong hook.
 4. Khi bấm **Việc mới**, chọn **Tiếp tục phiên hiện tại** để giữ session, hoặc
    **Phiên sạch** để tạo thread rồi phát một clean token cho mỗi binding đang
    bật. Sau đó mở chat Claude/Codex mới; chỉ chat nhận đúng một token khả dụng
@@ -315,7 +319,8 @@ một lệnh `decide` lạc. Chủ dự án tưởng mất hết dữ liệu.
   cùng máy, không đồng bộ qua 5 máy (cố ý — tránh đụng Firebase và tốn băng thông).
 - Task 4 chưa cài adapter/hook. Vì vậy binding/join thủ công sẽ hiện
   **DEGRADED** cho tới khi receipt adapter được Task 5 xác minh khỏe mạnh;
-  tuyệt đối không tô thành CONNECTED giả.
+  đúng session/generation và còn tươi; tuyệt đối không tô thành CONNECTED giả.
+  Binding/receipt cũ cũng là DEGRADED. Presence `thinking` cũ không tạo BUSY.
 - Codex task trống cần có prompt thật đầu tiên trước khi chạy được `join`.
 - Claude long-idle chưa được xác minh cho tới acceptance Task 6; trạng thái
   capability này vẫn là DEGRADED trong giai đoạn hiện tại.

@@ -139,6 +139,7 @@ class RuntimePathsTests(unittest.TestCase):
         self.assertEqual(home / "app_config.json", paths.app_config_path)
         self.assertEqual(home / "app-lease.json", paths.app_lease_path)
         self.assertEqual(home / "bindings.json", paths.bindings_path)
+        self.assertEqual(home / "delivery_artifacts", paths.delivery_artifacts_path)
         self.assertEqual(home / "event-sequence.json", paths.event_sequence_path)
         self.assertEqual(home / "wake_outbox.json", paths.wake_outbox_path)
 
@@ -1807,7 +1808,20 @@ class AgentConnectionStatusTests(unittest.TestCase):
             presence=presence,
             now=now,
             process_alive=lambda _pid: True,
+            receipt_ttl_seconds=30.0,
+            binding_ttl_seconds=30.0,
+            presence_ttl_seconds=10.0,
         )
+
+    @staticmethod
+    def receipt(*, session="session-a", generation=1, checked_at=100.0, healthy=True):
+        return {
+            "verified": True,
+            "healthy": healthy,
+            "session_id": session,
+            "generation": generation,
+            "checked_at": checked_at,
+        }
 
     def test_status_matrix_is_truthful_about_lease_binding_and_adapter(self):
         self.assertEqual("DISCONNECTED", self.status()["label"])
@@ -1837,14 +1851,17 @@ class AgentConnectionStatusTests(unittest.TestCase):
             "channel-1",
             "codex",
             "session-a",
-            adapter_receipt={"verified": True, "healthy": True},
+            adapter_receipt=self.receipt(checked_at=102.0),
             now=102.0,
         )
         connected = self.status(now=103.0)
         self.assertEqual("CONNECTED", connected["label"])
         self.assertNotIn("pid", connected["reason"].lower())
 
-        busy = self.status(presence={"state": "thinking"}, now=103.0)
+        busy = self.status(
+            presence={"state": "thinking", "last_seen": 102.0},
+            now=103.0,
+        )
         self.assertEqual("BUSY", busy["label"])
         self.assertIn("thinking", busy["reason"].lower())
 
@@ -1856,6 +1873,9 @@ class AgentConnectionStatusTests(unittest.TestCase):
             adapter_receipt={
                 "verified": True,
                 "healthy": False,
+                "session_id": "session-a",
+                "generation": 1,
+                "checked_at": 104.0,
                 "reason": "adapter check failed",
             },
             now=104.0,
@@ -1868,6 +1888,107 @@ class AgentConnectionStatusTests(unittest.TestCase):
         disconnected = self.status(now=106.0)
         self.assertEqual("DISCONNECTED", disconnected["label"])
         self.assertIn("app", disconnected["reason"].lower())
+
+    def test_receipt_identity_must_match_current_session_and_generation(self):
+        bridge.AppLease.acquire(
+            self.paths.app_lease_path,
+            self.paths.bus_path,
+            pid=123,
+            now=100.0,
+        )
+        mismatches = (
+            self.receipt(session="other-session"),
+            self.receipt(generation=2),
+        )
+        for receipt in mismatches:
+            with self.subTest(receipt=receipt):
+                self.registry.bind(
+                    self.project,
+                    "channel-1",
+                    "codex",
+                    "session-a",
+                    adapter_receipt=receipt,
+                    now=100.0,
+                )
+
+                status = self.status(now=101.0)
+
+                self.assertEqual("DEGRADED", status["label"])
+                self.assertIn("identity", status["reason"].lower())
+
+    def test_stale_or_unparseable_receipt_and_binding_are_degraded(self):
+        bridge.AppLease.acquire(
+            self.paths.app_lease_path,
+            self.paths.bus_path,
+            pid=123,
+            now=100.0,
+        )
+        for checked_at in (50.0, "not-a-time", None):
+            with self.subTest(checked_at=checked_at):
+                receipt = self.receipt(checked_at=100.0)
+                if checked_at is None:
+                    del receipt["checked_at"]
+                else:
+                    receipt["checked_at"] = checked_at
+                self.registry.bind(
+                    self.project,
+                    "channel-1",
+                    "codex",
+                    "session-a",
+                    adapter_receipt=receipt,
+                    now=100.0,
+                )
+                self.assertEqual("DEGRADED", self.status(now=101.0)["label"])
+
+        self.registry.bind(
+            self.project,
+            "channel-1",
+            "codex",
+            "session-a",
+            adapter_receipt=self.receipt(checked_at=50.0),
+            now=50.0,
+        )
+        stale_binding = self.status(now=100.0)
+        self.assertEqual("DEGRADED", stale_binding["label"])
+        self.assertIn("binding", stale_binding["reason"].lower())
+
+    def test_busy_requires_fresh_parseable_presence_otherwise_stays_connected(self):
+        bridge.AppLease.acquire(
+            self.paths.app_lease_path,
+            self.paths.bus_path,
+            pid=123,
+            now=100.0,
+        )
+        self.registry.bind(
+            self.project,
+            "channel-1",
+            "codex",
+            "session-a",
+            adapter_receipt=self.receipt(checked_at=100.0),
+            now=100.0,
+        )
+
+        stale = self.status(
+            presence={"state": "thinking", "at": "1970-01-01T00:00:50+00:00"},
+            now=101.0,
+        )
+        invalid = self.status(
+            presence={"state": "thinking", "at": "not-a-time"},
+            now=101.0,
+        )
+        fresh_iso = self.status(
+            presence={"state": "thinking", "at": "1970-01-01T00:01:40+00:00"},
+            now=101.0,
+        )
+        fresh_numeric = self.status(
+            presence={"state": "thinking", "last_seen": 100.0},
+            now=101.0,
+        )
+
+        self.assertEqual("CONNECTED", stale["label"])
+        self.assertEqual("CONNECTED", invalid["label"])
+        self.assertEqual("BUSY", fresh_iso["label"])
+        self.assertEqual("BUSY", fresh_numeric["label"])
 
 
 if __name__ == "__main__":

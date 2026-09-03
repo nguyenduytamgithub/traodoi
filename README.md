@@ -39,6 +39,11 @@ python -m unittest discover -p "test_*.py"
    python traodoi.py join --as claude --session <session-id> --json
    ```
 
+   The default join context is safely bounded. Complete messages that do not
+   fit remain unread for the next join; one individually oversized message is
+   stored exactly in `delivery_artifacts\` and represented by a digest/path.
+   Use `--full` only for an explicit interactive export, never from a hook.
+
 4. In **Việc mới**, choose **Tiếp tục phiên hiện tại** to keep the active
    bindings, or **Phiên sạch** to issue one-use clean-join tokens. A different
    chat without a token cannot steal a binding; after choosing clean mode,
@@ -48,7 +53,10 @@ python -m unittest discover -p "test_*.py"
    replacement.
 
 `CONNECTED` is intentionally strict: the GUI lease must be live, the binding
-must be enabled, and an adapter receipt must be both verified and healthy.
+must be enabled and fresh, and an adapter receipt must be fresh, verified,
+healthy, and match the current session plus generation. `BUSY` additionally
+requires a fresh `thinking` presence observation; stale presence does not keep
+an agent busy.
 Until the Task 5 adapters write such a receipt, a successful manual bind/join
 normally shows `DEGRADED` rather than pretending to be connected.
 
