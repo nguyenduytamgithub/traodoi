@@ -44,7 +44,10 @@ from traodoi_bridge import (
     agent_connection_status,
     deliver_unread,
     dispatch_codex_pending_once,
+    delivery_cursor_path,
+    ensure_legacy_context,
     queue_recipient_wakes,
+    reconcile_all_recipient_wakes,
     reconcile_recipient_wakes,
     resolve_app_context,
     save_app_context,
@@ -273,9 +276,15 @@ def _append(path, record):
         # Adapter context is observational; never block the durable chat append.
         context = None
     persisted = dict(record)
-    if context is not None and persisted.get("kind") in {"message", "decision"}:
+    if context is not None:
         persisted["project_root"] = context.project_root
         persisted["channel_id"] = context.channel_id
+        try:
+            ensure_legacy_context(
+                RUNTIME_PATHS, context.project_root, context.channel_id
+            )
+        except Exception:
+            pass
     event_seq = EventJournal(RUNTIME_PATHS.event_sequence_path).append(path, persisted)
     return _EventSequence(event_seq, context)
 
@@ -305,15 +314,40 @@ def _dispatch_codex_wake_best_effort(paths, context, *, dispatcher=None):
         return None
 
 
-def _reconcile_wakes_best_effort(paths, context, *, reconciler=None):
+def _dispatch_codex_claims_best_effort(paths, claims, *, dispatcher=None):
+    """Skip ineligible historical claims and attempt at most one Codex wake."""
+
+    for claim in claims:
+        if claim.get("agent") != "codex" or claim.get("state") != "pending":
+            continue
+        context = resolve_app_context(
+            paths,
+            project_root=claim["project_root"],
+            channel_id=claim["channel_id"],
+        )
+        result = _dispatch_codex_wake_best_effort(
+            paths, context, dispatcher=dispatcher
+        )
+        if result is not None:
+            return result
+    return None
+
+
+def _reconcile_wakes_best_effort(paths, context=None, *, reconciler=None):
     """Recover missing recipient wakes from durable unread events."""
 
     try:
-        reconcile = reconcile_recipient_wakes if reconciler is None else reconciler
-        return reconcile(
-            paths,
-            project_root=context.project_root,
-            channel_id=context.channel_id,
+        if reconciler is not None:
+            return reconciler(paths)
+
+        def report_degraded(exc):
+            print(
+                f"CANH BAO DEGRADED: bo qua wake khong doc an toan ({exc}).",
+                file=sys.stderr,
+            )
+
+        return reconcile_all_recipient_wakes(
+            paths, on_degraded=report_degraded
         )
     except Exception as exc:
         print(
@@ -702,11 +736,17 @@ def _covered_event_upto(snapshots, advance_to):
     sequenced = []
     for snapshot in snapshots:
         advanced = advance_to.get(snapshot.thread_id, snapshot.seen)
-        for message_index, message in enumerate(snapshot.messages, start=1):
-            event_seq = message.get("event_seq")
+        message_index = 0
+        for event in snapshot.events:
+            deliverable = event.get("kind") in {"message", "decision"}
+            if deliverable:
+                message_index += 1
+            event_seq = event.get("event_seq")
             if isinstance(event_seq, bool) or not isinstance(event_seq, int):
                 continue
-            sequenced.append((event_seq, message_index <= advanced))
+            sequenced.append(
+                (event_seq, not deliverable or message_index <= advanced)
+            )
     coverage = 0
     for event_seq, advanced in sorted(sequenced):
         if not advanced:
@@ -1275,6 +1315,10 @@ def cmd_join(args):
             as_json=bool(args.json),
         )
 
+    legacy = ensure_legacy_context(
+        paths, context.project_root, context.channel_id
+    )
+
     registry = BindingRegistry(paths.bindings_path)
     binding = registry.get(context.project_root, context.channel_id, args.agent)
     if binding is None:
@@ -1428,12 +1472,16 @@ def cmd_join(args):
         sys.stdout.flush()
 
     deliver_unread(
-        _cursor_path(args.agent),
+        delivery_cursor_path(
+            paths, context.project_root, context.channel_id, args.agent
+        ),
         args.agent,
         thread_paths,
         render=render,
         output=output,
         sequence_path=paths.event_sequence_path,
+        delivery_scope=(context.project_root, context.channel_id),
+        legacy_scope=(legacy.project_root, legacy.channel_id),
     )
     try:
         _ack_wake_coverage(
@@ -1880,6 +1928,8 @@ def _run_constructed_view(args, paths, on_ready, root, tk, ttk):
               command=extend_rounds).pack(side="left", padx=(6, 0))
 
     def refresh():
+        claims = _reconcile_wakes_best_effort(paths)
+        _dispatch_codex_claims_best_effort(paths, claims)
         try:
             context = resolve_app_context(paths)
         except (InvalidStateError, ValueError) as exc:
@@ -1899,8 +1949,6 @@ def _run_constructed_view(args, paths, on_ready, root, tk, ttk):
                 context_var.set(
                     f"Dự án: {context.project_root}   |   Kênh: {context.channel_id}"
                 )
-                _reconcile_wakes_best_effort(paths, context)
-                _dispatch_codex_wake_best_effort(paths, context)
                 statuses = _connection_statuses(paths, context)
                 status_var.set("   |   ".join(
                     f"{item['agent'].upper()} {item['label']} - {item['reason']}"

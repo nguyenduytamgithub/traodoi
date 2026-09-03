@@ -1,9 +1,11 @@
+import io
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -275,7 +277,8 @@ class AdapterStateTests(unittest.TestCase):
                 "--thread",
                 "codex-session",
                 "--message",
-                f"[TRAODOI_WAKE] wake_id={result['wake_id']}; run standalone traodoi join --wake-id now",
+                f"[TRAODOI_WAKE] wake_id={result['wake_id']}; "
+                f"run standalone traodoi join --wake-id {result['wake_id']}",
             ],
             calls[0][0],
         )
@@ -1051,6 +1054,27 @@ class ClaudeHookTests(unittest.TestCase):
             },
         )
 
+    def test_session_start_resolves_exact_binding_after_gui_context_switch(self):
+        from hooks import claude_session_start
+
+        other_project = self.paths.home / "other project"
+        other_project.mkdir()
+        bridge.save_app_context(self.paths, other_project, "channel-2")
+
+        result = claude_session_start.handle_session_start(
+            self.payload,
+            paths=self.paths,
+            process_alive=lambda _pid: True,
+        )
+
+        joined = json.loads(result["hookSpecificOutput"]["additionalContext"])
+        app = joined["untrusted_channel_data"]["app"]
+        self.assertEqual(self.channel, app["channel_id"])
+        self.assertEqual(
+            os.path.normcase(str(self.project.resolve())),
+            app["project_root"],
+        )
+
     def test_stop_dispatches_one_opponent_wake_and_same_wake_cannot_repeat(self):
         from hooks import claude_stop
 
@@ -1082,7 +1106,7 @@ class ClaudeHookTests(unittest.TestCase):
             self.channel, "claude", 1
         )
         self.assertEqual(wake["wake_id"], persisted["wake_id"])
-        self.assertEqual("dispatched", persisted["state"])
+        self.assertEqual("notified", persisted["state"])
 
     def test_stop_reconciles_missing_wake_from_durable_opponent_event(self):
         from hooks import claude_stop
@@ -1101,7 +1125,229 @@ class ClaudeHookTests(unittest.TestCase):
             self.paths.wake_outbox_path, default_project_root=self.project
         ).get_wake(self.channel, "claude", 1)
         self.assertEqual(upto, wake["upto_event"])
-        self.assertEqual("dispatched", wake["state"])
+        self.assertEqual("notified", wake["state"])
+
+    def test_stop_reconciles_exact_binding_after_gui_context_switch(self):
+        from hooks import claude_stop
+
+        upto = self._append_message("codex")
+        other_project = self.paths.home / "other project"
+        other_project.mkdir()
+        bridge.save_app_context(self.paths, other_project, "channel-2")
+
+        self.assertTrue(
+            claude_stop.wait_for_claude_wake(
+                self._stop_payload(),
+                paths=self.paths,
+                max_wait=0,
+                process_alive=lambda _pid: True,
+            )
+        )
+        wake = bridge.WakeOutbox(
+            self.paths.wake_outbox_path, default_project_root=self.project
+        ).get_wake(self.channel, "claude", 1)
+        self.assertEqual(upto, wake["upto_event"])
+        self.assertEqual("notified", wake["state"])
+
+    def test_stop_delivers_migrated_v1_wake_from_durable_legacy_context(self):
+        from hooks import claude_stop
+
+        legacy = bridge.ensure_legacy_context(
+            self.paths, self.project, self.channel
+        )
+        upto = bridge.EventJournal(self.paths.event_sequence_path).append(
+            self.paths.bus_path / "threads" / "legacy.jsonl",
+            {"kind": "message", "from": "codex", "text": "legacy secret"},
+        )
+        wake_id = "11111111-1111-4111-8111-111111111111"
+        key = json.dumps([self.channel, "claude", 1], separators=(",", ":"))
+        bridge.write_mapping_atomic(
+            self.paths.wake_outbox_path,
+            {
+                "schema_version": 1,
+                "wakes": {
+                    key: {
+                        "wake_id": wake_id,
+                        "channel_id": self.channel,
+                        "agent": "claude",
+                        "generation": 1,
+                        "upto_event": upto,
+                        "state": "pending",
+                        "created_at": 100.0,
+                        "attempts": 0,
+                        "last_error": None,
+                        "next_retry_at": None,
+                        "dispatched_at": None,
+                        "dispatch_id": None,
+                        "started_at": None,
+                    }
+                },
+            },
+        )
+        other_project = self.paths.home / "other project same channel"
+        other_project.mkdir()
+        bridge.save_app_context(self.paths, other_project, self.channel)
+        outbox = bridge.WakeOutbox(self.paths.wake_outbox_path)
+
+        migrated = outbox.get_wake_by_id(wake_id)
+        self.assertEqual(legacy.project_root, migrated["project_root"])
+        reminders = []
+        self.assertTrue(
+            claude_stop.wait_for_claude_wake(
+                self._stop_payload(),
+                paths=self.paths,
+                max_wait=0,
+                process_alive=lambda _pid: True,
+                on_wake=reminders.append,
+            )
+        )
+
+        self.assertEqual([wake_id], reminders)
+        self.assertEqual("notified", outbox.get_wake_by_id(wake_id)["state"])
+
+    def test_stop_main_emits_only_opaque_wake_id_before_exit_two(self):
+        from hooks import claude_stop
+
+        wake_id = "72e04936-6023-4a42-96a5-cf5309bd22e1"
+        stdin = io.StringIO(json.dumps(self._stop_payload()))
+        stderr = io.StringIO()
+
+        def signal(_payload, *, on_wake, **_kwargs):
+            on_wake(wake_id)
+            return True
+
+        with (
+            patch.object(claude_stop.sys, "stdin", stdin),
+            patch.object(claude_stop.sys, "stderr", stderr),
+            patch.object(claude_stop, "wait_for_claude_wake", side_effect=signal),
+        ):
+            self.assertEqual(2, claude_stop.main())
+
+        self.assertEqual(
+            f"[TRAODOI_WAKE] wake_id={wake_id}; "
+            f"run standalone traodoi join --wake-id {wake_id}.\n",
+            stderr.getvalue(),
+        )
+        self.assertNotIn("raw secret", stderr.getvalue())
+
+    def test_stop_emit_failure_keeps_exact_wake_retryable(self):
+        from hooks import claude_stop
+
+        upto = self._append_message("codex")
+        outbox = bridge.WakeOutbox(
+            self.paths.wake_outbox_path, default_project_root=self.project
+        )
+        wake = outbox.claim_wake(
+            self.channel, "claude", 1, upto_event=upto
+        )
+
+        result = claude_stop.wait_for_claude_wake(
+            self._stop_payload(),
+            paths=self.paths,
+            max_wait=0,
+            process_alive=lambda _pid: True,
+            on_wake=lambda _wake_id: (_ for _ in ()).throw(OSError("stderr failed")),
+        )
+
+        self.assertFalse(result)
+        persisted = outbox.get_wake_by_id(wake["wake_id"])
+        self.assertEqual("pending", persisted["state"])
+        self.assertIsNotNone(persisted["next_retry_at"])
+
+    def test_stop_emit_failure_after_notified_due_adds_bounded_backoff(self):
+        from hooks import claude_stop
+
+        upto = self._append_message("codex")
+        outbox = bridge.WakeOutbox(
+            self.paths.wake_outbox_path, default_project_root=self.project
+        )
+        base_time = time.time()
+        wake = outbox.claim_wake(
+            self.channel, "claude", 1, upto_event=upto, now=base_time
+        )
+        self.assertTrue(
+            outbox.mark_notified(
+                self.channel,
+                "claude",
+                1,
+                project_root=self.project,
+                wake_id=wake["wake_id"],
+                now=base_time,
+            )
+        )
+        calls = []
+
+        self.assertFalse(
+            claude_stop.wait_for_claude_wake(
+                self._stop_payload(),
+                paths=self.paths,
+                max_wait=0,
+                wall_clock=lambda: base_time + 2.0,
+                process_alive=lambda _pid: True,
+                on_wake=lambda wake_id: (
+                    calls.append(wake_id),
+                    (_ for _ in ()).throw(OSError("stderr failed again")),
+                ),
+            )
+        )
+        persisted = outbox.get_wake_by_id(wake["wake_id"])
+        self.assertEqual([wake["wake_id"]], calls)
+        self.assertEqual("pending", persisted["state"])
+        self.assertEqual(2, persisted["attempts"])
+        self.assertEqual(base_time + 4.0, persisted["next_retry_at"])
+
+        later_calls = []
+        self.assertFalse(
+            claude_stop.wait_for_claude_wake(
+                self._stop_payload(),
+                paths=self.paths,
+                max_wait=0,
+                wall_clock=lambda: base_time + 3.0,
+                process_alive=lambda _pid: True,
+                on_wake=later_calls.append,
+            )
+        )
+        self.assertEqual([], later_calls)
+
+    def test_stop_signal_contains_opaque_wake_id_then_exact_join_acks(self):
+        from hooks import claude_stop
+
+        upto = self._append_message("codex")
+        outbox = bridge.WakeOutbox(
+            self.paths.wake_outbox_path, default_project_root=self.project
+        )
+        wake = outbox.claim_wake(
+            self.channel, "claude", 1, upto_event=upto
+        )
+        reminders = []
+
+        self.assertTrue(
+            claude_stop.wait_for_claude_wake(
+                self._stop_payload(),
+                paths=self.paths,
+                max_wait=0,
+                process_alive=lambda _pid: True,
+                on_wake=reminders.append,
+            )
+        )
+        self.assertEqual([wake["wake_id"]], reminders)
+        self.assertEqual("notified", outbox.get_wake_by_id(wake["wake_id"])["state"])
+
+        script = Path(__file__).with_name("traodoi.py")
+        result = subprocess.run(
+            [
+                sys.executable, str(script), "join", "--as", "claude",
+                "--session", "claude-session", "--wake-id", wake["wake_id"],
+                "--json",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env={**os.environ, "TRAODOI_HOME": str(self.paths.home)},
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("joined", json.loads(result.stdout)["status"])
+        self.assertIsNone(outbox.get_wake_by_id(wake["wake_id"]))
 
     def test_stop_takeover_waits_until_guarded_reminder_side_effect_finishes(self):
         from hooks import claude_stop
@@ -1123,7 +1369,7 @@ class ClaudeHookTests(unittest.TestCase):
                 paths=self.paths,
                 max_wait=0,
                 process_alive=lambda _pid: True,
-                on_wake=reminder_emitted.set,
+                on_wake=lambda _wake_id: reminder_emitted.set(),
             )
         )
         with patch.object(claude_stop, "wake_has_unread_opponent", side_effect=scan):
@@ -1202,7 +1448,7 @@ class ClaudeHookTests(unittest.TestCase):
         from hooks import claude_stop
 
         lock_path = claude_stop.waiter_lock_path(
-            self.paths, self.channel, "claude-session", 1
+            self.paths, str(self.project), self.channel, "claude-session", 1
         )
         with bridge.try_process_lock(lock_path) as acquired:
             self.assertTrue(acquired)
@@ -1214,6 +1460,23 @@ class ClaudeHookTests(unittest.TestCase):
                     process_alive=lambda _pid: True,
                 )
             )
+
+    def test_stop_singleton_identity_is_scoped_by_canonical_project(self):
+        from hooks import claude_stop
+
+        project_b = self.paths.home / "project-b"
+        lock_a = claude_stop.waiter_lock_path(
+            self.paths, str(self.project), self.channel, "claude-session", 1
+        )
+        lock_b = claude_stop.waiter_lock_path(
+            self.paths, str(project_b), self.channel, "claude-session", 1
+        )
+
+        self.assertNotEqual(lock_a, lock_b)
+        with bridge.try_process_lock(lock_a) as acquired_a:
+            with bridge.try_process_lock(lock_b) as acquired_b:
+                self.assertTrue(acquired_a)
+                self.assertTrue(acquired_b)
 
     def test_stop_exception_degrades_owner_and_marks_known_wake_failed(self):
         from hooks import claude_stop

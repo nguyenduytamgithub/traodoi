@@ -1,15 +1,16 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import copy
+import ctypes
 import json
 import os
-import shutil
 import sys
 import tempfile
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO, Iterator
 
 from traodoi_bridge import _exclusive_file_lock
 
@@ -204,16 +205,164 @@ def _atomic_write_text(path: Path, text: str) -> None:
     _atomic_write_bytes(path, text.encode("utf-8"))
 
 
-def _restore_snapshot(path: Path, original: bytes | None) -> None:
-    if original is None:
-        path.unlink(missing_ok=True)
+class _LockedTarget:
+    def __init__(
+        self,
+        path: Path,
+        handle: BinaryIO,
+        *,
+        existed: bool,
+        original: bytes,
+    ) -> None:
+        self.path = path
+        self.handle = handle
+        self.existed = existed
+        self.original = original
+
+
+def _open_locked_target(path: Path) -> _LockedTarget:
+    """Open/create one install target with an OS-level exclusive guard."""
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        import msvcrt
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        create_file = kernel32.CreateFileW
+        create_file.argtypes = (
+            ctypes.c_wchar_p,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.c_void_p,
+        )
+        create_file.restype = ctypes.c_void_p
+        generic_read = 0x80000000
+        generic_write = 0x40000000
+        delete_access = 0x00010000
+        open_always = 4
+        file_attribute_normal = 0x80
+        invalid_handle = ctypes.c_void_p(-1).value
+        ctypes.set_last_error(0)
+        os_handle = create_file(
+            str(path),
+            generic_read | generic_write | delete_access,
+            0,
+            None,
+            open_always,
+            file_attribute_normal,
+            None,
+        )
+        last_error = ctypes.get_last_error()
+        if os_handle == invalid_handle:
+            raise ctypes.WinError(last_error)
+        existed = last_error == 183  # ERROR_ALREADY_EXISTS
+        try:
+            descriptor = msvcrt.open_osfhandle(int(os_handle), os.O_BINARY)
+            handle = os.fdopen(descriptor, "r+b", buffering=0)
+        except BaseException:
+            kernel32.CloseHandle(ctypes.c_void_p(os_handle))
+            raise
     else:
-        _atomic_write_bytes(path, original)
+        try:
+            descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+            existed = False
+        except FileExistsError:
+            descriptor = os.open(path, os.O_RDWR)
+            existed = True
+        try:
+            import fcntl
+
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            handle = os.fdopen(descriptor, "r+b", buffering=0)
+        except BaseException:
+            os.close(descriptor)
+            raise
+    handle.seek(0)
+    original = handle.read()
+    return _LockedTarget(path, handle, existed=existed, original=original)
 
 
-def _backup(path: Path, stamp: str) -> Path | None:
-    if not path.exists():
-        return None
+def _mark_locked_target_for_delete(target: _LockedTarget) -> None:
+    if os.name == "nt":
+        import msvcrt
+
+        class _FILE_DISPOSITION_INFO(ctypes.Structure):
+            _fields_ = [("DeleteFile", ctypes.c_ubyte)]
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        set_information = kernel32.SetFileInformationByHandle
+        set_information.argtypes = (
+            ctypes.c_void_p,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+        )
+        set_information.restype = ctypes.c_int
+        disposition = _FILE_DISPOSITION_INFO(1)
+        os_handle = msvcrt.get_osfhandle(target.handle.fileno())
+        if not set_information(
+            ctypes.c_void_p(os_handle),
+            4,  # FileDispositionInfo
+            ctypes.byref(disposition),
+            ctypes.sizeof(disposition),
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+    else:
+        target.path.unlink(missing_ok=True)
+
+
+@contextlib.contextmanager
+def _locked_target_files(paths: tuple[Path, ...]) -> Iterator[dict[Path, _LockedTarget]]:
+    targets: dict[Path, _LockedTarget] = {}
+    try:
+        for path in sorted(paths, key=lambda item: os.path.normcase(str(item))):
+            targets[path] = _open_locked_target(path)
+        yield targets
+    except BaseException as error:
+        cleanup_errors = []
+        # OPEN_ALWAYS may have created an empty target before a later target
+        # failed to lock. Remove only those transaction-created placeholders.
+        if len(targets) < len(paths):
+            for target in targets.values():
+                if not target.existed:
+                    try:
+                        _mark_locked_target_for_delete(target)
+                    except BaseException as cleanup_error:
+                        cleanup_errors.append((target.path, cleanup_error))
+        if cleanup_errors:
+            details = "; ".join(
+                f"{path}: {cleanup_error}"
+                for path, cleanup_error in cleanup_errors
+            )
+            raise RuntimeError(
+                f"target lock failed ({error}); placeholder cleanup failed ({details})"
+            ) from error
+        raise
+    finally:
+        for target in reversed(tuple(targets.values())):
+            target.handle.close()
+
+
+def _write_locked_bytes(target: _LockedTarget, content: bytes) -> None:
+    target.handle.seek(0)
+    target.handle.write(content)
+    target.handle.truncate()
+    target.handle.flush()
+    os.fsync(target.handle.fileno())
+
+
+def _restore_locked_snapshot(target: _LockedTarget) -> None:
+    if target.existed:
+        _write_locked_bytes(target, target.original)
+    else:
+        _write_locked_bytes(target, b"")
+        _mark_locked_target_for_delete(target)
+
+
+def _backup_from_bytes(path: Path, content: bytes, stamp: str) -> Path:
     candidate = path.with_name(f"{path.name}.traodoi-backup-{stamp}")
     suffix = 1
     while candidate.exists():
@@ -221,8 +370,7 @@ def _backup(path: Path, stamp: str) -> Path | None:
             f"{path.name}.traodoi-backup-{stamp}.{suffix}"
         )
         suffix += 1
-    candidate.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(path, candidate)
+    _atomic_write_bytes(candidate, content)
     return candidate
 
 
@@ -283,54 +431,49 @@ def _prepare_user_install_locked(
         return report
 
     stamp = now or datetime.now().astimezone().strftime("%Y%m%d-%H%M%S")
-    for path, path_changed in (
-        (settings_path, settings_changed),
-        (agents_path, agents_changed),
-    ):
-        if path_changed:
-            backup = _backup(path, stamp)
-            if backup is not None:
-                report["backups"].append(str(backup))
     intended = {}
     if settings_changed:
         intended[settings_path] = settings_text.encode("utf-8")
     if agents_changed:
         intended[agents_path] = next_agents.encode("utf-8")
-    written = {}
-    try:
-        for path, content in intended.items():
-            current = path.read_bytes() if path.exists() else None
-            if current != originals[path]:
-                raise RuntimeError(f"concurrent edit detected before write: {path}")
-            try:
-                _atomic_write_bytes(path, content)
-            except BaseException:
-                current = path.read_bytes() if path.exists() else None
-                if current == content:
-                    written[path] = content
-                raise
-            written[path] = content
-    except BaseException as write_error:
-        rollback_errors = []
-        for path in reversed(tuple(written)):
-            try:
-                current = path.read_bytes() if path.exists() else None
-                if current != written[path]:
+    with _locked_target_files(tuple(intended)) as targets:
+        attempted = []
+        try:
+            for path, target in targets.items():
+                locked_original = target.original if target.existed else None
+                if locked_original != originals[path]:
                     raise RuntimeError(
-                        "concurrent edit preserved; transaction bytes no longer current"
+                        f"concurrent edit detected before write: {path}"
                     )
-                _restore_snapshot(path, originals[path])
-            except BaseException as rollback_error:
-                rollback_errors.append((path, rollback_error))
-        if rollback_errors:
-            details = "; ".join(
-                f"{path}: {error}" for path, error in rollback_errors
+            for path in intended:
+                if originals[path] is not None:
+                    backup = _backup_from_bytes(path, originals[path], stamp)
+                    report["backups"].append(str(backup))
+            for path, content in intended.items():
+                attempted.append(path)
+                _write_locked_bytes(targets[path], content)
+        except BaseException as write_error:
+            rollback_errors = []
+            rollback_paths = list(reversed(attempted))
+            rollback_paths.extend(
+                path
+                for path, target in targets.items()
+                if path not in attempted and not target.existed
             )
-            raise RuntimeError(
-                f"install write failed ({write_error}); rollback partial/failed "
-                f"({details}); backups={report['backups']}"
-            ) from write_error
-        raise
+            for path in rollback_paths:
+                try:
+                    _restore_locked_snapshot(targets[path])
+                except BaseException as rollback_error:
+                    rollback_errors.append((path, rollback_error))
+            if rollback_errors:
+                details = "; ".join(
+                    f"{path}: {error}" for path, error in rollback_errors
+                )
+                raise RuntimeError(
+                    f"install write failed ({write_error}); rollback partial/failed "
+                    f"({details}); backups={report['backups']}"
+                ) from write_error
+            raise
     return report
 
 
@@ -343,7 +486,7 @@ def prepare_user_install(
     uninstall: bool = False,
     now: str | None = None,
 ) -> dict[str, Any]:
-    """Prepare both user files under one cooperative installer transaction."""
+    """Prepare both files under one cooperative and target-guarded transaction."""
 
     user_home = Path.home() if home is None else Path(home)
     lock_target = user_home / ".codex" / "traodoi-installer"

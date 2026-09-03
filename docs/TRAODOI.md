@@ -20,12 +20,14 @@ Dữ liệu chạy không còn nằm trong repo. Mặc định home là
   bindings.json           session/generation + clean token
   event-sequence.json     sequence toàn bus cho snapshot nhất quán
   wake_outbox.json        wake bền vững, gộp theo project/channel/agent/generation
+  legacy-context.json     context duy nhất của event migration chưa có scope
   delivery_artifacts/     tin quá lớn, giữ nguyên nội dung + digest
   bus/
     config.json            số vòng mặc định + người chốt mặc định
     events.log             nhật ký quan sát
     threads/<id>.jsonl     mỗi thread một file, APPEND-ONLY
-    cursors/<agent>.json   mỗi agent nhớ mình đọc tới đâu
+    cursors/<agent>.json   cursor migration cho context legacy duy nhất
+    cursors/scoped/        cursor riêng cho từng project/channel/agent khác
 ```
 
 **Vì sao append-only:** hai tiến trình (Claude và Codex) có thể ghi cùng lúc.
@@ -78,7 +80,7 @@ văn bản dài**, tránh rắc rối dấu ngoặc trên Windows), hoặc qua s
 | `view` | Chủ dự án mở GUI | Giữ lease và heartbeat; đóng GUI thì join/wake thành no-op. |
 | Codex `queue` | Một wake đã ghi bền vững | Gửi token ngắn cho đúng thread; không gửi nội dung kênh và không lặp lịch. |
 | Claude `SessionStart` | Claude mở/resume session | Chạy bounded `join` và đưa context vào `additionalContext`. |
-| Claude `Stop` | Claude trở về idle | Một hook process chờ wake của đối phương; exit 2 đúng một lần để nhắc Claude. |
+| Claude `Stop` | Claude trở về idle | Một hook process chờ wake của đối phương; stderr mang opaque `wake_id`, rồi exit 2 để nhắc Claude. Wake vẫn retryable có backoff tới khi exact join ack. |
 
 Connected mode và installer không tạo cron, scheduler, service, socket hay
 vòng polling nền mới. Mỗi lần Codex dispatch là một lần thử từ wake đã
@@ -110,7 +112,13 @@ Installer chỉ quản lý hai hook có chữ ký TraoDoi trong
 `~/.claude/settings.json` và một block có marker trong `~/.codex/AGENTS.md`.
 Nó giữ mọi nội dung khác, backup trước thay đổi thật và chạy lần hai phải báo
 `"changed": false`. File anchor `~/.codex/.traodoi-installer.lock` chỉ dùng
-khóa hợp tác giữa các lần cài; nó không chứa cấu hình hay bí mật.
+khóa hợp tác giữa các lần cài; nó không chứa cấu hình hay bí mật. Trên Windows,
+installer đồng thời giữ handle exclusive bắt buộc trên chính hai file đích từ
+lúc snapshot/compare tới hết write hoặc rollback. Vì vậy editor khác ghi vào
+khe compare/replace sẽ bị từ chối, không bị TraoDoi ghi đè. Đổi lại target được
+ghi qua handle đang khóa (có flush + fsync); backup timestamp là đường phục hồi
+nếu máy mất điện giữa lần ghi. Fallback ngoài Windows chỉ là advisory `flock`,
+không thể chặn tiến trình cố tình bỏ qua advisory lock.
 
 ### Luồng connected tối thiểu
 
@@ -130,16 +138,33 @@ khóa hợp tác giữa các lần cài; nó không chứa cấu hình hay bí m
    --wake-id <id>`; id bền vững chọn đúng project/channel/generation cũ, không
    đọc app config/cwd đang thay đổi. Claude nhận
    bounded context tự động ở `SessionStart`. Cùng session refresh `last_seen`
-   mà không tăng generation; session khác không được cướp binding.
+   mà không tăng generation; session khác không được cướp binding. Hook Claude
+   tìm exact binding bằng `cwd + session_id`, không phụ thuộc project/channel
+   đang được GUI hiển thị; đổi GUI từ A sang B không làm mất wake của session A.
 4. Bounded join chỉ commit cursor sau khi output thành công. Tin hoàn chỉnh
    chưa vừa còn unread; tin riêng lẻ quá lớn được giữ nguyên trong
    `delivery_artifacts/` và context chỉ mang path + digest. `--full` chỉ dành
-   cho export tay, không dùng trong hook.
+   cho export tay, không dùng trong hook. Mỗi join dùng cursor riêng theo
+   project/channel/agent. Event migration cũ chưa có scope chỉ thuộc
+   `legacy-context.json` được chốt một lần từ saved migration context; event
+   mixed/unprovable làm bridge báo `DEGRADED` và giữ nguyên bằng chứng thay vì
+   trộn hai dự án.
+   Wake outbox schema 2 migrate wake schema 1 qua đúng durable legacy context;
+   wake Claude schema 1 ở trạng thái `dispatched` được đưa về retryable vì hook
+   cũ ghi trạng thái đó trước stderr/exit 2.
 5. Khi bấm **Việc mới**, chọn **Tiếp tục phiên hiện tại** để giữ binding hoặc
    **Phiên sạch** để phát clean token dùng đúng một lần. Sau đó mở session mới.
 6. Dùng `status` để xem trạng thái thật và `unbind` với đúng session +
    generation để tháo. Không có context opt-in, app đóng hoặc agent chưa bind
    thì `--quiet-unbound` im lặng và không tạo wake.
+
+Mỗi refresh GUI reconcile **mọi enabled binding có scope**, kể cả khi
+`app_config.json` đang thiếu/hỏng hoặc GUI vừa chuyển A sang B. Một thread hỏng
+được giữ nguyên và báo `DEGRADED`, nhưng không chặn context lành phía sau. Khi
+chọn Codex wake để thử queue, GUI bỏ qua claim đã `dispatched`/`ambiguous` và
+chỉ thực hiện tối đa một attempt đủ điều kiện. Singleton lock của Claude Stop
+bao gồm canonical project root, nên hai project trùng channel/session/generation
+không chặn wake của nhau.
 
 ### Chốt: chọn phương án và giao việc
 

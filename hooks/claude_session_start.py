@@ -14,10 +14,10 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from traodoi_bridge import (  # noqa: E402
+    AppContext,
     AppLease,
     BindingRegistry,
     RuntimePaths,
-    resolve_app_context,
 )
 
 
@@ -85,22 +85,17 @@ def handle_session_start(
     registry = None
     failure_binding = None
     try:
-        context = resolve_app_context(paths)
-        if context is None:
-            return {}
-        cwd_key = BindingRegistry.canonical_key(
-            payload["cwd"], context.channel_id, "claude"
-        )
-        if cwd_key[0] != context.project_root:
-            return {}
         registry = BindingRegistry(paths.bindings_path)
-        observed_binding = registry.get(
-            context.project_root, context.channel_id, "claude"
+        observed_binding = registry.find_enabled_session(
+            payload["cwd"], "claude", payload["session_id"]
         )
         if observed_binding is None:
             return {}
-        if observed_binding["session_id"] == payload["session_id"]:
-            failure_binding = observed_binding
+        context = AppContext(
+            project_root=observed_binding["project_root"],
+            channel_id=observed_binding["channel_id"],
+        )
+        failure_binding = observed_binding
         if not AppLease.is_live(
             paths.app_lease_path,
             now=checked_at,

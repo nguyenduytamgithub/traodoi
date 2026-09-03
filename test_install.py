@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 import threading
 import time
@@ -188,16 +189,16 @@ class InstallerTests(unittest.TestCase):
         self.prepare_existing()
         original_settings = self.settings_path.read_bytes()
         original_agents = self.agents_path.read_bytes()
-        real_write = install._atomic_write_bytes
+        real_write = install._write_locked_bytes
 
-        def fail_second_write(path, content):
-            if path == self.agents_path:
+        def fail_second_write(target, content):
+            if target.path == self.agents_path and content != original_agents:
                 raise OSError("injected second write failure")
-            return real_write(path, content)
+            return real_write(target, content)
 
         with patch.object(
             install,
-            "_atomic_write_bytes",
+            "_write_locked_bytes",
             side_effect=fail_second_write,
         ):
             with self.assertRaisesRegex(OSError, "injected second write failure"):
@@ -216,24 +217,42 @@ class InstallerTests(unittest.TestCase):
             ).exists()
         )
 
+    def test_second_write_failure_removes_transaction_created_targets(self):
+        real_write = install._write_locked_bytes
+
+        def fail_agents_forward(target, content):
+            if target.path == self.agents_path and content:
+                raise OSError("injected absent-target failure")
+            return real_write(target, content)
+
+        with patch.object(
+            install, "_write_locked_bytes", side_effect=fail_agents_forward
+        ):
+            with self.assertRaisesRegex(OSError, "absent-target failure"):
+                self.run_prepare()
+
+        self.assertFalse(self.settings_path.exists())
+        self.assertFalse(self.agents_path.exists())
+
     def test_write_and_rollback_failures_are_both_reported(self):
         self.prepare_existing()
-        real_write = install._atomic_write_bytes
+        original_agents = self.agents_path.read_bytes()
+        real_write = install._write_locked_bytes
 
-        def fail_second_write(path, content):
-            if path == self.agents_path:
+        def fail_second_write(target, content):
+            if target.path == self.agents_path and content != original_agents:
                 raise OSError("write failure")
-            return real_write(path, content)
+            return real_write(target, content)
 
         with (
             patch.object(
                 install,
-                "_atomic_write_bytes",
+                "_write_locked_bytes",
                 side_effect=fail_second_write,
             ),
             patch.object(
                 install,
-                "_restore_snapshot",
+                "_restore_locked_snapshot",
                 side_effect=OSError("rollback failure"),
             ),
         ):
@@ -242,55 +261,115 @@ class InstallerTests(unittest.TestCase):
             ):
                 self.run_prepare()
 
-    def test_concurrent_edit_after_first_write_is_preserved_during_rollback(self):
+    def test_mandatory_guard_rejects_external_edit_before_rollback(self):
         self.prepare_existing()
+        original_settings = self.settings_path.read_bytes()
         original_agents = self.agents_path.read_bytes()
-        real_write = install._atomic_write_bytes
+        real_write = install._write_locked_bytes
+        edit_rejected = []
 
-        def edit_first_then_fail_second(path, content):
-            if path == self.agents_path:
-                self.settings_path.write_bytes(b"external concurrent settings\n")
+        def edit_first_then_fail_second(target, content):
+            if target.path == self.agents_path and content != original_agents:
+                with self.assertRaises(OSError):
+                    self.settings_path.write_bytes(b"external concurrent settings\n")
+                edit_rejected.append(True)
                 raise OSError("second write failed")
-            return real_write(path, content)
+            return real_write(target, content)
 
         with patch.object(
             install,
-            "_atomic_write_bytes",
+            "_write_locked_bytes",
             side_effect=edit_first_then_fail_second,
         ):
-            with self.assertRaisesRegex(
-                RuntimeError, "concurrent edit preserved.*backups="
-            ):
+            with self.assertRaisesRegex(OSError, "second write failed"):
                 self.run_prepare()
 
-        self.assertEqual(
-            b"external concurrent settings\n", self.settings_path.read_bytes()
-        )
+        self.assertEqual([True], edit_rejected)
+        self.assertEqual(original_settings, self.settings_path.read_bytes())
         self.assertEqual(original_agents, self.agents_path.read_bytes())
 
-    def test_compare_before_second_write_preserves_external_edit(self):
+    def test_mandatory_guard_rejects_external_edit_before_second_write(self):
         self.prepare_existing()
-        original_settings = self.settings_path.read_bytes()
-        real_write = install._atomic_write_bytes
+        real_write = install._write_locked_bytes
+        edit_rejected = []
 
-        def edit_second_after_first_write(path, content):
-            result = real_write(path, content)
-            if path == self.settings_path:
-                self.agents_path.write_bytes(b"external concurrent agents\n")
+        def edit_second_after_first_write(target, content):
+            result = real_write(target, content)
+            if target.path == self.settings_path:
+                with self.assertRaises(OSError):
+                    self.agents_path.write_bytes(b"external concurrent agents\n")
+                edit_rejected.append(True)
             return result
 
         with patch.object(
             install,
-            "_atomic_write_bytes",
+            "_write_locked_bytes",
             side_effect=edit_second_after_first_write,
         ):
-            with self.assertRaisesRegex(RuntimeError, "concurrent edit detected"):
+            self.run_prepare()
+
+        self.assertEqual([True], edit_rejected)
+        self.assertNotEqual(b"external concurrent agents\n", self.agents_path.read_bytes())
+
+    @unittest.skipUnless(os.name == "nt", "Windows mandatory target lock contract")
+    def test_target_guard_rejects_edit_in_compare_to_replace_gap(self):
+        self.prepare_existing()
+        real_write = install._write_locked_bytes
+        attempted = []
+
+        def inject_late_edit(target, content):
+            if target.path == self.agents_path:
+                with self.assertRaises(OSError):
+                    self.agents_path.write_bytes(b"late external edit\n")
+                attempted.append(target.path)
+            return real_write(target, content)
+
+        with patch.object(
+            install, "_write_locked_bytes", side_effect=inject_late_edit
+        ):
+            self.run_prepare()
+
+        self.assertEqual([self.agents_path], attempted)
+        self.assertNotEqual(b"late external edit\n", self.agents_path.read_bytes())
+
+    @unittest.skipUnless(os.name == "nt", "Windows mandatory target lock contract")
+    def test_target_guard_rejects_late_edit_during_rollback(self):
+        self.prepare_existing()
+        original_settings = self.settings_path.read_bytes()
+        original_agents = self.agents_path.read_bytes()
+        real_write = install._write_locked_bytes
+        real_restore = install._restore_locked_snapshot
+        rejected = []
+
+        def fail_second_write(target, content):
+            if target.path == self.agents_path and content != original_agents:
+                with self.assertRaises(OSError):
+                    self.settings_path.write_bytes(b"late forward edit\n")
+                rejected.append("forward")
+                raise OSError("second write failed")
+            return real_write(target, content)
+
+        def inject_rollback_edit(target):
+            if target.path == self.settings_path:
+                with self.assertRaises(OSError):
+                    self.settings_path.write_bytes(b"late rollback edit\n")
+                rejected.append("rollback")
+            return real_restore(target)
+
+        with (
+            patch.object(
+                install, "_write_locked_bytes", side_effect=fail_second_write
+            ),
+            patch.object(
+                install, "_restore_locked_snapshot", side_effect=inject_rollback_edit
+            ),
+        ):
+            with self.assertRaisesRegex(OSError, "second write failed"):
                 self.run_prepare()
 
+        self.assertEqual(["forward", "rollback"], rejected)
         self.assertEqual(original_settings, self.settings_path.read_bytes())
-        self.assertEqual(
-            b"external concurrent agents\n", self.agents_path.read_bytes()
-        )
+        self.assertEqual(original_agents, self.agents_path.read_bytes())
 
     def test_cooperative_install_calls_are_serialized_by_dedicated_lock(self):
         self.prepare_existing()
@@ -298,15 +377,15 @@ class InstallerTests(unittest.TestCase):
         release_first = threading.Event()
         second_finished = threading.Event()
         failures = []
-        real_write = install._atomic_write_bytes
+        real_write = install._write_locked_bytes
         owner = {"thread": None}
 
-        def blocking_write(path, content):
+        def blocking_write(target, content):
             if owner["thread"] == threading.get_ident() and not first_write_entered.is_set():
                 first_write_entered.set()
                 if not release_first.wait(timeout=5):
                     raise TimeoutError("test did not release first install")
-            return real_write(path, content)
+            return real_write(target, content)
 
         def first_install():
             owner["thread"] = threading.get_ident()
@@ -323,7 +402,7 @@ class InstallerTests(unittest.TestCase):
             finally:
                 second_finished.set()
 
-        with patch.object(install, "_atomic_write_bytes", side_effect=blocking_write):
+        with patch.object(install, "_write_locked_bytes", side_effect=blocking_write):
             first = threading.Thread(target=first_install)
             second = threading.Thread(target=second_install)
             first.start()

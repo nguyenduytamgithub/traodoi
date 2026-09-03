@@ -13,17 +13,20 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from traodoi_bridge import (  # noqa: E402
+    AppContext,
     AppLease,
     BindingRegistry,
     RuntimePaths,
     WakeOutbox,
     reconcile_recipient_wakes,
-    resolve_app_context,
     try_process_lock,
     wake_has_unread_opponent,
 )
 
-_REMINDER = "[TRAODOI_WAKE] Tin moi dang cho; run standalone traodoi join now."
+_REMINDER = (
+    "[TRAODOI_WAKE] wake_id={wake_id}; "
+    "run standalone traodoi join --wake-id {wake_id}."
+)
 
 
 def _valid_payload(payload: Any) -> bool:
@@ -39,12 +42,16 @@ def _valid_payload(payload: Any) -> bool:
 
 def waiter_lock_path(
     paths: RuntimePaths,
+    project_root: str,
     channel_id: str,
     session_id: str,
     generation: int,
 ) -> Path:
+    canonical_project = BindingRegistry.canonical_key(
+        project_root, channel_id, "claude"
+    )[0]
     identity = json.dumps(
-        [channel_id, "claude", session_id, generation],
+        [canonical_project, channel_id, "claude", session_id, generation],
         ensure_ascii=False,
         separators=(",", ":"),
     ).encode("utf-8")
@@ -96,16 +103,18 @@ def _mark_known_wake_failed(
     if outbox is None or context is None or binding is None or wake is None:
         return
     try:
-        owned = dispatch
-        if owned is None:
-            owned = outbox.begin_dispatch(
+        if dispatch is None:
+            outbox.mark_notification_failed(
                 context.channel_id,
                 "claude",
                 binding["generation"],
                 project_root=context.project_root,
                 wake_id=wake["wake_id"],
+                error="claude Stop adapter failed",
                 now=checked_at,
             )
+            return
+        owned = dispatch
         if owned is not None:
             outbox.mark_failed(
                 context.channel_id,
@@ -131,7 +140,7 @@ def wait_for_claude_wake(
     wall_clock: Callable[[], float] = time.time,
     sleep: Callable[[float], None] = time.sleep,
     process_alive: Callable[[int], bool] | None = None,
-    on_wake: Callable[[], None] | None = None,
+    on_wake: Callable[[str], None] | None = None,
 ) -> bool:
     if not _valid_payload(payload):
         return False
@@ -148,20 +157,19 @@ def wait_for_claude_wake(
     dispatch = None
     current_time = time.time()
     try:
-        context = resolve_app_context(paths)
-        if context is None:
-            return False
-        cwd_key = BindingRegistry.canonical_key(
-            payload["cwd"], context.channel_id, "claude"
-        )
-        if cwd_key[0] != context.project_root:
-            return False
         registry = BindingRegistry(paths.bindings_path)
-        binding = registry.get(context.project_root, context.channel_id, "claude")
-        if binding is None or binding["session_id"] != payload["session_id"]:
+        binding = registry.find_enabled_session(
+            payload["cwd"], "claude", payload["session_id"]
+        )
+        if binding is None:
             return False
+        context = AppContext(
+            project_root=binding["project_root"],
+            channel_id=binding["channel_id"],
+        )
         lock_path = waiter_lock_path(
             paths,
+            context.project_root,
             context.channel_id,
             binding["session_id"],
             binding["generation"],
@@ -189,6 +197,12 @@ def wait_for_claude_wake(
                     agents=("claude",),
                     now=current_time,
                     process_alive=process_alive,
+                    on_degraded=lambda _exc: _degrade_exact_owner(
+                        registry,
+                        context,
+                        binding,
+                        checked_at=current_time,
+                    ),
                 )
                 with registry.endpoint_guard(
                     context.project_root, context.channel_id, "claude"
@@ -218,27 +232,20 @@ def wait_for_claude_wake(
                     if wake is not None and wake_has_unread_opponent(
                         paths, "claude", wake
                     ):
-                        dispatch = outbox.begin_dispatch(
+                        if on_wake is not None:
+                            on_wake(wake["wake_id"])
+                        if outbox.mark_notified(
                             context.channel_id,
                             "claude",
                             binding["generation"],
                             project_root=context.project_root,
                             wake_id=wake["wake_id"],
-                            now=current_time,
-                        )
-                        if dispatch is not None and outbox.mark_dispatched(
-                            context.channel_id,
-                            "claude",
-                            binding["generation"],
-                            project_root=context.project_root,
-                            wake_id=wake["wake_id"],
-                            dispatch_id=dispatch["dispatch_id"],
                             now=current_time,
                         ):
-                            if on_wake is not None:
-                                on_wake()
                             return True
-                        dispatch = None
+                        # The signal already happened. Leaving the wake pending
+                        # favors a bounded duplicate over permanent loss.
+                        return True
                 elapsed = clock() - started
                 if elapsed >= max_wait:
                     return False
@@ -263,8 +270,8 @@ def main() -> int:
         payload = json.loads(sys.stdin.read())
     except (json.JSONDecodeError, UnicodeError):
         return 0
-    def emit_reminder() -> None:
-        sys.stderr.write(_REMINDER + "\n")
+    def emit_reminder(wake_id: str) -> None:
+        sys.stderr.write(_REMINDER.format(wake_id=wake_id) + "\n")
         sys.stderr.flush()
 
     if wait_for_claude_wake(payload, on_wake=emit_reminder):

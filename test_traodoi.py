@@ -812,6 +812,68 @@ class TraoDoiConnectedCliTests(unittest.TestCase):
         )
         self.assertIsNone(outbox.get_wake_by_id(wake["wake_id"]))
 
+    def test_wake_id_join_never_delivers_or_advances_another_context(self):
+        self.acquire_app()
+        project_b = self.home / "project-b"
+        channel_b = "channel-b"
+        registry = bridge.BindingRegistry(self.paths.bindings_path)
+        binding_a = self.bind_direct()
+        registry.bind(project_b, channel_b, "codex", "session-a")
+        bridge.ensure_legacy_context(self.paths, self.project, self.channel)
+
+        def append_scoped(thread_id, project, channel, text):
+            return bridge.EventJournal(self.paths.event_sequence_path).append(
+                self.bus / "threads" / f"{thread_id}.jsonl",
+                {
+                    "kind": "message",
+                    "from": "claude",
+                    "text": text,
+                    "project_root": os.path.normcase(str(project.resolve())),
+                    "channel_id": channel,
+                },
+            )
+
+        upto_a = append_scoped("thread-a", self.project, self.channel, "only A")
+        append_scoped("thread-b", project_b, channel_b, "only B")
+        outbox = bridge.WakeOutbox(
+            self.paths.wake_outbox_path, default_project_root=self.project
+        )
+        wake_a = outbox.claim_wake(
+            self.channel,
+            "codex",
+            binding_a["generation"],
+            upto_event=upto_a,
+        )
+        bridge.save_app_context(self.paths, project_b, channel_b)
+
+        result = self.run_cli(
+            "join", "--as", "codex", "--session", "session-a",
+            "--wake-id", wake_a["wake_id"], "--json",
+        )
+
+        payload = json.loads(result.stdout)
+        delivered = [item["message"]["text"] for item in payload[
+            "untrusted_channel_data"
+        ]["delivery"]]
+        self.assertEqual(["only A"], delivered)
+        cursor_a = bridge.delivery_cursor_path(
+            self.paths, self.project, self.channel, "codex"
+        )
+        cursor_b = bridge.delivery_cursor_path(
+            self.paths, project_b, channel_b, "codex"
+        )
+        self.assertEqual({"thread-a": 1}, bridge.read_mapping(cursor_a))
+        self.assertFalse(cursor_b.exists())
+        claims_b = bridge.reconcile_recipient_wakes(
+            self.paths,
+            project_root=project_b,
+            channel_id=channel_b,
+            agents=("codex",),
+            process_alive=lambda _pid: True,
+        )
+        self.assertEqual(1, len(claims_b))
+        self.assertEqual(channel_b, claims_b[0]["channel_id"])
+
     def test_different_session_without_token_is_occupied_and_never_steals(self):
         self.acquire_app()
         original = self.bind_direct()
@@ -1040,6 +1102,122 @@ class TraoDoiProductionDispatchTests(unittest.TestCase):
             os.path.normcase(str(self.project.resolve())), claims[0]["project_root"]
         )
         self.assertEqual(self.channel, claims[0]["channel_id"])
+
+    def test_all_binding_reconcile_recovers_a_after_gui_switches_to_b(self):
+        thread = self.paths.bus_path / "threads" / "lost-a.jsonl"
+        event_seq = traodoi._append(
+            thread, {"kind": "message", "from": "claude", "text": "A"}
+        )
+        with patch.object(
+            traodoi, "queue_recipient_wakes", side_effect=OSError("lost wake")
+        ):
+            self.assertEqual([], traodoi._queue_wakes_best_effort("claude", event_seq))
+        project_b = self.paths.home / "project-b"
+        channel_b = "channel-b"
+        bridge.BindingRegistry(self.paths.bindings_path).bind(
+            project_b, channel_b, "codex", "codex-b"
+        )
+        bridge.save_app_context(self.paths, project_b, channel_b)
+
+        claims = bridge.reconcile_all_recipient_wakes(
+            self.paths, process_alive=lambda _pid: True
+        )
+
+        recovered = [
+            claim for claim in claims
+            if claim["project_root"] == os.path.normcase(str(self.project.resolve()))
+        ]
+        self.assertEqual(1, len(recovered))
+        self.assertEqual(self.channel, recovered[0]["channel_id"])
+
+    def test_all_binding_reconcile_survives_corrupt_mutable_app_config(self):
+        thread = self.paths.bus_path / "threads" / "scoped-a.jsonl"
+        event_seq = bridge.EventJournal(self.paths.event_sequence_path).append(
+            thread,
+            {
+                "kind": "message",
+                "from": "claude",
+                "text": "A",
+                "project_root": os.path.normcase(str(self.project.resolve())),
+                "channel_id": self.channel,
+            },
+        )
+        self.paths.app_config_path.write_text("[]", encoding="utf-8")
+
+        claims = bridge.reconcile_all_recipient_wakes(
+            self.paths, process_alive=lambda _pid: True
+        )
+
+        self.assertEqual(1, len(claims))
+        self.assertEqual(event_seq, claims[0]["upto_event"])
+        self.assertEqual(self.channel, claims[0]["channel_id"])
+
+    def test_corrupt_thread_does_not_suppress_healthy_scoped_binding(self):
+        bad = self.paths.bus_path / "threads" / "a-bad.jsonl"
+        bad.parent.mkdir(parents=True, exist_ok=True)
+        bad.write_text("[]\n", encoding="utf-8")
+        project_b = self.paths.home / "project-b"
+        channel_b = "channel-b"
+        bridge.BindingRegistry(self.paths.bindings_path).bind(
+            project_b, channel_b, "codex", "codex-b"
+        )
+        event_seq = bridge.EventJournal(self.paths.event_sequence_path).append(
+            self.paths.bus_path / "threads" / "z-good.jsonl",
+            {
+                "kind": "message",
+                "from": "claude",
+                "text": "B",
+                "project_root": os.path.normcase(str(project_b.resolve())),
+                "channel_id": channel_b,
+            },
+        )
+        degraded = []
+
+        claims = bridge.reconcile_all_recipient_wakes(
+            self.paths,
+            process_alive=lambda _pid: True,
+            on_degraded=degraded.append,
+        )
+
+        claims_b = [claim for claim in claims if claim["channel_id"] == channel_b]
+        self.assertEqual(1, len(claims_b))
+        self.assertEqual(event_seq, claims_b[0]["upto_event"])
+        self.assertTrue(degraded)
+
+    def test_gui_dispatch_skips_dispatched_claim_and_reaches_pending_context(self):
+        project_b = self.paths.home / "project-b"
+        channel_b = "channel-b"
+        bridge.BindingRegistry(self.paths.bindings_path).bind(
+            project_b, channel_b, "codex", "codex-b"
+        )
+        attempts = []
+        claims = [
+            {
+                "agent": "codex",
+                "state": "dispatched",
+                "project_root": os.path.normcase(str(self.project.resolve())),
+                "channel_id": self.channel,
+            },
+            {
+                "agent": "codex",
+                "state": "pending",
+                "project_root": os.path.normcase(str(project_b.resolve())),
+                "channel_id": channel_b,
+            },
+        ]
+
+        result = traodoi._dispatch_codex_claims_best_effort(
+            self.paths,
+            claims,
+            dispatcher=lambda _paths, **kwargs: (
+                attempts.append(kwargs),
+                {"state": "dispatched"},
+            )[1],
+        )
+
+        self.assertEqual("dispatched", result["state"])
+        self.assertEqual(1, len(attempts))
+        self.assertEqual("codex-b", attempts[0]["expected_session_id"])
 
 
 class TraoDoiViewLifecycleTests(unittest.TestCase):
@@ -1368,6 +1546,41 @@ class TraoDoiJoinOutputAtomicityTests(unittest.TestCase):
             ahead["wake_id"],
             outbox.get_wake(self.channel, "codex", 1)["wake_id"],
         )
+
+    def test_join_coverage_includes_trailing_meta_after_delivered_decision(self):
+        bridge.save_app_context(self.paths, self.project, self.channel)
+        thread = self.bus / "threads" / "decision-meta.jsonl"
+        decision_seq = bridge.EventJournal(self.paths.event_sequence_path).append(
+            thread,
+            {
+                "kind": "decision",
+                "from": "user",
+                "text": "final",
+                "project_root": os.path.normcase(str(self.project.resolve())),
+                "channel_id": self.channel,
+            },
+        )
+        meta_seq = bridge.EventJournal(self.paths.event_sequence_path).append(
+            thread,
+            {
+                "kind": "meta_update",
+                "status": "closed",
+                "event_seq": decision_seq + 1,
+                "project_root": os.path.normcase(str(self.project.resolve())),
+                "channel_id": self.channel,
+            },
+        )
+        self.assertGreater(meta_seq, decision_seq)
+        outbox = bridge.WakeOutbox(
+            self.paths.wake_outbox_path, default_project_root=self.project
+        )
+        wake = outbox.claim_wake(
+            self.channel, "codex", 1, upto_event=meta_seq
+        )
+
+        self.join()
+
+        self.assertIsNone(outbox.get_wake_by_id(wake["wake_id"]))
 
     def test_join_delivery_survives_degraded_wake_ack_state(self):
         self.new_thread("wake-ack-degraded", "Van phai giao")

@@ -524,6 +524,37 @@ class CursorDeliveryTests(_CursorDeliveryBase):
 
                 self.assertEqual(original, self.cursor_path.read_bytes())
 
+    def test_unscoped_legacy_events_cannot_be_absorbed_by_another_context(self):
+        project_a = os.path.normcase(str((self.home / "project-a").resolve()))
+        project_b = os.path.normcase(str((self.home / "project-b").resolve()))
+        append_jsonl(
+            self.thread_path,
+            {"kind": "message", "from": "claude", "text": "legacy A"},
+        )
+        append_jsonl(
+            self.thread_path,
+            {
+                "kind": "message",
+                "from": "claude",
+                "text": "new B",
+                "project_root": project_b,
+                "channel_id": "channel-b",
+            },
+        )
+
+        with self.assertRaisesRegex(bridge.DegradedStateError, "legacy.*context"):
+            bridge.deliver_unread(
+                self.cursor_path,
+                "codex",
+                {"thread-1": self.thread_path},
+                render=self._render_texts,
+                output=lambda _text: None,
+                delivery_scope=(project_b, "channel-b"),
+                legacy_scope=(project_a, "channel-a"),
+            )
+
+        self.assertFalse(self.cursor_path.exists())
+
 
 class WakeOutboxTests(unittest.TestCase):
     def setUp(self):
@@ -555,6 +586,68 @@ class WakeOutboxTests(unittest.TestCase):
         self.assertEqual("pending", wakes[0]["state"])
         self.assertEqual(0, wakes[0]["attempts"])
         self.assertIsNone(wakes[0]["last_error"])
+
+    def _write_v1_unscoped_wake(self, *, agent="codex", state="pending"):
+        key = json.dumps(["channel-1", agent, 3], separators=(",", ":"))
+        record = {
+            "wake_id": "11111111-1111-4111-8111-111111111111",
+            "channel_id": "channel-1",
+            "agent": agent,
+            "generation": 3,
+            "upto_event": 10,
+            "state": state,
+            "created_at": 100.0,
+            "attempts": 0,
+            "last_error": None,
+            "next_retry_at": None,
+            "dispatched_at": 100.0 if state == "dispatched" else None,
+            "dispatch_id": None,
+            "started_at": None,
+        }
+        write_mapping_atomic(
+            self.path, {"schema_version": 1, "wakes": {key: record}}
+        )
+        return record["wake_id"]
+
+    def test_v1_unscoped_wake_migrates_only_with_matching_saved_context(self):
+        wake_id = self._write_v1_unscoped_wake()
+        paths = bridge.RuntimePaths(home=self.home)
+        project = self.home / "legacy project"
+        bridge.save_app_context(paths, project, "channel-1")
+
+        wake = bridge.WakeOutbox(
+            self.path, default_project_root=project
+        ).get_wake("channel-1", "codex", 3)
+
+        self.assertEqual(wake_id, wake["wake_id"])
+        self.assertEqual(os.path.normcase(str(project.resolve())), wake["project_root"])
+        persisted = read_mapping(self.path)
+        self.assertEqual(bridge.WAKE_SCHEMA_VERSION, persisted["schema_version"])
+        self.assertEqual(4, len(json.loads(next(iter(persisted["wakes"])))))
+
+    def test_v1_unscoped_wake_without_provable_context_is_retained_degraded(self):
+        self._write_v1_unscoped_wake()
+        original = self.path.read_bytes()
+
+        with self.assertRaisesRegex(bridge.DegradedStateError, "legacy wake context"):
+            self.outbox.get_wake("channel-1", "codex", 3)
+
+        self.assertEqual(original, self.path.read_bytes())
+
+    def test_v1_claude_dispatched_wake_migrates_to_retryable_pending(self):
+        wake_id = self._write_v1_unscoped_wake(
+            agent="claude", state="dispatched"
+        )
+        paths = bridge.RuntimePaths(home=self.home)
+        project = self.home / "legacy project"
+        bridge.ensure_legacy_context(paths, project, "channel-1")
+
+        wake = bridge.WakeOutbox(self.path).get_wake_by_id(wake_id)
+
+        self.assertEqual("pending", wake["state"])
+        self.assertIsNone(wake["dispatched_at"])
+        self.assertIsNone(wake["next_retry_at"])
+        self.assertIn("legacy Claude", wake["last_error"])
 
     def test_dispatched_wake_reclaim_never_reduces_coverage(self):
         dispatched = self.outbox.claim_wake(
@@ -647,6 +740,7 @@ class WakeOutboxTests(unittest.TestCase):
         invalid_states = (
             [],
             {},
+            {"schema_version": True, "wakes": {}},
             {"schema_version": 1, "wakes": []},
             {
                 "schema_version": 1,

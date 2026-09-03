@@ -20,8 +20,10 @@ python install.py
 The installer manages content only in `~/.claude/settings.json` and
 `~/.codex/AGENTS.md`, makes timestamped backups before real changes, and is
 byte-idempotent on a second run. A stable `~/.codex/.traodoi-installer.lock`
-anchor serializes cooperative installer calls. It never edits a project
-`AGENTS.md` or `CLAUDE.md`.
+anchor serializes cooperative installer calls. On Windows it also holds
+mandatory exclusive handles on the actual target files across snapshot,
+comparison, write, and rollback, so a late noncooperating edit is rejected
+instead of overwritten. It never edits a project `AGENTS.md` or `CLAUDE.md`.
 
 For each connected channel:
 
@@ -38,6 +40,11 @@ For each connected channel:
    project/channel cannot redirect or acknowledge the older wake. Claude's
    `SessionStart` hook runs the same bounded join;
    its `Stop` hook can reawaken an idle session for one pending opponent wake.
+   The Claude reminder also contains only the opaque wake id and remains
+   retryable with bounded backoff until that exact join acknowledges it.
+   GUI refresh rebuilds missing wakes for every enabled scoped binding, not
+   only the project/channel currently displayed, and skips a bad thread while
+   warning instead of starving healthy contexts.
 4. Check truthful state with:
 
    ```powershell
@@ -85,6 +92,15 @@ snapshot.
 - The final live queue/cutover acceptance has not run for this review build;
   durable wake recovery and exact `wake_id` handoff are covered by disposable
   regressions only.
+- Legacy events without project/channel fields are pinned once to the saved
+  migration context. A mixed or unprovable association reports `DEGRADED` and
+  retains evidence; it is never silently delivered into another context.
+- Wake outbox schema v2 explicitly migrates valid v1 three-part wakes through
+  that durable legacy context. Old Claude `dispatched` records become
+  retryable because the v1 hook recorded them before the exit-2 side effect.
+- Mandatory target-file exclusion is implemented for the supported Windows
+  installer. The non-Windows fallback uses advisory `flock`, so it cannot
+  exclude a writer that deliberately ignores advisory locks.
 - Claude must first be bound to an authoritative session id. If no session id
   can be verified safely, it remains unbound rather than guessing.
 - Claude's configured 32,400-second Stop timeout is not evidence that an

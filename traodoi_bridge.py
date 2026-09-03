@@ -40,6 +40,7 @@ _DEFAULT_RECEIPT_TTL_SECONDS = 120.0
 _DEFAULT_BINDING_TTL_SECONDS = 120.0
 _DEFAULT_PRESENCE_TTL_SECONDS = 30.0
 _DEFAULT_DISPATCH_STALE_SECONDS = 30.0
+WAKE_SCHEMA_VERSION = 2
 
 
 class InvalidStateError(RuntimeError):
@@ -89,6 +90,10 @@ class RuntimePaths:
     @property
     def wake_outbox_path(self) -> Path:
         return self.home / "wake_outbox.json"
+
+    @property
+    def legacy_context_path(self) -> Path:
+        return self.home / "legacy-context.json"
 
     @property
     def delivery_artifacts_path(self) -> Path:
@@ -549,6 +554,65 @@ def resolve_app_context(
     return _load_saved_app_context(paths)
 
 
+def _load_legacy_context(paths: RuntimePaths) -> AppContext | None:
+    if not paths.legacy_context_path.exists():
+        return None
+    state = _read_persisted_mapping(paths.legacy_context_path)
+    if state.get("schema_version") != 1:
+        raise InvalidStateError("Invalid legacy context schema")
+    try:
+        context = _app_context(state["project_root"], state["channel_id"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise InvalidStateError("Invalid legacy context") from exc
+    if context.project_root != state["project_root"]:
+        raise InvalidStateError("Legacy project_root is not canonical")
+    return context
+
+
+def ensure_legacy_context(
+    paths: RuntimePaths,
+    project_root: str | os.PathLike[str],
+    channel_id: str,
+) -> AppContext:
+    """Pin all pre-scope migrated events to exactly one durable context."""
+
+    requested = _app_context(project_root, channel_id)
+    with _exclusive_file_lock(paths.legacy_context_path):
+        current = _load_legacy_context(paths)
+        if current is not None:
+            return current
+        write_mapping_atomic(
+            paths.legacy_context_path,
+            {
+                "schema_version": 1,
+                "project_root": requested.project_root,
+                "channel_id": requested.channel_id,
+            },
+        )
+        return requested
+
+
+def delivery_cursor_path(
+    paths: RuntimePaths,
+    project_root: str | os.PathLike[str],
+    channel_id: str,
+    agent: str,
+) -> Path:
+    context = _app_context(project_root, channel_id)
+    if agent not in {"claude", "codex"}:
+        raise ValueError("agent must be 'claude' or 'codex'")
+    legacy = _load_legacy_context(paths)
+    if legacy == context:
+        return paths.bus_path / "cursors" / f"{agent}.json"
+    identity = json.dumps(
+        [context.project_root, context.channel_id, agent],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    digest = hashlib.sha256(identity).hexdigest()
+    return paths.bus_path / "cursors" / "scoped" / f"{agent}-{digest}.json"
+
+
 def _canonical_binding_key(
     project_root: str | os.PathLike[str],
     channel_id: str,
@@ -822,6 +886,40 @@ class BindingRegistry:
         with self._transaction() as state:
             binding = state["bindings"].get(key_text)
             return None if binding is None else copy.deepcopy(binding)
+
+    def enabled_bindings(self) -> list[dict[str, Any]]:
+        """Return a stable snapshot of every enabled endpoint binding."""
+
+        with self._transaction() as state:
+            return [
+                copy.deepcopy(binding)
+                for binding in state["bindings"].values()
+                if binding["enabled"]
+            ]
+
+    def find_enabled_session(
+        self,
+        project_root: str | os.PathLike[str],
+        agent: str,
+        session_id: str,
+    ) -> dict[str, Any] | None:
+        """Resolve one exact enabled endpoint without mutable GUI context."""
+
+        canonical_project = _canonical_project_root(project_root)
+        if agent not in {"claude", "codex"}:
+            raise ValueError("agent must be 'claude' or 'codex'")
+        validated_agent = agent
+        validated_session = _validate_session_id(session_id)
+        matches = [
+            binding
+            for binding in self.enabled_bindings()
+            if binding["project_root"] == canonical_project
+            and binding["agent"] == validated_agent
+            and binding["session_id"] == validated_session
+        ]
+        if len(matches) != 1:
+            return None
+        return matches[0]
 
     def bind(
         self,
@@ -1507,6 +1605,41 @@ def _validated_delivery_messages(
     return tuple(messages)
 
 
+def _event_delivery_scope(
+    events: tuple[dict[str, Any], ...] | list[dict[str, Any]],
+    *,
+    thread_id: str,
+    legacy_scope: tuple[str, str] | None,
+) -> tuple[str, str] | None:
+    scopes = set()
+    has_unscoped = False
+    for record in events:
+        project = record.get("project_root")
+        channel = record.get("channel_id")
+        if project is None and channel is None:
+            has_unscoped = True
+            continue
+        if project is None or channel is None or not isinstance(channel, str):
+            raise DegradedStateError(f"Partial delivery scope in {thread_id}")
+        try:
+            canonical_project = _canonical_project_root(project)
+        except (TypeError, ValueError) as exc:
+            raise DegradedStateError(f"Invalid delivery scope in {thread_id}") from exc
+        if canonical_project != project:
+            raise DegradedStateError(f"Non-canonical delivery scope in {thread_id}")
+        scopes.add((canonical_project, channel))
+    if len(scopes) > 1:
+        raise DegradedStateError(f"Mixed delivery contexts in {thread_id}")
+    if scopes:
+        scoped = next(iter(scopes))
+        if has_unscoped and (legacy_scope is None or scoped != legacy_scope):
+            raise DegradedStateError(
+                f"Unscoped legacy events conflict with scoped context in {thread_id}"
+            )
+        return scoped
+    return legacy_scope
+
+
 def deliver_unread(
     cursor_path: str | os.PathLike[str],
     agent: str,
@@ -1520,6 +1653,8 @@ def deliver_unread(
     peek: bool = False,
     lock_timeout: float = _FILE_LOCK_TIMEOUT_SECONDS,
     sequence_path: str | os.PathLike[str] | None = None,
+    delivery_scope: tuple[str, str] | None = None,
+    legacy_scope: tuple[str, str] | None = None,
 ) -> int:
     """Strictly snapshot, render, output and then commit one agent cursor."""
 
@@ -1553,6 +1688,12 @@ def deliver_unread(
         with barrier:
             for thread_id, thread_path in sorted(normalized_paths):
                 events = read_jsonl_strict(thread_path)
+                if delivery_scope is not None and _event_delivery_scope(
+                    events,
+                    thread_id=thread_id,
+                    legacy_scope=legacy_scope,
+                ) != delivery_scope:
+                    continue
                 messages = _validated_delivery_messages(
                     events,
                     thread_id=thread_id,
@@ -1688,7 +1829,9 @@ def _validate_wake_record(key_text: str, record: Any) -> dict[str, Any]:
         or upto_event <= 0
     ):
         raise InvalidStateError("Invalid persisted wake upto_event")
-    if record["state"] not in {"pending", "dispatching", "dispatched", "ambiguous"}:
+    if record["state"] not in {
+        "pending", "dispatching", "dispatched", "notified", "ambiguous"
+    }:
         raise InvalidStateError("Invalid persisted wake state")
     _validate_timestamp(record["created_at"], "created_at")
     attempts = record["attempts"]
@@ -1702,6 +1845,9 @@ def _validate_wake_record(key_text: str, record: Any) -> dict[str, Any]:
     dispatched_at = record.get("dispatched_at")
     if dispatched_at is not None:
         _validate_timestamp(dispatched_at, "dispatched_at")
+    notified_at = record.get("notified_at")
+    if notified_at is not None:
+        _validate_timestamp(notified_at, "notified_at")
     dispatch_id = record.get("dispatch_id")
     if dispatch_id is not None:
         _validate_uuid(dispatch_id, "dispatch_id")
@@ -1716,18 +1862,92 @@ def _validate_wake_record(key_text: str, record: Any) -> dict[str, Any]:
 
 
 def _new_wake_state() -> dict[str, Any]:
-    return {"schema_version": _SCHEMA_VERSION, "wakes": {}}
+    return {"schema_version": WAKE_SCHEMA_VERSION, "wakes": {}}
 
 
 def _load_wake_state(path: Path) -> dict[str, Any]:
     if not path.exists():
         return _new_wake_state()
     state = _read_persisted_mapping(path)
-    if (
-        type(state.get("schema_version")) is not int
-        or state["schema_version"] != _SCHEMA_VERSION
-        or not isinstance(state.get("wakes"), dict)
-    ):
+    if not isinstance(state.get("wakes"), dict):
+        raise InvalidStateError("Invalid wake outbox schema")
+    version = state.get("schema_version")
+    if type(version) is not int:
+        raise InvalidStateError("Invalid wake outbox schema")
+    if version == 1:
+        migrated = {"schema_version": WAKE_SCHEMA_VERSION, "wakes": {}}
+        context = None
+        for old_key_text, old_record in state["wakes"].items():
+            if not isinstance(old_record, dict):
+                raise InvalidStateError("Persisted wake must be a mapping")
+            try:
+                key_parts = json.loads(old_key_text)
+            except (TypeError, json.JSONDecodeError) as exc:
+                raise InvalidStateError("Invalid persisted wake key") from exc
+            record = copy.deepcopy(old_record)
+            if isinstance(key_parts, list) and len(key_parts) == 4:
+                new_key_text = old_key_text
+            elif isinstance(key_parts, list) and len(key_parts) == 3:
+                # Validate the deployed v1 payload before trying to associate it
+                # with a project.  Malformed evidence is corrupt state, while a
+                # valid wake whose context cannot be proven is a degraded-state
+                # condition that must remain available for recovery.
+                validation_record = copy.deepcopy(record)
+                validation_root = _canonical_project_root(path.parent)
+                validation_record["project_root"] = validation_root
+                _validate_wake_record(
+                    _wake_key_text(
+                        _wake_key(
+                            validation_root,
+                            key_parts[0],
+                            key_parts[1],
+                            key_parts[2],
+                        )
+                    ),
+                    validation_record,
+                )
+                if context is None:
+                    try:
+                        migration_paths = RuntimePaths(home=path.parent)
+                        context = _load_legacy_context(migration_paths)
+                        if context is None:
+                            context = _load_saved_app_context(migration_paths)
+                    except (InvalidStateError, OSError) as exc:
+                        raise DegradedStateError(
+                            "Cannot prove legacy wake context; evidence retained"
+                        ) from exc
+                if context is None or key_parts[0] != context.channel_id:
+                    raise DegradedStateError(
+                        "Cannot prove legacy wake context; evidence retained"
+                    )
+                record["project_root"] = context.project_root
+                new_key_text = _wake_key_text(
+                    _wake_key(
+                        context.project_root,
+                        key_parts[0],
+                        key_parts[1],
+                        key_parts[2],
+                    )
+                )
+            else:
+                raise InvalidStateError("Invalid persisted wake key")
+            if record.get("agent") == "claude" and record.get("state") == "dispatched":
+                # The deployed v1 Stop hook persisted `dispatched` before its
+                # stderr/exit-2 side effect. Treat that outcome as unknown and
+                # retryable; a duplicate reminder is safer than permanent loss.
+                record["state"] = "pending"
+                record["last_error"] = "legacy Claude notification outcome unknown"
+                record["next_retry_at"] = None
+                record["dispatched_at"] = None
+                record["dispatch_id"] = None
+                record["started_at"] = None
+            _validate_wake_record(new_key_text, record)
+            if new_key_text in migrated["wakes"]:
+                raise InvalidStateError("Duplicate wake after schema migration")
+            migrated["wakes"][new_key_text] = record
+        write_mapping_atomic(path, migrated)
+        state = migrated
+    elif version != WAKE_SCHEMA_VERSION:
         raise InvalidStateError("Invalid wake outbox schema")
     for key_text, record in state["wakes"].items():
         _validate_wake_record(key_text, record)
@@ -1803,6 +2023,7 @@ class WakeOutbox:
                 "pending",
                 "dispatching",
                 "ambiguous",
+                "notified",
             }:
                 if covered_upto_event > current["upto_event"]:
                     current["upto_event"] = covered_upto_event
@@ -1832,6 +2053,7 @@ class WakeOutbox:
                 "last_error": None,
                 "next_retry_at": None,
                 "dispatched_at": None,
+                "notified_at": None,
                 "dispatch_id": None,
                 "started_at": None,
             }
@@ -1883,7 +2105,7 @@ class WakeOutbox:
         wake = self.get_wake(
             channel_id, agent, generation, project_root=project_root
         )
-        if wake is None or wake["state"] != "pending":
+        if wake is None or wake["state"] not in {"pending", "notified"}:
             return None
         next_retry_at = wake.get("next_retry_at")
         if next_retry_at is not None and timestamp < next_retry_at:
@@ -1939,6 +2161,7 @@ class WakeOutbox:
             wake["last_error"] = None
             wake["next_retry_at"] = None
             wake["dispatched_at"] = None
+            wake["notified_at"] = None
             write_mapping_atomic(self.path, state)
             return copy.deepcopy(wake)
 
@@ -1964,6 +2187,80 @@ class WakeOutbox:
             error=None,
             now=now,
         )
+
+    def mark_notified(
+        self,
+        channel_id: str,
+        agent: str,
+        generation: int,
+        *,
+        project_root: str | os.PathLike[str] | None = None,
+        wake_id: str,
+        now: float | None = None,
+    ) -> bool:
+        """Keep a signalled wake retryable until an exact join acknowledges it."""
+
+        key_text = _wake_key_text(
+            _wake_key(self._project(project_root), channel_id, agent, generation)
+        )
+        timestamp = _timestamp(now)
+        with _exclusive_file_lock(self.path, timeout=self.lock_timeout):
+            state = _load_wake_state(self.path)
+            wake = state["wakes"].get(key_text)
+            if (
+                wake is None
+                or wake["wake_id"] != wake_id
+                or wake["state"] not in {"pending", "notified"}
+            ):
+                return False
+            wake["state"] = "notified"
+            wake["attempts"] += 1
+            wake["notified_at"] = timestamp
+            wake["last_error"] = None
+            wake["dispatch_id"] = None
+            wake["started_at"] = None
+            delay = min(float(2 ** (wake["attempts"] - 1)), 30.0)
+            wake["next_retry_at"] = timestamp + delay
+            write_mapping_atomic(self.path, state)
+            return True
+
+    def mark_notification_failed(
+        self,
+        channel_id: str,
+        agent: str,
+        generation: int,
+        *,
+        project_root: str | os.PathLike[str] | None = None,
+        wake_id: str,
+        error: str,
+        now: float | None = None,
+    ) -> bool:
+        """Defer a certain pre-exit notification failure with bounded backoff."""
+
+        if not isinstance(error, str) or not error:
+            raise ValueError("error must be non-empty")
+        key_text = _wake_key_text(
+            _wake_key(self._project(project_root), channel_id, agent, generation)
+        )
+        timestamp = _timestamp(now)
+        with _exclusive_file_lock(self.path, timeout=self.lock_timeout):
+            state = _load_wake_state(self.path)
+            wake = state["wakes"].get(key_text)
+            if (
+                wake is None
+                or wake["wake_id"] != wake_id
+                or wake["state"] not in {"pending", "notified"}
+            ):
+                return False
+            wake["state"] = "pending"
+            wake["attempts"] += 1
+            wake["last_error"] = error
+            wake["dispatch_id"] = None
+            wake["started_at"] = None
+            delay = min(float(2 ** (wake["attempts"] - 1)), 30.0)
+            wake["next_retry_at"] = timestamp + delay
+            write_mapping_atomic(self.path, state)
+            return True
 
     def mark_failed(
         self,
@@ -2111,29 +2408,48 @@ def wake_has_unread_opponent(
         or upto_event <= 0
     ):
         raise ValueError("wake upto_event must be a positive integer")
-    cursor = _load_cursor_state(paths.bus_path / "cursors" / f"{agent}.json")
+    try:
+        scope = (_canonical_project_root(project_root), channel_id)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("wake project/channel scope is invalid") from exc
+    legacy = _load_legacy_context(paths)
+    legacy_scope = (
+        None if legacy is None else (legacy.project_root, legacy.channel_id)
+    )
     threads_path = paths.bus_path / "threads"
     if not threads_path.is_dir():
         return False
-    for thread_path in sorted(threads_path.glob("*.jsonl")):
-        thread_id = thread_path.name[:-6]
-        messages = _validated_delivery_messages(
-            tuple(read_jsonl_strict(thread_path)), thread_id=thread_id
-        )
-        seen = cursor.get(thread_id, 0)
-        for message_index, message in enumerate(messages, start=1):
-            event_seq = message.get("event_seq")
-            if (
-                message_index > seen
-                and message.get("from") != agent
-                and message.get("project_root") == project_root
-                and message.get("channel_id") == channel_id
-                and isinstance(event_seq, int)
-                and not isinstance(event_seq, bool)
-                and event_seq <= upto_event
-            ):
-                return True
-    return False
+    thread_paths = {
+        thread_path.name[:-6]: thread_path
+        for thread_path in sorted(threads_path.glob("*.jsonl"))
+    }
+    found = {"value": False}
+
+    def render(snapshots):
+        for snapshot in snapshots:
+            for message in snapshot.unread:
+                event_seq = message.get("event_seq")
+                if (
+                    isinstance(event_seq, int)
+                    and not isinstance(event_seq, bool)
+                    and event_seq <= upto_event
+                ):
+                    found["value"] = True
+                    return ""
+        return ""
+
+    deliver_unread(
+        delivery_cursor_path(paths, scope[0], scope[1], agent),
+        agent,
+        thread_paths,
+        render=render,
+        output=lambda _text: None,
+        peek=True,
+        sequence_path=paths.event_sequence_path,
+        delivery_scope=scope,
+        legacy_scope=legacy_scope,
+    )
+    return found["value"]
 
 def _safe_wake_channel(channel_id: str) -> str:
     safe = re.sub(r"[^A-Za-z0-9_.:-]+", "_", channel_id).strip("_")
@@ -2402,7 +2718,7 @@ def dispatch_codex_pending_once(
     timestamp = _timestamp(now)
     token = (
         f"[TRAODOI_WAKE] wake_id={wake['wake_id']}; "
-        "run standalone traodoi join --wake-id now"
+        f"run standalone traodoi join --wake-id {wake['wake_id']}"
     )
     argv = [
         binary,
@@ -2636,31 +2952,54 @@ def _unread_opponent_upto(
     agent: str,
     project_root: str | os.PathLike[str],
     channel_id: str,
+    *,
+    on_degraded: Callable[[Exception], None] | None = None,
 ) -> int:
     """Snapshot the highest unread opponent event without advancing a cursor."""
-
-    cursor_path = paths.bus_path / "cursors" / f"{agent}.json"
     canonical_project = _canonical_project_root(project_root)
+    scope = (canonical_project, channel_id)
+    legacy = _load_legacy_context(paths)
+    legacy_scope = (
+        None if legacy is None else (legacy.project_root, legacy.channel_id)
+    )
+    threads_path = paths.bus_path / "threads"
+    thread_paths = (
+        {}
+        if not threads_path.is_dir()
+        else {
+            path.name[:-6]: path for path in sorted(threads_path.glob("*.jsonl"))
+        }
+    )
+    cursor_path = delivery_cursor_path(paths, project_root, channel_id, agent)
     with _exclusive_file_lock(cursor_path):
         cursor = _load_cursor_state(cursor_path)
         with _exclusive_file_lock(paths.event_sequence_path):
             upto = 0
-            threads_path = paths.bus_path / "threads"
-            if not threads_path.is_dir():
-                return 0
-            for thread_path in sorted(threads_path.glob("*.jsonl")):
-                thread_id = thread_path.name[:-6]
-                messages = _validated_delivery_messages(
-                    tuple(read_jsonl_strict(thread_path)), thread_id=thread_id
-                )
+            for thread_id, thread_path in sorted(thread_paths.items()):
+                try:
+                    events = tuple(read_jsonl_strict(thread_path))
+                    if _event_delivery_scope(
+                        events,
+                        thread_id=thread_id,
+                        legacy_scope=legacy_scope,
+                    ) != scope:
+                        continue
+                    messages = _validated_delivery_messages(
+                        events, thread_id=thread_id
+                    )
+                except (DegradedStateError, OSError) as exc:
+                    if on_degraded is not None:
+                        try:
+                            on_degraded(exc)
+                        except Exception:
+                            pass
+                    continue
                 seen = cursor.get(thread_id, 0)
-                for index, message in enumerate(messages, start=1):
+                for message_index, message in enumerate(messages, start=1):
                     event_seq = message.get("event_seq")
                     if (
-                        index > seen
+                        message_index > seen
                         and message.get("from") != agent
-                        and message.get("project_root") == canonical_project
-                        and message.get("channel_id") == channel_id
                         and isinstance(event_seq, int)
                         and not isinstance(event_seq, bool)
                     ):
@@ -2676,6 +3015,7 @@ def reconcile_recipient_wakes(
     agents: tuple[str, ...] = ("claude", "codex"),
     now: float | None = None,
     process_alive: Callable[[int], bool] | None = None,
+    on_degraded: Callable[[Exception], None] | None = None,
 ) -> list[dict[str, Any]]:
     """Rebuild coalesced wakes from durable unread events while the app is live."""
 
@@ -2692,7 +3032,13 @@ def reconcile_recipient_wakes(
         binding = registry.get(project_root, channel_id, agent)
         if binding is None:
             continue
-        upto = _unread_opponent_upto(paths, agent, project_root, channel_id)
+        upto = _unread_opponent_upto(
+            paths,
+            agent,
+            project_root,
+            channel_id,
+            on_degraded=on_degraded,
+        )
         if not upto:
             continue
         try:
@@ -2721,6 +3067,59 @@ def reconcile_recipient_wakes(
             )
             continue
         claims.append(claim)
+    return claims
+
+
+def reconcile_all_recipient_wakes(
+    paths: RuntimePaths,
+    *,
+    now: float | None = None,
+    process_alive: Callable[[int], bool] | None = None,
+    on_degraded: Callable[[Exception], None] | None = None,
+) -> list[dict[str, Any]]:
+    """Reconcile each enabled project/channel exactly once while app is live."""
+
+    if not AppLease.is_live(
+        paths.app_lease_path, now=now, process_alive=process_alive
+    ):
+        return []
+    try:
+        saved = resolve_app_context(paths)
+    except (InvalidStateError, OSError) as exc:
+        # Fully scoped bindings/events remain recoverable even when the mutable
+        # GUI selection is corrupt. Legacy evidence still requires its already
+        # pinned marker or a later valid migration context.
+        saved = None
+        if on_degraded is not None:
+            try:
+                on_degraded(exc)
+            except Exception:
+                pass
+    if saved is not None:
+        ensure_legacy_context(paths, saved.project_root, saved.channel_id)
+    grouped: dict[tuple[str, str], set[str]] = {}
+    for binding in BindingRegistry(paths.bindings_path).enabled_bindings():
+        grouped.setdefault(
+            (binding["project_root"], binding["channel_id"]), set()
+        ).add(binding["agent"])
+    claims = []
+    for (project_root, channel_id), agents in sorted(grouped.items()):
+        try:
+            claims.extend(reconcile_recipient_wakes(
+                paths,
+                project_root=project_root,
+                channel_id=channel_id,
+                agents=tuple(sorted(agents)),
+                now=now,
+                process_alive=process_alive,
+                on_degraded=on_degraded,
+            ))
+        except (DegradedStateError, InvalidStateError, OSError) as exc:
+            if on_degraded is not None:
+                try:
+                    on_degraded(exc)
+                except Exception:
+                    pass
     return claims
 
 
