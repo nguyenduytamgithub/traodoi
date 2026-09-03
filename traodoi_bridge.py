@@ -4,6 +4,8 @@ import copy
 import json
 import math
 import os
+import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -231,6 +233,17 @@ def _exclusive_file_lock(
 def _append_lock(log_path: Path):
     with _exclusive_file_lock(log_path):
         yield
+
+
+@contextmanager
+def try_process_lock(path: str | os.PathLike[str]):
+    """Try one OS-owned cross-process lock without waiting for another waiter."""
+
+    try:
+        with _exclusive_file_lock(Path(path), timeout=0):
+            yield True
+    except TimeoutError:
+        yield False
 
 
 def _timestamp(value: float | None) -> float:
@@ -698,6 +711,43 @@ def _adapter_receipt(
     return copy.deepcopy(dict(value))
 
 
+def _validated_adapter_receipt(
+    value: Mapping[str, Any],
+    *,
+    session_id: str,
+    generation: int,
+) -> dict[str, Any]:
+    if not isinstance(value, Mapping):
+        raise ValueError("adapter_receipt must be a mapping")
+    receipt = dict(value)
+    required = {
+        "adapter",
+        "session_id",
+        "generation",
+        "verified",
+        "healthy",
+        "checked_at",
+    }
+    allowed = required | {"binary", "version", "error"}
+    if set(receipt) - allowed or not required.issubset(receipt):
+        raise ValueError("adapter_receipt has invalid fields")
+    if not isinstance(receipt["adapter"], str) or not receipt["adapter"].strip():
+        raise ValueError("adapter_receipt adapter must be non-empty")
+    if receipt["session_id"] != session_id or receipt["generation"] != generation:
+        raise ValueError("adapter_receipt identity must match the binding")
+    if not isinstance(receipt["verified"], bool) or not isinstance(
+        receipt["healthy"], bool
+    ):
+        raise ValueError("adapter_receipt health flags must be booleans")
+    receipt["checked_at"] = _timestamp(receipt["checked_at"])
+    for field_name in ("binary", "version", "error"):
+        if field_name in receipt and (
+            not isinstance(receipt[field_name], str) or not receipt[field_name]
+        ):
+            raise ValueError(f"adapter_receipt {field_name} must be non-empty")
+    return copy.deepcopy(receipt)
+
+
 class BindingRegistry:
     def __init__(
         self,
@@ -838,6 +888,51 @@ class BindingRegistry:
             ]
             for token_id in token_ids:
                 del state["clean_join_tokens"][token_id]
+            write_mapping_atomic(self.path, state)
+            return True
+
+    def update_adapter_receipt(
+        self,
+        project_root: str | os.PathLike[str],
+        channel_id: str,
+        agent: str,
+        *,
+        expected_session_id: str,
+        expected_generation: int,
+        adapter_receipt: Mapping[str, Any],
+        now: float | None = None,
+    ) -> bool:
+        """Update adapter health only when the exact enabled owner still matches."""
+
+        key_text = _binding_key_text(
+            self.canonical_key(project_root, channel_id, agent)
+        )
+        expected_session_id = _validate_session_id(
+            expected_session_id, "expected_session_id"
+        )
+        if (
+            isinstance(expected_generation, bool)
+            or not isinstance(expected_generation, int)
+            or expected_generation <= 0
+        ):
+            raise ValueError("expected_generation must be a positive integer")
+        timestamp = _timestamp(now)
+        with self._transaction() as state:
+            binding = state["bindings"].get(key_text)
+            if (
+                binding is None
+                or not binding["enabled"]
+                or binding["session_id"] != expected_session_id
+                or binding["generation"] != expected_generation
+            ):
+                return False
+            receipt = _validated_adapter_receipt(
+                adapter_receipt,
+                session_id=expected_session_id,
+                generation=expected_generation,
+            )
+            binding["adapter_receipt"] = receipt
+            binding["last_seen"] = timestamp
             write_mapping_atomic(self.path, state)
             return True
 
@@ -1053,7 +1148,11 @@ def agent_connection_status(
         return {
             "agent": agent,
             "label": "DEGRADED",
-            "reason": str(receipt.get("reason") or "adapter is unverified"),
+            "reason": str(
+                receipt.get("error")
+                or receipt.get("reason")
+                or "adapter is unverified"
+            ),
             "last_seen": last_seen,
         }
     if (
@@ -1071,7 +1170,11 @@ def agent_connection_status(
         return {
             "agent": agent,
             "label": "DEGRADED",
-            "reason": str(receipt.get("reason") or "adapter is unhealthy"),
+            "reason": str(
+                receipt.get("error")
+                or receipt.get("reason")
+                or "adapter is unhealthy"
+            ),
             "last_seen": last_seen,
         }
     if not _is_fresh_timestamp(binding["last_seen"], checked_now, binding_ttl):
@@ -1493,7 +1596,7 @@ def _validate_wake_record(key_text: str, record: Any) -> dict[str, Any]:
         or upto_event <= 0
     ):
         raise InvalidStateError("Invalid persisted wake upto_event")
-    if record["state"] not in {"pending", "dispatched"}:
+    if record["state"] not in {"pending", "dispatched", "ambiguous"}:
         raise InvalidStateError("Invalid persisted wake state")
     _validate_timestamp(record["created_at"], "created_at")
     attempts = record["attempts"]
@@ -1501,6 +1604,12 @@ def _validate_wake_record(key_text: str, record: Any) -> dict[str, Any]:
         raise InvalidStateError("Invalid persisted wake attempts")
     if record["last_error"] is not None and not isinstance(record["last_error"], str):
         raise InvalidStateError("Invalid persisted wake last_error")
+    next_retry_at = record.get("next_retry_at")
+    if next_retry_at is not None:
+        _validate_timestamp(next_retry_at, "next_retry_at")
+    dispatched_at = record.get("dispatched_at")
+    if dispatched_at is not None:
+        _validate_timestamp(dispatched_at, "dispatched_at")
     return record
 
 
@@ -1581,6 +1690,11 @@ class WakeOutbox:
                 if changed:
                     write_mapping_atomic(self.path, state)
                 return {**copy.deepcopy(current), "created": False}
+            if current is not None and current["state"] == "ambiguous":
+                if covered_upto_event > current["upto_event"]:
+                    current["upto_event"] = covered_upto_event
+                    write_mapping_atomic(self.path, state)
+                return {**copy.deepcopy(current), "created": False}
 
             record = {
                 "wake_id": str(uuid.uuid4()),
@@ -1592,10 +1706,145 @@ class WakeOutbox:
                 "created_at": timestamp,
                 "attempts": 0,
                 "last_error": None,
+                "next_retry_at": None,
+                "dispatched_at": None,
             }
             state["wakes"][key_text] = record
             write_mapping_atomic(self.path, state)
             return {**copy.deepcopy(record), "created": True}
+
+    def get_wake(
+        self,
+        channel_id: str,
+        agent: str,
+        generation: int,
+    ) -> dict[str, Any] | None:
+        key_text = _wake_key_text(_wake_key(channel_id, agent, generation))
+        with _exclusive_file_lock(self.path, timeout=self.lock_timeout):
+            state = _load_wake_state(self.path)
+            wake = state["wakes"].get(key_text)
+            return None if wake is None else copy.deepcopy(wake)
+
+    def pending_wake(
+        self,
+        channel_id: str,
+        agent: str,
+        generation: int,
+        *,
+        now: float | None = None,
+    ) -> dict[str, Any] | None:
+        timestamp = _timestamp(now)
+        wake = self.get_wake(channel_id, agent, generation)
+        if wake is None or wake["state"] != "pending":
+            return None
+        next_retry_at = wake.get("next_retry_at")
+        if next_retry_at is not None and timestamp < next_retry_at:
+            return None
+        return wake
+
+    def mark_dispatched(
+        self,
+        channel_id: str,
+        agent: str,
+        generation: int,
+        *,
+        wake_id: str,
+        now: float | None = None,
+    ) -> bool:
+        return self._finish_attempt(
+            channel_id,
+            agent,
+            generation,
+            wake_id=wake_id,
+            state="dispatched",
+            error=None,
+            now=now,
+        )
+
+    def mark_failed(
+        self,
+        channel_id: str,
+        agent: str,
+        generation: int,
+        *,
+        wake_id: str,
+        error: str,
+        ambiguous: bool = False,
+        now: float | None = None,
+    ) -> bool:
+        if not isinstance(error, str) or not error:
+            raise ValueError("error must be non-empty")
+        if not isinstance(ambiguous, bool):
+            raise ValueError("ambiguous must be a boolean")
+        return self._finish_attempt(
+            channel_id,
+            agent,
+            generation,
+            wake_id=wake_id,
+            state="ambiguous" if ambiguous else "pending",
+            error=error,
+            now=now,
+        )
+
+    def _finish_attempt(
+        self,
+        channel_id: str,
+        agent: str,
+        generation: int,
+        *,
+        wake_id: str,
+        state: str,
+        error: str | None,
+        now: float | None,
+    ) -> bool:
+        key_text = _wake_key_text(_wake_key(channel_id, agent, generation))
+        if not isinstance(wake_id, str) or not wake_id:
+            raise ValueError("wake_id must be non-empty")
+        timestamp = _timestamp(now)
+        with _exclusive_file_lock(self.path, timeout=self.lock_timeout):
+            persisted = _load_wake_state(self.path)
+            wake = persisted["wakes"].get(key_text)
+            if (
+                wake is None
+                or wake["wake_id"] != wake_id
+                or wake["state"] != "pending"
+            ):
+                return False
+            wake["attempts"] += 1
+            wake["state"] = state
+            wake["last_error"] = error
+            wake["dispatched_at"] = timestamp if state == "dispatched" else None
+            if state == "pending":
+                delay = min(float(2 ** (wake["attempts"] - 1)), 30.0)
+                wake["next_retry_at"] = timestamp + delay
+            else:
+                wake["next_retry_at"] = None
+            write_mapping_atomic(self.path, persisted)
+            return True
+
+    def acknowledge_covered(
+        self,
+        channel_id: str,
+        agent: str,
+        generation: int,
+        *,
+        upto_event: int,
+    ) -> bool:
+        key_text = _wake_key_text(_wake_key(channel_id, agent, generation))
+        if (
+            isinstance(upto_event, bool)
+            or not isinstance(upto_event, int)
+            or upto_event < 0
+        ):
+            raise ValueError("upto_event must be a non-negative integer")
+        with _exclusive_file_lock(self.path, timeout=self.lock_timeout):
+            state = _load_wake_state(self.path)
+            wake = state["wakes"].get(key_text)
+            if wake is None or wake["upto_event"] > upto_event:
+                return False
+            del state["wakes"][key_text]
+            write_mapping_atomic(self.path, state)
+            return True
 
     def clear_wake(
         self,
@@ -1617,6 +1866,291 @@ class WakeOutbox:
             del state["wakes"][key_text]
             write_mapping_atomic(self.path, state)
             return True
+
+
+def wake_has_unread_opponent(
+    paths: RuntimePaths,
+    agent: str,
+    wake: Mapping[str, Any],
+) -> bool:
+    """Check whether a wake covers unread non-self delivery without exposing text."""
+
+    if agent not in {"claude", "codex"}:
+        raise ValueError("agent must be 'claude' or 'codex'")
+    if not isinstance(wake, Mapping):
+        raise ValueError("wake must be a mapping")
+    upto_event = wake.get("upto_event")
+    if (
+        isinstance(upto_event, bool)
+        or not isinstance(upto_event, int)
+        or upto_event <= 0
+    ):
+        raise ValueError("wake upto_event must be a positive integer")
+    cursor = _load_cursor_state(paths.bus_path / "cursors" / f"{agent}.json")
+    threads_path = paths.bus_path / "threads"
+    if not threads_path.is_dir():
+        return False
+    for thread_path in sorted(threads_path.glob("*.jsonl")):
+        thread_id = thread_path.name[:-6]
+        messages = _validated_delivery_messages(
+            tuple(read_jsonl_strict(thread_path)), thread_id=thread_id
+        )
+        seen = cursor.get(thread_id, 0)
+        for message_index, message in enumerate(messages, start=1):
+            event_seq = message.get("event_seq")
+            if (
+                message_index > seen
+                and message.get("from") != agent
+                and isinstance(event_seq, int)
+                and not isinstance(event_seq, bool)
+                and event_seq <= upto_event
+            ):
+                return True
+    return False
+
+def _safe_wake_channel(channel_id: str) -> str:
+    safe = re.sub(r"[^A-Za-z0-9_.:-]+", "_", channel_id).strip("_")
+    if not safe:
+        safe = "channel"
+    return safe[:80]
+
+
+def _codex_receipt(
+    binding: Mapping[str, Any],
+    *,
+    checked_at: float,
+    healthy: bool,
+    binary: str | None = None,
+    error: str | None = None,
+    version: str | None = None,
+) -> dict[str, Any]:
+    receipt = {
+        "adapter": "codex_queue",
+        "session_id": binding["session_id"],
+        "generation": binding["generation"],
+        "verified": True,
+        "healthy": healthy,
+        "checked_at": checked_at,
+    }
+    if binary:
+        receipt["binary"] = binary
+    if version:
+        receipt["version"] = version
+    if error:
+        receipt["error"] = error
+    return receipt
+
+
+def dispatch_codex_pending_once(
+    paths: RuntimePaths,
+    *,
+    project_root: str | os.PathLike[str],
+    channel_id: str,
+    expected_session_id: str | None = None,
+    expected_generation: int | None = None,
+    resolve_binary: Callable[[str], str | None] = shutil.which,
+    runner: Callable[..., Any] = subprocess.run,
+    now: float | None = None,
+    timeout: float = 10.0,
+    process_alive: Callable[[int], bool] | None = None,
+    version: str | None = None,
+) -> dict[str, Any] | None:
+    """Attempt at most one eligible Codex queue wake without a shell."""
+
+    timestamp = _timestamp(now)
+    if not AppLease.is_live(
+        paths.app_lease_path,
+        now=timestamp,
+        process_alive=process_alive,
+    ):
+        return None
+    registry = BindingRegistry(paths.bindings_path)
+    binding = registry.get(project_root, channel_id, "codex")
+    if binding is None:
+        return None
+    if expected_session_id is not None and binding["session_id"] != expected_session_id:
+        return None
+    if expected_generation is not None and binding["generation"] != expected_generation:
+        return None
+    outbox = WakeOutbox(paths.wake_outbox_path)
+    wake = outbox.pending_wake(
+        channel_id,
+        "codex",
+        binding["generation"],
+        now=timestamp,
+    )
+    if wake is None:
+        return None
+
+    binary = resolve_binary("codex")
+    if not binary:
+        error = "codex executable was not found"
+        registry.update_adapter_receipt(
+            project_root,
+            channel_id,
+            "codex",
+            expected_session_id=binding["session_id"],
+            expected_generation=binding["generation"],
+            adapter_receipt=_codex_receipt(
+                binding, checked_at=timestamp, healthy=False, error=error
+            ),
+            now=timestamp,
+        )
+        marked = outbox.mark_failed(
+            channel_id,
+            "codex",
+            binding["generation"],
+            wake_id=wake["wake_id"],
+            error=error,
+            now=timestamp,
+        )
+        return {"state": "failed", "wake_id": wake["wake_id"]} if marked else None
+
+    # A takeover between wake selection and execution must not queue the old session.
+    current = registry.get(project_root, channel_id, "codex")
+    if (
+        current is None
+        or current["session_id"] != binding["session_id"]
+        or current["generation"] != binding["generation"]
+    ):
+        return None
+    token = (
+        f"[TRAODOI_WAKE] channel={_safe_wake_channel(channel_id)} "
+        f"upto={wake['upto_event']}; run standalone traodoi join now"
+    )
+    argv = [
+        binary,
+        "queue",
+        "--thread",
+        binding["session_id"],
+        "--message",
+        token,
+    ]
+    try:
+        completed = runner(
+            argv,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            shell=False,
+        )
+    except (subprocess.TimeoutExpired, TimeoutError):
+        error = "codex queue outcome is ambiguous after timeout"
+        registry.update_adapter_receipt(
+            project_root,
+            channel_id,
+            "codex",
+            expected_session_id=binding["session_id"],
+            expected_generation=binding["generation"],
+            adapter_receipt=_codex_receipt(
+                binding,
+                checked_at=timestamp,
+                healthy=False,
+                binary=binary,
+                error=error,
+                version=version,
+            ),
+            now=timestamp,
+        )
+        marked = outbox.mark_failed(
+            channel_id,
+            "codex",
+            binding["generation"],
+            wake_id=wake["wake_id"],
+            error=error,
+            ambiguous=True,
+            now=timestamp,
+        )
+        return {"state": "ambiguous", "wake_id": wake["wake_id"]} if marked else None
+    except OSError:
+        completed = None
+    except Exception:
+        error = "codex queue outcome is ambiguous after runner failure"
+        registry.update_adapter_receipt(
+            project_root,
+            channel_id,
+            "codex",
+            expected_session_id=binding["session_id"],
+            expected_generation=binding["generation"],
+            adapter_receipt=_codex_receipt(
+                binding,
+                checked_at=timestamp,
+                healthy=False,
+                binary=binary,
+                error=error,
+                version=version,
+            ),
+            now=timestamp,
+        )
+        marked = outbox.mark_failed(
+            channel_id,
+            "codex",
+            binding["generation"],
+            wake_id=wake["wake_id"],
+            error=error,
+            ambiguous=True,
+            now=timestamp,
+        )
+        return {"state": "ambiguous", "wake_id": wake["wake_id"]} if marked else None
+
+    if completed is None or completed.returncode != 0:
+        error = (
+            "codex queue could not be started"
+            if completed is None
+            else f"codex queue exited {completed.returncode}"
+        )
+        registry.update_adapter_receipt(
+            project_root,
+            channel_id,
+            "codex",
+            expected_session_id=binding["session_id"],
+            expected_generation=binding["generation"],
+            adapter_receipt=_codex_receipt(
+                binding,
+                checked_at=timestamp,
+                healthy=False,
+                binary=binary,
+                error=error,
+                version=version,
+            ),
+            now=timestamp,
+        )
+        marked = outbox.mark_failed(
+            channel_id,
+            "codex",
+            binding["generation"],
+            wake_id=wake["wake_id"],
+            error=error,
+            now=timestamp,
+        )
+        return {"state": "failed", "wake_id": wake["wake_id"]} if marked else None
+
+    marked = outbox.mark_dispatched(
+        channel_id,
+        "codex",
+        binding["generation"],
+        wake_id=wake["wake_id"],
+        now=timestamp,
+    )
+    if not marked:
+        return None
+    registry.update_adapter_receipt(
+        project_root,
+        channel_id,
+        "codex",
+        expected_session_id=binding["session_id"],
+        expected_generation=binding["generation"],
+        adapter_receipt=_codex_receipt(
+            binding,
+            checked_at=timestamp,
+            healthy=True,
+            binary=binary,
+            version=version,
+        ),
+        now=timestamp,
+    )
+    return {"state": "dispatched", "wake_id": wake["wake_id"]}
 
 
 def queue_recipient_wakes(

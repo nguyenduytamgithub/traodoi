@@ -40,6 +40,7 @@ from traodoi_bridge import (
     EventJournal,
     InvalidStateError,
     RuntimePaths,
+    WakeOutbox,
     agent_connection_status,
     deliver_unread,
     queue_recipient_wakes,
@@ -613,12 +614,44 @@ def _all_thread_ids():
     )
 
 
+def _covered_event_upto(snapshots, advance_to):
+    """Return the global message-event prefix proven committed by a cursor."""
+
+    sequenced = []
+    for snapshot in snapshots:
+        advanced = advance_to.get(snapshot.thread_id, snapshot.seen)
+        for message_index, message in enumerate(snapshot.messages, start=1):
+            event_seq = message.get("event_seq")
+            if isinstance(event_seq, bool) or not isinstance(event_seq, int):
+                continue
+            sequenced.append((event_seq, message_index <= advanced))
+    coverage = 0
+    for event_seq, advanced in sorted(sequenced):
+        if not advanced:
+            break
+        coverage = event_seq
+    return coverage
+
+
+def _ack_wake_coverage(paths, context, binding, agent, upto_event):
+    if not upto_event:
+        return False
+    return WakeOutbox(paths.wake_outbox_path).acknowledge_covered(
+        context.channel_id,
+        agent,
+        binding["generation"],
+        upto_event=upto_event,
+    )
+
+
 def cmd_read(args):
     """In cac tin NHAN chua doc cua mot agent, roi danh dau da doc."""
     agent = args.agent
     thread_paths = {
         thread_id: _thread_path(thread_id) for thread_id in _all_thread_ids()
     }
+
+    coverage = {"upto": 0}
 
     def render(snapshots):
         lines = []
@@ -647,6 +680,10 @@ def cmd_read(args):
                     str(msg.get("text", "")),
                 ])
             lines.append("")
+        coverage["upto"] = _covered_event_upto(
+            snapshots,
+            {snapshot.thread_id: snapshot.upto_message for snapshot in snapshots},
+        )
         if not found:
             return f"Khong co tin moi cho '{agent}'.\n"
         return "\n".join(lines) + "\n"
@@ -663,6 +700,26 @@ def cmd_read(args):
         output=output,
         peek=bool(args.peek),
     )
+    if not args.peek:
+        try:
+            context = resolve_app_context(RUNTIME_PATHS)
+            if context is not None:
+                binding = BindingRegistry(RUNTIME_PATHS.bindings_path).get(
+                    context.project_root, context.channel_id, agent
+                )
+                if binding is not None:
+                    _ack_wake_coverage(
+                        RUNTIME_PATHS,
+                        context,
+                        binding,
+                        agent,
+                        coverage["upto"],
+                    )
+        except Exception as exc:
+            print(
+                f"CANH BAO DEGRADED: khong ack duoc wake ({exc}).",
+                file=sys.stderr,
+            )
     return 0
 
 
@@ -1081,11 +1138,21 @@ def _ordered_unread_entries(agent, snapshots):
 
 def cmd_join(args):
     paths = RUNTIME_PATHS
-    context = resolve_app_context(
-        paths,
-        project_root=args.project,
-        channel_id=args.channel,
-    )
+    if args.project is not None and args.channel is None:
+        saved_context = resolve_app_context(paths)
+        if saved_context is None:
+            context = None
+        else:
+            requested_root = BindingRegistry.canonical_key(
+                args.project, saved_context.channel_id, args.agent
+            )[0]
+            context = saved_context if requested_root == saved_context.project_root else None
+    else:
+        context = resolve_app_context(
+            paths,
+            project_root=args.project,
+            channel_id=args.channel,
+        )
     if context is None:
         return _join_noop(
             "unconfigured",
@@ -1151,6 +1218,8 @@ def cmd_join(args):
     thread_paths = {
         thread_id: _thread_path(thread_id) for thread_id in _all_thread_ids()
     }
+
+    coverage = {"upto": 0}
 
     def render(snapshots):
         open_threads, open_threads_omitted = _join_open_threads(
@@ -1229,6 +1298,7 @@ def cmd_join(args):
             delivered_count += 1
             advance_to[thread_id] = message_index
 
+        coverage["upto"] = _covered_event_upto(snapshots, advance_to)
         payload = make_payload(delivery, total_unread - delivered_count)
         return DeliveryOutput(
             text=_render_join_payload(payload, as_json=bool(args.json)),
@@ -1246,6 +1316,20 @@ def cmd_join(args):
         render=render,
         output=output,
     )
+    try:
+        _ack_wake_coverage(
+            paths,
+            context,
+            binding,
+            args.agent,
+            coverage["upto"],
+        )
+    except Exception as exc:
+        # Cursor/output are already durable. Ack health is observational only.
+        print(
+            f"CANH BAO DEGRADED: khong ack duoc wake ({exc}).",
+            file=sys.stderr,
+        )
     return 0
 
 

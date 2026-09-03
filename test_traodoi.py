@@ -1128,6 +1128,61 @@ class TraoDoiJoinOutputAtomicityTests(unittest.TestCase):
 
         self.assertFalse(cursor_path.exists())
 
+    def test_join_acknowledges_only_wake_coverage_committed_to_cursor(self):
+        self.new_thread("wake-ack", "Da giao")
+        outbox = bridge.WakeOutbox(self.paths.wake_outbox_path)
+        covered = outbox.claim_wake(
+            self.channel, "codex", 1, upto_event=2, now=100.0
+        )
+        self.assertTrue(
+            outbox.mark_dispatched(
+                self.channel,
+                "codex",
+                1,
+                wake_id=covered["wake_id"],
+                now=100.0,
+            )
+        )
+
+        self.join()
+
+        self.assertIsNone(outbox.get_wake(self.channel, "codex", 1))
+
+        ahead = outbox.claim_wake(
+            self.channel, "codex", 1, upto_event=99, now=101.0
+        )
+        self.join()
+        self.assertEqual(
+            ahead["wake_id"],
+            outbox.get_wake(self.channel, "codex", 1)["wake_id"],
+        )
+
+    def test_join_delivery_survives_degraded_wake_ack_state(self):
+        self.new_thread("wake-ack-degraded", "Van phai giao")
+        self.paths.wake_outbox_path.write_text("[]", encoding="utf-8")
+
+        output = self.join()
+
+        self.assertEqual("joined", json.loads(output)["status"])
+        cursor = bridge.read_mapping(self.bus / "cursors" / "codex.json")
+        self.assertEqual(1, cursor["wake-ack-degraded"])
+
+    def test_join_project_only_uses_saved_channel_for_codex_instruction(self):
+        bridge.save_app_context(self.paths, self.project, self.channel)
+        output = io.StringIO()
+        with patch.object(traodoi.sys, "stdout", output):
+            traodoi.cmd_join(SimpleNamespace(
+                agent="codex",
+                project=str(self.project),
+                channel=None,
+                session="session-a",
+                json=True,
+                quiet_unbound=True,
+                full=False,
+            ))
+
+        self.assertEqual("joined", json.loads(output.getvalue())["status"])
+
     def test_invalid_delivery_message_schema_is_degraded_without_cursor_advance(self):
         self.new_thread("invalid-message", "valid")
         cursor_path = self.bus / "cursors" / "codex.json"

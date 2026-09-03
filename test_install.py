@@ -1,0 +1,168 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+import install
+
+
+class InstallerTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        self.home = Path(self.temp_dir.name) / "user home with spaces"
+        self.repo = Path(self.temp_dir.name) / "repo with spaces"
+        self.repo.mkdir(parents=True)
+        self.python = str(Path(self.temp_dir.name) / "Python With Spaces" / "python.exe")
+        self.settings_path = self.home / ".claude" / "settings.json"
+        self.agents_path = self.home / ".codex" / "AGENTS.md"
+
+    def prepare_existing(self):
+        self.settings_path.parent.mkdir(parents=True)
+        self.settings_path.write_text(
+            json.dumps(
+                {
+                    "theme": "dark",
+                    "hooks": {
+                        "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "other"}]}],
+                        "SessionStart": [{"hooks": [{"type": "command", "command": "keep"}]}],
+                    },
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        self.agents_path.parent.mkdir(parents=True)
+        self.agents_path.write_text("# Personal rules\n\nKeep this.\n", encoding="utf-8")
+
+    def run_prepare(self, **kwargs):
+        return install.prepare_user_install(
+            home=self.home,
+            repo_root=self.repo,
+            python_executable=self.python,
+            now="20260904-120000",
+            **kwargs,
+        )
+
+    def test_install_preserves_unrelated_content_and_uses_exact_exec_form_paths(self):
+        self.prepare_existing()
+
+        report = self.run_prepare()
+
+        settings = json.loads(self.settings_path.read_text(encoding="utf-8"))
+        self.assertEqual("dark", settings["theme"])
+        self.assertIn("PreToolUse", settings["hooks"])
+        self.assertEqual("keep", settings["hooks"]["SessionStart"][0]["hooks"][0]["command"])
+        session = settings["hooks"]["SessionStart"][-1]["hooks"][0]
+        stop = settings["hooks"]["Stop"][-1]["hooks"][0]
+        self.assertEqual(
+            {
+                "type": "command",
+                "command": self.python,
+                "args": [str((self.repo / "hooks" / "claude_session_start.py").resolve())],
+                "timeout": 10,
+            },
+            session,
+        )
+        self.assertEqual(self.python, stop["command"])
+        self.assertEqual(
+            [str((self.repo / "hooks" / "claude_stop.py").resolve())], stop["args"]
+        )
+        self.assertEqual(32_400, stop["timeout"])
+        self.assertIs(stop["asyncRewake"], True)
+        agents = self.agents_path.read_text(encoding="utf-8")
+        self.assertIn("Keep this.", agents)
+        self.assertEqual(1, agents.count("TRAODOI_CONNECT_START"))
+        self.assertEqual(1, agents.count("TRAODOI_CONNECT_END"))
+        self.assertIn("CODEX_THREAD_ID", agents)
+        self.assertIn("[TRAODOI_WAKE]", agents)
+        self.assertNotIn("schedule", agents.lower())
+        self.assertEqual(2, len(report["backups"]))
+        for backup in report["backups"]:
+            self.assertTrue(Path(backup).exists())
+
+    def test_second_install_is_byte_identical_and_creates_no_backup(self):
+        self.prepare_existing()
+        self.run_prepare()
+        settings_bytes = self.settings_path.read_bytes()
+        agents_bytes = self.agents_path.read_bytes()
+
+        report = self.run_prepare()
+
+        self.assertFalse(report["changed"])
+        self.assertEqual([], report["backups"])
+        self.assertEqual(settings_bytes, self.settings_path.read_bytes())
+        self.assertEqual(agents_bytes, self.agents_path.read_bytes())
+
+    def test_reinstall_with_new_python_replaces_instead_of_duplicating_hooks(self):
+        self.prepare_existing()
+        self.run_prepare()
+
+        new_python = str(Path(self.temp_dir.name) / "New Python" / "python.exe")
+        install.prepare_user_install(
+            home=self.home,
+            repo_root=self.repo,
+            python_executable=new_python,
+            now="20260904-120001",
+        )
+
+        settings = json.loads(self.settings_path.read_text(encoding="utf-8"))
+        own_session = [
+            command
+            for entry in settings["hooks"]["SessionStart"]
+            for command in entry["hooks"]
+            if command.get("args") == [
+                str((self.repo / "hooks" / "claude_session_start.py").resolve())
+            ]
+        ]
+        self.assertEqual(1, len(own_session))
+        self.assertEqual(new_python, own_session[0]["command"])
+
+    def test_uninstall_removes_only_traodoi_entries_and_marker_block(self):
+        self.prepare_existing()
+        self.run_prepare()
+
+        report = self.run_prepare(uninstall=True)
+
+        settings = json.loads(self.settings_path.read_text(encoding="utf-8"))
+        self.assertEqual("dark", settings["theme"])
+        self.assertIn("PreToolUse", settings["hooks"])
+        self.assertEqual(1, len(settings["hooks"]["SessionStart"]))
+        self.assertNotIn("Stop", settings["hooks"])
+        agents = self.agents_path.read_text(encoding="utf-8")
+        self.assertEqual("# Personal rules\n\nKeep this.\n", agents)
+        self.assertTrue(report["changed"])
+        self.assertEqual(2, len(report["backups"]))
+
+    def test_malformed_claude_json_is_refused_without_mutation(self):
+        self.settings_path.parent.mkdir(parents=True)
+        original = b"{not-json}\n"
+        self.settings_path.write_bytes(original)
+
+        with self.assertRaisesRegex(ValueError, "malformed"):
+            self.run_prepare()
+
+        self.assertEqual(original, self.settings_path.read_bytes())
+        self.assertFalse(self.agents_path.exists())
+
+    def test_dry_run_reports_change_without_writes_or_backups(self):
+        report = self.run_prepare(dry_run=True)
+
+        self.assertTrue(report["changed"])
+        self.assertTrue(report["dry_run"])
+        self.assertEqual([], report["backups"])
+        self.assertFalse(self.settings_path.exists())
+        self.assertFalse(self.agents_path.exists())
+
+    def test_uninstall_is_a_noop_when_user_files_do_not_exist(self):
+        report = self.run_prepare(uninstall=True)
+
+        self.assertFalse(report["changed"])
+        self.assertEqual([], report["backups"])
+        self.assertFalse(self.settings_path.exists())
+        self.assertFalse(self.agents_path.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
