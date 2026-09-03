@@ -500,24 +500,31 @@ def cmd_post(args):
         "text": body, "head": _repo_context()["head"],
         "counts_round": counts,
     })
-    _queue_wakes_best_effort(args.sender, message_seq)
+    final_event_seq = message_seq
     set_presence(args.sender, "idle")
     path = _thread_path(args.thread)
     if args.agree and (is_operator or args.sender == state["decider"]):
-        _append(path, {"kind": "meta_update", "at": at, "status": "closed",
-                       "reason": "dong thuan"})
+        final_event_seq = _append(
+            path,
+            {"kind": "meta_update", "at": at, "status": "closed",
+             "reason": "dong thuan"},
+        )
+        _queue_wakes_best_effort(args.sender, final_event_seq)
         _log_event(f"AGREE {args.thread} <- {args.sender} (dong thuan, dong thread)")
         print(f"Da ghi va DONG THREAD: hai ben dong thuan.")
         return 0
     if args.agree:
+        _queue_wakes_best_effort(args.sender, final_event_seq)
         _log_event(f"AGREE {args.thread} <- {args.sender} (cho nguoi chot)")
         print(f"Da ghi dong thuan; thread van mo cho nguoi chot '{state['decider']}'.")
         return 0
     if is_operator:
+        _queue_wakes_best_effort(args.sender, final_event_seq)
         _log_event(f"POST {args.thread} <- user (dieu phoi, khong tinh vong)")
         print("Da gui tin cua chu du an (khong tinh vao so vong phan bien).")
         return 0
     if not counts:
+        _queue_wakes_best_effort(args.sender, final_event_seq)
         _log_event(f"POST {args.thread} <- {args.sender} (tra loi chu du an, "
                    f"khong tinh vong)")
         print(f"Da tra loi chu du an - KHONG tinh vong "
@@ -528,12 +535,16 @@ def cmd_post(args):
     other_used = round_of(state, other)
     print(f"Da ghi vong {used + 1}/{limit} cho {args.sender}.")
     if used + 1 >= limit and other_used >= limit:
-        _append(path, {"kind": "meta_update", "at": at,
-                       "status": "awaiting_decision",
-                       "reason": "het vong phan bien"})
+        final_event_seq = _append(
+            path,
+            {"kind": "meta_update", "at": at,
+             "status": "awaiting_decision",
+             "reason": "het vong phan bien"},
+        )
         _log_event(f"LIMIT {args.thread} het vong -> cho {state['decider']} chot")
         print(f"HET {limit} VONG CA HAI BEN -> cho '{state['decider']}' chot.")
         print(f"Chay: python traodoi.py decide {args.thread} --text \"...\"")
+    _queue_wakes_best_effort(args.sender, final_event_seq)
     return 0
 
 
@@ -552,11 +563,14 @@ def cmd_decide(args):
     body = _text_from_args(args)
     at = _now()
     path = _thread_path(args.thread)
-    decision_seq = _append(path, {"kind": "decision", "from": args.by, "at": at,
-                                "text": body})
-    _queue_wakes_best_effort(args.by, decision_seq)
-    _append(path, {"kind": "meta_update", "at": at, "status": "closed",
-                   "reason": f"chot boi {args.by}"})
+    _append(path, {"kind": "decision", "from": args.by, "at": at,
+                   "text": body})
+    final_event_seq = _append(
+        path,
+        {"kind": "meta_update", "at": at, "status": "closed",
+         "reason": f"chot boi {args.by}"},
+    )
+    _queue_wakes_best_effort(args.by, final_event_seq)
     _log_event(f"DECIDE {args.thread} <- {args.by}")
     print(f"Da chot va dong thread {args.thread} (nguoi chot: {args.by}).")
     return 0

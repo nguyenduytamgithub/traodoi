@@ -5,8 +5,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import traodoi_bridge as bridge
+import traodoi
 
 
 class TraoDoiGovernanceTests(unittest.TestCase):
@@ -379,7 +382,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         )
         after_decide = list(bridge.read_mapping(paths.wake_outbox_path)["wakes"].values())
         self.assertEqual({"claude", "codex"}, {record["agent"] for record in after_decide})
-        self.assertTrue(all(record["upto_event"] == 4 for record in after_decide))
+        self.assertTrue(all(record["upto_event"] == 5 for record in after_decide))
 
     def test_wake_bookkeeping_failure_warns_but_keeps_durable_message(self):
         project_root = self.home / "project"
@@ -417,6 +420,170 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         messages = [event for event in self.events("degraded-wake") if event["kind"] == "message"]
         self.assertEqual(["Tin van phai ben"], [message["text"] for message in messages])
         self.assertEqual([], json.loads(paths.wake_outbox_path.read_text(encoding="utf-8")))
+
+
+class TraoDoiWakeOrderingTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        self.home = Path(self.temp_dir.name)
+        self.paths_patch = patch.multiple(
+            traodoi,
+            BUS=str(self.home),
+            THREADS=str(self.home / "threads"),
+            CURSORS=str(self.home / "cursors"),
+            PRESENCE=str(self.home / "presence"),
+            CONFIG_PATH=str(self.home / "config.json"),
+            EVENTS=str(self.home / "events.log"),
+        )
+        self.paths_patch.start()
+        self.addCleanup(self.paths_patch.stop)
+        self.context_patch = patch.object(
+            traodoi,
+            "_repo_context",
+            return_value={"repo": "test", "branch": "test", "head": "abc", "host": "test"},
+        )
+        self.context_patch.start()
+        self.addCleanup(self.context_patch.stop)
+        traodoi._EVENTS_CACHE.clear()
+
+    def _events(self, thread_id):
+        path = self.home / "threads" / f"{thread_id}.jsonl"
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+    def _new(self, thread_id, *, max_rounds=3, decider="user"):
+        args = SimpleNamespace(
+            id=thread_id,
+            title="Wake ordering",
+            sender="user",
+            decider=decider,
+            max_rounds=max_rounds,
+            debate=True,
+            text="Mo viec",
+            file=None,
+        )
+        return traodoi.cmd_new(args)
+
+    def _post(self, thread_id, sender, text, *, agree=False):
+        return traodoi.cmd_post(
+            SimpleNamespace(
+                thread=thread_id,
+                sender=sender,
+                text=text,
+                file=None,
+                agree=agree,
+            )
+        )
+
+    def _decide(self, thread_id):
+        return traodoi.cmd_decide(
+            SimpleNamespace(
+                thread=thread_id,
+                by="user",
+                text="Chot",
+                file=None,
+            )
+        )
+
+    def _observe_queue(self, thread_id, observations):
+        def observe(sender, upto_event):
+            events = self._events(thread_id)
+            observations.append(
+                {
+                    "sender": sender,
+                    "upto_event": upto_event,
+                    "last_event_seq": events[-1]["event_seq"],
+                    "last_kind": events[-1]["kind"],
+                    "status": traodoi.fold(events)["status"],
+                }
+            )
+            return []
+
+        return observe
+
+    def test_new_queues_once_after_its_final_message(self):
+        observations = []
+
+        with patch.object(
+            traodoi,
+            "_queue_wakes_best_effort",
+            side_effect=self._observe_queue("new-order", observations),
+        ):
+            self._new("new-order")
+
+        self.assertEqual(1, len(observations))
+        self.assertEqual("message", observations[0]["last_kind"])
+        self.assertEqual(observations[0]["last_event_seq"], observations[0]["upto_event"])
+
+    def test_ordinary_post_queues_once_after_its_final_message(self):
+        with patch.object(traodoi, "_queue_wakes_best_effort", return_value=[]):
+            self._new("ordinary-order")
+        observations = []
+
+        with patch.object(
+            traodoi,
+            "_queue_wakes_best_effort",
+            side_effect=self._observe_queue("ordinary-order", observations),
+        ):
+            self._post("ordinary-order", "user", "Dieu phoi")
+
+        self.assertEqual(1, len(observations))
+        self.assertEqual("message", observations[0]["last_kind"])
+        self.assertEqual(observations[0]["last_event_seq"], observations[0]["upto_event"])
+
+    def test_agree_close_queues_after_closed_meta_update(self):
+        with patch.object(traodoi, "_queue_wakes_best_effort", return_value=[]):
+            self._new("agree-order", decider="claude")
+        observations = []
+
+        with patch.object(
+            traodoi,
+            "_queue_wakes_best_effort",
+            side_effect=self._observe_queue("agree-order", observations),
+        ):
+            self._post("agree-order", "claude", "Dong y", agree=True)
+
+        self.assertEqual(1, len(observations))
+        self.assertEqual("closed", observations[0]["status"])
+        self.assertEqual("meta_update", observations[0]["last_kind"])
+        self.assertEqual(observations[0]["last_event_seq"], observations[0]["upto_event"])
+
+    def test_round_limit_queues_after_awaiting_decision_meta_update(self):
+        with patch.object(traodoi, "_queue_wakes_best_effort", return_value=[]):
+            self._new("limit-order", max_rounds=1)
+            self._post("limit-order", "claude", "Tra loi user")
+            self._post("limit-order", "codex", "Tra loi user")
+            self._post("limit-order", "claude", "Phan bien")
+        observations = []
+
+        with patch.object(
+            traodoi,
+            "_queue_wakes_best_effort",
+            side_effect=self._observe_queue("limit-order", observations),
+        ):
+            self._post("limit-order", "codex", "Phan bien cuoi")
+
+        self.assertEqual(1, len(observations))
+        self.assertEqual("awaiting_decision", observations[0]["status"])
+        self.assertEqual("meta_update", observations[0]["last_kind"])
+        self.assertEqual(observations[0]["last_event_seq"], observations[0]["upto_event"])
+
+    def test_decide_queues_after_closed_meta_update(self):
+        with patch.object(traodoi, "_queue_wakes_best_effort", return_value=[]):
+            self._new("decide-order")
+        observations = []
+
+        with patch.object(
+            traodoi,
+            "_queue_wakes_best_effort",
+            side_effect=self._observe_queue("decide-order", observations),
+        ):
+            self._decide("decide-order")
+
+        self.assertEqual(1, len(observations))
+        self.assertEqual("closed", observations[0]["status"])
+        self.assertEqual("meta_update", observations[0]["last_kind"])
+        self.assertEqual(observations[0]["last_event_seq"], observations[0]["upto_event"])
 
 
 if __name__ == "__main__":
