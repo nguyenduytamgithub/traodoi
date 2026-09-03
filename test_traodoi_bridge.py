@@ -473,6 +473,33 @@ class WakeOutboxTests(unittest.TestCase):
         self.assertEqual(0, wakes[0]["attempts"])
         self.assertIsNone(wakes[0]["last_error"])
 
+    def test_dispatched_wake_reclaim_never_reduces_coverage(self):
+        dispatched = self.outbox.claim_wake(
+            "channel-1", "codex", 3, upto_event=10, now=100.0
+        )
+        state = read_mapping(self.path)
+        record = next(iter(state["wakes"].values()))
+        record["state"] = "dispatched"
+        write_mapping_atomic(self.path, state)
+
+        reclaimed = self.outbox.claim_wake(
+            "channel-1", "codex", 3, upto_event=5, now=101.0
+        )
+        raised = self.outbox.claim_wake(
+            "channel-1", "codex", 3, upto_event=12, now=102.0
+        )
+
+        self.assertTrue(reclaimed["created"])
+        self.assertNotEqual(dispatched["wake_id"], reclaimed["wake_id"])
+        self.assertEqual(10, reclaimed["upto_event"])
+        self.assertFalse(raised["created"])
+        self.assertEqual(reclaimed["wake_id"], raised["wake_id"])
+        self.assertEqual(12, raised["upto_event"])
+        wakes = list(read_mapping(self.path)["wakes"].values())
+        self.assertEqual(1, len(wakes))
+        self.assertEqual("pending", wakes[0]["state"])
+        self.assertEqual(12, wakes[0]["upto_event"])
+
     def test_clear_requires_exact_wake_id_and_generation(self):
         claim = self.outbox.claim_wake(
             "channel-1", "codex", 2, upto_event=8, now=100.0

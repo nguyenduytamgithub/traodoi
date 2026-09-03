@@ -1134,9 +1134,14 @@ class WakeOutbox:
                     del state["wakes"][old_key_text]
                     changed = True
             current = state["wakes"].get(key_text)
+            covered_upto_event = (
+                upto_event
+                if current is None
+                else max(upto_event, current["upto_event"])
+            )
             if current is not None and current["state"] == "pending":
-                if upto_event > current["upto_event"]:
-                    current["upto_event"] = upto_event
+                if covered_upto_event > current["upto_event"]:
+                    current["upto_event"] = covered_upto_event
                     changed = True
                 if changed:
                     write_mapping_atomic(self.path, state)
@@ -1147,7 +1152,7 @@ class WakeOutbox:
                 "channel_id": channel_id,
                 "agent": agent,
                 "generation": generation,
-                "upto_event": upto_event,
+                "upto_event": covered_upto_event,
                 "state": "pending",
                 "created_at": timestamp,
                 "attempts": 0,
