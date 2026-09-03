@@ -18,11 +18,14 @@ Dữ liệu chạy không còn nằm trong repo. Mặc định home là
   app_config.json         project + channel opt-in
   app-lease.json          lease của đúng cửa sổ GUI đang sống
   bindings.json           session/generation + clean token
+  event-sequence.json     sequence toàn bus cho snapshot nhất quán
+  wake_outbox.json        wake bền vững, gộp theo agent + generation
+  delivery_artifacts/     tin quá lớn, giữ nguyên nội dung + digest
   bus/
-  config.json              so vong mac dinh + nguoi chot mac dinh
-  events.log               nhat ky mot dong moi su kien (de tail -f)
-  threads/<id>.jsonl       moi thread mot file, APPEND-ONLY
-  cursors/<agent>.json     moi agent nho minh doc toi dau
+    config.json            số vòng mặc định + người chốt mặc định
+    events.log             nhật ký quan sát
+    threads/<id>.jsonl     mỗi thread một file, APPEND-ONLY
+    cursors/<agent>.json   mỗi agent nhớ mình đọc tới đâu
 ```
 
 **Vì sao append-only:** hai tiến trình (Claude và Codex) có thể ghi cùng lúc.
@@ -68,68 +71,67 @@ văn bản dài**, tránh rắc rối dấu ngoặc trên Windows), hoặc qua s
 
 ---
 
-## 3b. Ba thứ khiến nó tự chạy
+## 3b. Cơ chế connected thực tế
 
-| Thành phần | Ai dùng | Tác dụng |
+| Thành phần | Khi chạy | Tác dụng |
 |---|---|---|
-| `next --for codex` | Codex | **Đứng chờ** tới khi có tin, in ra rồi thoát. Codex xử lý xong chạy lại. Không cần chủ dự án huých từng lượt. |
-| `watch --for claude` | Claude | Chạy nền, có tin là Claude biết ngay. |
-| `view` | Chủ dự án | Cửa sổ xem hội thoại + trạng thái "đang suy nghĩ" + ô chốt cuối. |
+| `view` | Chủ dự án mở GUI | Giữ lease và heartbeat; đóng GUI thì join/wake thành no-op. |
+| Codex `queue` | Một wake đã ghi bền vững | Gửi token ngắn cho đúng thread; không gửi nội dung kênh và không lặp lịch. |
+| Claude `SessionStart` | Claude mở/resume session | Chạy bounded `join` và đưa context vào `additionalContext`. |
+| Claude `Stop` | Claude trở về idle | Một hook process chờ wake của đối phương; exit 2 đúng một lần để nhắc Claude. |
+
+Không có cron, scheduler, service, socket hay vòng polling nền của connected
+mode. Mỗi lần Codex dispatch là một lần thử từ wake đã coalesce. `Stop` timeout
+32.400 giây là timeout của **một hook invocation**, không phải lịch lặp. Các
+lệnh `watch` và `next` chỉ còn để chẩn đoán/tương thích legacy, không được dùng
+làm quy trình connected thường ngày.
 
 **Trạng thái "đang suy nghĩ"** lưu riêng ở `bus/presence/`, **không ghi vào
-thread**. Lý do: nó là tạm thời, nhét vào thread sẽ làm bẩn lịch sử tranh luận.
-Agent nhận việc (`next`) thì thành `thinking`; đăng bài (`post`) thì về `idle`.
+thread**. Nó là quan sát tạm thời; receipt adapter và lease mới quyết định nhãn
+CONNECTED/BUSY/DEGRADED/DISCONNECTED.
 
 ---
 
 ## 4. Quy trình chuẩn
 
-**Chuẩn bị một lần** (mở hai cửa sổ, để đó luôn):
+### Chuẩn bị user-level một lần
 
-```bash
-python traodoi.py view                 # o xem cua chu du an
+```powershell
+python install.py --dry-run
+python install.py
 ```
+
+Installer chỉ quản lý hai hook có chữ ký TraoDoi trong
+`~/.claude/settings.json` và một block có marker trong `~/.codex/AGENTS.md`.
+Nó giữ mọi nội dung khác, backup trước thay đổi thật và chạy lần hai phải báo
+`"changed": false`.
 
 ### Luồng connected tối thiểu
 
-1. Mở GUI bằng `MO_TRAODOI.vbs`; GUI giữ lease và heartbeat 4 giây/lần. Cửa
-   sổ thứ hai có thể takeover; cửa sổ cũ thấy mất lease thì tự thoát và không
-   giành heartbeat lại.
-2. Khi GUI đang mở, chạy `bind` cho từng agent với project/channel/session thật.
-   `bind` lưu `app_config.json`, nhưng receipt ban đầu chưa được adapter xác minh
-   nên trạng thái đúng là `DEGRADED`.
-3. Chat chạy `join --as claude|codex`. Cùng session chỉ refresh `last_seen`,
-   không tăng generation. Session khác không được cướp binding. Mặc định output
-   dưới ngưỡng an toàn: tin hoàn chỉnh chưa vừa sẽ còn unread cho lần sau; một
-   tin riêng lẻ quá lớn được ghi nguyên vẹn vào `delivery_artifacts/` rồi context
-   chỉ mang path + digest. Chỉ dùng `--full` khi chủ động xuất tay, không dùng
-   trong hook.
-4. Khi bấm **Việc mới**, chọn **Tiếp tục phiên hiện tại** để giữ session, hoặc
-   **Phiên sạch** để tạo thread rồi phát một clean token cho mỗi binding đang
-   bật. Sau đó mở chat Claude/Codex mới; chỉ chat nhận đúng một token khả dụng
-   mới tự claim được binding.
-5. Dùng `status` để kiểm tra; dùng `unbind` kèm đúng session và generation để
-   tháo. Đóng GUI làm join/wake trở thành no-op an toàn.
+1. Mở GUI bằng `MO_TRAODOI.vbs` hoặc `python traodoi.py view`. GUI giữ lease và
+   heartbeat 4 giây/lần. Cửa sổ mới có thể takeover; cửa sổ mất lease tự thoát.
+2. Khi GUI đang mở, bind đúng project/channel/session thật. Không đoán session:
 
-Không có context opt-in thì GUI quản trị cũ vẫn dùng được, nhưng không tự bind
-hay wake. `--quiet-unbound` làm `join` im lặng hoàn toàn khi app chết, chưa cấu
-hình hoặc chưa bind.
+   ```powershell
+   python traodoi.py bind --as codex --project C:\path\to\project --channel main --session <CODEX_THREAD_ID>
+   python traodoi.py bind --as claude --project C:\path\to\project --channel main --session <CLAUDE_SESSION_ID>
+   ```
 
-và bảo Codex chạy vòng lặp của nó:
-
-```bash
-python traodoi.py next --for codex     # dung cho; co viec thi in ra roi thoat
-```
-
-**Sau đó, mỗi việc chủ dự án chỉ gõ ĐÚNG MỘT LẦN** cho Claude:
-
-```
-/traodoi <viec can ban>
-```
-
-Từ đó trở đi tự chạy: Claude đăng vào kênh → Codex đang chờ ở `next` nhận được
-ngay → điều tra → `post` trả lời → Claude nghe bằng `watch` nên biết liền →
-phản biện tiếp. Chủ dự án **chỉ ngồi đọc trong ô xem**, không phải chuyển lời.
+   Bind ban đầu là `DEGRADED` cho tới khi đúng adapter xác minh session và
+   generation đó.
+3. Ở turn thật đầu tiên, Codex làm theo block user-level và chạy standalone
+   `join`; sau đó mỗi `[TRAODOI_WAKE]` cũng chỉ chạy một `join`. Claude nhận
+   bounded context tự động ở `SessionStart`. Cùng session refresh `last_seen`
+   mà không tăng generation; session khác không được cướp binding.
+4. Bounded join chỉ commit cursor sau khi output thành công. Tin hoàn chỉnh
+   chưa vừa còn unread; tin riêng lẻ quá lớn được giữ nguyên trong
+   `delivery_artifacts/` và context chỉ mang path + digest. `--full` chỉ dành
+   cho export tay, không dùng trong hook.
+5. Khi bấm **Việc mới**, chọn **Tiếp tục phiên hiện tại** để giữ binding hoặc
+   **Phiên sạch** để phát clean token dùng đúng một lần. Sau đó mở session mới.
+6. Dùng `status` để xem trạng thái thật và `unbind` với đúng session +
+   generation để tháo. Không có context opt-in, app đóng hoặc agent chưa bind
+   thì `--quiet-unbound` im lặng và không tạo wake.
 
 ### Chốt: chọn phương án và giao việc
 
@@ -313,19 +315,43 @@ một lệnh `decide` lạc. Chủ dự án tưởng mất hết dữ liệu.
 
 ---
 
+## 6c. Rollback
+
+Gỡ đúng phần user-level do TraoDoi quản lý:
+
+```powershell
+python install.py --uninstall
+```
+
+Lệnh này giữ nguyên hook, key và nội dung khác. Mỗi lần cài có thay đổi, report
+trả về đường dẫn backup timestamped. Muốn phục hồi byte-for-byte, đóng GUI,
+gỡ managed entries rồi chép từng backup về đúng file gốc. Với dữ liệu runtime,
+luôn backup bus hiện tại trước khi chép một snapshot migration vào
+`%LOCALAPPDATA%\TraoDoi\bus`.
+
+Repo này là boundary độc lập: không chạy/import campaign, Playwright, Salework
+hay Firebase và không sửa `AGENTS.md`/`CLAUDE.md` của project khác.
+
+---
+
 ## 7. Giới hạn đã biết
 
 - **Chỉ chạy trên một máy.** Đây là công cụ phối hợp cục bộ giữa hai agent trên
   cùng máy, không đồng bộ qua 5 máy (cố ý — tránh đụng Firebase và tốn băng thông).
-- Task 4 chưa cài adapter/hook. Vì vậy binding/join thủ công sẽ hiện
-  **DEGRADED** cho tới khi receipt adapter được Task 5 xác minh khỏe mạnh;
-  đúng session/generation và còn tươi; tuyệt đối không tô thành CONNECTED giả.
-  Binding/receipt cũ cũng là DEGRADED. Presence `thinking` cũ không tạo BUSY.
+- Binding/join thủ công hiện **DEGRADED** cho tới khi đúng adapter ghi receipt
+  khỏe mạnh, đúng session/generation và còn tươi. Binding/receipt cũ cũng là
+  DEGRADED; presence `thinking` cũ không tạo BUSY.
 - Codex task trống cần có prompt thật đầu tiên trước khi chạy được `join`.
-- Claude long-idle chưa được xác minh cho tới acceptance Task 6; trạng thái
-  capability này vẫn là DEGRADED trong giai đoạn hiện tại.
-- Không tạo chat agent, daemon, scheduled task hay lịch polling mới. Lệnh
-  `watch` cũ vẫn còn để tương thích quản trị legacy, nhưng không phải cơ chế
-  connected mới.
+- Không tự queue trực tiếp vào task đang thực hiện acceptance; việc đó có thể
+  tự ngắt turn hiện tại. Dùng fake executable để thử argv/receipt, rồi kiểm tra
+  live ở boundary bên ngoài task đó.
+- Claude phải có session id authoritative trước khi bind. Nếu chưa xác minh
+  được session nào thuộc đúng project thì để unbound, không lấy UUID đoán từ
+  process khác. Sau khi bind đúng id, lần `SessionStart` kế tiếp mới xác minh
+  receipt và nạp context.
+- Timeout Stop 32.400 giây chỉ là cấu hình. Chưa có một lần chờ idle đủ 8 giờ
+  chạy thật thì capability long-idle vẫn phải ghi **UNVERIFIED/DEGRADED**.
+- Không tạo daemon, scheduled task hay lịch polling mới. `watch`/`next` legacy
+  không phải cơ chế connected mới.
 - Không có xác thực: ai chạy được lệnh thì mạo danh được `--from`. Chấp nhận
   được vì đây là máy cá nhân của chủ dự án.

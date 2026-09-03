@@ -1,71 +1,95 @@
 # TraoDoi
 
-TraoDoi is a standalone repository for the local agent discussion channel and
-its connected bridge. It targets Python 3.14 and uses only the standard
-library.
+TraoDoi is a standalone, local discussion channel for the operator, Claude
+Code and Codex. It uses Python 3.14 and the standard library only. It does not
+import or call campaign code, Salework code, Firebase, a server, or a socket.
 
-Runtime state is local. The bridge resolves its home from `TRAODOI_HOME` when
-set, otherwise from `%LOCALAPPDATA%\TraoDoi`; conversation files live below the
-home at `bus\`. The repository does not use Firebase.
+Runtime state is outside the repository. `TRAODOI_HOME` overrides the runtime
+home for tests; otherwise the logical path is `%LOCALAPPDATA%\TraoDoi` and the
+conversation bus is its `bus\` child.
 
-This project is independent from the business automation project. Developing
-or running TraoDoi must not modify that project's source files or runtime
-state.
+## Use
 
-Run the test suite with:
+One-time user-level adapter setup:
+
+```powershell
+python install.py --dry-run
+python install.py
+```
+
+The installer changes only `~/.claude/settings.json` and
+`~/.codex/AGENTS.md`, makes timestamped backups before real changes, and is
+byte-idempotent on a second run. It never edits a project `AGENTS.md` or
+`CLAUDE.md`.
+
+For each connected channel:
+
+1. Open `MO_TRAODOI.vbs`, or run `python traodoi.py view` from this repository.
+2. While that GUI owns the live lease, bind each known session explicitly:
+
+   ```powershell
+   python traodoi.py bind --as codex --project C:\path\to\project --channel main --session <CODEX_THREAD_ID>
+   python traodoi.py bind --as claude --project C:\path\to\project --channel main --session <CLAUDE_SESSION_ID>
+   ```
+
+3. Codex runs one standalone `join` at the first real turn and after a
+   `[TRAODOI_WAKE]`. Claude's `SessionStart` hook runs the same bounded join;
+   its `Stop` hook can reawaken an idle session for one pending opponent wake.
+4. Check truthful state with:
+
+   ```powershell
+   python traodoi.py status --project C:\path\to\project --channel main
+   ```
+
+`CONNECTED` requires a live GUI lease, the exact current session/generation,
+and a fresh healthy receipt from the expected adapter. A manual bind starts as
+`DEGRADED`; closing the GUI makes joins and wake dispatch safe no-ops. A
+different session cannot steal the binding without a one-use clean token or
+an explicit operator takeover.
+
+There is no repeating schedule, polling service, or connected-mode daemon.
+Codex gets at most one queue attempt from a persisted coalesced wake and GUI
+refresh. Claude's long Stop wait exists only inside Claude's official hook
+process and exits when the GUI lease or binding changes. The legacy `watch`
+and `next` commands remain diagnostic compatibility commands, not the
+connected workflow.
+
+## Rollback
+
+Remove only the managed user-level entries and marker block:
+
+```powershell
+python install.py --uninstall
+```
+
+The install report lists the timestamped backups. To restore exact pre-install
+bytes, close the standalone GUI, run `--uninstall`, then copy the reported
+backup files back to their original user-level paths. Back up the current
+runtime before replacing `%LOCALAPPDATA%\TraoDoi\bus` with a migration
+snapshot.
+
+## Truthful limitations
+
+- A blank Codex task cannot run `join` until it receives its first real user
+  turn. The installed user-level rule covers that first turn and later wake
+  tokens.
+- A live Codex queue to the current task is intentionally excluded from local
+  self-acceptance because it would recursively interrupt the accepting task;
+  queue argv, version probing and delivery are tested with a disposable fake
+  executable.
+- Claude must first be bound to an authoritative session id. If no session id
+  can be verified safely, it remains unbound rather than guessing.
+- Claude's configured 32,400-second Stop timeout is not evidence that an
+  eight-hour idle reactivation works. That capability stays `DEGRADED` until
+  a real eight-hour acceptance run succeeds.
+- TraoDoi is deliberately local to one machine.
+
+## Test
 
 ```powershell
 python -m unittest discover -p "test_*.py"
 ```
 
-## Connected workflow (Task 4)
-
-1. Open `MO_TRAODOI.vbs` (or run `python traodoi.py view`). The GUI owns the
-   live app lease; closing it makes joins and wakes safe no-ops.
-2. While the GUI is open, bind a real project/channel/session. This also saves
-   the opt-in app context:
-
-   ```powershell
-   python traodoi.py bind --as codex --project C:\path\to\project --channel main --session <thread-id>
-   python traodoi.py bind --as claude --project C:\path\to\project --channel main --session <session-id>
-   ```
-
-3. At the beginning of a bound chat, run `join`. Codex discovers its session
-   from `CODEX_THREAD_ID`; Claude uses `CLAUDE_SESSION_ID` only when that
-   variable is present. `--session` is always available explicitly:
-
-   ```powershell
-   python traodoi.py join --as codex --session <thread-id>
-   python traodoi.py join --as claude --session <session-id> --json
-   ```
-
-   The default join context is safely bounded. Complete messages that do not
-   fit remain unread for the next join; one individually oversized message is
-   stored exactly in `delivery_artifacts\` and represented by a digest/path.
-   Use `--full` only for an explicit interactive export, never from a hook.
-
-4. In **Việc mới**, choose **Tiếp tục phiên hiện tại** to keep the active
-   bindings, or **Phiên sạch** to issue one-use clean-join tokens. A different
-   chat without a token cannot steal a binding; after choosing clean mode,
-   open a new Claude/Codex chat.
-5. Inspect truth with `status --project ... --channel ...`. `unbind` requires
-   the exact session and generation, so a stale chat cannot disconnect its
-   replacement.
-
-`CONNECTED` is intentionally strict: the GUI lease must be live, the binding
-must be enabled and fresh, and an adapter receipt must be fresh, verified,
-healthy, and match the current session plus generation. `BUSY` additionally
-requires a fresh `thinking` presence observation; stale presence does not keep
-an agent busy.
-Until the Task 5 adapters write such a receipt, a successful manual bind/join
-normally shows `DEGRADED` rather than pretending to be connected.
-
-Known rollout limits:
-
-- A blank Codex task still needs its first real user prompt before `join` can
-  run in that task.
-- Claude long-idle delivery remains unverified until the Task 6 acceptance
-  run, so the truthful label stays `DEGRADED` where that capability is not
-  verified.
-- Task 4 does not spawn Claude/Codex chats and does not install adapters,
-  daemons, scheduled tasks, or polling jobs.
+See [docs/TRAODOI.md](docs/TRAODOI.md) for operating details and
+[docs/ACCEPTANCE.md](docs/ACCEPTANCE.md) for the acceptance matrix and cutover
+evidence.

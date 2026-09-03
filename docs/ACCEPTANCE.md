@@ -1,0 +1,109 @@
+# TraoDoi connected bridge acceptance
+
+Acceptance executed 2026-09-04 on Windows with Python 3.14. “Automated” means
+the named regression ran against a disposable runtime. No campaign,
+Playwright, Firebase or live Codex queue was invoked.
+
+## T01–T14 matrix
+
+| ID | Gate | Result | Concrete evidence |
+|---|---|---|---|
+| T01 | Unbound zero wake | **PASS — automated** | `test_traodoi_bridge.RecipientWakeTests.test_unbound_disabled_and_dead_app_recipients_are_not_claimed` and `test_traodoi.TraoDoiGovernanceTests.test_unconfigured_runtime_is_a_true_wake_noop`. |
+| T02 | App lease expiry/close | **PASS — automated** | `test_traodoi_bridge.AppLeaseTests.test_is_live_rejects_stale_heartbeat_and_dead_process`, `test_missing_lease_is_not_live_and_close_is_a_safe_noop`, and `test_old_owner_cannot_heartbeat_over_or_close_new_lease`. |
+| T03 | Claude automatic context | **PASS — automated** | `test_adapters.ClaudeHookTests.test_session_start_returns_bounded_context_and_exact_healthy_receipt` proves official `SessionStart` output with bounded `additionalContext`; invalid/unbound cases return `{}`. Current cutover intentionally has no guessed Claude binding. |
+| T04 | Codex first-turn join | **PASS — automated/configured** | `test_traodoi.TraoDoiConnectedCliTests.test_same_session_join_refreshes_without_generation_bump_and_uses_saved_context`; the installed user-level managed block instructs the first real turn and every wake to run standalone `join`. A recursive live call to this accepting task was deliberately excluded. |
+| T05 | One active chat | **PASS — automated** | `test_traodoi_bridge.BindingRegistryTests.test_different_session_conflicts_without_explicit_takeover`, `test_explicit_takeover_changes_session_and_increments_generation`, and stale-owner CAS tests. |
+| T06 | Ten-message coalescing while busy | **PASS — automated** | `test_traodoi_bridge.WakeOutboxTests.test_ten_claims_for_same_generation_coalesce_to_one_pending_wake` and `test_adapters.AdapterStateTests.test_concurrent_codex_dispatch_has_one_runner_and_monotonic_coalescing`. |
+| T07 | Post-snapshot delivery | **PASS — automated** | `test_traodoi_bridge.CursorDeliveryContinuationTests.test_message_appended_after_snapshot_remains_unread` and `test_traodoi.TraoDoiJoinOutputAtomicityTests.test_join_barrier_never_acks_past_reserved_unseen_lower_sequence`. |
+| T08 | STOP priority metadata | **PASS — automated/installed** | `test_install.InstallerTests.test_install_preserves_unrelated_content_and_uses_exact_exec_form_paths` proves the official `Stop` command uses `asyncRewake: true` and timeout `32400`; `test_adapters.ClaudeHookTests.test_stop_dispatches_one_opponent_wake_and_same_wake_cannot_repeat` proves one opponent wake. The installer does not invent a non-standard `priority` key. Actual settings contain exactly one managed Stop entry with those values. |
+| T09 | GUI crash | **PASS — automated** | `test_traodoi.TraoDoiViewLifecycleTests.test_activation_occurs_once_before_runtime_and_failure_closes_new_lease`, `test_failed_tk_initialization_does_not_take_over_first_live_lease`, and `test_widget_construction_failure_does_not_take_over_first_live_lease` prove failed startup or runtime releases/does not steal the lease. |
+| T10 | Codex queue | **PASS — automated/fake E2E** | `test_adapters.AdapterStateTests.test_codex_success_uses_exact_argv_and_short_safe_token` and `test_takeover_during_version_probe_cannot_queue_stale_session`; disposable `codex.cmd` smoke returned `state=dispatched`, `adapter=codex_queue`, `version=codex-cli task6-fake`, `healthy=true`, one queue invocation and no raw message. No live queue targeted this task. |
+| T11 | Claude 8h idle | **UNVERIFIED — DEGRADED** | Stop metadata is configured for 32,400 seconds and short waiter behavior is tested, but no real eight-hour idle run was performed. Timeout configuration is not treated as proof. |
+| T12 | Malformed JSON | **PASS — automated** | `test_install.InstallerTests.test_malformed_claude_json_is_refused_without_mutation`, `test_traodoi_bridge.StorageContractTests.test_read_mapping_rejects_non_mapping_json_roots`, `test_traodoi_bridge.CursorDeliveryTests.test_corrupt_or_non_mapping_jsonl_is_degraded_and_cursor_is_byte_identical`, and `test_adapters.ClaudeHookTests.test_invalid_session_hook_subprocess_is_stdout_json_only`. |
+| T13 | Transactional rollback | **PASS — automated** | `test_install.InstallerTests.test_second_write_failure_rolls_back_both_files_to_exact_bytes` and `test_write_and_rollback_failures_are_both_reported`. |
+| T14 | One-use clean token | **PASS — automated** | `test_traodoi_bridge.BindingRegistryTests.test_clean_join_token_claim_is_atomic_and_one_use`, the two-process one-winner test, and `test_traodoi.TraoDoiConnectedCliTests.test_different_session_auto_claims_exactly_one_pending_clean_token`. |
+
+## Test and smoke evidence
+
+- Fourteen representative acceptance regressions named in the matrix:
+  `Ran 14 tests in 0.667s`, `OK`.
+- Normal environment: `python -m unittest discover -p "test_*.py"` →
+  final run `Ran 153 tests in 14.121s`, `OK`.
+- Temporary runtime
+  `C:\Users\Admin\AppData\Local\Temp\traodoi-task6-f22f99cc4b7d45908376539228eb09a0`:
+  the same command → `Ran 153 tests in 14.208s`, `OK`.
+- Disposable adapter runtime
+  `C:\Users\Admin\AppData\Local\Temp\traodoi-task6-smoke-26160eb35c0d4dfb802628962f545e96`:
+  a fake executable handled `--version` and one queue request. It was the only
+  `codex` available on that smoke process's `PATH`; no live CLI was reachable.
+
+## Migration evidence
+
+- Read-only source:
+  `C:\Users\Admin\Desktop\CODE\salework-auto\agent_bus`.
+- Logical destination:
+  `C:\Users\Admin\AppData\Local\TraoDoi\bus`.
+- Timestamped source snapshot:
+  `C:\Users\Admin\AppData\Local\TraoDoi\migration-backups\legacy-agent_bus-20260904-044358`.
+- The destination did not exist at preflight, so there was no prior destination
+  to back up. All 16 source files matched both destination and snapshot by
+  SHA-256 immediately after copy.
+- Representative source hashes before and after cutover were unchanged:
+  `config.json` =
+  `CFE84EB8CE66ACD8F67684289D06B5B9D4DA3FC74D8A0828A30C3A765BC3FC7C`,
+  `events.log` =
+  `62DA24B25B17622CDE1C4672BC2575E65EE43F795A9B621894F010C25880547C`,
+  and the selected channel JSONL =
+  `7A9BDB60F0FF419891523AEB1BD2F1906B2F2B90C26D6E9ECD022077AC4C15D5`.
+- Final Salework status remained exactly
+  `?? agent_bus_backup_20260903-2210/`; no tracked campaign, configuration or
+  Firebase file changed. Standalone Python sources contain no Salework,
+  campaign or Firebase imports/calls.
+
+On this packaged Codex host, Windows maps the logical runtime to
+`C:\Users\Admin\AppData\Local\Packages\OpenAI.Codex_2p2nqsd0c76g0\LocalCache\Local\TraoDoi`.
+The logical and physical lease/config paths returned identical NTFS file IDs;
+this is one runtime, not two copies.
+
+## Installer and cutover evidence
+
+- Pre-install hashes were recorded and rechecked immediately before writing:
+  Claude settings
+  `CC87583E6D2B79F58E6EFA30414FFDF0B82AA911817876ACFCF85A9D4B956ECA`;
+  Codex user AGENTS
+  `6CEC7014F5CE1DB1DCF91AD6567C424D14C41F9550A92453033D471074ABE1B5`.
+- Dry-run reported `changed=true` without writes. Actual install created:
+  `C:\Users\Admin\.claude\settings.json.traodoi-backup-20260904-044417`
+  and
+  `C:\Users\Admin\.codex\AGENTS.md.traodoi-backup-20260904-044417`.
+  The immediate second install reported `changed=false` and made no backup.
+- Installed state contains exactly one managed `SessionStart` command (timeout
+  10), one managed `Stop` command (`asyncRewake=true`, timeout 32400), and one
+  Codex marker block. Post-install hashes are
+  `3F9FDE2920E4714897699706478D3CC58D52D9452D5BE22D606FE730727FF7C5`
+  and `51BA3146A00D77D7E0C1E5985499A9D5E612C85D7DE6F439DB32BFB5A7966A2F`.
+- Saved context uses standalone project
+  `C:\Users\Admin\Desktop\CODE\traodoi`, channel
+  `20260904-0034-hien-tai-ca-2-eu-ket-noi-chua-tot-toi-ap`. Codex session
+  `01a067e2-8d07-72f2-a2a1-9a4474e48eac` is generation 1 and correctly remains
+  `DEGRADED` until a real Codex queue receipt verifies it.
+- No Claude session could be tied safely to this project, so none was invented:
+  Claude is currently unbound/`DISCONNECTED`, while the eight-hour capability
+  remains `UNVERIFIED/DEGRADED`. The exact next trigger is: obtain the
+  authoritative id from the intended Claude Code session, run the explicit
+  `bind --as claude` command while this GUI is open, then open/resume that same
+  session once so its official `SessionStart` hook joins and verifies receipt.
+- Visible standalone GUI PID `38000` owns the matching live lease. Only after
+  that proof, legacy GUI PID `22512`, legacy watcher PID `38204`, and its exact
+  wrapper chain `28852`, `33876`, `41688` were stopped. The still-open legacy
+  Claude session started one replacement watcher; its exact PID `27576` and
+  wrapper PIDs `32456`, `37468` were also stopped without terminating Claude.
+  No legacy TraoDoi process remained after the second check; the standalone
+  GUI and lease remained live.
+
+## Remaining live gate
+
+T11 is deliberately not accepted. A real eight-hour Claude idle reactivation
+must complete before changing it from `UNVERIFIED/DEGRADED`. A live Codex queue
+to the current task should be exercised only from an outer operator boundary,
+not recursively from the task performing this acceptance.
