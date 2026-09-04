@@ -61,10 +61,9 @@ The connected bridge and installer create no repeating schedule, polling
 service, or daemon. Codex gets at most one queue attempt from a persisted
 coalesced wake and GUI refresh. Claude's long Stop wait exists only inside
 Claude's official hook process and exits when the GUI lease or binding changes.
-On this cutover, the old minute heartbeat remains installed only as a rollback
-path pending outer-boundary live proof; it must not be described as removed
-until the operator/root deletes it. The legacy `watch` and `next` commands are
-diagnostic compatibility commands, not the connected workflow.
+The old one-minute heartbeat was deleted after the production Codex queue was
+verified. The legacy `watch` and `next` commands are diagnostic compatibility
+commands, not the connected workflow.
 
 ## Rollback
 
@@ -85,13 +84,10 @@ snapshot.
 - A blank Codex task cannot run `join` until it receives its first real user
   turn. The installed user-level rule covers that first turn and later wake
   tokens.
-- A live Codex queue to the current task is intentionally excluded from local
-  self-acceptance because it would recursively interrupt the accepting task;
-  queue argv, version probing and delivery are tested with a disposable fake
-  executable.
-- The current checkout has not been reinstalled, relaunched, or live-accepted;
-  durable wake recovery, immutable thread scope, and exact `wake_id` handoff
-  are covered by disposable regressions only pending review approval.
+- The reviewed checkout was installed idempotently, relaunched and accepted
+  once through the real Codex queue. The live receipt verified the exact bound
+  task, installed binary and version. Disposable tests still cover failure and
+  concurrency paths so live acceptance does not send repeated wake messages.
 - Legacy events without project/channel fields are pinned once to the saved
   migration context. A mixed or unprovable association reports `DEGRADED` and
   retains evidence; it is never silently delivered into another context.

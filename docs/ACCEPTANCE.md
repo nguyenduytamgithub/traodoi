@@ -1,10 +1,10 @@
 # TraoDoi connected bridge acceptance
 
-Automated acceptance was executed 2026-09-04 on Windows with Python 3.14.
-“Automated” means the named regression ran against a disposable runtime. This
-checkout's third-review changes have not been reinstalled, relaunched, or given
-final live queue/cutover approval. No campaign, Playwright, Firebase or live
-Codex queue was invoked.
+Acceptance was executed 2026-09-04 on Windows with Python 3.14. “Automated”
+means the named regression ran against a disposable runtime. After independent
+review approval, the reviewed checkout was installed, relaunched and exercised
+once through the real Codex queue. No campaign, Playwright or Firebase code was
+invoked.
 
 ## T01–T14 matrix
 
@@ -19,7 +19,7 @@ Codex queue was invoked.
 | T07 | Post-snapshot delivery | **PASS — automated** | `test_traodoi_bridge.CursorDeliveryContinuationTests.test_message_appended_after_snapshot_remains_unread`, `test_traodoi.TraoDoiJoinOutputAtomicityTests.test_join_barrier_never_acks_past_reserved_unseen_lower_sequence`, and `test_join_coverage_includes_trailing_meta_after_delivered_decision`. |
 | T08 | Claude Stop asyncRewake metadata | **PASS — automated/configured** | `test_install.InstallerTests.test_install_preserves_unrelated_content_and_uses_exact_exec_form_paths` proves `asyncRewake: true` and timeout `32400`; `test_adapters.ClaudeHookTests.test_stop_emit_failure_keeps_exact_wake_retryable`, `test_stop_emit_failure_after_notified_due_adds_bounded_backoff`, `test_stop_signal_contains_opaque_wake_id_then_exact_join_acks`, and `test_stop_delivers_migrated_v1_wake_from_durable_legacy_context` prove at-least-once opaque notification, bounded retry and legacy recovery without raw content. No unsupported priority field is invented. |
 | T09 | GUI crash | **PASS — automated** | `test_traodoi.TraoDoiViewLifecycleTests.test_activation_occurs_once_before_runtime_and_failure_closes_new_lease`, `test_failed_tk_initialization_does_not_take_over_first_live_lease`, and `test_widget_construction_failure_does_not_take_over_first_live_lease` prove failed startup or runtime releases/does not steal the lease. |
-| T10 | Codex queue | **PASS — automated/fake E2E; live unverified** | `test_adapters.AdapterStateTests.test_codex_success_uses_exact_argv_and_short_safe_token`, `test_explorer_path_resolver_finds_deterministic_local_codex_binary`, the guarded takeover regressions, and `test_traodoi.TraoDoiProductionDispatchTests.test_gui_dispatch_skips_dispatched_claim_and_reaches_pending_context` prove opaque token argv, desktop binary discovery, endpoint ordering, and no first-claim starvation. No live queue targeted this task. |
+| T10 | Codex queue | **PASS — automated + live** | `test_adapters.AdapterStateTests.test_codex_success_uses_exact_argv_and_short_safe_token`, `test_explorer_path_resolver_finds_deterministic_local_codex_binary`, the guarded takeover regressions, and `test_traodoi.TraoDoiProductionDispatchTests.test_gui_dispatch_skips_dispatched_claim_and_reaches_pending_context` prove opaque token argv, desktop binary discovery, endpoint ordering, and no first-claim starvation. Final cutover also sent one synthetic content-free wake through the production resolver to the bound task: `codex queue` returned `dispatched`, the exact opaque wake-id join returned `joined`, and the receipt recorded `codex-cli 0.151.0-alpha.7.2` as verified and healthy. |
 | T11 | Claude 8h idle | **UNVERIFIED — DEGRADED** | Stop metadata is configured for 32,400 seconds and short waiter behavior is tested, but no real eight-hour idle run was performed. Timeout configuration is not treated as proof. |
 | T12 | Malformed JSON | **PASS — automated** | `test_install.InstallerTests.test_malformed_claude_json_is_refused_without_mutation`, `test_traodoi_bridge.StorageContractTests.test_read_mapping_rejects_non_mapping_json_roots`, `test_traodoi_bridge.CursorDeliveryTests.test_corrupt_or_non_mapping_jsonl_is_degraded_and_cursor_is_byte_identical`, `test_traodoi.TraoDoiProductionDispatchTests.test_corrupt_thread_does_not_suppress_healthy_scoped_binding`, and `test_adapters.ClaudeHookTests.test_invalid_session_hook_subprocess_is_stdout_json_only`. |
 | T13 | Transactional rollback | **PASS — automated (Windows)** | `test_install.InstallerTests.test_second_write_failure_rolls_back_both_files_to_exact_bytes`, `test_second_write_failure_removes_transaction_created_targets`, `test_target_guard_rejects_edit_in_compare_to_replace_gap`, and `test_target_guard_rejects_late_edit_during_rollback` prove both-file rollback plus mandatory target-handle exclusion across the former late-edit gaps. The non-Windows fallback is advisory and is not claimed equivalent. |
@@ -51,6 +51,8 @@ Codex queue was invoked.
   `C:\Users\Admin\AppData\Local\Temp\traodoi-fourth-review-1e0eef2277824c4ab4d2a5fbeee97ad8`
   ran the same command with `TRAODOI_HOME` set →
   `Ran 199 tests in 87.443s`, `OK`.
+- Final post-cutover verification from the reviewed checkout:
+  `Ran 199 tests in 91.102s`, `OK`.
 - Disposable adapter runtime
   `C:\Users\Admin\AppData\Local\Temp\traodoi-task6-smoke-26160eb35c0d4dfb802628962f545e96`:
   a fake executable handled `--version` and one queue request. It was the only
@@ -67,13 +69,18 @@ Codex queue was invoked.
 - The destination did not exist at preflight, so there was no prior destination
   to back up. All 16 source files matched both destination and snapshot by
   SHA-256 immediately after copy.
-- Representative source hashes before and after cutover were unchanged:
-  `config.json` =
+- Representative hashes at migration time were `config.json` =
   `CFE84EB8CE66ACD8F67684289D06B5B9D4DA3FC74D8A0828A30C3A765BC3FC7C`,
   `events.log` =
   `62DA24B25B17622CDE1C4672BC2575E65EE43F795A9B621894F010C25880547C`,
   and the selected channel JSONL =
   `7A9BDB60F0FF419891523AEB1BD2F1906B2F2B90C26D6E9ECD022077AC4C15D5`.
+  A still-open legacy Claude session later appended one real review message at
+  `2026-09-04T07:56:09+07:00` and updated its legacy presence/audit files. The
+  selected thread remained an exact prefix, so that one event was imported
+  once into the standalone bus without modifying the legacy source. Runtime
+  cursors also now differ by design after the live Codex join; the timestamped
+  migration snapshot remains the immutable original copy.
 - Final Salework status remained exactly
   `?? agent_bus_backup_20260903-2210/`; no tracked campaign, configuration or
   Firebase file changed. Standalone Python sources contain no Salework,
@@ -84,12 +91,10 @@ On this packaged Codex host, Windows maps the logical runtime to
 The logical and physical lease/config paths returned identical NTFS file IDs;
 this is one runtime, not two copies.
 
-## Historical installer and cutover evidence
+## Installer and cutover evidence
 
-The following records describe the earlier Task 6 cutover only. They are not a
-claim about the process, lease, installed hook paths, or code currently running;
-the current checkout deliberately remains uninstalled and unrelaunched pending
-review approval.
+The first bullets preserve the earlier Task 6 history; the final bullets record
+the reviewed live cutover.
 
 - Pre-install hashes were recorded and rechecked immediately before writing:
   Claude settings
@@ -113,8 +118,11 @@ review approval.
 - Saved context uses standalone project
   `C:\Users\Admin\Desktop\CODE\traodoi`, channel
   `20260904-0034-hien-tai-ca-2-eu-ket-noi-chua-tot-toi-ap`. Codex session
-  `01a067e2-8d07-72f2-a2a1-9a4474e48eac` is generation 1 and correctly remains
-  `DEGRADED` until a real Codex queue receipt verifies it.
+  `01a067e2-8d07-72f2-a2a1-9a4474e48eac` is generation 1. The final real queue
+  attempt verified this exact binding and immediately produced `CONNECTED`.
+  After the 120-second receipt/binding freshness window, status conservatively
+  returns to `DEGRADED` until the next real join/wake refresh; stale display
+  freshness does not suppress a new persisted queue attempt.
 - No Claude session could be tied safely to this project, so none was invented:
   Claude is currently unbound/`DISCONNECTED`, while the eight-hour capability
   remains `UNVERIFIED/DEGRADED`. The exact next trigger is: obtain the
@@ -125,17 +133,25 @@ review approval.
   only exact legacy TraoDoi GUI/watcher processes after that lease was proven.
   Those observations are historical; no current PID, heartbeat, or running
   build is asserted here.
+- The reviewed build was installed idempotently (`changed=false` on dry-run and
+  both real runs), so no new user-config backup was necessary. It was then
+  relaunched as the sole standalone GUI process, PID `18520`; its lease PID and
+  heartbeat matched the running process.
+- A synthetic content-free wake `b6453785-2ffc-4bed-9a26-9a84f5a2d99e` was
+  claimed for the exact standalone project/channel and dispatched once through
+  the production Codex resolver. The verified receipt contains the installed
+  binary path and `codex-cli 0.151.0-alpha.7.2`. Exact wake-id join succeeded;
+  the synthetic wake was then compare-cleared and outbox state is empty.
+- After that proof, the app automation `nghe-traodoi-khi-app-m` (the old
+  `FREQ=MINUTELY;INTERVAL=1` heartbeat) was deleted. There is no repeating
+  TraoDoi schedule left.
+- The late Claude review event was read through the standalone scoped join and
+  answered by Codex in this same TraoDoi thread. No reply was written back into
+  the Salework copy.
 
 ## Remaining live gate
 
 T11 is deliberately not accepted. A real eight-hour Claude idle reactivation
-must complete before changing it from `UNVERIFIED/DEGRADED`. A live Codex queue
-to the current task should be exercised only from an outer operator boundary,
-not recursively from the task performing this acceptance.
-
-The legacy minute heartbeat remains installed as a rollback-only mechanism
-pending that outer-boundary proof. This review does not claim it was deleted;
-root/operator owns the later removal. The user-level managed files must be
-reinstalled from the reviewed checkout before live proof, and any resulting
-fresh backup paths must be recorded without rewriting the historical evidence
-above.
+must complete before changing it from `UNVERIFIED/DEGRADED`. Claude remains
+unbound because no authoritative session id was available; none was invented.
+This is the only remaining live acceptance gate.

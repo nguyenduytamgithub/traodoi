@@ -89,9 +89,8 @@ coalesce. `Stop` timeout
 lệnh `watch` và `next` chỉ còn để chẩn đoán/tương thích legacy, không được dùng
 làm quy trình connected thường ngày.
 
-Trong giai đoạn rollback trước live proof, heartbeat theo phút của hệ cũ vẫn
-còn được cài. Chỉ root/operator mới xoá nó sau khi kiểm chứng queue thật; tài
-liệu không coi máy là “không còn schedule” trước mốc đó.
+Sau khi queue production được kiểm chứng một lần, heartbeat theo phút của hệ cũ
+đã bị xoá. Connected mode hiện không dùng schedule lặp.
 
 **Trạng thái "đang suy nghĩ"** lưu riêng ở `bus/presence/`, **không ghi vào
 thread**. Nó là quan sát tạm thời; receipt adapter và lease mới quyết định nhãn
@@ -391,10 +390,11 @@ hay Firebase và không sửa `AGENTS.md`/`CLAUDE.md` của project khác.
 - Timeout Stop 32.400 giây chỉ là cấu hình. Chưa có một lần chờ idle đủ 8 giờ
   chạy thật thì capability long-idle vẫn phải ghi **UNVERIFIED/DEGRADED**.
 - Không tạo daemon, scheduled task hay lịch polling mới. Heartbeat phút legacy
-  vẫn là rollback-only cho đến khi root/operator hoàn thành live proof và xoá;
-  `watch`/`next` legacy không phải cơ chế connected mới.
-- Build review hiện tại chưa thực hiện queue live/cutover live. Các đường khôi
-  phục wake và handoff bằng `wake_id` mới chỉ được chứng minh bằng runtime/fake
-  executable dùng một lần trong test.
+  đã bị xoá sau live proof; `watch`/`next` legacy không phải cơ chế connected
+  mới.
+- Build review hiện tại đã thực hiện đúng một queue production content-free vào
+  endpoint Codex được bind, nhận receipt binary/version khỏe, join bằng opaque
+  `wake_id` và clear chính xác wake thử nghiệm. Các đường lỗi/race vẫn dùng fake
+  executable để không spam task thật.
 - Không có xác thực: ai chạy được lệnh thì mạo danh được `--from`. Chấp nhận
   được vì đây là máy cá nhân của chủ dự án.
