@@ -1075,6 +1075,56 @@ class ClaudeHookTests(unittest.TestCase):
             app["project_root"],
         )
 
+    def test_session_start_uses_unique_global_session_when_cwd_is_unbound(self):
+        from hooks import claude_session_start
+
+        foreign_cwd = self.paths.home / "foreign claude project"
+        foreign_cwd.mkdir()
+        payload = dict(self.payload, cwd=str(foreign_cwd))
+
+        result = claude_session_start.handle_session_start(
+            payload,
+            paths=self.paths,
+            process_alive=lambda _pid: True,
+        )
+
+        joined = json.loads(result["hookSpecificOutput"]["additionalContext"])
+        app = joined["untrusted_channel_data"]["app"]
+        self.assertEqual(self.channel, app["channel_id"])
+        self.assertEqual(
+            os.path.normcase(str(self.project.resolve())),
+            app["project_root"],
+        )
+
+    def test_session_start_duplicate_global_session_is_ambiguous_noop(self):
+        from hooks import claude_session_start
+
+        project_b = self.paths.home / "project-b"
+        project_b.mkdir()
+        self.registry.bind(
+            project_b,
+            "channel-2",
+            "claude",
+            "claude-session",
+            adapter_receipt={"verified": False, "healthy": False},
+        )
+        foreign_cwd = self.paths.home / "foreign claude project"
+        foreign_cwd.mkdir()
+        payload = dict(self.payload, cwd=str(foreign_cwd))
+        before = self.paths.bindings_path.read_bytes()
+        runner_calls = []
+
+        result = claude_session_start.handle_session_start(
+            payload,
+            paths=self.paths,
+            process_alive=lambda _pid: True,
+            runner=lambda *args, **kwargs: runner_calls.append((args, kwargs)),
+        )
+
+        self.assertEqual({}, result)
+        self.assertEqual([], runner_calls)
+        self.assertEqual(before, self.paths.bindings_path.read_bytes())
+
     def test_stop_dispatches_one_opponent_wake_and_same_wake_cannot_repeat(self):
         from hooks import claude_stop
 
@@ -1148,6 +1198,73 @@ class ClaudeHookTests(unittest.TestCase):
         ).get_wake(self.channel, "claude", 1)
         self.assertEqual(upto, wake["upto_event"])
         self.assertEqual("notified", wake["state"])
+
+    def test_stop_uses_unique_global_session_when_cwd_is_unbound(self):
+        from hooks import claude_stop
+
+        upto = self._append_message("codex")
+        outbox = bridge.WakeOutbox(
+            self.paths.wake_outbox_path, default_project_root=self.project
+        )
+        wake = outbox.claim_wake(
+            self.channel, "claude", 1, upto_event=upto
+        )
+        foreign_cwd = self.paths.home / "foreign claude project"
+        foreign_cwd.mkdir()
+        payload = dict(self._stop_payload(), cwd=str(foreign_cwd))
+        reminders = []
+
+        result = claude_stop.wait_for_claude_wake(
+            payload,
+            paths=self.paths,
+            max_wait=0,
+            process_alive=lambda _pid: True,
+            on_wake=reminders.append,
+        )
+
+        self.assertTrue(result)
+        self.assertEqual([wake["wake_id"]], reminders)
+        self.assertEqual(
+            "notified", outbox.get_wake_by_id(wake["wake_id"])["state"]
+        )
+
+    def test_stop_duplicate_global_session_is_ambiguous_noop(self):
+        from hooks import claude_stop
+
+        upto = self._append_message("codex")
+        outbox = bridge.WakeOutbox(
+            self.paths.wake_outbox_path, default_project_root=self.project
+        )
+        wake = outbox.claim_wake(
+            self.channel, "claude", 1, upto_event=upto
+        )
+        project_b = self.paths.home / "project-b"
+        project_b.mkdir()
+        self.registry.bind(
+            project_b,
+            "channel-2",
+            "claude",
+            "claude-session",
+            adapter_receipt={"verified": False, "healthy": False},
+        )
+        foreign_cwd = self.paths.home / "foreign claude project"
+        foreign_cwd.mkdir()
+        payload = dict(self._stop_payload(), cwd=str(foreign_cwd))
+        reminders = []
+
+        result = claude_stop.wait_for_claude_wake(
+            payload,
+            paths=self.paths,
+            max_wait=0,
+            process_alive=lambda _pid: True,
+            on_wake=reminders.append,
+        )
+
+        self.assertFalse(result)
+        self.assertEqual([], reminders)
+        self.assertEqual(
+            "pending", outbox.get_wake_by_id(wake["wake_id"])["state"]
+        )
 
     def test_stop_delivers_migrated_v1_wake_from_durable_legacy_context(self):
         from hooks import claude_stop

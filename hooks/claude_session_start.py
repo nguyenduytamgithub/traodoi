@@ -90,6 +90,10 @@ def handle_session_start(
             payload["cwd"], "claude", payload["session_id"]
         )
         if observed_binding is None:
+            observed_binding = registry.find_unique_enabled_session(
+                "claude", payload["session_id"]
+            )
+        if observed_binding is None:
             return {}
         context = AppContext(
             project_root=observed_binding["project_root"],

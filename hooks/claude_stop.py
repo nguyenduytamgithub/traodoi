@@ -162,6 +162,10 @@ def wait_for_claude_wake(
             payload["cwd"], "claude", payload["session_id"]
         )
         if binding is None:
+            binding = registry.find_unique_enabled_session(
+                "claude", payload["session_id"]
+            )
+        if binding is None:
             return False
         context = AppContext(
             project_root=binding["project_root"],

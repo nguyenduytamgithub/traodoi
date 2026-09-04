@@ -927,6 +927,26 @@ class BindingRegistry:
             return None
         return matches[0]
 
+    def find_unique_enabled_session(
+        self,
+        agent: str,
+        session_id: str,
+    ) -> dict[str, Any] | None:
+        """Resolve a session globally only when it identifies one endpoint."""
+
+        if agent not in {"claude", "codex"}:
+            raise ValueError("agent must be 'claude' or 'codex'")
+        validated_session = _validate_session_id(session_id)
+        matches = [
+            binding
+            for binding in self.enabled_bindings()
+            if binding["agent"] == agent
+            and binding["session_id"] == validated_session
+        ]
+        if len(matches) != 1:
+            return None
+        return matches[0]
+
     def bind(
         self,
         project_root: str | os.PathLike[str],
