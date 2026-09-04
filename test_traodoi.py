@@ -1,3 +1,4 @@
+import ast
 import json
 import os
 from pathlib import Path
@@ -59,6 +60,99 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         self.assertTrue((home / "threads" / "explicit-home.jsonl").is_file())
         self.assertFalse((self.home / "threads" / "explicit-home.jsonl").exists())
 
+    def test_user_visible_copy_uses_vietnamese_diacritics(self):
+        tree = ast.parse(self.script.read_text(encoding="utf-8"))
+        functions = {
+            node.name: node for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+        }
+        visible_copy = "\n".join(
+            node.value
+            for function_name in ("cmd_view", "cmd_join")
+            for node in ast.walk(functions[function_name])
+            if isinstance(node, ast.Constant) and isinstance(node.value, str)
+        )
+        replacements = (
+            ("Khong co tkinter tren may nay.", "Không có tkinter trên máy này."),
+            ("Trao doi - Claude / Codex", "Trao đổi - Claude / Codex"),
+            ("Cac viec", "Các việc"),
+            ("An viec da xong", "Ẩn việc đã xong"),
+            ("Ban noi (ca Claude va Codex deu nghe)", "Bạn nói (cả Claude và Codex đều nghe)"),
+            ("Dang gui...", "Đang gửi..."),
+            ("LOI: viec nay DA DONG", "LỖI: việc này ĐÃ ĐÓNG"),
+            ("LOI: chua chon viec nao", "LỖI: chưa chọn việc nào"),
+            ("Da gui. Hai agent se thay o luot doc ke tiep.", "Đã gửi. Hai agent sẽ thấy ở lượt đọc kế tiếp."),
+            ("Da mo viec moi tu tin cua ban.", "Đã mở việc mới từ tin của bạn."),
+            ("DA BAT che do VIEC MOI", "ĐÃ BẬT chế độ VIỆC MỚI"),
+            ("Da huy che do viec moi", "Đã hủy chế độ việc mới"),
+            ("Viec moi", "Việc mới"),
+            ("CHOT", "CHỐT"),
+            ("CHOT: chon phuong an va giao viec", "CHỐT: chọn phương án và giao việc"),
+            ("LAM THEO phuong an cua:", "LÀM THEO phương án của:"),
+            ("Ket hop ca hai", "Kết hợp cả hai"),
+            ("Toi tu quyet", "Tôi tự quyết"),
+            ("Ca hai", "Cả hai"),
+            ("Chua giao - chi ghi nhan", "Chưa giao - chỉ ghi nhận"),
+            ("Chua chon viec nao.", "Chưa chọn việc nào."),
+            ("Nhap ly do / pham vi truoc khi chot.", "Nhập lý do / phạm vi trước khi chốt."),
+            ("LAM THEO: phuong an cua ", "LÀM THEO: phương án của "),
+            ("Da chot: theo ", "Đã chốt: theo "),
+            ("Viec van hien o day de ban xem lai.", "Việc vẫn hiện ở đây để bạn xem lại."),
+            ("Da CHO PHEP 2 dua trao doi.", "Đã CHO PHÉP hai đứa trao đổi."),
+            ("Da DONG quyen trao doi.", "Đã ĐÓNG quyền trao đổi."),
+            ("CHO 2 DUA TRAO DOI", "CHO HAI ĐỨA TRAO ĐỔI"),
+            ("Da cho them 3 luot (gio toi da ", "Đã cho thêm 3 lượt (giờ tối đa "),
+            ("Viec da mo lai.", "Việc đã mở lại."),
+            ("CHO THEM 3 LUOT", "CHO THÊM 3 LƯỢT"),
+            ("CHO CHOT", "CHỜ CHỐT"),
+            ("DANG MO", "ĐANG MỞ"),
+            ("DONG Y", "ĐỒNG Ý"),
+            ("DUNG TRAO DOI", "DỪNG TRAO ĐỔI"),
+            ("Chua co viec nao.", "Chưa có việc nào."),
+            ("toi da ", "tối đa "),
+            (" vong/ben  |  nguoi chot: ", " vòng/bên  |  người chốt: "),
+            ("CHUA duoc phep phan bien nhau; chung chi tra loi ban", "CHƯA được phép phản biện nhau; chúng chỉ trả lời bạn"),
+            ("HET VONG PHAN BIEN", "HẾT VÒNG PHẢN BIỆN"),
+            ("dang cho nguoi chot", "đang chờ người chốt"),
+            ("dang suy nghi", "đang suy nghĩ"),
+            ("CAC VIEC KHAC DANG CHO (chi tom tat):", "CÁC VIỆC KHÁC ĐANG CHỜ (chỉ tóm tắt):"),
+            ("tin chua doc", "tin chưa đọc"),
+            ("LOI: ", "LỖI: "),
+            ("GUI", "GỬI"),
+        )
+        for unaccented, accented in replacements:
+            with self.subTest(unaccented=unaccented):
+                self.assertNotIn(unaccented, visible_copy)
+                self.assertIn(accented, visible_copy)
+
+        cli_copy = "\n".join(
+            node.value
+            for function_name in (
+                "cmd_new",
+                "cmd_post",
+                "cmd_decide",
+                "cmd_extend",
+                "cmd_config",
+                "build_parser",
+            )
+            for node in ast.walk(functions[function_name])
+            if isinstance(node, ast.Constant) and isinstance(node.value, str)
+        )
+        cli_replacements = (
+            ("Da tao thread", "Đã tạo thread"),
+            ("HET ", "HẾT "),
+            (" VONG CA HAI BEN -> cho ", " VÒNG CẢ HAI BÊN -> chờ "),
+            ("' chot.", "' chốt."),
+            ("chot boi ", "chốt bởi "),
+            ("Da mo lai viec (truoc do la ", "Đã mở lại việc (trước đó là "),
+            ("Da luu:", "Đã lưu:"),
+            ("0 = cho mai mai", "0 = chờ mãi mãi"),
+        )
+        for unaccented, accented in cli_replacements:
+            with self.subTest(cli_unaccented=unaccented):
+                self.assertNotIn(unaccented, cli_copy)
+                self.assertIn(accented, cli_copy)
+
     def test_join_prints_one_bound_channel_once(self):
         self.new_thread("auto-brief"); self.app("auto-brief", codex="codex-1")
         args = ("join", "--as", "claude", "--project", str(self.home), "--session", "claude-1")
@@ -75,7 +169,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         self.run_cli("post", "other-open", "--from", "user", "--text", "tin hai")
         brief = self.run_cli(*base, "new", "--bind")
         self.assertIn("Chu du an mo viec", brief.stdout)
-        self.assertIn("other-open: 2 tin chua doc", brief.stdout)
+        self.assertIn("other-open: 2 tin chưa đọc", brief.stdout)
         cursor = json.loads((self.home / "cursors/claude.json").read_text(encoding="utf-8"))
         self.assertNotIn("other-open", cursor)
 

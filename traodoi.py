@@ -418,7 +418,7 @@ def cmd_new(args):
         "round": 1, "agree": False, "text": body,
     })
     _log_event(f"NEW  {thread_id}  <- {args.sender}: {args.title}")
-    print(f"Da tao thread: {thread_id}")
+    print(f"Đã tạo thread: {thread_id}")
     print(f"Vong 1/{int(args.max_rounds or cfg['max_rounds'])} - dang cho ben kia tra loi.")
     return 0
 
@@ -511,7 +511,7 @@ def cmd_post(args):
                        "status": "awaiting_decision",
                        "reason": "het vong phan bien"})
         _log_event(f"LIMIT {args.thread} het vong -> cho {state['decider']} chot")
-        print(f"HET {limit} VONG CA HAI BEN -> cho '{state['decider']}' chot.")
+        print(f"HẾT {limit} VÒNG CẢ HAI BÊN -> chờ '{state['decider']}' chốt.")
         print(f"Chay: python traodoi.py decide {args.thread} --text \"...\"")
     return 0
 
@@ -534,7 +534,7 @@ def cmd_decide(args):
     _append(path, {"kind": "decision", "from": args.by, "at": at,
                    "text": body})
     _append(path, {"kind": "meta_update", "at": at, "status": "closed",
-                   "reason": f"chot boi {args.by}"})
+                   "reason": f"chốt bởi {args.by}"})
     _log_event(f"DECIDE {args.thread} <- {args.by}")
     print(f"Da chot va dong thread {args.thread} (nguoi chot: {args.by}).")
     return 0
@@ -624,8 +624,8 @@ def cmd_join(args):
             seen = int(cursor.get(other, 0))
             count = sum(i > seen and m.get("from") != args.agent for i, m in enumerate(state["messages"], 1))
             if count:
-                if not heading: print("CAC VIEC KHAC DANG CHO (chi tom tat):")
-                print(f"  {other}: {count} tin chua doc"); heading = True
+                if not heading: print("CÁC VIỆC KHÁC ĐANG CHỜ (chỉ tóm tắt):")
+                print(f"  {other}: {count} tin chưa đọc"); heading = True
     return result
 def cmd_hook(args):
     try:
@@ -767,7 +767,7 @@ def cmd_extend(args):
     was = state["status"]
     print(f"Da nang gioi han len {new_limit} luot moi ben.")
     if was != "open":
-        print(f"Da mo lai viec (truoc do la '{was}').")
+        print(f"Đã mở lại việc (trước đó là '{was}').")
     return 0
 
 
@@ -840,12 +840,12 @@ def cmd_view(args):
         import tkinter as tk
         from tkinter import ttk
     except ImportError:
-        raise SystemExit("Khong co tkinter tren may nay.")
+        raise SystemExit("Không có tkinter trên máy này.")
     bridge_paths = RuntimePaths(Path(BUS))
     project = os.path.abspath(args.project)
 
     root = tk.Tk()
-    root.title("Trao doi - Claude / Codex")
+    root.title("Trao đổi - Claude / Codex")
     # Do kich thuoc THAT cua man hinh roi tru taskbar. Truoc day dat cung
     # 1280x920 nen tren man hinh thap thi khung duoi bi day xuong duoi
     # taskbar, chu du an khong thay nut nao.
@@ -903,10 +903,10 @@ def cmd_view(args):
     left = tk.Frame(body, width=340)
     left.pack(side="left", fill="y")
     left.pack_propagate(False)
-    tk.Label(left, text="Cac viec", anchor="w",
+    tk.Label(left, text="Các việc", anchor="w",
              font=("Segoe UI", 12, "bold")).pack(fill="x")
     hide_done = tk.BooleanVar(value=True)
-    tk.Checkbutton(left, text="An viec da xong", variable=hide_done,
+    tk.Checkbutton(left, text="Ẩn việc đã xong", variable=hide_done,
                    font=("Segoe UI", 10), anchor="w",
                    command=lambda: state_ref.__setitem__("ids", [])
                    ).pack(fill="x")
@@ -931,7 +931,7 @@ def cmd_view(args):
 
     # --- O CHAT cua chu du an: noi luc nao cung duoc, ca hai agent deu nghe ---
     chat = tk.LabelFrame(chat_holder,
-                         text="Ban noi (ca Claude va Codex deu nghe)",
+                         text="Bạn nói (cả Claude và Codex đều nghe)",
                          font=("Segoe UI", 11, "bold"))
     chat.pack(fill="x", padx=8, pady=(0, 4))
     crow = tk.Frame(chat)
@@ -954,7 +954,7 @@ def cmd_view(args):
         # Xoa o nhap NGAY lap tuc: nguoi dung thay phan hoi truoc khi ghi dia,
         # khong co cam giac "do".
         say.delete("1.0", "end")
-        chat_msg_var.set("Dang gui...")
+        chat_msg_var.set("Đang gửi...")
         say.update_idletasks()
         # CHI nut "Viec moi" moi duoc tao viec moi. Truoc day o chat tu mo
         # viec moi khi viec dang chon da dong -> go tiep la de ra mot loat
@@ -967,16 +967,16 @@ def cmd_view(args):
                 say.insert("1.0", body_text)
                 chat_msg.configure(fg="#b00020")
                 chat_msg_var.set(
-                    "LOI: viec nay DA DONG. Chon viec khac dang mo, hoac bam "
-                    "'Viec moi' neu muon mo viec moi."
+                    "LỖI: việc này ĐÃ ĐÓNG. Chọn việc khác đang mở, hoặc bấm "
+                    "'Việc mới' nếu muốn mở việc mới."
                 )
                 return "break"
         if not thread_id and not want_new:
             say.insert("1.0", body_text)
             chat_msg.configure(fg="#b00020")
             chat_msg_var.set(
-                "LOI: chua chon viec nao. Bam vao mot viec ben trai, hoac bam "
-                "'Viec moi'."
+                "LỖI: chưa chọn việc nào. Bấm vào một việc bên trái, hoặc bấm "
+                "'Việc mới'."
             )
             return "break"
         try:
@@ -985,7 +985,7 @@ def cmd_view(args):
                     thread=thread_id, sender="user", agree=False,
                     text=body_text, file=None))
                 chat_msg.configure(fg="#157a3a")
-                chat_msg_var.set("Da gui. Hai agent se thay o luot doc ke tiep.")
+                chat_msg_var.set("Đã gửi. Hai agent sẽ thấy ở lượt đọc kế tiếp.")
             else:
                 cmd_new(argparse.Namespace(
                     title=body_text[:48], sender="user", id=None,
@@ -994,11 +994,11 @@ def cmd_view(args):
                 state_ref["current"] = _all_thread_ids()[-1]
                 state_ref["pending_new"] = False
                 chat_msg.configure(fg="#157a3a")
-                chat_msg_var.set("Da mo viec moi tu tin cua ban.")
+                chat_msg_var.set("Đã mở việc mới từ tin của bạn.")
         except SystemExit as exc:
             say.insert("1.0", body_text)  # tra lai chu, khong mat
             chat_msg.configure(fg="#b00020")
-            chat_msg_var.set(f"LOI: {exc}")
+            chat_msg_var.set(f"LỖI: {exc}")
 
     def _on_return(event):
         send_say()
@@ -1006,48 +1006,48 @@ def cmd_view(args):
 
     say.bind("<Return>", _on_return)
     say.bind("<Shift-Return>", lambda e: None)   # xuong dong binh thuong
-    tk.Button(crow, text="GUI", command=send_say, width=10,
+    tk.Button(crow, text="GỬI", command=send_say, width=10,
               height=2).pack(side="left")
     def arm_new():
         state_ref["pending_new"] = True
         chat_msg.configure(fg="#157a3a")
-        chat_msg_var.set("DA BAT che do VIEC MOI - go noi dung roi bam GUI. "
-                         "Bam lai nut nay de huy.")
+        chat_msg_var.set("ĐÃ BẬT chế độ VIỆC MỚI - gõ nội dung rồi bấm GỬI. "
+                         "Bấm lại nút này để hủy.")
 
     def toggle_new():
         if state_ref.get("pending_new"):
             state_ref["pending_new"] = False
             chat_msg.configure(fg="#157a3a")
-            chat_msg_var.set("Da huy che do viec moi; tin se vao viec dang chon.")
+            chat_msg_var.set("Đã hủy chế độ việc mới; tin sẽ vào việc đang chọn.")
         else:
             arm_new()
 
-    tk.Button(crow, text="Viec moi", width=10, height=2,
+    tk.Button(crow, text="Việc mới", width=10, height=2,
               command=toggle_new).pack(side="left", padx=(6, 0))
     chat_msg = tk.Label(chat, textvariable=chat_msg_var, anchor="w",
                         fg="#157a3a", font=("Segoe UI", 12, "bold"))
     chat_msg.pack(fill="x", padx=6)
 
     bottom = tk.LabelFrame(bottom_holder,
-                           text="CHOT: chon phuong an va giao viec",
+                           text="CHỐT: chọn phương án và giao việc",
                            font=("Segoe UI", 12, "bold"))
     bottom.pack(fill="x", padx=8, pady=(0, 6))
     # Hai lua chon RIENG: theo phuong an cua ai, va giao cho ai lam. Truoc day
     # chi co mot o "nguoi quyet dinh" - de nham la nguoi thuc hien.
     pick = tk.Frame(bottom)
     pick.pack(fill="x", padx=6, pady=(6, 2))
-    tk.Label(pick, text="LAM THEO phuong an cua:",
+    tk.Label(pick, text="LÀM THEO phương án của:",
              font=("Segoe UI", 12, "bold")).pack(side="left")
     plan = ttk.Combobox(
         pick, width=22, state="readonly",
-        values=["Codex", "Claude", "Ket hop ca hai", "Toi tu quyet"])
+        values=["Codex", "Claude", "Kết hợp cả hai", "Tôi tự quyết"])
     plan.set("Codex")
     plan.pack(side="left", padx=(6, 18))
     tk.Label(pick, text="GIAO CHO:",
              font=("Segoe UI", 12, "bold")).pack(side="left")
     doer = ttk.Combobox(
         pick, width=20, state="readonly",
-        values=["Codex", "Claude", "Ca hai", "Chua giao - chi ghi nhan"])
+        values=["Codex", "Claude", "Cả hai", "Chưa giao - chỉ ghi nhận"])
     doer.set("Codex")
     doer.pack(side="left", padx=6)
 
@@ -1063,14 +1063,14 @@ def cmd_view(args):
     def do_decide():
         thread_id = state_ref["current"]
         if not thread_id:
-            msg_var.set("Chua chon viec nao.")
+            msg_var.set("Chưa chọn việc nào.")
             return
         body_text = entry.get("1.0", "end").strip()
         if not body_text:
-            msg_var.set("Nhap ly do / pham vi truoc khi chot.")
+            msg_var.set("Nhập lý do / phạm vi trước khi chốt.")
             return
         full = (
-            "LAM THEO: phuong an cua " + plan.get() + chr(10)
+            "LÀM THEO: phương án của " + plan.get() + chr(10)
             + "GIAO CHO: " + doer.get() + chr(10)
             + chr(10) + body_text
         )
@@ -1082,46 +1082,46 @@ def cmd_view(args):
             state_ref["current"] = thread_id   # giu lai de xem quyet dinh
             state_ref["ids"] = []              # buoc dung lai danh sach
             state_ref["sig"] = None            # buoc ve lai noi dung
-            msg_var.set(f"Da chot: theo {plan.get()}, giao cho {doer.get()}. "
-                        f"Viec van hien o day de ban xem lai.")
+            msg_var.set(f"Đã chốt: theo {plan.get()}, giao cho {doer.get()}. "
+                        f"Việc vẫn hiện ở đây để bạn xem lại.")
         except SystemExit as exc:
             msg_var.set(str(exc))
 
-    tk.Button(row, text="CHOT", command=do_decide, width=10).pack(side="left")
+    tk.Button(row, text="CHỐT", command=do_decide, width=10).pack(side="left")
 
     def toggle_debate():
         thread_id = state_ref.get("current")
         if not thread_id:
-            msg_var.set("Chua chon viec nao.")
+            msg_var.set("Chưa chọn việc nào.")
             return
         st = fold(_read_events(thread_id)) or {}
         want = not st.get("debate_allowed", False)
         try:
             cmd_allow(argparse.Namespace(thread=thread_id, on=want, by="user"))
-            msg_var.set("Da CHO PHEP 2 dua trao doi." if want
-                        else "Da DONG quyen trao doi.")
+            msg_var.set("Đã CHO PHÉP hai đứa trao đổi." if want
+                        else "Đã ĐÓNG quyền trao đổi.")
         except SystemExit as exc:
             msg_var.set(str(exc))
 
-    debate_btn = tk.Button(row, text="CHO 2 DUA TRAO DOI", width=22,
+    debate_btn = tk.Button(row, text="CHO HAI ĐỨA TRAO ĐỔI", width=22,
                            command=toggle_debate)
     debate_btn.pack(side="left", padx=(6, 0))
 
     def extend_rounds():
         thread_id = state_ref.get("current")
         if not thread_id:
-            msg_var.set("Chua chon viec nao.")
+            msg_var.set("Chưa chọn việc nào.")
             return
         try:
             cmd_extend(argparse.Namespace(thread=thread_id, rounds=3, by="user"))
             st = fold(_read_events(thread_id)) or {}
             state_ref["sig"] = None
-            msg_var.set(f"Da cho them 3 luot (gio toi da "
-                        f"{st.get('max_rounds')}). Viec da mo lai.")
+            msg_var.set(f"Đã cho thêm 3 lượt (giờ tối đa "
+                        f"{st.get('max_rounds')}). Việc đã mở lại.")
         except SystemExit as exc:
             msg_var.set(str(exc))
 
-    tk.Button(row, text="CHO THEM 3 LUOT", width=18,
+    tk.Button(row, text="CHO THÊM 3 LƯỢT", width=18,
               command=extend_rounds).pack(side="left", padx=(6, 0))
 
     def refresh():
@@ -1170,9 +1170,9 @@ def cmd_view(args):
                 if st["status"] == "closed":
                     mark = "xong"
                 elif st["status"] == "awaiting_decision":
-                    mark = "CHO CHOT"
+                    mark = "CHỜ CHỐT"
                 else:
-                    mark = "DANG MO"
+                    mark = "ĐANG MỞ"
                 listbox.insert("end", f"[{mark}] {st['title'][:30]}")
                 if st["status"] != "closed":
                     listbox.itemconfig("end", foreground="#0a6b2f")
@@ -1199,8 +1199,8 @@ def cmd_view(args):
         if not state_ref["ids"]:
             text.configure(state="normal")
             text.delete("1.0", "end")
-            text.insert("end", "Chua co viec nao. Go vao o duoi roi bam GUI "
-                               "de mo viec moi." + chr(10), "head")
+            text.insert("end", "Chưa có việc nào. Gõ vào ô dưới rồi bấm GỬI "
+                               "để mở việc mới." + chr(10), "head")
             text.configure(state="disabled")
             state_ref["sig"] = None
         thread_id = state_ref["current"]
@@ -1263,31 +1263,31 @@ def cmd_view(args):
             text.insert("end", f"{st['title']}\n", "head")
             text.insert(
                 "end",
-                f"{thread_id}  |  {st['status']}  |  toi da "
-                f"{st['max_rounds']} vong/ben  |  nguoi chot: "
+                f"{thread_id}  |  {st['status']}  |  tối đa "
+                f"{st['max_rounds']} vòng/bên  |  người chốt: "
                 f"{st['decider']}\n\n")
             for m in st["messages"]:
                 sender = str(m.get("from") or "?")
-                tag = "CHOT" if m.get("kind") == "decision" else (
-                    "DONG Y" if m.get("agree") else f"vong {m.get('round')}")
+                tag = "CHỐT" if m.get("kind") == "decision" else (
+                    "ĐỒNG Ý" if m.get("agree") else f"vòng {m.get('round')}")
                 text.insert("end", f"[{sender}] {m.get('at')}  ({tag})\n",
                             (sender if sender in ("claude", "codex", "user")
                              else "head"))
                 text.insert("end", (m.get("text") or "").rstrip() + "\n\n")
             if st.get("debate_allowed"):
-                debate_btn.configure(text="DUNG TRAO DOI")
+                debate_btn.configure(text="DỪNG TRAO ĐỔI")
             else:
-                debate_btn.configure(text="CHO 2 DUA TRAO DOI")
-                text.insert("end", ">>> 2 agent CHUA duoc phep phan bien nhau; chung chi tra loi ban. <<<\n", "warn")
+                debate_btn.configure(text="CHO HAI ĐỨA TRAO ĐỔI")
+                text.insert("end", ">>> Hai agent CHƯA được phép phản biện nhau; chúng chỉ trả lời bạn. <<<\n", "warn")
             if st["status"] == "awaiting_decision":
                 text.insert("end",
-                            ">>> HET VONG PHAN BIEN - dang cho nguoi chot <<<\n",
+                            ">>> HẾT VÒNG PHẢN BIỆN - đang chờ người chốt <<<\n",
                             "warn")
             for agent in ("claude", "codex"):
                 info = get_presence(agent)
                 if (info.get("state") == "thinking"
                         and info.get("thread") == thread_id):
-                    text.insert("end", f"\n... {agent} dang suy nghi ...\n",
+                    text.insert("end", f"\n... {agent} đang suy nghĩ ...\n",
                                 "warn")
             text.configure(state="disabled")
             if at_bottom:
@@ -1336,7 +1336,7 @@ def cmd_config(args):
         print(json.dumps(cfg, ensure_ascii=False, indent=2))
         return 0
     cfg = save_config(max_rounds=args.max_rounds, decider=args.decider)
-    print("Da luu:", json.dumps(cfg, ensure_ascii=False))
+    print("Đã lưu:", json.dumps(cfg, ensure_ascii=False))
     return 0
 
 
@@ -1440,7 +1440,7 @@ def build_parser():
     nx.add_argument("--for", dest="agent", required=True, choices=AGENTS)
     nx.add_argument("--interval", type=int, default=3)
     nx.add_argument("--timeout", type=int, default=0,
-                    help="0 = cho mai mai")
+                    help="0 = chờ mãi mãi")
     nx.add_argument("--quiet", action="store_true",
                     help="Het gio ma khong co viec thi im lang thoat")
     nx.set_defaults(func=cmd_next)
