@@ -1,0 +1,321 @@
+# TraoDoi Windows v1 — thiết kế đã khóa
+
+Ngày: 2026-09-04
+Trạng thái: chủ dự án đã chốt phạm vi; chờ duyệt lại văn bản này trước khi lập kế hoạch triển khai
+Người quyết định cuối: chủ dự án
+
+## 1. Mục tiêu
+
+TraoDoi phải là một công cụ Windows độc lập, không thuộc Salework và không ghi dữ liệu vào bất kỳ project nào. Bản v1 giải quyết đúng bốn việc:
+
+1. Mở lại app không làm Codex mất kết nối chỉ vì PID đổi.
+2. Đổi project bằng một nút, mỗi lần chỉ hoạt động trong một project và không lộ/wake chéo thread.
+3. Dọn toàn bộ mã và dữ liệu TraoDoi cũ ra khỏi Salework mà không làm mất lịch sử.
+4. Cho người dùng Windows có Python 3.11+ cài, kiểm tra và gỡ bằng một quy trình ngắn, an toàn.
+
+Ưu tiên cao nhất là ít trạng thái, trạng thái hiển thị phải trung thực và lỗi không được xảy ra âm thầm.
+
+## 2. Ngoài phạm vi
+
+Bản v1 không có:
+
+- daemon, service, scheduler hoặc poller nền mới;
+- nhiều project hoạt động đồng thời;
+- danh sách project gần đây riêng;
+- workspace manager, tài khoản hoặc đồng bộ cloud;
+- Firebase hoặc truy cập mạng trong app/installer;
+- EXE, PyInstaller, winget hoặc tự cập nhật;
+- macOS/Linux;
+- thư viện Python ngoài standard library;
+- tự dò Codex/Claude session ngoài session do chính agent bind;
+- thay đổi campaign, Firebase hoặc mã nghiệp vụ Salework.
+
+Các mục này chỉ được mở bằng một thiết kế mới do chủ dự án duyệt.
+
+## 3. Kiến trúc và nơi lưu
+
+### 3.1 Mã nguồn và dữ liệu
+
+- Repo nội bộ TraoDoi tiếp tục là repo Git riêng.
+- Runtime nằm tại `%USERPROFILE%\.traodoi`.
+- Bản public đã cài nằm tại `%LOCALAPPDATA%\TraoDoi\app`.
+- Project đích không nhận file TraoDoi, config, cache, thread hoặc launcher.
+- Một shortcut `TraoDoi` duy nhất mở bản đã cài.
+
+### 3.2 Trạng thái app đang chạy
+
+`app.json` tiếp tục mô tả đúng một cửa sổ đang sống:
+
+- PID và heartbeat;
+- canonical active project;
+- selected channel;
+- Claude/Codex session đang được dùng cho active project.
+
+PID chỉ chứng minh cửa sổ app hiện tại. PID không còn là căn cứ xóa binding khi project không đổi.
+
+### 3.3 Binding bền vững theo project
+
+Thêm runtime file `%USERPROFILE%\.traodoi\bindings.json` với một schema duy nhất:
+
+```json
+{
+  "version": 1,
+  "last_project": "C:\\duong-dan-canonical",
+  "projects": {
+    "C:\\duong-dan-canonical": {
+      "claude_session": null,
+      "codex_session": null
+    }
+  }
+}
+```
+
+Quy tắc:
+
+- Khóa project luôn là đường dẫn thư mục tồn tại đã được resolve và `normcase` trên Windows.
+- `bind_session` cập nhật binding của đúng project và state app đang sống.
+- App restart cùng project giữ session dù PID đổi.
+- Đổi project chỉ nạp session đã lưu cho project mới; không mang session của project cũ sang.
+- File chưa tồn tại được khởi tạo bằng schema v1. File đã tồn tại nhưng sai schema không được biến thành mapping rỗng rồi tiếp tục wake. App báo lỗi cùng đường dẫn file, không tự sửa và không gửi wake cho tới khi người vận hành sửa hoặc chủ động reset file.
+- Trạng thái xác nhận nghe không ghi vào file; nó chỉ sống trong GUI process hiện tại.
+
+## 4. Trạng thái kết nối trung thực
+
+GUI dùng đúng năm trạng thái:
+
+1. `CHƯA KẾT NỐI`: project không có session đã lưu.
+2. `ĐÃ NHỚ, CHƯA KIỂM TRA`: có session từ lần trước nhưng chưa có bằng chứng trong app process hiện tại.
+3. `ĐANG GỌI`: app đã phát wake cho một message sequence cụ thể.
+4. `ĐÃ ĐỌC`: cursor của đúng agent đã tiến tới sequence vừa gọi.
+5. `KHÔNG PHẢN HỒI`: đã có tin chờ ít nhất 45 giây mà cursor chưa đạt sequence.
+
+`Popen` khởi động thành công không phải bằng chứng agent đã đọc. App chỉ đổi sang `ĐÃ ĐỌC` bằng cursor acknowledgement. Lỗi không tìm thấy executable hoặc không tạo được process hiện ngay `KHÔNG PHẢN HỒI (WAKE_ERROR)`; `WAKE_ERROR` là chi tiết lỗi, không phải trạng thái thứ sáu.
+
+Claude vẫn phụ thuộc `SessionStart`/`Stop` hook để có lượt chờ. Bản v1 không dựng daemon để giả vờ loại bỏ giới hạn này.
+
+## 5. Project và thread
+
+### 5.1 Metadata
+
+Mọi thread mới lưu canonical `project` trong meta. `fold` đọc được `project` từ meta và meta update để hỗ trợ di trú.
+
+`_repo_context(project)` chạy Git trong project của thread, không chạy trong thư mục chứa TraoDoi. Message mới lấy HEAD từ project đã lưu trong thread.
+
+Banner chỉ nói trung tính:
+
+> Phải đọc hướng dẫn của project hiện tại, gồm AGENTS.md và CLAUDE.md nếu có.
+
+Nó không được nhắc “luật vàng”, “3 tầng lỗi”, Salework, campaign hoặc quy ước riêng của chủ dự án.
+
+### 5.2 Một bộ lọc bắt buộc
+
+Mọi đường tự động liệt kê thread cho GUI hoặc agent phải đi qua một helper duy nhất tương đương `thread_ids_for_project(project)`. Không gọi `_all_thread_ids()` trực tiếp trong các đường đó.
+
+Blast radius phải được chuyển sang helper gồm:
+
+- cảnh báo `pending_for`;
+- `cmd_read` khi không truyền một thread cụ thể;
+- backlog của `cmd_join --bind`;
+- `cmd_list`;
+- `cmd_watch`;
+- `cmd_next`;
+- danh sách thread trong GUI.
+
+`show <thread_id>` là thao tác quản trị tường minh nên có thể đọc đúng ID người dùng yêu cầu. Tất cả wake và lựa chọn tự động vẫn phải khớp project.
+
+Các lệnh `new`, `read`, `list`, `watch` và `next` lấy project từ `--project` tường minh, nếu không có thì dùng `last_project`. Khi cả hai đều vắng, lệnh báo lỗi rõ thay vì quét mọi project. `cmd_join` đã có project tường minh và chỉ được đọc channel đã được `active_channel` xác nhận cho project đó. `cmd_post` lấy project từ metadata của thread.
+
+### 5.3 Đổi project
+
+- Shortcut mở app mà không hardcode project cá nhân.
+- Nếu chưa có `last_project`, app mở folder picker.
+- Nút `ĐỔI DỰ ÁN...` dùng folder picker Windows.
+- Đường dẫn không hợp lệ hoặc người dùng hủy không làm thay đổi active project.
+- Khi đổi thành công, app xóa selection và presence cũ trước, lưu `last_project`, nạp binding và thread đúng project rồi mới cho phép wake.
+- Thanh đầu luôn hiện tên và canonical path của active project.
+- Không có recent-project list riêng.
+
+### 5.4 Thread legacy
+
+App không tự gán thread thiếu `project` cho mọi project. Thread chưa phân loại không được đưa vào danh sách/wake của agent.
+
+Khi nâng cấp máy hiện tại:
+
+1. sao lưu thread runtime trước;
+2. gắn các thread hiện tại vào canonical Salework bằng một bước di trú duy nhất đã nhận project tường minh;
+3. ghi manifest để kiểm số file/hash;
+4. nếu sao lưu hoặc ghi di trú lỗi thì giữ nguyên dữ liệu cũ và dừng di trú.
+
+Bản public mới không mang theo legacy data. Một runtime legacy không xác định được project nguồn phải nằm trong nhóm chưa phân loại, không được đoán.
+
+## 6. Dọn Salework
+
+Gói dọn chỉ làm các việc sau:
+
+1. Chuyển nguyên trạng:
+   - `salework-auto/agent_bus/`;
+   - `salework-auto/agent_bus_backup_20260903-2210/`;
+   sang một thư mục có timestamp dưới `%USERPROFILE%\.traodoi\legacy`.
+2. Ghi manifest gồm nguồn, đích, số file, tổng byte và SHA-256 từng file.
+3. Xác minh đích đủ trước khi bỏ nguồn. Không merge JSONL vào runtime đang chạy.
+4. Xóa đúng bốn file tracked khỏi Salework:
+   - `traodoi.py`;
+   - `test_traodoi.py`;
+   - `MO_TRAODOI.vbs`;
+   - `docs/TRAODOI.md`.
+5. Xóa đúng rule `agent_bus/` khỏi `.gitignore`.
+
+Không file Salework nào khác được thay đổi. Đây là một commit chỉ dọn; phần archive ngoài Git phải được xác minh trước commit.
+
+## 7. Installer Windows source-only
+
+### 7.1 Hợp đồng
+
+- Yêu cầu Windows, Python 3.11+ và Tkinter.
+- `INSTALL.cmd` tối đa 15 dòng, chỉ tìm `py -3` rồi `python` và gọi `install.py`.
+- `install.py` dùng standard library và cung cấp install, doctor, uninstall.
+- Không tải hoặc tự cài dependency.
+
+### 7.2 Install
+
+Installer:
+
+1. từ chối nếu source chính là `%LOCALAPPDATA%\TraoDoi\app`;
+2. kiểm Python, Tkinter, Codex executable và file cấu hình Claude/Codex;
+3. backup các file global sắp sửa dưới TraoDoi home;
+4. copy `traodoi.py`, `traodoi_bridge.py` và `install.py` vào một staging directory rồi thay bản installed tại `%LOCALAPPDATA%\TraoDoi\app`;
+5. merge đúng TraoDoi hooks vào `~/.claude/settings.json`, giữ mọi hook khác;
+6. thêm/thay đúng marker block TraoDoi trong `~/.codex/AGENTS.md`;
+7. tạo một shortcut trỏ bản installed;
+8. chạy doctor và in installed path cùng version/hash.
+
+Hook và shortcut không bao giờ trỏ source tải về. Sau cài, người dùng có thể xóa source. Chạy installer từ source phiên bản mới là cách cập nhật thủ công của v1. Guard self-copy chỉ chặn thao tác install/update; `--doctor` và `--uninstall` vẫn phải chạy được bằng bản `install.py` trong thư mục installed.
+
+Nếu lỗi giữa chừng, installer rollback phần config/shortcut do lượt đó đổi và giữ thông tin chẩn đoán. Không ghi đè toàn bộ file global bằng backup cũ sau khi người dùng đã có thay đổi mới.
+
+### 7.3 Doctor và uninstall
+
+Doctor là read-only và kiểm:
+
+- installed runtime còn tồn tại và hash đọc được;
+- Python/Tkinter chạy được;
+- shortcut trỏ đúng installed path;
+- Claude hook và Codex marker cùng trỏ đúng installed path;
+- runtime home đọc/ghi được.
+
+Uninstall chỉ gỡ marker, hook, shortcut và installed runtime thuộc TraoDoi. Nó giữ lịch sử/runtime trong `~/.traodoi` mặc định và in rõ đường dẫn để chủ máy tự quyết định xóa sau.
+
+## 8. Public snapshot
+
+Bản public không đẩy nguyên lịch sử nội bộ. Tại cổng Gói D sẽ tạo snapshot Git sạch chỉ gồm source, test, installer, README và LICENSE đã được duyệt.
+
+Trước khi publish phải chứng minh snapshot không có:
+
+- `salework-auto`;
+- `C:\Users\Admin`;
+- runtime, session, thread hoặc backup cá nhân;
+- plan nội bộ;
+- lệnh mang quy ước riêng của Salework.
+
+Không tạo remote hoặc publish trước khi chủ dự án chốt tên repo đích và giấy phép. Nếu chọn MIT thì mới thêm `LICENSE` MIT.
+
+## 9. File được phép chạm
+
+Repo TraoDoi:
+
+- `traodoi.py`;
+- `traodoi_bridge.py`;
+- `test_traodoi.py`;
+- `test_traodoi_bridge.py`;
+- `install.py` mới, chỉ Gói D;
+- `INSTALL.cmd` mới, chỉ Gói D;
+- `README.md`, chỉ Gói D;
+- `LICENSE`, chỉ sau quyết định giấy phép;
+- spec này và một implementation plan nội bộ bắt buộc trước code.
+
+Cấm tạo module Python runtime/test khác.
+
+Repo Salework chỉ được chạm năm path đã nêu ở Mục 6: bốn file bị xóa và `.gitignore`.
+
+## 10. Trần cứng
+
+Đo bằng `git diff --numstat` từ SHA đầu mỗi gói. Production của Gói A/B chỉ tính `traodoi.py` và `traodoi_bridge.py`. Không minify, gộp statement hoặc bỏ validation/comment để lách trần.
+
+| Gói | Mục tiêu production | Hard stop | Tối đa test case mới |
+|---|---:|---:|---:|
+| A | 70 insertions | 100 insertions | 8 |
+| B | 130 insertions | 170 insertions | 14 |
+| C | 0 | 0 | 0 |
+| D | 190 dòng `install.py` | 220 dòng `install.py` | 12 |
+
+`INSTALL.cmd` tối đa 15 dòng. README public v1 tối đa 120 dòng. LICENSE không tính vào trần.
+
+Chạm hard stop phải dừng trước khi thêm dòng tiếp theo và báo diff thật cho chủ dự án. Không được dùng phần dư của gói này để thêm hành vi cho gói khác.
+
+## 11. Kiểm thử và nghiệm thu
+
+### 11.1 Gói A — tối đa 8 case
+
+Các hành vi phải được phủ gồm:
+
+- PID đổi nhưng cùng project vẫn giữ binding;
+- project đổi không dùng binding project cũ;
+- binding canonical được đọc/ghi đúng project;
+- restored binding hiện chưa xác nhận;
+- cursor acknowledgement chuyển sang đã đọc;
+- quá 45 giây thành không phản hồi;
+- lỗi queue không báo thành công;
+- bindings sai schema không wake chéo.
+
+### 11.2 Gói B — tối đa 14 case
+
+Các hành vi phải được phủ gồm:
+
+- thread mới lưu project và `fold` đọc project;
+- context/HEAD lấy từ project;
+- banner trung tính;
+- helper lọc đúng ở GUI, join backlog, list/read/watch/next/pending;
+- đổi project reset selection/presence;
+- cancel/invalid folder không đổi state;
+- app dùng last project hoặc mở picker lần đầu;
+- legacy migration có backup và fail-closed khi không xác định.
+
+### 11.3 Gói C
+
+Không thêm test code. Nghiệm thu bằng inventory/hash trước-sau, Git search chứng minh không còn import/reference runtime cũ và full Salework unit tests.
+
+### 11.4 Gói D — tối đa 12 case
+
+Các hành vi phải được phủ gồm:
+
+- copy vào installed path và từ chối self-copy;
+- merge Claude settings không phá hook khác;
+- Codex marker idempotent;
+- shortcut trỏ đúng installed path;
+- rerun installer cập nhật đúng bản installed;
+- rollback khi lỗi giữa chừng;
+- doctor phát hiện cả trạng thái tốt và path hỏng;
+- uninstall chỉ gỡ tài sản do TraoDoi sở hữu;
+- path có khoảng trắng/Unicode;
+- source bị xóa nhưng installed runtime vẫn chạy.
+
+Mọi test phải dùng temporary `TRAODOI_HOME`, không được chạm runtime thật.
+
+## 12. Trình tự và cổng dừng
+
+Thứ tự cố định: **A → C → B → D**.
+
+Cho mỗi gói:
+
+1. Ghi SHA đầu gói.
+2. Viết focused test đỏ và lưu output chứng minh lỗi đúng.
+3. Implement trong working tree, chưa commit.
+4. Chạy focused test và toàn bộ test.
+5. Claude review working tree trước commit.
+6. Nếu cùng một root cause cần vòng sửa thứ hai, dừng và quay lại thiết kế; không vá tiếp.
+7. Khi review sạch và test xanh, tạo đúng một implementation commit cho gói.
+8. Dừng thật để chủ dự án kiểm nghiệm và gật trước gói kế tiếp.
+
+Gói A phải được chủ dự án xác nhận không còn phải nhắc Codex. Gói C phải được xác nhận Salework sạch và archive đủ. Gói B phải được thử đổi project thật. Gói D phải được thử trên một môi trường Windows sạch phù hợp yêu cầu.
+
+Spec commit và implementation-plan commit là tài liệu quy trình riêng, không tính là implementation commit của bốn gói.
