@@ -91,6 +91,11 @@ GUI dùng đúng năm trạng thái:
 
 `Popen` khởi động thành công không phải bằng chứng agent đã đọc. App chỉ đổi sang `ĐÃ ĐỌC` bằng cursor acknowledgement. Lỗi không tìm thấy executable hoặc không tạo được process hiện ngay `KHÔNG PHẢN HỒI (WAKE_ERROR)`; `WAKE_ERROR` là chi tiết lỗi, không phải trạng thái thứ sáu.
 
+`KHÔNG PHẢN HỒI` chỉ khẳng định chưa có acknowledgement, không đoán nguyên nhân. GUI kèm hướng dẫn có điều kiện theo agent:
+
+- Claude: `Nếu Claude chưa được mở/resume, hãy gõ một câu trong ô Claude để nó bắt đầu nghe.`
+- Codex: `Mở task Codex đúng project và gửi “đọc TraoDoi” để task chạy join.`
+
 Claude vẫn phụ thuộc `SessionStart`/`Stop` hook để có lượt chờ. Bản v1 không dựng daemon để giả vờ loại bỏ giới hạn này.
 
 ## 5. Project và thread
@@ -123,7 +128,7 @@ Blast radius phải được chuyển sang helper gồm:
 
 `show <thread_id>` là thao tác quản trị tường minh nên có thể đọc đúng ID người dùng yêu cầu. Tất cả wake và lựa chọn tự động vẫn phải khớp project.
 
-Các lệnh `new`, `read`, `list`, `watch` và `next` lấy project từ `--project` tường minh, nếu không có thì dùng `last_project`. Khi cả hai đều vắng, lệnh báo lỗi rõ thay vì quét mọi project. `cmd_join` đã có project tường minh và chỉ được đọc channel đã được `active_channel` xác nhận cho project đó. `cmd_post` lấy project từ metadata của thread.
+Chỉ lệnh `view` dành cho người vận hành được fallback sang `last_project`. Các lệnh CLI `new`, `read`, `list`, `watch` và `next` bắt buộc nhận `--project`; thiếu project thì báo lỗi thay vì dùng state toàn cục hoặc quét mọi project. GUI truyền active project tường minh khi gọi các lệnh này. `cmd_join` đã có project bắt buộc và chỉ được đọc channel đã được `active_channel` xác nhận cho project đó. `cmd_post` lấy project từ metadata của thread.
 
 ### 5.3 Đổi project
 
@@ -134,6 +139,7 @@ Các lệnh `new`, `read`, `list`, `watch` và `next` lấy project từ `--proj
 - Khi đổi thành công, app xóa selection và presence cũ trước, lưu `last_project`, nạp binding và thread đúng project rồi mới cho phép wake.
 - Thanh đầu luôn hiện tên và canonical path của active project.
 - Không có recent-project list riêng.
+- Project chưa có thread hiện rõ: `Chưa có việc nào cho dự án này. Việc của dự án khác vẫn còn; đổi dự án để xem.`
 
 ### 5.4 Thread legacy
 
@@ -163,7 +169,7 @@ Gói dọn chỉ làm các việc sau:
    - `test_traodoi.py`;
    - `MO_TRAODOI.vbs`;
    - `docs/TRAODOI.md`.
-5. Xóa đúng rule `agent_bus/` khỏi `.gitignore`.
+5. Chỉ sau khi đã xác minh cả hai thư mục nguồn không còn trong Salework, xóa đúng rule `agent_bus/` khỏi `.gitignore` như bước cuối cùng.
 
 Không file Salework nào khác được thay đổi. Đây là một commit chỉ dọn; phần archive ngoài Git phải được xác minh trước commit.
 
@@ -275,14 +281,16 @@ Các hành vi phải được phủ gồm:
 - context/HEAD lấy từ project;
 - banner trung tính;
 - helper lọc đúng ở GUI, join backlog, list/read/watch/next/pending;
+- CLI hướng agent thiếu project bị từ chối, không fallback sang `last_project`;
 - đổi project reset selection/presence;
 - cancel/invalid folder không đổi state;
 - app dùng last project hoặc mở picker lần đầu;
-- legacy migration có backup và fail-closed khi không xác định.
+- legacy migration có backup và fail-closed khi không xác định;
+- project chưa có thread hiện thông báo giải thích, không để danh sách trống khó hiểu.
 
 ### 11.3 Gói C
 
-Không thêm test code. Nghiệm thu bằng inventory/hash trước-sau, Git search chứng minh không còn import/reference runtime cũ và full Salework unit tests.
+Không thêm test code. Nghiệm thu bằng inventory/hash trước-sau, xác nhận hai thư mục nguồn đã vắng trước khi bỏ rule `.gitignore`, Git search chứng minh không còn import/reference runtime cũ và full Salework unit tests.
 
 ### 11.4 Gói D — tối đa 12 case
 
