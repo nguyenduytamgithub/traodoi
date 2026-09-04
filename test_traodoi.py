@@ -7,6 +7,8 @@ import tempfile
 import time
 import unittest
 
+from traodoi_bridge import RuntimePaths, session_lock
+
 
 class TraoDoiGovernanceTests(unittest.TestCase):
     def setUp(self):
@@ -101,20 +103,46 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         listener.wait(timeout=3); error = listener.stderr.read(); listener.stderr.close()
         self.assertEqual(2, listener.returncode); self.assertIn("join --as claude", error)
 
-    def test_active_stop_does_not_loop_and_clean_stop_rearms(self):
+    def test_active_stop_ignores_backlog_and_rearms_for_next_post(self):
         self.new_thread("rearm"); self.app("rearm", claude="claude-rearm")
         payload = {"hook_event_name": "Stop", "cwd": str(self.home),
-                   "session_id": "claude-rearm", "stop_hook_active": True}
-        self.assertEqual(0, self.hook(payload, "--timeout", "0").returncode)
+                   "session_id": "claude-rearm", "stop_hook_active": False}
+        first_wake = self.hook(payload, "--timeout", "0")
+        self.assertEqual(2, first_wake.returncode)
         self.run_cli("join", "--as", "claude", "--project", str(self.home),
                      "--session", "claude-rearm")
+        self.run_cli("post", "rearm", "--from", "user", "--text", "arrived mid-turn")
+
+        payload["stop_hook_active"] = True
         command = [sys.executable, str(self.script), "--home", str(self.home),
                    "hook", "--timeout", "2"]
         waiter = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL, text=True, encoding="utf-8", env=self.env, cwd=self.script.parent)
-        waiter.stdin.write(json.dumps(payload)); waiter.stdin.close(); time.sleep(.2)
-        self.run_cli("post", "rearm", "--from", "user", "--text", "batch two")
-        waiter.wait(timeout=3); self.assertEqual(2, waiter.returncode)
+            stderr=subprocess.PIPE, text=True, encoding="utf-8", env=self.env,
+            cwd=self.script.parent)
+        def cleanup_waiter():
+            if waiter.poll() is None:
+                waiter.kill(); waiter.wait(timeout=3)
+            waiter.stderr.close()
+        self.addCleanup(cleanup_waiter)
+        waiter.stdin.write(json.dumps(payload)); waiter.stdin.close()
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            probe = session_lock(RuntimePaths(self.home), "claude-rearm")
+            if probe is None:
+                break
+            probe.close(); time.sleep(.01)
+        else:
+            self.fail("active Stop did not acquire its session lock")
+        self.assertIsNone(
+            waiter.poll(), "backlog made the active Stop exit instead of re-arming"
+        )
+        self.run_cli("post", "rearm", "--from", "user", "--text", "next batch")
+        waiter.wait(timeout=3); error = waiter.stderr.read()
+        self.assertEqual(2, waiter.returncode); self.assertIn("join --as claude", error)
+        joined = self.run_cli("join", "--as", "claude", "--project", str(self.home),
+                              "--session", "claude-rearm")
+        self.assertIn("arrived mid-turn", joined.stdout)
+        self.assertIn("next batch", joined.stdout)
 
     def new_thread(self, thread_id, *, max_rounds="3", decider="user"):
         self.run_cli(

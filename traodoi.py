@@ -638,8 +638,8 @@ def cmd_hook(args):
         channel = (bind_session(paths, "claude", project, session) if event == "SessionStart"
                    else active_channel(paths, "claude", project, session))
         if not channel or event not in ("SessionStart", "Stop"): return 0
-        if event == "Stop" and payload.get("stop_hook_active") and wait_for_unread(paths, project, session, timeout=0): return 0
-        baseline = channel_message_count(paths, channel) if event == "SessionStart" else 0
+        active_stop = event == "Stop" and payload.get("stop_hook_active")
+        baseline = channel_message_count(paths, channel) if event == "SessionStart" or active_stop else 0
         if wait_for_unread(paths, project, session, timeout=args.timeout, after=baseline,
                            exclusive=True, channel=channel):
             print(f'[TRAODOI_WAKE] Run: "{sys.executable}" "{os.path.abspath(__file__)}" --home "{BUS}" join --as claude --project "{project}" --session "{session}"', file=sys.stderr)
