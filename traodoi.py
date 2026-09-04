@@ -27,14 +27,16 @@ import sys
 import time
 import unicodedata
 from datetime import datetime, timezone
+from pathlib import Path
+from traodoi_bridge import (InvalidStateError, QueueResult, RuntimePaths, active_channel,
+    bind_session, channel_message_count, listener_status, queue_codex_once, touch_app,
+    wait_for_unread)
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 # Kiem thu PHAI tro sang thu muc khac bang bien moi truong TRAODOI_HOME.
 # Da xay ra that 03/09: chay kiem thu thang tren kenh that lam xoa thread,
 # tao rac, va dong nham mot luong dang tranh luan cua chu du an.
-BUS = os.environ.get("TRAODOI_HOME") or os.path.join(
-    os.path.expanduser("~"), ".traodoi"
-)
+BUS = os.environ.get("TRAODOI_HOME") or os.path.join(os.path.expanduser("~"), ".traodoi")
 THREADS = os.path.join(BUS, "threads")
 CURSORS = os.path.join(BUS, "cursors")
 PRESENCE = os.path.join(BUS, "presence")
@@ -43,17 +45,11 @@ EVENTS = os.path.join(BUS, "events.log")
 
 AGENTS = ("claude", "codex", "user")
 DEFAULTS = {"max_rounds": 3, "decider": "user"}
-
-
 def _set_bus(home):
     global BUS, THREADS, CURSORS, PRESENCE, CONFIG_PATH, EVENTS
     BUS = os.path.abspath(os.path.expanduser(home))
-    THREADS = os.path.join(BUS, "threads")
-    CURSORS = os.path.join(BUS, "cursors")
-    PRESENCE = os.path.join(BUS, "presence")
-    CONFIG_PATH = os.path.join(BUS, "config.json")
-    EVENTS = os.path.join(BUS, "events.log")
-
+    THREADS, CURSORS, PRESENCE = (os.path.join(BUS, n) for n in ("threads", "cursors", "presence"))
+    CONFIG_PATH, EVENTS = os.path.join(BUS, "config.json"), os.path.join(BUS, "events.log")
 # ---------------------------------------------------------------- ha tang
 
 
@@ -582,10 +578,9 @@ def cmd_read(args):
     for thread_id in thread_ids:
         state = fold(_read_events(thread_id))
         seen = int(cursor.get(thread_id, 0))
-        fresh = [
-            (i, m) for i, m in enumerate(state["messages"], start=1)
-            if i > seen and m.get("from") != agent
-        ]
+        fresh = [(i, m) for i, m in enumerate(state["messages"], start=1)
+                 if getattr(args, "full", False)
+                 or (i > seen and m.get("from") != agent)]
         if not fresh:
             continue
         found += len(fresh)
@@ -613,23 +608,44 @@ def cmd_read(args):
 
 
 def cmd_join(args):
-    """Print unread context only for the exact live app binding."""
-    from pathlib import Path
-    from traodoi_bridge import (
-        InvalidStateError, RuntimePaths, active_channel, bind_session,
-    )
-
     try:
         select = bind_session if args.bind else active_channel
-        thread_id = select(RuntimePaths(Path(BUS)), args.agent,
-                           args.project, args.session)
+        thread_id = select(RuntimePaths(Path(BUS)), args.agent, args.project, args.session)
     except (InvalidStateError, OSError, json.JSONDecodeError):
         return 0
-    if not thread_id:
-        return 0
-    return cmd_read(argparse.Namespace(
-        agent=args.agent, peek=False, quiet=True, thread=thread_id,
-    ))
+    if not thread_id: return 0
+    result = cmd_read(argparse.Namespace(agent=args.agent, peek=False, quiet=True, thread=thread_id, full=args.bind))
+    if args.bind:
+        cursor, heading = _load_cursor(args.agent), False
+        for other in _all_thread_ids():
+            if other == thread_id: continue
+            state = fold(_read_events(other))
+            if state["status"] not in ("open", "awaiting_decision"): continue
+            seen = int(cursor.get(other, 0))
+            count = sum(i > seen and m.get("from") != args.agent for i, m in enumerate(state["messages"], 1))
+            if count:
+                if not heading: print("CAC VIEC KHAC DANG CHO (chi tom tat):")
+                print(f"  {other}: {count} tin chua doc"); heading = True
+    return result
+def cmd_hook(args):
+    try:
+        payload = json.load(sys.stdin); event = payload.get("hook_event_name")
+        project, session = payload["cwd"], payload["session_id"]
+        if not isinstance(project, str) or not isinstance(session, str): return 0
+        paths = RuntimePaths(Path(BUS))
+        if event == "SessionStart" and not args.listen:
+            return cmd_join(argparse.Namespace(agent="claude", project=project, session=session, bind=True))
+        channel = (bind_session(paths, "claude", project, session) if event == "SessionStart"
+                   else active_channel(paths, "claude", project, session))
+        if not channel or event not in ("SessionStart", "Stop"): return 0
+        if event == "Stop" and payload.get("stop_hook_active") and wait_for_unread(paths, project, session, timeout=0): return 0
+        baseline = channel_message_count(paths, channel) if event == "SessionStart" else 0
+        if wait_for_unread(paths, project, session, timeout=args.timeout, after=baseline,
+                           exclusive=True, channel=channel):
+            print(f'[TRAODOI_WAKE] Run: "{sys.executable}" "{os.path.abspath(__file__)}" --home "{BUS}" join --as claude --project "{project}" --session "{session}"', file=sys.stderr)
+            return 2
+    except Exception: pass
+    return 0
 
 
 def cmd_show(args):
@@ -825,9 +841,6 @@ def cmd_view(args):
         from tkinter import ttk
     except ImportError:
         raise SystemExit("Khong co tkinter tren may nay.")
-    from pathlib import Path
-    from traodoi_bridge import RuntimePaths, listener_status, touch_app
-
     bridge_paths = RuntimePaths(Path(BUS))
     project = os.path.abspath(args.project)
 
@@ -874,7 +887,7 @@ def cmd_view(args):
     # Chi hien khi that su can go "tiep" - xem ham refresh ben duoi.
 
     state_ref = {"ids": [], "current": None, "sig": None,
-                 "pending_new": False}
+                 "pending_new": False, "queued": {}}
 
     # Hai khung duoi duoc xep TRUOC va ghim day (side="bottom"): trong Tk,
     # widget xep truoc duoc chia cho truoc, nen chung luon hien du man hinh
@@ -1188,10 +1201,17 @@ def cmd_view(args):
             state_ref["sig"] = None
         thread_id = state_ref["current"]
         touch_app(bridge_paths, project, thread_id or "", pid=os.getpid())
-        status_var.set(
-            "CLAUDE: " + listener_status(bridge_paths, "claude")
-            + "  |  CODEX: " + listener_status(bridge_paths, "codex")
-        )
+        codex_status = listener_status(bridge_paths, "codex")
+        if thread_id:
+            prior = state_ref["queued"].get(thread_id, QueueResult(0, 0, "IDLE"))
+            queued = queue_codex_once(bridge_paths, project, after=prior.queued,
+                                      attempted=prior.attempted)
+            if (queued.status, prior.status, queued.attempted) == \
+                    ("IDLE", "WAKE_ERROR", prior.attempted): queued = prior
+            state_ref["queued"][thread_id] = queued
+            if queued.status == "WAKE_ERROR": codex_status += "/WAKE_ERROR"
+        status_var.set("CLAUDE: " + listener_status(bridge_paths, "claude")
+                       + "  |  CODEX: " + codex_status)
         if thread_id:
             st = fold(_read_events(thread_id))
             # Chu ky noi dung: chi ve lai khi that su co gi doi. Truoc day ve
@@ -1279,10 +1299,8 @@ def cmd_view(args):
 
     def close_view():
         try:
-            touch_app(bridge_paths, project, state_ref["current"] or "",
-                      pid=os.getpid(), now=0)
-        except Exception:
-            pass
+            touch_app(bridge_paths, project, state_ref["current"] or "", pid=os.getpid(), now=0)
+        except Exception: pass
         root.destroy()
 
     root.protocol("WM_DELETE_WINDOW", close_view)
@@ -1361,10 +1379,14 @@ def build_parser():
 
     j = sub.add_parser("join", help="Doc tin cua dung phien dang duoc app noi")
     j.add_argument("--as", dest="agent", required=True, choices=("claude", "codex"))
-    j.add_argument("--project", required=True)
-    j.add_argument("--session", required=True)
+    for name in ("project", "session"): j.add_argument("--" + name, required=True)
     j.add_argument("--bind", action="store_true")
     j.set_defaults(func=cmd_join)
+
+    h = sub.add_parser("hook", help="Claude SessionStart/Stop hook")
+    h.add_argument("--listen", action="store_true")
+    h.add_argument("--timeout", type=float, default=32390)
+    h.set_defaults(func=cmd_hook)
 
     s = sub.add_parser("show", help="Xem toan bo mot thread")
     s.add_argument("thread")

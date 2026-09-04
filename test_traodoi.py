@@ -32,75 +32,89 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             self.fail("Lenh le ra phai bi tu choi: " + result.stdout)
         return result
 
+    def app(self, channel, claude=None, codex=None):
+        (self.home / "app.json").write_text(json.dumps({"pid": 123,
+            "heartbeat_at": time.time(), "project": str(self.home), "channel": channel,
+            "claude_session": claude, "codex_session": codex}), encoding="utf-8")
+
+    def hook(self, payload, *extra):
+        command = [sys.executable, str(self.script), "--home", str(self.home), "hook", *extra]
+        return subprocess.run(command, input=json.dumps(payload), capture_output=True,
+            text=True, encoding="utf-8", env=self.env, cwd=self.script.parent)
+
     def test_default_home_is_user_traodoi_not_local_app_data(self):
-        env = self.env.copy()
-        env.pop("TRAODOI_HOME", None)
-        env["USERPROFILE"] = str(self.home / "User")
-        env["LOCALAPPDATA"] = str(self.home / "ignored")
-
-        result = subprocess.run(
-            [sys.executable, "-c", "import traodoi; print(traodoi.BUS)"],
-            cwd=self.script.parent,
-            env=env,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            check=True,
-        )
-
+        env = self.env.copy(); env.pop("TRAODOI_HOME", None)
+        env.update(USERPROFILE=str(self.home / "User"), LOCALAPPDATA=str(self.home / "ignored"))
+        result = subprocess.run([sys.executable, "-c", "import traodoi; print(traodoi.BUS)"],
+            cwd=self.script.parent, env=env, capture_output=True, text=True,
+            encoding="utf-8", check=True)
         self.assertEqual(str(self.home / "User" / ".traodoi"), result.stdout.strip())
 
     def test_explicit_home_wins_over_environment(self):
-        explicit_home = self.home / "explicit"
-
-        self.run_cli(
-            "--home",
-            str(explicit_home),
-            "new",
-            "--id",
-            "explicit-home",
-            "--title",
-            "Dung dung runtime",
-            "--from",
-            "user",
-            "--text",
-            "hello",
-        )
-
-        self.assertTrue((explicit_home / "threads" / "explicit-home.jsonl").is_file())
+        home = self.home / "explicit"
+        self.run_cli("--home", str(home), "new", "--id", "explicit-home", "--title",
+                     "Dung dung runtime", "--from", "user", "--text", "hello")
+        self.assertTrue((home / "threads" / "explicit-home.jsonl").is_file())
         self.assertFalse((self.home / "threads" / "explicit-home.jsonl").exists())
 
     def test_join_prints_one_bound_channel_once(self):
-        self.new_thread("auto-brief")
-        (self.home / "app.json").write_text(
-            json.dumps({
-                "pid": 123,
-                "heartbeat_at": time.time(),
-                "project": str(self.home),
-                "channel": "auto-brief",
-                "claude_session": None,
-                "codex_session": "codex-1",
-            }),
-            encoding="utf-8",
-        )
+        self.new_thread("auto-brief"); self.app("auto-brief", codex="codex-1")
+        args = ("join", "--as", "claude", "--project", str(self.home), "--session", "claude-1")
+        first, second = self.run_cli(*args, "--bind"), self.run_cli(*args)
+        self.assertIn("Chu du an mo viec", first.stdout); self.assertEqual("", second.stdout)
+        app = json.loads((self.home / "app.json").read_text(encoding="utf-8"))
+        self.assertEqual("claude-1", app["claude_session"])
 
-        first = self.run_cli(
-            "join", "--as", "claude", "--project", str(self.home),
-            "--session", "claude-1", "--bind",
-        )
-        second = self.run_cli(
-            "join", "--as", "claude", "--project", str(self.home),
-            "--session", "claude-1",
-        )
+    def test_new_session_gets_full_selected_thread_and_other_unread_counts(self):
+        self.new_thread("selected"); self.app("selected")
+        base = ("join", "--as", "claude", "--project", str(self.home), "--session")
+        self.run_cli(*base, "old", "--bind")
+        self.new_thread("other-open")
+        self.run_cli("post", "other-open", "--from", "user", "--text", "tin hai")
+        brief = self.run_cli(*base, "new", "--bind")
+        self.assertIn("Chu du an mo viec", brief.stdout)
+        self.assertIn("other-open: 2 tin chua doc", brief.stdout)
+        cursor = json.loads((self.home / "cursors/claude.json").read_text(encoding="utf-8"))
+        self.assertNotIn("other-open", cursor)
 
-        self.assertIn("Chu du an mo viec", first.stdout)
-        self.assertEqual("", second.stdout)
-        self.assertEqual(
-            "claude-1",
-            json.loads((self.home / "app.json").read_text(encoding="utf-8"))[
-                "claude_session"
-            ],
-        )
+    def test_session_start_hook_auto_briefs_claude(self):
+        self.new_thread("hook-brief"); self.app("hook-brief")
+        payload = {"hook_event_name": "SessionStart", "cwd": str(self.home), "session_id": "hook"}
+        result = self.hook(payload)
+        self.assertEqual(0, result.returncode); self.assertIn("Chu du an mo viec", result.stdout)
+        self.run_cli("post", "hook-brief", "--from", "user", "--text", "wake")
+        payload.update(hook_event_name="Stop", stop_hook_active=False)
+        stopped = self.hook(payload)
+        self.assertEqual(2, stopped.returncode); self.assertIn("join --as claude", stopped.stderr)
+
+    def test_async_start_ignores_history_then_wakes_for_later_post(self):
+        self.new_thread("listen"); self.app("listen")
+        payload = json.dumps({"hook_event_name": "SessionStart", "cwd": str(self.home),
+                              "session_id": "claude-listen"})
+        command = [sys.executable, str(self.script), "--home", str(self.home),
+                   "hook", "--listen", "--timeout", "2"]
+        listener = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE, text=True, encoding="utf-8", env=self.env, cwd=self.script.parent)
+        listener.stdin.write(payload); listener.stdin.close(); time.sleep(.2)
+        self.assertIsNone(listener.poll(), "old history caused a startup wake")
+        self.run_cli("post", "listen", "--from", "user", "--text", "new batch")
+        listener.wait(timeout=3); error = listener.stderr.read(); listener.stderr.close()
+        self.assertEqual(2, listener.returncode); self.assertIn("join --as claude", error)
+
+    def test_active_stop_does_not_loop_and_clean_stop_rearms(self):
+        self.new_thread("rearm"); self.app("rearm", claude="claude-rearm")
+        payload = {"hook_event_name": "Stop", "cwd": str(self.home),
+                   "session_id": "claude-rearm", "stop_hook_active": True}
+        self.assertEqual(0, self.hook(payload, "--timeout", "0").returncode)
+        self.run_cli("join", "--as", "claude", "--project", str(self.home),
+                     "--session", "claude-rearm")
+        command = [sys.executable, str(self.script), "--home", str(self.home),
+                   "hook", "--timeout", "2"]
+        waiter = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, text=True, encoding="utf-8", env=self.env, cwd=self.script.parent)
+        waiter.stdin.write(json.dumps(payload)); waiter.stdin.close(); time.sleep(.2)
+        self.run_cli("post", "rearm", "--from", "user", "--text", "batch two")
+        waiter.wait(timeout=3); self.assertEqual(2, waiter.returncode)
 
     def new_thread(self, thread_id, *, max_rounds="3", decider="user"):
         self.run_cli(
