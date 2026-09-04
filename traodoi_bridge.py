@@ -1464,36 +1464,107 @@ class EventJournal:
             append_jsonl(thread_path, sequenced)
             return event_seq
 
+    def append_scoped(
+        self,
+        thread_path: str | os.PathLike[str],
+        record: Mapping[str, Any],
+        *,
+        requested_scope: tuple[str, str] | None,
+        legacy_scope: tuple[str, str] | None,
+    ) -> tuple[int, tuple[str, str] | None]:
+        """Append while preserving the thread's first durable context."""
+
+        if not isinstance(record, Mapping):
+            raise ValueError("record must be a mapping")
+
+        def normalize_scope(
+            scope: tuple[str, str] | None, field_name: str
+        ) -> tuple[str, str] | None:
+            if scope is None:
+                return None
+            if not isinstance(scope, tuple) or len(scope) != 2:
+                raise ValueError(f"{field_name} must be a project/channel tuple")
+            context = _app_context(scope[0], scope[1])
+            return (context.project_root, context.channel_id)
+
+        requested = normalize_scope(requested_scope, "requested_scope")
+        legacy = normalize_scope(legacy_scope, "legacy_scope")
+        log_path = Path(thread_path)
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with _exclusive_file_lock(self.sequence_path, timeout=self.lock_timeout):
+            with _append_lock(log_path):
+                events = _read_jsonl_unlocked(log_path)
+                if events:
+                    explicitly_unscoped = _explicit_unscoped_thread(
+                        events, thread_id=log_path.stem
+                    )
+                    actual = _event_delivery_scope(
+                        events,
+                        thread_id=log_path.stem,
+                        legacy_scope=legacy,
+                    )
+                    if actual is None and (
+                        requested is not None or not explicitly_unscoped
+                    ):
+                        raise DegradedStateError(
+                            f"Cannot prove legacy delivery context in {log_path.stem}"
+                        )
+                else:
+                    actual = requested
+
+                sequenced = dict(record)
+                if actual is not None:
+                    sequenced["project_root"], sequenced["channel_id"] = actual
+                elif not events:
+                    sequenced["_traodoi_thread_scope"] = "unscoped"
+                state = _load_event_sequence_state(self.sequence_path)
+                event_seq = state["last_event_seq"] + 1
+                state["last_event_seq"] = event_seq
+                sequenced["event_seq"] = event_seq
+                line = json.dumps(
+                    sequenced, ensure_ascii=False, separators=(",", ":")
+                ) + "\n"
+                write_mapping_atomic(self.sequence_path, state)
+                with log_path.open("a", encoding="utf-8", newline="\n") as handle:
+                    handle.write(line)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                return event_seq, actual
+
+
+def _read_jsonl_unlocked(log_path: Path) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    try:
+        handle = log_path.open("r", encoding="utf-8")
+    except FileNotFoundError:
+        return records
+    try:
+        with handle:
+            for line_number, raw in enumerate(handle, start=1):
+                if not raw.strip():
+                    continue
+                try:
+                    record = json.loads(raw)
+                except json.JSONDecodeError as exc:
+                    raise DegradedStateError(
+                        f"Invalid JSONL record in {log_path} at line {line_number}"
+                    ) from exc
+                if not isinstance(record, dict):
+                    raise DegradedStateError(
+                        f"Non-mapping JSONL record in {log_path} at line {line_number}"
+                    )
+                records.append(record)
+    except UnicodeDecodeError as exc:
+        raise DegradedStateError(f"Invalid UTF-8 JSONL data in {log_path}") from exc
+    return records
+
 
 def read_jsonl_strict(path: str | os.PathLike[str]) -> list[dict[str, Any]]:
     """Read a complete JSONL snapshot or raise a typed degraded-state error."""
 
     log_path = Path(path)
-    records: list[dict[str, Any]] = []
     with _append_lock(log_path):
-        try:
-            handle = log_path.open("r", encoding="utf-8")
-        except FileNotFoundError:
-            return records
-        try:
-            with handle:
-                for line_number, raw in enumerate(handle, start=1):
-                    if not raw.strip():
-                        continue
-                    try:
-                        record = json.loads(raw)
-                    except json.JSONDecodeError as exc:
-                        raise DegradedStateError(
-                            f"Invalid JSONL record in {log_path} at line {line_number}"
-                        ) from exc
-                    if not isinstance(record, dict):
-                        raise DegradedStateError(
-                            f"Non-mapping JSONL record in {log_path} at line {line_number}"
-                        )
-                    records.append(record)
-        except UnicodeDecodeError as exc:
-            raise DegradedStateError(f"Invalid UTF-8 JSONL data in {log_path}") from exc
-    return records
+        return _read_jsonl_unlocked(log_path)
 
 
 def _load_cursor_state(path: Path) -> dict[str, int]:
@@ -1611,6 +1682,7 @@ def _event_delivery_scope(
     thread_id: str,
     legacy_scope: tuple[str, str] | None,
 ) -> tuple[str, str] | None:
+    _explicit_unscoped_thread(events, thread_id=thread_id)
     scopes = set()
     has_unscoped = False
     for record in events:
@@ -1619,7 +1691,12 @@ def _event_delivery_scope(
         if project is None and channel is None:
             has_unscoped = True
             continue
-        if project is None or channel is None or not isinstance(channel, str):
+        if (
+            project is None
+            or channel is None
+            or not isinstance(channel, str)
+            or not channel.strip()
+        ):
             raise DegradedStateError(f"Partial delivery scope in {thread_id}")
         try:
             canonical_project = _canonical_project_root(project)
@@ -1638,6 +1715,28 @@ def _event_delivery_scope(
             )
         return scoped
     return legacy_scope
+
+
+def _explicit_unscoped_thread(
+    events: tuple[dict[str, Any], ...] | list[dict[str, Any]],
+    *,
+    thread_id: str,
+) -> bool:
+    marker_indexes = [
+        index
+        for index, record in enumerate(events)
+        if "_traodoi_thread_scope" in record
+    ]
+    if not marker_indexes:
+        return False
+    if (
+        marker_indexes != [0]
+        or events[0].get("_traodoi_thread_scope") != "unscoped"
+        or "project_root" in events[0]
+        or "channel_id" in events[0]
+    ):
+        raise DegradedStateError(f"Invalid explicit thread scope in {thread_id}")
+    return True
 
 
 def deliver_unread(
@@ -1911,7 +2010,17 @@ def _load_wake_state(path: Path) -> dict[str, Any]:
                         migration_paths = RuntimePaths(home=path.parent)
                         context = _load_legacy_context(migration_paths)
                         if context is None:
-                            context = _load_saved_app_context(migration_paths)
+                            saved_context = _load_saved_app_context(migration_paths)
+                            if saved_context is not None:
+                                # The saved app context is mutable. Pin the
+                                # association before rewriting any v1 wake so a
+                                # later GUI project switch cannot reinterpret
+                                # the retained legacy evidence.
+                                context = ensure_legacy_context(
+                                    migration_paths,
+                                    saved_context.project_root,
+                                    saved_context.channel_id,
+                                )
                     except (InvalidStateError, OSError) as exc:
                         raise DegradedStateError(
                             "Cannot prove legacy wake context; evidence retained"

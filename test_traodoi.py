@@ -874,6 +874,275 @@ class TraoDoiConnectedCliTests(unittest.TestCase):
         self.assertEqual(1, len(claims_b))
         self.assertEqual(channel_b, claims_b[0]["channel_id"])
 
+    def test_existing_thread_keeps_project_scope_after_saved_context_switch(self):
+        self.acquire_app()
+        self.bind_direct()
+        bridge.save_app_context(self.paths, self.project, self.channel)
+        self.run_cli(
+            "new", "--id", "immutable-scope", "--title", "Scoped",
+            "--from", "user", "--text", "created in A",
+        )
+        project_b = self.home / "project-b"
+        bridge.save_app_context(self.paths, project_b, "channel-b")
+
+        self.run_cli(
+            "post", "immutable-scope", "--from", "codex",
+            "--text", "reply while GUI shows B",
+        )
+        self.run_cli(
+            "decide", "immutable-scope", "--by", "user",
+            "--text", "decision while GUI shows B",
+        )
+
+        events = [
+            json.loads(line)
+            for line in (
+                self.bus / "threads" / "immutable-scope.jsonl"
+            ).read_text(encoding="utf-8").splitlines()
+        ]
+        expected = (os.path.normcase(str(self.project.resolve())), self.channel)
+        self.assertEqual(
+            {expected},
+            {(event.get("project_root"), event.get("channel_id")) for event in events},
+        )
+        self.assertFalse(
+            bridge.delivery_cursor_path(
+                self.paths, project_b, "channel-b", "codex"
+            ).exists()
+        )
+
+    def test_post_rejects_mixed_existing_scope_without_changing_evidence(self):
+        project_b = self.home / "project-b"
+        thread = self.bus / "threads" / "mixed-scope.jsonl"
+        bridge.append_jsonl(
+            thread,
+            {
+                "kind": "message",
+                "from": "user",
+                "at": "2026-09-04T12:00:00+07:00",
+                "round": 1,
+                "agree": False,
+                "text": "A",
+                "project_root": os.path.normcase(str(self.project.resolve())),
+                "channel_id": self.channel,
+            },
+        )
+        bridge.append_jsonl(
+            thread,
+            {
+                "kind": "message",
+                "from": "user",
+                "at": "2026-09-04T12:01:00+07:00",
+                "round": 1,
+                "agree": False,
+                "text": "B",
+                "project_root": os.path.normcase(str(project_b.resolve())),
+                "channel_id": "channel-b",
+            },
+        )
+        bridge.save_app_context(self.paths, project_b, "channel-b")
+        original = thread.read_bytes()
+
+        rejected = self.run_cli(
+            "post", "mixed-scope", "--from", "user", "--text", "must reject",
+            success=False,
+        )
+
+        self.assertIn("Mixed delivery contexts", rejected.stderr)
+        self.assertEqual(original, thread.read_bytes())
+
+    def test_post_rejects_unpinned_unscoped_legacy_without_changing_evidence(self):
+        thread = self.bus / "threads" / "unproved-legacy.jsonl"
+        bridge.append_jsonl(
+            thread,
+            {
+                "kind": "message",
+                "from": "user",
+                "at": "2026-09-04T12:00:00+07:00",
+                "round": 1,
+                "agree": False,
+                "text": "unscoped legacy evidence",
+            },
+        )
+        original = thread.read_bytes()
+
+        rejected = self.run_cli(
+            "post", "unproved-legacy", "--from", "user",
+            "--text", "must retain evidence", success=False,
+        )
+
+        self.assertIn("Cannot prove legacy delivery context", rejected.stderr)
+        self.assertEqual(original, thread.read_bytes())
+
+    def test_post_rejects_contradictory_unscoped_marker_without_mutation(self):
+        thread = self.bus / "threads" / "contradictory-marker.jsonl"
+        bridge.append_jsonl(
+            thread,
+            {
+                "kind": "message",
+                "from": "user",
+                "at": "2026-09-04T12:00:00+07:00",
+                "round": 1,
+                "agree": False,
+                "text": "contradictory evidence",
+                "_traodoi_thread_scope": "unscoped",
+                "project_root": os.path.normcase(str(self.project.resolve())),
+                "channel_id": self.channel,
+            },
+        )
+        bridge.save_app_context(self.paths, self.project, self.channel)
+        original = thread.read_bytes()
+
+        rejected = self.run_cli(
+            "post", "contradictory-marker", "--from", "user",
+            "--text", "must retain evidence", success=False,
+        )
+
+        self.assertIn("Invalid explicit thread scope", rejected.stderr)
+        self.assertEqual(original, thread.read_bytes())
+
+    def test_post_rejects_blank_channel_scope_without_mutation(self):
+        thread = self.bus / "threads" / "blank-channel.jsonl"
+        bridge.append_jsonl(
+            thread,
+            {
+                "kind": "message",
+                "from": "user",
+                "at": "2026-09-04T12:00:00+07:00",
+                "round": 1,
+                "agree": False,
+                "text": "invalid blank channel",
+                "project_root": os.path.normcase(str(self.project.resolve())),
+                "channel_id": " ",
+            },
+        )
+        bridge.save_app_context(self.paths, self.project, self.channel)
+        original = thread.read_bytes()
+
+        rejected = self.run_cli(
+            "post", "blank-channel", "--from", "user",
+            "--text", "must retain evidence", success=False,
+        )
+
+        self.assertIn("Partial delivery scope", rejected.stderr)
+        self.assertEqual(original, thread.read_bytes())
+
+    def test_wake_join_reply_stays_in_exact_context_after_gui_switch(self):
+        self.acquire_app()
+        binding = self.bind_direct()
+        bridge.save_app_context(self.paths, self.project, self.channel)
+        self.run_cli(
+            "new", "--id", "wake-reply-scope", "--title", "Scoped wake",
+            "--from", "user", "--text", "message A",
+        )
+        outbox = bridge.WakeOutbox(
+            self.paths.wake_outbox_path, default_project_root=self.project
+        )
+        wake = outbox.get_wake(self.channel, "codex", binding["generation"])
+        project_b = self.home / "project-b"
+        bridge.BindingRegistry(self.paths.bindings_path).bind(
+            project_b, "channel-b", "codex", "session-a"
+        )
+        bridge.save_app_context(self.paths, project_b, "channel-b")
+
+        joined = self.run_cli(
+            "join", "--as", "codex", "--session", "session-a",
+            "--wake-id", wake["wake_id"], "--json",
+        )
+        self.assertIn("message A", joined.stdout)
+        self.run_cli(
+            "post", "wake-reply-scope", "--from", "codex",
+            "--text", "reply A while GUI shows B",
+        )
+
+        events = [
+            json.loads(line)
+            for line in (
+                self.bus / "threads" / "wake-reply-scope.jsonl"
+            ).read_text(encoding="utf-8").splitlines()
+        ]
+        expected = (os.path.normcase(str(self.project.resolve())), self.channel)
+        self.assertEqual(
+            {expected},
+            {(event.get("project_root"), event.get("channel_id")) for event in events},
+        )
+        claims_b = bridge.reconcile_recipient_wakes(
+            self.paths,
+            project_root=project_b,
+            channel_id="channel-b",
+            agents=("codex",),
+            process_alive=lambda _pid: True,
+        )
+        self.assertEqual([], claims_b)
+
+    def test_v1_wake_remains_pinned_to_legacy_a_after_switch_and_reconcile(self):
+        self.acquire_app()
+        binding = self.bind_direct()
+        bridge.save_app_context(self.paths, self.project, self.channel)
+        thread = self.bus / "threads" / "legacy-a.jsonl"
+        upto = bridge.EventJournal(self.paths.event_sequence_path).append(
+            thread,
+            {
+                "kind": "message",
+                "from": "user",
+                "at": "2026-09-04T12:00:00+07:00",
+                "round": 1,
+                "agree": False,
+                "text": "legacy payload A",
+            },
+        )
+        wake_id = "11111111-1111-4111-8111-111111111111"
+        key = json.dumps(
+            [self.channel, "codex", binding["generation"]],
+            separators=(",", ":"),
+        )
+        bridge.write_mapping_atomic(
+            self.paths.wake_outbox_path,
+            {
+                "schema_version": 1,
+                "wakes": {
+                    key: {
+                        "wake_id": wake_id,
+                        "channel_id": self.channel,
+                        "agent": "codex",
+                        "generation": binding["generation"],
+                        "upto_event": upto,
+                        "state": "pending",
+                        "created_at": 100.0,
+                        "attempts": 0,
+                        "last_error": None,
+                        "next_retry_at": None,
+                        "dispatched_at": None,
+                        "dispatch_id": None,
+                        "started_at": None,
+                    }
+                },
+            },
+        )
+        outbox = bridge.WakeOutbox(self.paths.wake_outbox_path)
+        self.assertEqual(wake_id, outbox.get_wake_by_id(wake_id)["wake_id"])
+        project_b = self.home / "project-b"
+        bridge.BindingRegistry(self.paths.bindings_path).bind(
+            project_b, "channel-b", "codex", "session-a"
+        )
+        bridge.save_app_context(self.paths, project_b, "channel-b")
+
+        bridge.reconcile_all_recipient_wakes(
+            self.paths, process_alive=lambda _pid: True
+        )
+        joined = self.run_cli(
+            "join", "--as", "codex", "--session", "session-a",
+            "--wake-id", wake_id, "--json",
+        )
+
+        self.assertIn("legacy payload A", joined.stdout)
+        self.assertIsNone(outbox.get_wake_by_id(wake_id))
+        self.assertFalse(
+            bridge.delivery_cursor_path(
+                self.paths, project_b, "channel-b", "codex"
+            ).exists()
+        )
+
     def test_different_session_without_token_is_occupied_and_never_steals(self):
         self.acquire_app()
         original = self.bind_direct()
@@ -1591,6 +1860,73 @@ class TraoDoiJoinOutputAtomicityTests(unittest.TestCase):
         self.assertEqual("joined", json.loads(output)["status"])
         cursor = bridge.read_mapping(self.bus / "cursors" / "codex.json")
         self.assertEqual(1, cursor["wake-ack-degraded"])
+
+    def test_takeover_waits_for_old_join_delivery_cursor_and_wake_ack(self):
+        self.new_thread("guarded-join", "Owner cu phai giao tron ven")
+        outbox = bridge.WakeOutbox(
+            self.paths.wake_outbox_path, default_project_root=self.project
+        )
+        wake = outbox.claim_wake(
+            self.channel, "codex", 1, upto_event=2, now=100.0
+        )
+        original_deliver = traodoi.deliver_unread
+        delivery_entered = threading.Event()
+        release_delivery = threading.Event()
+        takeover_finished = threading.Event()
+        failures = []
+
+        def blocking_deliver(*args, **kwargs):
+            delivery_entered.set()
+            if not release_delivery.wait(timeout=5):
+                raise TimeoutError("test did not release join delivery")
+            return original_deliver(*args, **kwargs)
+
+        def run_join():
+            try:
+                self.join()
+            except BaseException as exc:
+                failures.append(exc)
+
+        def run_takeover():
+            try:
+                bridge.BindingRegistry(self.paths.bindings_path).bind(
+                    self.project,
+                    self.channel,
+                    "codex",
+                    "session-b",
+                    takeover=True,
+                )
+            except BaseException as exc:
+                failures.append(exc)
+            finally:
+                takeover_finished.set()
+
+        with patch.object(traodoi, "deliver_unread", side_effect=blocking_deliver):
+            joiner = threading.Thread(target=run_join)
+            takeover = threading.Thread(target=run_takeover)
+            joiner.start()
+            self.assertTrue(delivery_entered.wait(timeout=5))
+            takeover.start()
+            try:
+                self.assertFalse(takeover_finished.wait(timeout=0.2))
+            finally:
+                release_delivery.set()
+                joiner.join(timeout=5)
+                takeover.join(timeout=5)
+
+        self.assertFalse(joiner.is_alive())
+        self.assertFalse(takeover.is_alive())
+        self.assertEqual([], failures)
+        self.assertIsNone(outbox.get_wake_by_id(wake["wake_id"]))
+        self.assertEqual(
+            {"guarded-join": 1},
+            bridge.read_mapping(self.bus / "cursors" / "codex.json"),
+        )
+        current = bridge.BindingRegistry(self.paths.bindings_path).get(
+            self.project, self.channel, "codex"
+        )
+        self.assertEqual("session-b", current["session_id"])
+        self.assertEqual(2, current["generation"])
 
     def test_join_barrier_never_acks_past_reserved_unseen_lower_sequence(self):
         threads_path = self.bus / "threads"

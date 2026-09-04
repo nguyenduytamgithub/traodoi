@@ -89,9 +89,9 @@ snapshot.
   self-acceptance because it would recursively interrupt the accepting task;
   queue argv, version probing and delivery are tested with a disposable fake
   executable.
-- The final live queue/cutover acceptance has not run for this review build;
-  durable wake recovery and exact `wake_id` handoff are covered by disposable
-  regressions only.
+- The current checkout has not been reinstalled, relaunched, or live-accepted;
+  durable wake recovery, immutable thread scope, and exact `wake_id` handoff
+  are covered by disposable regressions only pending review approval.
 - Legacy events without project/channel fields are pinned once to the saved
   migration context. A mixed or unprovable association reports `DEGRADED` and
   retains evidence; it is never silently delivered into another context.

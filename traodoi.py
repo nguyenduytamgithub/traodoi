@@ -31,6 +31,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from traodoi_bridge import (
+    AppContext,
     AppLease,
     BindingConflictError,
     BindingRegistry,
@@ -268,25 +269,56 @@ class _EventSequence(int):
         return instance
 
 
-def _append(path, record):
+_AUTO_APPEND_CONTEXT = object()
+
+
+def _append(
+    path,
+    record,
+    *,
+    fixed_context=_AUTO_APPEND_CONTEXT,
+):
     """Ghi mot event co sequence duy nhat tren toan bus va tra ve sequence."""
-    try:
-        context = resolve_app_context(RUNTIME_PATHS)
-    except Exception:
-        # Adapter context is observational; never block the durable chat append.
-        context = None
-    persisted = dict(record)
-    if context is not None:
-        persisted["project_root"] = context.project_root
-        persisted["channel_id"] = context.channel_id
+    if fixed_context is _AUTO_APPEND_CONTEXT:
         try:
-            ensure_legacy_context(
+            context = resolve_app_context(RUNTIME_PATHS)
+        except Exception:
+            # A fully scoped thread remains writable without mutable app config.
+            context = None
+    else:
+        context = fixed_context
+    legacy = None
+    if context is not None:
+        try:
+            legacy = ensure_legacy_context(
                 RUNTIME_PATHS, context.project_root, context.channel_id
             )
         except Exception:
             pass
-    event_seq = EventJournal(RUNTIME_PATHS.event_sequence_path).append(path, persisted)
-    return _EventSequence(event_seq, context)
+    event_seq, actual_scope = EventJournal(
+        RUNTIME_PATHS.event_sequence_path
+    ).append_scoped(
+        path,
+        record,
+        requested_scope=(
+            None
+            if context is None
+            else (context.project_root, context.channel_id)
+        ),
+        legacy_scope=(
+            None
+            if legacy is None
+            else (legacy.project_root, legacy.channel_id)
+        ),
+    )
+    actual_context = (
+        None
+        if actual_scope is None
+        else AppContext(
+            project_root=actual_scope[0], channel_id=actual_scope[1]
+        )
+    )
+    return _EventSequence(event_seq, actual_context)
 
 
 def _dispatch_codex_wake_best_effort(paths, context, *, dispatcher=None):
@@ -549,7 +581,7 @@ def cmd_new(args):
     if args.sender != "user" and decider != "user":
         raise SystemExit("Chi chu du an moi duoc dat agent lam nguoi chot.")
     created = _now()
-    _append(path, {
+    meta_seq = _append(path, {
         "kind": "meta", "id": thread_id, "title": args.title,
         "max_rounds": int(args.max_rounds or cfg["max_rounds"]),
         "decider": decider,
@@ -557,10 +589,14 @@ def cmd_new(args):
         "context": _repo_context(),
         "debate_allowed": bool(getattr(args, "debate", False)),
     })
-    message_seq = _append(path, {
-        "kind": "message", "from": args.sender, "at": created,
-        "round": 1, "agree": False, "text": body,
-    })
+    message_seq = _append(
+        path,
+        {
+            "kind": "message", "from": args.sender, "at": created,
+            "round": 1, "agree": False, "text": body,
+        },
+        fixed_context=meta_seq.context,
+    )
     _queue_wakes_best_effort(args.sender, message_seq)
     _log_event(f"NEW  {thread_id}  <- {args.sender}: {args.title}")
     print(f"Da tao thread: {thread_id}")
@@ -1471,33 +1507,60 @@ def cmd_join(args):
         sys.stdout.write(value)
         sys.stdout.flush()
 
-    deliver_unread(
-        delivery_cursor_path(
-            paths, context.project_root, context.channel_id, args.agent
-        ),
-        args.agent,
-        thread_paths,
-        render=render,
-        output=output,
-        sequence_path=paths.event_sequence_path,
-        delivery_scope=(context.project_root, context.channel_id),
-        legacy_scope=(legacy.project_root, legacy.channel_id),
-    )
-    try:
-        _ack_wake_coverage(
-            paths,
-            context,
-            binding,
+    expected_session = binding["session_id"]
+    expected_generation = binding["generation"]
+    with registry.endpoint_guard(
+        context.project_root, context.channel_id, args.agent
+    ):
+        current = registry.get(
+            context.project_root, context.channel_id, args.agent
+        )
+        if (
+            current is None
+            or current["session_id"] != expected_session
+            or current["generation"] != expected_generation
+        ):
+            return _join_noop(
+                "wake_stale" if wake is not None else "occupied",
+                "Binding ownership changed before delivery.",
+                quiet=bool(args.quiet_unbound),
+                as_json=bool(args.json),
+            )
+        if not AppLease.is_live(paths.app_lease_path):
+            return _join_noop(
+                "app_inactive",
+                "TraoDoi app is not live.",
+                quiet=bool(args.quiet_unbound),
+                as_json=bool(args.json),
+            )
+        binding = current
+        deliver_unread(
+            delivery_cursor_path(
+                paths, context.project_root, context.channel_id, args.agent
+            ),
             args.agent,
-            coverage["upto"],
-            wake_id=None if wake is None else wake["wake_id"],
+            thread_paths,
+            render=render,
+            output=output,
+            sequence_path=paths.event_sequence_path,
+            delivery_scope=(context.project_root, context.channel_id),
+            legacy_scope=(legacy.project_root, legacy.channel_id),
         )
-    except Exception as exc:
-        # Cursor/output are already durable. Ack health is observational only.
-        print(
-            f"CANH BAO DEGRADED: khong ack duoc wake ({exc}).",
-            file=sys.stderr,
-        )
+        try:
+            _ack_wake_coverage(
+                paths,
+                context,
+                binding,
+                args.agent,
+                coverage["upto"],
+                wake_id=None if wake is None else wake["wake_id"],
+            )
+        except Exception as exc:
+            # Cursor/output are already durable. Ack health is observational only.
+            print(
+                f"CANH BAO DEGRADED: khong ack duoc wake ({exc}).",
+                file=sys.stderr,
+            )
     return 0
 
 

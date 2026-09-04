@@ -145,7 +145,10 @@ không thể chặn tiến trình cố tình bỏ qua advisory lock.
    chưa vừa còn unread; tin riêng lẻ quá lớn được giữ nguyên trong
    `delivery_artifacts/` và context chỉ mang path + digest. `--full` chỉ dành
    cho export tay, không dùng trong hook. Mỗi join dùng cursor riêng theo
-   project/channel/agent. Event migration cũ chưa có scope chỉ thuộc
+   project/channel/agent. Scope của thread được chốt từ event bền vững đầu
+   tiên: sau `new` ở A, mọi `post`, `decide` và meta update tiếp theo vẫn thuộc
+   A dù GUI đang hiển thị B; reply sau wake A cũng không bị chuyển sang B.
+   Event migration cũ chưa có scope chỉ thuộc
    `legacy-context.json` được chốt một lần từ saved migration context; event
    mixed/unprovable làm bridge báo `DEGRADED` và giữ nguyên bằng chứng thay vì
    trộn hai dự án.

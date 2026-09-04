@@ -624,6 +624,40 @@ class WakeOutboxTests(unittest.TestCase):
         persisted = read_mapping(self.path)
         self.assertEqual(bridge.WAKE_SCHEMA_VERSION, persisted["schema_version"])
         self.assertEqual(4, len(json.loads(next(iter(persisted["wakes"])))))
+        self.assertEqual(
+            {
+                "schema_version": 1,
+                "project_root": os.path.normcase(str(project.resolve())),
+                "channel_id": "channel-1",
+            },
+            read_mapping(paths.legacy_context_path),
+        )
+
+    def test_v1_migration_retains_evidence_when_legacy_pin_cannot_be_written(self):
+        self._write_v1_unscoped_wake()
+        paths = bridge.RuntimePaths(home=self.home)
+        project = self.home / "legacy project"
+        bridge.save_app_context(paths, project, "channel-1")
+        original_outbox = self.path.read_bytes()
+        original_write = bridge.write_mapping_atomic
+
+        def fail_legacy_pin(path, value):
+            if Path(path) == paths.legacy_context_path:
+                raise OSError("legacy pin failed")
+            return original_write(path, value)
+
+        with patch.object(
+            bridge, "write_mapping_atomic", side_effect=fail_legacy_pin
+        ):
+            with self.assertRaisesRegex(
+                bridge.DegradedStateError, "legacy wake context"
+            ):
+                bridge.WakeOutbox(self.path).get_wake_by_id(
+                    "11111111-1111-4111-8111-111111111111"
+                )
+
+        self.assertEqual(original_outbox, self.path.read_bytes())
+        self.assertFalse(paths.legacy_context_path.exists())
 
     def test_v1_unscoped_wake_without_provable_context_is_retained_degraded(self):
         self._write_v1_unscoped_wake()
