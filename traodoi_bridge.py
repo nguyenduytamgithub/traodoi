@@ -569,6 +569,12 @@ def _load_legacy_context(paths: RuntimePaths) -> AppContext | None:
     return context
 
 
+def load_legacy_context(paths: RuntimePaths) -> AppContext | None:
+    """Read the immutable legacy association without mutable app config."""
+
+    return _load_legacy_context(paths)
+
+
 def ensure_legacy_context(
     paths: RuntimePaths,
     project_root: str | os.PathLike[str],
@@ -1495,16 +1501,19 @@ class EventJournal:
             with _append_lock(log_path):
                 events = _read_jsonl_unlocked(log_path)
                 if events:
-                    explicitly_unscoped = _explicit_unscoped_thread(
-                        events, thread_id=log_path.stem
-                    )
-                    actual = _event_delivery_scope(
+                    resolved_scope = _event_delivery_scope(
                         events,
                         thread_id=log_path.stem,
                         legacy_scope=legacy,
                     )
-                    if actual is None and (
-                        requested is not None or not explicitly_unscoped
+                    actual = (
+                        None
+                        if resolved_scope is _EXPLICIT_UNSCOPED_SCOPE
+                        else resolved_scope
+                    )
+                    if (
+                        resolved_scope is not _EXPLICIT_UNSCOPED_SCOPE
+                        and actual is None
                     ):
                         raise DegradedStateError(
                             f"Cannot prove legacy delivery context in {log_path.stem}"
@@ -1676,13 +1685,17 @@ def _validated_delivery_messages(
     return tuple(messages)
 
 
+_EXPLICIT_UNSCOPED_SCOPE = object()
+
+
 def _event_delivery_scope(
     events: tuple[dict[str, Any], ...] | list[dict[str, Any]],
     *,
     thread_id: str,
     legacy_scope: tuple[str, str] | None,
-) -> tuple[str, str] | None:
-    _explicit_unscoped_thread(events, thread_id=thread_id)
+) -> tuple[str, str] | object | None:
+    if _explicit_unscoped_thread(events, thread_id=thread_id):
+        return _EXPLICIT_UNSCOPED_SCOPE
     scopes = set()
     has_unscoped = False
     for record in events:
@@ -1732,8 +1745,10 @@ def _explicit_unscoped_thread(
     if (
         marker_indexes != [0]
         or events[0].get("_traodoi_thread_scope") != "unscoped"
-        or "project_root" in events[0]
-        or "channel_id" in events[0]
+        or any(
+            "project_root" in record or "channel_id" in record
+            for record in events
+        )
     ):
         raise DegradedStateError(f"Invalid explicit thread scope in {thread_id}")
     return True

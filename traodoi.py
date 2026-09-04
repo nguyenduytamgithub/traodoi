@@ -47,6 +47,7 @@ from traodoi_bridge import (
     dispatch_codex_pending_once,
     delivery_cursor_path,
     ensure_legacy_context,
+    load_legacy_context,
     queue_recipient_wakes,
     reconcile_all_recipient_wakes,
     reconcile_recipient_wakes,
@@ -279,6 +280,10 @@ def _append(
     fixed_context=_AUTO_APPEND_CONTEXT,
 ):
     """Ghi mot event co sequence duy nhat tren toan bus va tra ve sequence."""
+    try:
+        legacy = load_legacy_context(RUNTIME_PATHS)
+    except Exception:
+        legacy = None
     if fixed_context is _AUTO_APPEND_CONTEXT:
         try:
             context = resolve_app_context(RUNTIME_PATHS)
@@ -287,8 +292,7 @@ def _append(
             context = None
     else:
         context = fixed_context
-    legacy = None
-    if context is not None:
+    if legacy is None and context is not None:
         try:
             legacy = ensure_legacy_context(
                 RUNTIME_PATHS, context.project_root, context.channel_id
@@ -402,8 +406,9 @@ def _safe_refresh_cycle(refresh, schedule_next, report_error):
 
 def _queue_wakes_best_effort(sender, event_seq, *, codex_dispatcher=None):
     try:
-        context = getattr(event_seq, "context", None)
-        if context is None:
+        if hasattr(event_seq, "context"):
+            context = event_seq.context
+        else:
             context = resolve_app_context(RUNTIME_PATHS)
         if context is None:
             return []

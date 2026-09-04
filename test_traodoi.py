@@ -1027,6 +1027,120 @@ class TraoDoiConnectedCliTests(unittest.TestCase):
         self.assertIn("Partial delivery scope", rejected.stderr)
         self.assertEqual(original, thread.read_bytes())
 
+    def test_explicit_unscoped_thread_is_excluded_from_bound_project_join(self):
+        self.run_cli(
+            "new", "--id", "explicit-unscoped-join", "--title", "Unscoped",
+            "--from", "user", "--text", "must stay outside every project",
+        )
+        thread = self.bus / "threads" / "explicit-unscoped-join.jsonl"
+        events = [json.loads(line) for line in thread.read_text(
+            encoding="utf-8"
+        ).splitlines()]
+        self.assertEqual("unscoped", events[0]["_traodoi_thread_scope"])
+        self.acquire_app()
+        self.bind_direct()
+        bridge.save_app_context(self.paths, self.project, self.channel)
+
+        joined = self.run_cli(
+            "join", "--as", "codex", "--session", "session-a", "--json",
+        )
+
+        payload = json.loads(joined.stdout)
+        self.assertEqual([], payload["untrusted_channel_data"]["delivery"])
+        cursor = bridge.read_mapping(bridge.delivery_cursor_path(
+            self.paths, self.project, self.channel, "codex"
+        ))
+        self.assertNotIn("explicit-unscoped-join", cursor)
+
+    def test_explicit_unscoped_post_never_claims_bound_project_wake(self):
+        self.run_cli(
+            "new", "--id", "explicit-unscoped-post", "--title", "Unscoped",
+            "--from", "user", "--text", "unscoped seed",
+        )
+        self.acquire_app()
+        binding = self.bind_direct()
+        bridge.save_app_context(self.paths, self.project, self.channel)
+
+        self.run_cli(
+            "post", "explicit-unscoped-post", "--from", "user",
+            "--text", "still unscoped after selecting A",
+        )
+
+        thread = self.bus / "threads" / "explicit-unscoped-post.jsonl"
+        events = [json.loads(line) for line in thread.read_text(
+            encoding="utf-8"
+        ).splitlines()]
+        self.assertTrue(all(
+            "project_root" not in event and "channel_id" not in event
+            for event in events
+        ))
+        outbox = bridge.WakeOutbox(
+            self.paths.wake_outbox_path, default_project_root=self.project
+        )
+        self.assertIsNone(
+            outbox.get_wake(self.channel, "codex", binding["generation"])
+        )
+        joined = self.run_cli(
+            "join", "--as", "codex", "--session", "session-a", "--json",
+        )
+        payload = json.loads(joined.stdout)
+        self.assertEqual([], payload["untrusted_channel_data"]["delivery"])
+        cursor = bridge.read_mapping(bridge.delivery_cursor_path(
+            self.paths, self.project, self.channel, "codex"
+        ))
+        self.assertNotIn("explicit-unscoped-post", cursor)
+
+    def test_valid_legacy_marker_scopes_posts_without_valid_app_config(self):
+        self.acquire_app()
+        registry = bridge.BindingRegistry(self.paths.bindings_path)
+        registry.bind(self.project, self.channel, "codex", "session-a")
+        project_b = self.home / "project-b"
+        registry.bind(project_b, "channel-b", "codex", "session-a")
+        bridge.ensure_legacy_context(self.paths, self.project, self.channel)
+        canonical_a = os.path.normcase(str(self.project.resolve()))
+
+        for thread_id, config_bytes in (
+            ("legacy-no-config", None),
+            ("legacy-corrupt-config", b"[]"),
+        ):
+            with self.subTest(thread_id=thread_id):
+                if config_bytes is None:
+                    self.paths.app_config_path.unlink(missing_ok=True)
+                else:
+                    self.paths.app_config_path.write_bytes(config_bytes)
+                thread = self.bus / "threads" / f"{thread_id}.jsonl"
+                bridge.append_jsonl(
+                    thread,
+                    {
+                        "kind": "message",
+                        "from": "user",
+                        "at": "2026-09-04T12:00:00+07:00",
+                        "round": 1,
+                        "agree": False,
+                        "text": f"legacy seed {thread_id}",
+                    },
+                )
+
+                self.run_cli(
+                    "post", thread_id, "--from", "codex",
+                    "--text", f"scoped reply {thread_id}",
+                )
+
+                events = [json.loads(line) for line in thread.read_text(
+                    encoding="utf-8"
+                ).splitlines()]
+                self.assertEqual(canonical_a, events[-1]["project_root"])
+                self.assertEqual(self.channel, events[-1]["channel_id"])
+
+        claims_b = bridge.reconcile_recipient_wakes(
+            self.paths,
+            project_root=project_b,
+            channel_id="channel-b",
+            agents=("codex",),
+            process_alive=lambda _pid: True,
+        )
+        self.assertEqual([], claims_b)
+
     def test_wake_join_reply_stays_in_exact_context_after_gui_switch(self):
         self.acquire_app()
         binding = self.bind_direct()
@@ -1187,6 +1301,7 @@ class TraoDoiConnectedCliTests(unittest.TestCase):
     def test_join_context_contains_rules_open_summaries_and_global_unread_order(self):
         self.acquire_app()
         self.bind_direct()
+        bridge.save_app_context(self.paths, self.project, self.channel)
         for thread_id, text in (("z-first", "Tin thu nhat"), ("a-second", "Tin thu hai")):
             self.run_cli(
                 "new", "--id", thread_id, "--title", thread_id,
@@ -1723,6 +1838,7 @@ class TraoDoiJoinOutputAtomicityTests(unittest.TestCase):
         bridge.BindingRegistry(self.paths.bindings_path).bind(
             self.project, self.channel, "codex", "session-a"
         )
+        bridge.save_app_context(self.paths, self.project, self.channel)
         traodoi._EVENTS_CACHE.clear()
 
     def new_thread(self, thread_id, text, *, title="Atomic"):

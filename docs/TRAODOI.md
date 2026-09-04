@@ -151,7 +151,10 @@ không thể chặn tiến trình cố tình bỏ qua advisory lock.
    Event migration cũ chưa có scope chỉ thuộc
    `legacy-context.json` được chốt một lần từ saved migration context; event
    mixed/unprovable làm bridge báo `DEGRADED` và giữ nguyên bằng chứng thay vì
-   trộn hai dự án.
+   trộn hai dự án. Thread tạo ở phiên bản hiện tại khi chưa chọn context có
+   marker explicit-unscoped: chọn/bind A về sau cũng không nhập thread đó vào A,
+   không giao, tăng cursor hay tạo wake cho A. Muốn giao theo project thì tạo
+   thread mới sau khi đã chọn context.
    Wake outbox schema 2 migrate wake schema 1 qua đúng durable legacy context;
    wake Claude schema 1 ở trạng thái `dispatched` được đưa về retryable vì hook
    cũ ghi trạng thái đó trước stderr/exit 2.

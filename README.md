@@ -95,6 +95,10 @@ snapshot.
 - Legacy events without project/channel fields are pinned once to the saved
   migration context. A mixed or unprovable association reports `DEGRADED` and
   retains evidence; it is never silently delivered into another context.
+- A current-version thread created while no app context exists is marked
+  explicitly unscoped. Selecting or binding project A later does not absorb,
+  deliver, cursor, or wake that thread; create a new thread after selecting A
+  when project delivery is wanted.
 - Wake outbox schema v2 explicitly migrates valid v1 three-part wakes through
   that durable legacy context. Old Claude `dispatched` records become
   retryable because the v1 hook recorded them before the exit-2 side effect.

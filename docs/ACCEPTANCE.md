@@ -10,10 +10,10 @@ Codex queue was invoked.
 
 | ID | Gate | Result | Concrete evidence |
 |---|---|---|---|
-| T01 | Unbound zero wake | **PASS — automated** | `test_traodoi_bridge.RecipientWakeTests.test_unbound_disabled_and_dead_app_recipients_are_not_claimed` and `test_traodoi.TraoDoiGovernanceTests.test_unconfigured_runtime_is_a_true_wake_noop`. |
+| T01 | Unbound zero wake | **PASS — automated** | `test_traodoi_bridge.RecipientWakeTests.test_unbound_disabled_and_dead_app_recipients_are_not_claimed`, `test_traodoi.TraoDoiGovernanceTests.test_unconfigured_runtime_is_a_true_wake_noop`, `test_traodoi.TraoDoiConnectedCliTests.test_explicit_unscoped_thread_is_excluded_from_bound_project_join`, and `test_explicit_unscoped_post_never_claims_bound_project_wake`. |
 | T02 | App lease expiry/close | **PASS — automated** | `test_traodoi_bridge.AppLeaseTests.test_is_live_rejects_stale_heartbeat_and_dead_process`, `test_missing_lease_is_not_live_and_close_is_a_safe_noop`, and `test_old_owner_cannot_heartbeat_over_or_close_new_lease`. |
 | T03 | Claude automatic context | **PASS — automated** | `test_adapters.ClaudeHookTests.test_session_start_returns_bounded_context_and_exact_healthy_receipt` proves official bounded `additionalContext`; `test_session_start_resolves_exact_binding_after_gui_context_switch` proves `cwd + session_id` resolves the bound context independently of mutable GUI selection. `test_stop_singleton_identity_is_scoped_by_canonical_project` proves A/B waiters cannot collide. Invalid/unbound cases return `{}`. Current cutover intentionally has no guessed Claude binding. |
-| T04 | Codex first-turn join | **PASS — automated/configured** | `test_traodoi.TraoDoiConnectedCliTests.test_same_session_join_refreshes_without_generation_bump_and_uses_saved_context`, `test_existing_thread_keeps_project_scope_after_saved_context_switch`, `test_wake_id_join_reply_stays_in_exact_context_after_gui_switch`, `test_v1_wake_remains_pinned_to_legacy_a_after_switch_and_reconcile`, and `test_wake_id_join_never_delivers_or_advances_another_context`; the managed block distinguishes cwd-based first turn from exact opaque wake-id join. A recursive live call to this accepting task was deliberately excluded. |
+| T04 | Codex first-turn join | **PASS — automated/configured** | `test_traodoi.TraoDoiConnectedCliTests.test_same_session_join_refreshes_without_generation_bump_and_uses_saved_context`, `test_existing_thread_keeps_project_scope_after_saved_context_switch`, `test_valid_legacy_marker_scopes_posts_without_valid_app_config`, `test_wake_id_join_reply_stays_in_exact_context_after_gui_switch`, `test_v1_wake_remains_pinned_to_legacy_a_after_switch_and_reconcile`, and `test_wake_id_join_never_delivers_or_advances_another_context`; the managed block distinguishes cwd-based first turn from exact opaque wake-id join. A recursive live call to this accepting task was deliberately excluded. |
 | T05 | One active chat | **PASS — automated** | `test_traodoi_bridge.BindingRegistryTests.test_different_session_conflicts_without_explicit_takeover`, `test_explicit_takeover_changes_session_and_increments_generation`, stale-owner CAS tests, and `test_traodoi.TraoDoiJoinOutputAtomicityTests.test_takeover_waits_for_old_join_delivery_cursor_and_wake_ack`, which serializes output/cursor/ack before takeover becomes active. |
 | T06 | Ten-message coalescing while busy | **PASS — automated** | `test_traodoi_bridge.WakeOutboxTests.test_ten_claims_for_same_generation_coalesce_to_one_pending_wake` and `test_adapters.AdapterStateTests.test_concurrent_codex_dispatch_has_one_runner_and_monotonic_coalescing`. |
 | T07 | Post-snapshot delivery | **PASS — automated** | `test_traodoi_bridge.CursorDeliveryContinuationTests.test_message_appended_after_snapshot_remains_unread`, `test_traodoi.TraoDoiJoinOutputAtomicityTests.test_join_barrier_never_acks_past_reserved_unseen_lower_sequence`, and `test_join_coverage_includes_trailing_meta_after_delivered_decision`. |
@@ -45,6 +45,12 @@ Codex queue was invoked.
   `C:\Users\Admin\AppData\Local\Temp\traodoi-third-review-final-dfff2ed8ca9841bc912cb1cf3125b160`
   ran the same command with `TRAODOI_HOME` set →
   `Ran 196 tests in 75.044s`, `OK`.
+- Fourth-review normal environment: `python -m unittest discover -p "test_*.py"`
+  → `Ran 199 tests in 88.249s`, `OK`.
+- Fourth-review temporary runtime
+  `C:\Users\Admin\AppData\Local\Temp\traodoi-fourth-review-1e0eef2277824c4ab4d2a5fbeee97ad8`
+  ran the same command with `TRAODOI_HOME` set →
+  `Ran 199 tests in 87.443s`, `OK`.
 - Disposable adapter runtime
   `C:\Users\Admin\AppData\Local\Temp\traodoi-task6-smoke-26160eb35c0d4dfb802628962f545e96`:
   a fake executable handled `--version` and one queue request. It was the only
