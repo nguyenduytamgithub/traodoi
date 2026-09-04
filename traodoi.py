@@ -887,7 +887,7 @@ def cmd_view(args):
     # Chi hien khi that su can go "tiep" - xem ham refresh ben duoi.
 
     state_ref = {"ids": [], "current": None, "sig": None,
-                 "pending_new": False, "queued": {}}
+                 "pending_new": False, "queued": {}, "baselines": {}}
 
     # Hai khung duoi duoc xep TRUOC va ghim day (side="bottom"): trong Tk,
     # widget xep truoc duoc chia cho truoc, nen chung luon hien du man hinh
@@ -1128,12 +1128,16 @@ def cmd_view(args):
         # Bang do "can go tiep": co tin cho lau ma agent van ranh -> no khong
         # lang nghe. Nguong 45 giay de khong nhay lien tuc luc no vua nhan viec.
         alerts = []
+        guidance = {
+            "claude": "Nếu Claude chưa được mở/resume, hãy gõ một câu trong ô Claude để nó bắt đầu nghe.",
+            "codex": "Mở task Codex đúng project và gửi “đọc TraoDoi” để task chạy join.",
+        }
         for agent in ("codex", "claude"):
             count, age = pending_for(agent)
             if count and age >= 45 and get_presence(agent).get(
                     "state") != "thinking":
-                alerts.append(f"{agent.upper()} chua nghe ({count} tin, cho "
-                              f"{age}s) -> go 'tiep' vao cua so cua {agent}")
+                alerts.append(f"{agent.upper()} KHÔNG PHẢN HỒI ({count} tin, "
+                              f"chờ {age}s). {guidance[agent]}")
         if alerts:
             nudge_var.set("   ".join(alerts))
             nudge.pack(fill="x", padx=8, pady=(0, 4), after=top)
@@ -1200,8 +1204,24 @@ def cmd_view(args):
             text.configure(state="disabled")
             state_ref["sig"] = None
         thread_id = state_ref["current"]
-        touch_app(bridge_paths, project, thread_id or "", pid=os.getpid())
-        codex_status = listener_status(bridge_paths, "codex")
+        try:
+            app_state = touch_app(bridge_paths, project, thread_id or "", pid=os.getpid())
+        except InvalidStateError as exc:
+            status_var.set(f"LỖI: {exc}")
+            nudge_var.set(str(exc)); nudge.pack(fill="x", padx=8, pady=(0, 4), after=top)
+            root.after(max(1000, int(args.interval) * 1000), refresh)
+            return
+        baselines = {}
+        for agent in ("claude", "codex"):
+            session = app_state.get(f"{agent}_session")
+            key = (agent, session, thread_id)
+            if session and thread_id and key not in state_ref["baselines"]:
+                try:
+                    state_ref["baselines"][key] = int(_load_cursor(agent).get(thread_id, 0))
+                except (TypeError, ValueError):
+                    state_ref["baselines"][key] = 0
+            baselines[agent] = state_ref["baselines"].get(key)
+        wake_error = False
         if thread_id:
             prior = state_ref["queued"].get(thread_id, QueueResult(0, 0, "IDLE"))
             queued = queue_codex_once(bridge_paths, project, after=prior.queued,
@@ -1209,9 +1229,10 @@ def cmd_view(args):
             if (queued.status, prior.status, queued.attempted) == \
                     ("IDLE", "WAKE_ERROR", prior.attempted): queued = prior
             state_ref["queued"][thread_id] = queued
-            if queued.status == "WAKE_ERROR": codex_status += "/WAKE_ERROR"
-        status_var.set("CLAUDE: " + listener_status(bridge_paths, "claude")
-                       + "  |  CODEX: " + codex_status)
+            wake_error = queued.status == "WAKE_ERROR"
+        status_var.set("CLAUDE: " + listener_status(bridge_paths, "claude",
+            baseline=baselines["claude"]) + "  |  CODEX: " + listener_status(
+            bridge_paths, "codex", baseline=baselines["codex"], wake_error=wake_error))
         if thread_id:
             st = fold(_read_events(thread_id))
             # Chu ky noi dung: chi ve lai khi that su co gi doi. Truoc day ve

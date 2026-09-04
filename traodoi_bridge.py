@@ -19,6 +19,10 @@ class InvalidStateError(RuntimeError):
 class RuntimePaths:
     home: Path
 
+    @property
+    def bindings_file(self) -> Path:
+        return self.home / "bindings.json"
+
     @classmethod
     def resolve(cls) -> RuntimePaths:
         override = os.environ.get("TRAODOI_HOME")
@@ -29,8 +33,42 @@ class RuntimePaths:
 
 _APP_FIELDS = {"pid", "heartbeat_at", "project", "channel",
                "claude_session", "codex_session"}
+_BINDINGS_FIELDS = {"version", "last_project", "projects"}
+_SESSION_FIELDS = {"claude_session", "codex_session"}
 def _project(path):
-    return Path(path).expanduser().resolve(strict=False)
+    return Path(os.path.normcase(str(Path(path).expanduser().resolve(strict=False))))
+def _current_project(path):
+    project = _project(path)
+    if not project.is_dir():
+        raise InvalidStateError(f"Project directory does not exist: {project}")
+    return str(project)
+def _read_bindings(paths):
+    if not paths.bindings_file.exists():
+        return {"version": 1, "last_project": None, "projects": {}}
+    state = read_mapping(paths.bindings_file)
+    projects = state.get("projects")
+    invalid = (set(state) != _BINDINGS_FIELDS or state.get("version") != 1
+        or isinstance(state.get("version"), bool) or not isinstance(projects, dict)
+        or state.get("last_project") is not None and not isinstance(state.get("last_project"), str))
+    if not invalid:
+        for project, sessions in projects.items():
+            if (not isinstance(project, str) or project != str(_project(project))
+                    or not isinstance(sessions, dict) or set(sessions) != _SESSION_FIELDS
+                    or any(value is not None and not isinstance(value, str) for value in sessions.values())):
+                invalid = True
+                break
+    if not invalid and state["last_project"] is not None and state["last_project"] not in projects:
+        invalid = True
+    if invalid:
+        raise InvalidStateError(f"Invalid bindings.json: {paths.bindings_file}")
+    return state
+def _remember_binding(paths, project, claude_session, codex_session):
+    state = _read_bindings(paths)
+    sessions = {"claude_session": claude_session, "codex_session": codex_session}
+    if state["last_project"] != project or state["projects"].get(project) != sessions:
+        state["last_project"] = project
+        state["projects"][project] = sessions
+        write_mapping_atomic(paths.bindings_file, state)
 def _read_app(paths):
     state = read_mapping(paths.home / "app.json"); heartbeat = state.get("heartbeat_at")
     invalid = state and (set(state) != _APP_FIELDS or isinstance(heartbeat, bool)
@@ -43,22 +81,29 @@ def _read_app(paths):
 def _app_live(state, now=None):
     return bool(state) and (time.time() if now is None else now) - state["heartbeat_at"] <= 30
 def touch_app(paths, project, channel, *, pid=None, now=None):
-    current = _read_app(paths); canonical = str(_project(project))
+    current = _read_app(paths); canonical = _current_project(project)
+    bindings = _read_bindings(paths)
     app_pid = os.getpid() if pid is None else pid
-    same = current.get("project") == canonical and current.get("pid") == app_pid
+    same = bool(current.get("project")) and str(_project(current["project"])) == canonical
+    remembered = bindings["projects"].get(canonical, {})
     state = {"pid": app_pid, "heartbeat_at": time.time() if now is None else now,
              "project": canonical, "channel": channel,
-             "claude_session": current.get("claude_session") if same else None,
-             "codex_session": current.get("codex_session") if same else None}
+             "claude_session": current.get("claude_session") if same else remembered.get("claude_session"),
+             "codex_session": current.get("codex_session") if same else remembered.get("codex_session")}
+    _remember_binding(paths, canonical, state["claude_session"], state["codex_session"])
     write_mapping_atomic(paths.home / "app.json", state)
     return state
 def bind_session(paths, agent, project, session, *, now=None):
     if agent not in {"claude", "codex"} or not session:
         return None
     state = _read_app(paths)
-    if not _app_live(state, now) or _project(state["project"]) != _project(project) or not state["channel"]:
+    canonical = str(_project(project))
+    if (not _app_live(state, now) or str(_project(state["project"])) != canonical
+            or not state["channel"]):
         return None
+    state["project"] = canonical
     state[f"{agent}_session"] = session
+    _remember_binding(paths, canonical, state.get("claude_session"), state.get("codex_session"))
     write_mapping_atomic(paths.home / "app.json", state)
     return state["channel"]
 def active_channel(paths, agent, project, session, *, now=None):
@@ -84,10 +129,7 @@ def _messages(paths, channel):
 def channel_message_count(paths, channel):
     return len(_messages(paths, channel))
 def unread_info(paths, agent, channel, *, now=None):
-    try:
-        seen = int(read_mapping(paths.home / "cursors" / f"{agent}.json").get(channel, 0))
-    except (InvalidStateError, OSError, ValueError, json.JSONDecodeError):
-        seen = 0
+    seen = _cursor_position(paths, agent, channel)
     events = _messages(paths, channel)
     unread = [event for i, event in enumerate(events, 1)
               if i > seen and event.get("from") != agent]
@@ -98,17 +140,28 @@ def unread_info(paths, agent, channel, *, now=None):
     except (KeyError, TypeError, ValueError):
         return len(events), len(unread), None
     return len(events), len(unread), max(0, int((time.time() if now is None else now) - oldest))
-def listener_status(paths, agent, *, now=None):
+def _cursor_position(paths, agent, channel):
+    try:
+        return int(read_mapping(paths.home / "cursors" / f"{agent}.json").get(channel, 0))
+    except (InvalidStateError, OSError, ValueError, json.JSONDecodeError):
+        return 0
+def listener_status(paths, agent, *, baseline=None, wake_error=False, now=None):
     try:
         state = _read_app(paths)
         if not state or not state.get(f"{agent}_session") or not state["channel"]:
-            return "OFF"
+            return "CHƯA KẾT NỐI"
+        if wake_error:
+            return "KHÔNG PHẢN HỒI (WAKE_ERROR)"
         if not _app_live(state, now):
-            return "STALE/ERROR"
+            return "KHÔNG PHẢN HỒI"
         _, count, age = unread_info(paths, agent, state["channel"], now=now)
-        return ("CÓ TIN CHƯA ĐỌC" + (f" ({age}s)" if age is not None else "")) if count else "BOUND"
+        if count:
+            return "KHÔNG PHẢN HỒI" if age is not None and age >= 45 else "ĐANG GỌI"
+        if baseline is not None and _cursor_position(paths, agent, state["channel"]) > baseline:
+            return "ĐÃ ĐỌC"
+        return "ĐÃ NHỚ, CHƯA KIỂM TRA"
     except (InvalidStateError, OSError, ValueError, json.JSONDecodeError):
-        return "STALE/ERROR"
+        return "KHÔNG PHẢN HỒI"
 def _unread_upto(paths, agent, channel):
     return unread_info(paths, agent, channel)[0]
 def session_lock(paths, session):
