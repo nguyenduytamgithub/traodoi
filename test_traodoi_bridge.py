@@ -15,17 +15,17 @@ from traodoi_bridge import (
 
 
 class RuntimePathsTests(unittest.TestCase):
-    def test_resolve_uses_local_app_data_by_default(self):
+    def test_resolve_uses_fixed_user_home_not_local_app_data(self):
         with tempfile.TemporaryDirectory() as temp_dir:
-            local_app_data = Path(temp_dir) / "LocalAppData"
-            with patch.dict(
+            user_home = Path(temp_dir) / "User"
+            with patch.object(Path, "home", return_value=user_home), patch.dict(
                 os.environ,
-                {"LOCALAPPDATA": str(local_app_data)},
+                {"LOCALAPPDATA": str(Path(temp_dir) / "ignored")},
                 clear=True,
             ):
                 paths = RuntimePaths.resolve()
 
-        self.assertEqual(local_app_data / "TraoDoi", paths.home)
+        self.assertEqual(user_home / ".traodoi", paths.home)
 
     def test_resolve_honors_traodoi_home_override(self):
         with tempfile.TemporaryDirectory() as temp_dir:

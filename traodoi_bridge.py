@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,12 +24,42 @@ class RuntimePaths:
         if override:
             return cls(home=Path(override).expanduser())
 
-        local_app_data = os.environ.get("LOCALAPPDATA")
-        if not local_app_data:
-            raise InvalidStateError(
-                "LOCALAPPDATA is required when TRAODOI_HOME is not set"
-            )
-        return cls(home=Path(local_app_data).expanduser() / "TraoDoi")
+        return cls(home=Path.home() / ".traodoi")
+
+
+def active_channel(
+    paths: RuntimePaths,
+    agent: str,
+    project: str,
+    session: str,
+    *,
+    now: float | None = None,
+) -> str | None:
+    """Return the one live channel bound to this exact project/session."""
+    state = read_mapping(paths.home / "app.json")
+    if not state:
+        return None
+    required = {
+        "pid", "heartbeat_at", "project", "channel",
+        "claude_session", "codex_session",
+    }
+    heartbeat = state.get("heartbeat_at")
+    if (
+        not required.issubset(state)
+        or isinstance(heartbeat, bool)
+        or not isinstance(heartbeat, (int, float))
+        or not isinstance(state.get("channel"), str)
+    ):
+        raise InvalidStateError("Invalid app.json")
+    if (time.time() if now is None else now) - float(heartbeat) > 30:
+        return None
+    expected_project = Path(project).expanduser().resolve(strict=False)
+    actual_project = Path(state.get("project", "")).expanduser().resolve(strict=False)
+    if actual_project != expected_project:
+        return None
+    if state.get(f"{agent}_session") != session:
+        return None
+    return state["channel"] or None
 
 
 def read_mapping(path: str | os.PathLike[str]) -> dict[str, Any]:

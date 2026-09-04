@@ -32,7 +32,9 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 # Kiem thu PHAI tro sang thu muc khac bang bien moi truong TRAODOI_HOME.
 # Da xay ra that 03/09: chay kiem thu thang tren kenh that lam xoa thread,
 # tao rac, va dong nham mot luong dang tranh luan cua chu du an.
-BUS = os.environ.get("TRAODOI_HOME") or os.path.join(ROOT, "agent_bus")
+BUS = os.environ.get("TRAODOI_HOME") or os.path.join(
+    os.path.expanduser("~"), ".traodoi"
+)
 THREADS = os.path.join(BUS, "threads")
 CURSORS = os.path.join(BUS, "cursors")
 PRESENCE = os.path.join(BUS, "presence")
@@ -41,6 +43,16 @@ EVENTS = os.path.join(BUS, "events.log")
 
 AGENTS = ("claude", "codex", "user")
 DEFAULTS = {"max_rounds": 3, "decider": "user"}
+
+
+def _set_bus(home):
+    global BUS, THREADS, CURSORS, PRESENCE, CONFIG_PATH, EVENTS
+    BUS = os.path.abspath(os.path.expanduser(home))
+    THREADS = os.path.join(BUS, "threads")
+    CURSORS = os.path.join(BUS, "cursors")
+    PRESENCE = os.path.join(BUS, "presence")
+    CONFIG_PATH = os.path.join(BUS, "config.json")
+    EVENTS = os.path.join(BUS, "events.log")
 
 # ---------------------------------------------------------------- ha tang
 
@@ -566,7 +578,8 @@ def cmd_read(args):
     agent = args.agent
     cursor = _load_cursor(agent)
     found = 0
-    for thread_id in _all_thread_ids():
+    thread_ids = [args.thread] if getattr(args, "thread", None) else _all_thread_ids()
+    for thread_id in thread_ids:
         state = fold(_read_events(thread_id))
         seen = int(cursor.get(thread_id, 0))
         fresh = [
@@ -594,9 +607,27 @@ def cmd_read(args):
             cursor[thread_id] = len(state["messages"])
     if not args.peek:
         _save_cursor(agent, cursor)
-    if not found:
+    if not found and not getattr(args, "quiet", False):
         print(f"Khong co tin moi cho '{agent}'.")
     return 0
+
+
+def cmd_join(args):
+    """Print unread context only for the exact live app binding."""
+    from pathlib import Path
+    from traodoi_bridge import InvalidStateError, RuntimePaths, active_channel
+
+    try:
+        thread_id = active_channel(
+            RuntimePaths(Path(BUS)), args.agent, args.project, args.session
+        )
+    except (InvalidStateError, OSError, json.JSONDecodeError):
+        return 0
+    if not thread_id:
+        return 0
+    return cmd_read(argparse.Namespace(
+        agent=args.agent, peek=False, quiet=True, thread=thread_id,
+    ))
 
 
 def cmd_show(args):
@@ -1267,6 +1298,7 @@ def build_parser():
         prog="traodoi",
         description="Kenh trao doi giua Claude, Codex va nguoi van hanh.",
     )
+    p.add_argument("--home", default=BUS, help="Thu muc runtime TraoDoi")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     def add_body(sp):
@@ -1306,6 +1338,12 @@ def build_parser():
     r.add_argument("--peek", action="store_true",
                    help="Xem ma khong danh dau da doc")
     r.set_defaults(func=cmd_read)
+
+    j = sub.add_parser("join", help="Doc tin cua dung phien dang duoc app noi")
+    j.add_argument("--as", dest="agent", required=True, choices=("claude", "codex"))
+    j.add_argument("--project", required=True)
+    j.add_argument("--session", required=True)
+    j.set_defaults(func=cmd_join)
 
     s = sub.add_parser("show", help="Xem toan bo mot thread")
     s.add_argument("thread")
@@ -1356,6 +1394,7 @@ def build_parser():
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
+    _set_bus(args.home)
     return args.func(args) or 0
 
 

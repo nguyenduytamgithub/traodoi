@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 
@@ -30,6 +31,70 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         if not success and result.returncode == 0:
             self.fail("Lenh le ra phai bi tu choi: " + result.stdout)
         return result
+
+    def test_default_home_is_user_traodoi_not_local_app_data(self):
+        env = self.env.copy()
+        env.pop("TRAODOI_HOME", None)
+        env["USERPROFILE"] = str(self.home / "User")
+        env["LOCALAPPDATA"] = str(self.home / "ignored")
+
+        result = subprocess.run(
+            [sys.executable, "-c", "import traodoi; print(traodoi.BUS)"],
+            cwd=self.script.parent,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
+        )
+
+        self.assertEqual(str(self.home / "User" / ".traodoi"), result.stdout.strip())
+
+    def test_explicit_home_wins_over_environment(self):
+        explicit_home = self.home / "explicit"
+
+        self.run_cli(
+            "--home",
+            str(explicit_home),
+            "new",
+            "--id",
+            "explicit-home",
+            "--title",
+            "Dung dung runtime",
+            "--from",
+            "user",
+            "--text",
+            "hello",
+        )
+
+        self.assertTrue((explicit_home / "threads" / "explicit-home.jsonl").is_file())
+        self.assertFalse((self.home / "threads" / "explicit-home.jsonl").exists())
+
+    def test_join_prints_one_bound_channel_once(self):
+        self.new_thread("auto-brief")
+        (self.home / "app.json").write_text(
+            json.dumps({
+                "pid": 123,
+                "heartbeat_at": time.time(),
+                "project": str(self.home),
+                "channel": "auto-brief",
+                "claude_session": "claude-1",
+                "codex_session": "codex-1",
+            }),
+            encoding="utf-8",
+        )
+
+        first = self.run_cli(
+            "join", "--as", "claude", "--project", str(self.home),
+            "--session", "claude-1",
+        )
+        second = self.run_cli(
+            "join", "--as", "claude", "--project", str(self.home),
+            "--session", "claude-1",
+        )
+
+        self.assertIn("Chu du an mo viec", first.stdout)
+        self.assertEqual("", second.stdout)
 
     def new_thread(self, thread_id, *, max_rounds="3", decider="user"):
         self.run_cli(
