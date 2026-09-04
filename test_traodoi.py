@@ -78,7 +78,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
                 "heartbeat_at": time.time(),
                 "project": str(self.home),
                 "channel": "auto-brief",
-                "claude_session": "claude-1",
+                "claude_session": None,
                 "codex_session": "codex-1",
             }),
             encoding="utf-8",
@@ -86,7 +86,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
 
         first = self.run_cli(
             "join", "--as", "claude", "--project", str(self.home),
-            "--session", "claude-1",
+            "--session", "claude-1", "--bind",
         )
         second = self.run_cli(
             "join", "--as", "claude", "--project", str(self.home),
@@ -95,6 +95,12 @@ class TraoDoiGovernanceTests(unittest.TestCase):
 
         self.assertIn("Chu du an mo viec", first.stdout)
         self.assertEqual("", second.stdout)
+        self.assertEqual(
+            "claude-1",
+            json.loads((self.home / "app.json").read_text(encoding="utf-8"))[
+                "claude_session"
+            ],
+        )
 
     def new_thread(self, thread_id, *, max_rounds="3", decider="user"):
         self.run_cli(

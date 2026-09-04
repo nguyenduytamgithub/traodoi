@@ -615,12 +615,14 @@ def cmd_read(args):
 def cmd_join(args):
     """Print unread context only for the exact live app binding."""
     from pathlib import Path
-    from traodoi_bridge import InvalidStateError, RuntimePaths, active_channel
+    from traodoi_bridge import (
+        InvalidStateError, RuntimePaths, active_channel, bind_session,
+    )
 
     try:
-        thread_id = active_channel(
-            RuntimePaths(Path(BUS)), args.agent, args.project, args.session
-        )
+        select = bind_session if args.bind else active_channel
+        thread_id = select(RuntimePaths(Path(BUS)), args.agent,
+                           args.project, args.session)
     except (InvalidStateError, OSError, json.JSONDecodeError):
         return 0
     if not thread_id:
@@ -823,6 +825,11 @@ def cmd_view(args):
         from tkinter import ttk
     except ImportError:
         raise SystemExit("Khong co tkinter tren may nay.")
+    from pathlib import Path
+    from traodoi_bridge import RuntimePaths, listener_status, touch_app
+
+    bridge_paths = RuntimePaths(Path(BUS))
+    project = os.path.abspath(args.project)
 
     root = tk.Tk()
     root.title("Trao doi - Claude / Codex")
@@ -1105,7 +1112,6 @@ def cmd_view(args):
               command=extend_rounds).pack(side="left", padx=(6, 0))
 
     def refresh():
-        status_var.set(presence_line())
         # Bang do "can go tiep": co tin cho lau ma agent van ranh -> no khong
         # lang nghe. Nguong 45 giay de khong nhay lien tuc luc no vua nhan viec.
         alerts = []
@@ -1181,6 +1187,11 @@ def cmd_view(args):
             text.configure(state="disabled")
             state_ref["sig"] = None
         thread_id = state_ref["current"]
+        touch_app(bridge_paths, project, thread_id or "", pid=os.getpid())
+        status_var.set(
+            "CLAUDE: " + listener_status(bridge_paths, "claude")
+            + "  |  CODEX: " + listener_status(bridge_paths, "codex")
+        )
         if thread_id:
             st = fold(_read_events(thread_id))
             # Chu ky noi dung: chi ve lai khi that su co gi doi. Truoc day ve
@@ -1266,6 +1277,15 @@ def cmd_view(args):
                 pass
             root.after(max(1000, int(args.interval) * 1000), safe_refresh)
 
+    def close_view():
+        try:
+            touch_app(bridge_paths, project, state_ref["current"] or "",
+                      pid=os.getpid(), now=0)
+        except Exception:
+            pass
+        root.destroy()
+
+    root.protocol("WM_DELETE_WINDOW", close_view)
     safe_refresh()
     root.mainloop()
     return 0
@@ -1343,6 +1363,7 @@ def build_parser():
     j.add_argument("--as", dest="agent", required=True, choices=("claude", "codex"))
     j.add_argument("--project", required=True)
     j.add_argument("--session", required=True)
+    j.add_argument("--bind", action="store_true")
     j.set_defaults(func=cmd_join)
 
     s = sub.add_parser("show", help="Xem toan bo mot thread")
@@ -1383,6 +1404,7 @@ def build_parser():
 
     v = sub.add_parser("view", help="Mo o xem hoi thoai (Tkinter)")
     v.add_argument("--interval", type=int, default=2)
+    v.add_argument("--project", default=os.getcwd())
     v.set_defaults(func=cmd_view)
 
     c = sub.add_parser("config", help="Xem/sua so vong va nguoi chot mac dinh")

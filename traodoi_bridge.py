@@ -27,6 +27,81 @@ class RuntimePaths:
         return cls(home=Path.home() / ".traodoi")
 
 
+_APP_FIELDS = {
+    "pid", "heartbeat_at", "project", "channel",
+    "claude_session", "codex_session",
+}
+
+
+def _project(path: str | os.PathLike[str]) -> Path:
+    return Path(path).expanduser().resolve(strict=False)
+
+
+def _read_app(paths: RuntimePaths) -> dict[str, Any]:
+    state = read_mapping(paths.home / "app.json")
+    heartbeat = state.get("heartbeat_at")
+    if state and (
+        set(state) != _APP_FIELDS
+        or isinstance(heartbeat, bool)
+        or not isinstance(heartbeat, (int, float))
+        or not isinstance(state.get("project"), str)
+        or not isinstance(state.get("channel"), str)
+    ):
+        raise InvalidStateError("Invalid app.json")
+    return state
+
+
+def _app_live(state: Mapping[str, Any], now: float | None = None) -> bool:
+    return bool(state) and (time.time() if now is None else now) - float(
+        state["heartbeat_at"]
+    ) <= 30
+
+
+def touch_app(paths, project, channel, *, pid=None, now=None):
+    current = _read_app(paths)
+    canonical = str(_project(project))
+    app_pid = os.getpid() if pid is None else pid
+    same_scope = (
+        current.get("project") == canonical and current.get("channel") == channel
+        and current.get("pid") == app_pid
+    )
+    state = {
+        "pid": app_pid,
+        "heartbeat_at": time.time() if now is None else now,
+        "project": canonical,
+        "channel": channel,
+        "claude_session": current.get("claude_session") if same_scope else None,
+        "codex_session": current.get("codex_session") if same_scope else None,
+    }
+    write_mapping_atomic(paths.home / "app.json", state)
+    return state
+
+
+def bind_session(paths, agent, project, session, *, now=None):
+    if agent not in {"claude", "codex"} or not session:
+        return None
+    state = _read_app(paths)
+    if (
+        not _app_live(state, now)
+        or _project(state["project"]) != _project(project)
+        or not state["channel"]
+    ):
+        return None
+    state[f"{agent}_session"] = session
+    write_mapping_atomic(paths.home / "app.json", state)
+    return state["channel"]
+
+
+def listener_status(paths, agent, *, now=None):
+    try:
+        state = _read_app(paths)
+    except (InvalidStateError, OSError, json.JSONDecodeError):
+        return "ERROR"
+    if not state or not state.get(f"{agent}_session"):
+        return "OFF"
+    return "LISTENING" if _app_live(state, now) else "BOUND_NOT_LISTENING"
+
+
 def active_channel(
     paths: RuntimePaths,
     agent: str,
@@ -36,26 +111,12 @@ def active_channel(
     now: float | None = None,
 ) -> str | None:
     """Return the one live channel bound to this exact project/session."""
-    state = read_mapping(paths.home / "app.json")
+    state = _read_app(paths)
     if not state:
         return None
-    required = {
-        "pid", "heartbeat_at", "project", "channel",
-        "claude_session", "codex_session",
-    }
-    heartbeat = state.get("heartbeat_at")
-    if (
-        not required.issubset(state)
-        or isinstance(heartbeat, bool)
-        or not isinstance(heartbeat, (int, float))
-        or not isinstance(state.get("channel"), str)
-    ):
-        raise InvalidStateError("Invalid app.json")
-    if (time.time() if now is None else now) - float(heartbeat) > 30:
+    if not _app_live(state, now):
         return None
-    expected_project = Path(project).expanduser().resolve(strict=False)
-    actual_project = Path(state.get("project", "")).expanduser().resolve(strict=False)
-    if actual_project != expected_project:
+    if _project(state["project"]) != _project(project):
         return None
     if state.get(f"{agent}_session") != session:
         return None

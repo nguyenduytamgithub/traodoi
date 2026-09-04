@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import traodoi_bridge
 from traodoi_bridge import (
     InvalidStateError,
     RuntimePaths,
@@ -41,6 +42,50 @@ class RuntimePathsTests(unittest.TestCase):
                 paths = RuntimePaths.resolve()
 
         self.assertEqual(override, paths.home)
+
+    def test_app_binding_and_status_follow_the_visible_app_lifecycle(self):
+        self.assertTrue(hasattr(traodoi_bridge, "touch_app"))
+        with tempfile.TemporaryDirectory() as temp_dir:
+            paths = RuntimePaths(Path(temp_dir))
+            project = Path(temp_dir) / "project"
+
+            traodoi_bridge.touch_app(paths, project, "channel-a", pid=41, now=100)
+            self.assertEqual(
+                "OFF", traodoi_bridge.listener_status(paths, "claude", now=101)
+            )
+            self.assertEqual(
+                "channel-a",
+                traodoi_bridge.bind_session(
+                    paths, "claude", project, "session-a", now=102
+                ),
+            )
+            self.assertEqual(
+                "LISTENING",
+                traodoi_bridge.listener_status(paths, "claude", now=110),
+            )
+            self.assertIsNone(
+                traodoi_bridge.bind_session(
+                    paths, "codex", project / "other", "wrong", now=110
+                )
+            )
+            self.assertEqual(
+                "BOUND_NOT_LISTENING",
+                traodoi_bridge.listener_status(paths, "claude", now=133),
+            )
+
+            state = traodoi_bridge.touch_app(
+                paths, project, "channel-a", pid=42, now=140
+            )
+            self.assertIsNone(state["claude_session"])
+            self.assertEqual(
+                {"pid", "heartbeat_at", "project", "channel",
+                 "claude_session", "codex_session"},
+                set(state),
+            )
+            (paths.home / "app.json").write_text("[]", encoding="utf-8")
+            self.assertEqual(
+                "ERROR", traodoi_bridge.listener_status(paths, "claude", now=141)
+            )
 
 
 class StorageContractTests(unittest.TestCase):
