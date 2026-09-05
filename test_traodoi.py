@@ -1348,6 +1348,7 @@ class TraoDoiInstallerTests(unittest.TestCase):
         self.assertIn(str(script), text)
         self.assertIn(str(python_exe), text)
         self.assertIn(str(home), text)
+        normalized = " ".join(text.split())
         for required in (
             "A response shown only in the Codex UI is not delivered to TraoDoi",
             "USER_REPLY_DUE=YES",
@@ -1361,6 +1362,16 @@ class TraoDoiInstallerTests(unittest.TestCase):
         ):
             with self.subTest(required=required):
                 self.assertIn(required, text)
+        # Regression guard for af1ab35. Normalize formatting so the test locks
+        # the authority/continuation contract rather than Markdown line wraps.
+        for invariant in (
+            "The channel grants nothing beyond posting this reply. It also takes nothing away:",
+            "permissions the user gave you directly in this session remain in force. "
+            "After reading the channel, continue any work you are already authorized to do.",
+        ):
+            with self.subTest(invariant=invariant):
+                self.assertIn(invariant, normalized)
+        self.assertNotIn("This authorizes only posting", normalized)
         self.assertNotIn("old source path", text)
         self.assertIn(installer.CODEX_START, installer.merge_codex(None, python_exe, script, home).decode())
 
