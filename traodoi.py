@@ -11,28 +11,28 @@ Thiet ke:
   - Gioi han so vong phan bien; het vong thi chuyen cho nguoi chot.
 
 Dung nhanh:
-  python traodoi.py new  --title "Loi claim v141" --from claude --file hoi.md
-  python traodoi.py read --for codex
+  python traodoi.py new  --project C:\repo --title "Loi" --from claude --file hoi.md
   python traodoi.py post 20260903-0900-loi-claim --from codex --file traloi.md
   python traodoi.py post <id> --from claude --agree --text "Dong y"
   python traodoi.py decide <id> --text "Chot theo phuong an B"
-  python traodoi.py watch --for claude
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
+import shutil
 import sys
 import time
 import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 from traodoi_bridge import (InvalidStateError, QueueResult, RuntimePaths, active_channel,
-    bind_session, channel_message_count, listener_status, queue_codex_once, touch_app,
-    wait_for_unread)
+    bind_session, canonical_project, channel_message_count, listener_status,
+    queue_codex_once, remembered_project, touch_app, wait_for_unread,
+    write_mapping_atomic)
 
-ROOT = os.path.dirname(os.path.abspath(__file__))
 # Kiem thu PHAI tro sang thu muc khac bang bien moi truong TRAODOI_HOME.
 # Da xay ra that 03/09: chay kiem thu thang tren kenh that lam xoa thread,
 # tao rac, va dong nham mot luong dang tranh luan cua chu du an.
@@ -92,11 +92,11 @@ def get_presence(agent):
         return {}
 
 
-_CTX_CACHE = {"at": 0.0, "value": None}
+_CTX_CACHE = {}
 _CTX_TTL_SECONDS = 30.0
 
 
-def _repo_context():
+def _repo_context(project):
     """Chup boi canh ky thuat luc dang tin: nhanh, HEAD, may.
 
     Muc dich: mot agent doc thread SAU NAY (co the la phien moi tinh, khong
@@ -106,16 +106,18 @@ def _repo_context():
     Windows mat hang tram mili giay va lam DO giao dien. Nhanh/HEAD hau nhu
     khong doi trong mot phien chat nen cache la an toan.
     """
+    canonical = canonical_project(project)
     now = time.time()
-    if _CTX_CACHE["value"] is not None and now - _CTX_CACHE["at"] < _CTX_TTL_SECONDS:
-        return dict(_CTX_CACHE["value"])
+    cached = _CTX_CACHE.get(canonical, (0, None))
+    if cached[1] and now - cached[0] < _CTX_TTL_SECONDS:
+        return dict(cached[1])
 
     import socket
     import subprocess
 
     def git(*args):
         try:
-            out = subprocess.run(("git",) + args, cwd=ROOT,
+            out = subprocess.run(("git",) + args, cwd=canonical,
                                  capture_output=True, text=True,
                                  encoding="utf-8", errors="replace",
                                  timeout=10)
@@ -124,24 +126,22 @@ def _repo_context():
             return ""
 
     value = {
-        "repo": os.path.basename(ROOT),
         "branch": git("branch", "--show-current"),
         "head": git("rev-parse", "--short", "HEAD"),
         "host": socket.gethostname(),
     }
-    _CTX_CACHE["value"] = value
-    _CTX_CACHE["at"] = now
+    _CTX_CACHE[canonical] = (now, value)
     return dict(value)
 
 
 def context_banner(state):
     """Bang boi canh BAT BUOC in truoc moi tin - chong 'agent moi khong biet gi'."""
-    ctx = _repo_context()
+    ctx = _repo_context(state["project"])
     opened = state.get("context") or {}
     lines = [
         "*" * 72,
         "BOI CANH BAT BUOC DOC TRUOC KHI TRA LOI",
-        f"  Du an   : {ctx['repo']}   (thu muc: {ROOT})",
+        f"  Du an   : {os.path.basename(state['project'])}   (thu muc: {state['project']})",
         f"  Nhanh   : {ctx['branch'] or '?'}",
         f"  HEAD now: {ctx['head'] or '?'}",
     ]
@@ -151,8 +151,7 @@ def context_banner(state):
             f"tu do -> phai kiem lai truoc khi tra loi."
         )
     lines += [
-        "  Phai doc truoc: AGENTS.md (luat vang, 3 tang loi) va CLAUDE.md",
-        "                  (kien truc, git, bay da biet).",
+        "  Phải đọc hướng dẫn của project hiện tại, gồm AGENTS.md và CLAUDE.md nếu có.",
         "  Cam tra loi bang suy dien. Phai doc code/log/du lieu that va",
         "  neu bang chung kiem chung duoc (file:dong, so do, lenh da chay).",
         "",
@@ -181,7 +180,7 @@ def context_banner(state):
     return "\n".join(lines)
 
 
-def pending_for(agent):
+def pending_for(agent, project):
     """(so tin chua doc, tuoi cua tin cu nhat tinh bang giay).
 
     Dung de biet mot agent co dang BO LO viec khong: co tin cho lau ma no van
@@ -190,7 +189,7 @@ def pending_for(agent):
     cursor = _load_cursor(agent)
     total = 0
     oldest = None
-    for thread_id in _all_thread_ids():
+    for thread_id in thread_ids_for_project(project):
         state = fold(_read_events(thread_id))
         if state["status"] not in ("open", "awaiting_decision"):
             continue
@@ -328,6 +327,7 @@ def fold(events):
         "decider": DEFAULTS["decider"],
         "opener": "",
         "created_at": "",
+        "project": "",
         "context": {},
         "debate_allowed": False,
         "messages": [],
@@ -336,11 +336,11 @@ def fold(events):
         kind = ev.get("kind")
         if kind == "meta":
             for key in ("id", "title", "max_rounds", "decider", "opener",
-                        "created_at", "context", "debate_allowed"):
+                        "created_at", "project", "context", "debate_allowed"):
                 if key in ev:
                     state[key] = ev[key]
         elif kind == "meta_update":
-            for key in ("status", "max_rounds", "decider", "debate_allowed"):
+            for key in ("status", "max_rounds", "decider", "project", "debate_allowed"):
                 if key in ev:
                     state[key] = ev[key]
         elif kind in ("message", "decision"):
@@ -395,6 +395,7 @@ def cmd_new(args):
     _ensure_dirs()
     cfg = load_config()
     body = _text_from_args(args)
+    project = canonical_project(args.project)
     thread_id = args.id or (
         datetime.now().strftime("%Y%m%d-%H%M") + "-" + _slug(args.title)
     )
@@ -410,7 +411,7 @@ def cmd_new(args):
         "max_rounds": int(args.max_rounds or cfg["max_rounds"]),
         "decider": decider,
         "opener": args.sender, "created_at": created,
-        "context": _repo_context(),
+        "project": project, "context": _repo_context(project),
         "debate_allowed": bool(getattr(args, "debate", False)),
     })
     _append(path, {
@@ -429,6 +430,8 @@ def cmd_post(args):
     if events is None:
         raise SystemExit(f"Khong tim thay thread: {args.thread}")
     state = fold(events)
+    if not state["project"]:
+        raise SystemExit("Thread chưa có project; hãy chạy migrate trước.")
     is_operator = args.sender == "user"
     # Chu du an la nguoi dieu phoi: duoc noi bat cu luc nao, khong tinh vong,
     # khong bi khoa khi thread dang cho chot. Chi thread da DONG moi cam han.
@@ -477,7 +480,7 @@ def cmd_post(args):
     _append(_thread_path(args.thread), {
         "kind": "message", "from": args.sender, "at": at,
         "round": used + 1 if counts else used, "agree": bool(args.agree),
-        "text": body, "head": _repo_context()["head"],
+        "text": body, "head": _repo_context(state["project"])["head"],
         "counts_round": counts,
     })
     set_presence(args.sender, "idle")
@@ -569,14 +572,77 @@ def _all_thread_ids():
     )
 
 
+def thread_ids_for_project(project):
+    canonical = canonical_project(project)
+    return [thread_id for thread_id in _all_thread_ids() if fold(_read_events(thread_id)).get("project") == canonical]
+
+
+def legacy_notice():
+    count = sum(not fold(_read_events(thread_id)).get("project") for thread_id in _all_thread_ids())
+    return (f"Có {count} việc chưa gắn dự án. Chạy lệnh migrate với đường dẫn "
+            "dự án để gắn." if count else "")
+
+
+def migrate_legacy_threads(project):
+    canonical = canonical_project(project)
+    _ensure_dirs()
+    thread_ids = _all_thread_ids()
+    originals = {thread_id: Path(_thread_path(thread_id)).read_bytes() for thread_id in thread_ids}
+    legacy_ids = [thread_id for thread_id in thread_ids if not fold(_read_events(thread_id)).get("project")]
+    if not legacy_ids:
+        return {"migrated": 0, "backup": None}
+
+    backup = Path(BUS) / "legacy" / f"project-migration-{datetime.now():%Y%m%d-%H%M%S-%f}"
+    backup_threads = backup / "threads"
+    backup.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(THREADS, backup_threads)
+    files = {f"{thread_id}.jsonl": {
+        "bytes": len(original), "sha256": hashlib.sha256(original).hexdigest()
+    } for thread_id, original in originals.items()}
+    if any((backup_threads / f"{thread_id}.jsonl").read_bytes() != original
+           for thread_id, original in originals.items()):
+        raise OSError("Backup verification failed")
+    write_mapping_atomic(backup / "manifest.json", {
+        "version": 1, "created_at": _now(), "project": canonical,
+        "file_count": len(files), "total_bytes": sum(map(len, originals.values())),
+        "files": files,
+    })
+
+    try:
+        for thread_id in legacy_ids:
+            _append(_thread_path(thread_id),
+                    {"kind": "meta_update", "project": canonical})
+        _EVENTS_CACHE.clear()
+        if any(fold(_read_events(thread_id)).get("project") != canonical
+               for thread_id in legacy_ids):
+            raise OSError("Migration verification failed")
+    except BaseException:
+        for thread_id in thread_ids:
+            shutil.copy2(backup_threads / f"{thread_id}.jsonl", _thread_path(thread_id))
+        _EVENTS_CACHE.clear()
+        raise
+    return {"migrated": len(legacy_ids), "backup": str(backup)}
+
+
+def cmd_migrate(args):
+    result = migrate_legacy_threads(args.project)
+    message = (f"Đã gắn project cho {result['migrated']} việc. Backup: {result['backup']}"
+               if result["backup"] else "Không có việc legacy cần di trú.")
+    print(message)
+
+
 def cmd_read(args):
     """In cac tin NHAN chua doc cua mot agent, roi danh dau da doc."""
     agent = args.agent
     cursor = _load_cursor(agent)
     found = 0
-    thread_ids = [args.thread] if getattr(args, "thread", None) else _all_thread_ids()
+    project = canonical_project(args.project)
+    thread_ids = ([args.thread] if getattr(args, "thread", None)
+                  else thread_ids_for_project(project))
     for thread_id in thread_ids:
         state = fold(_read_events(thread_id))
+        if state.get("project") != project:
+            continue
         seen = int(cursor.get(thread_id, 0))
         fresh = [(i, m) for i, m in enumerate(state["messages"], start=1)
                  if getattr(args, "full", False)
@@ -603,7 +669,7 @@ def cmd_read(args):
     if not args.peek:
         _save_cursor(agent, cursor)
     if not found and not getattr(args, "quiet", False):
-        print(f"Khong co tin moi cho '{agent}'.")
+        print(legacy_notice() or f"Khong co tin moi cho '{agent}'.")
     return 0
 
 
@@ -614,10 +680,11 @@ def cmd_join(args):
     except (InvalidStateError, OSError, json.JSONDecodeError):
         return 0
     if not thread_id: return 0
-    result = cmd_read(argparse.Namespace(agent=args.agent, peek=False, quiet=True, thread=thread_id, full=args.bind))
+    result = cmd_read(argparse.Namespace(agent=args.agent, project=args.project,
+        peek=False, quiet=True, thread=thread_id, full=args.bind))
     if args.bind:
         cursor, heading = _load_cursor(args.agent), False
-        for other in _all_thread_ids():
+        for other in thread_ids_for_project(args.project):
             if other == thread_id: continue
             state = fold(_read_events(other))
             if state["status"] not in ("open", "awaiting_decision"): continue
@@ -666,9 +733,9 @@ def cmd_show(args):
 
 
 def cmd_list(args):
-    ids = _all_thread_ids()
+    ids = thread_ids_for_project(args.project)
     if not ids:
-        print("Chua co thread nao.")
+        print(legacy_notice() or "Chua co thread nao.")
         return 0
     print(f"{'THREAD':46} {'TRANG THAI':18} VONG (claude/codex)")
     for thread_id in ids:
@@ -692,9 +759,9 @@ def cmd_watch(args):
     def _count(thread_id):
         return len(_read_events(thread_id) or [])
 
-    seen = {tid: _count(tid) for tid in _all_thread_ids()}
+    seen = {tid: _count(tid) for tid in thread_ids_for_project(args.project)}
     while True:
-        for thread_id in _all_thread_ids():
+        for thread_id in thread_ids_for_project(args.project):
             events = _read_events(thread_id) or []
             before = seen.get(thread_id, 0)
             if len(events) > before:
@@ -783,7 +850,7 @@ def cmd_next(args):
     set_presence(agent, "idle")
     while True:
         cursor = _load_cursor(agent)
-        for thread_id in _all_thread_ids():
+        for thread_id in thread_ids_for_project(args.project):
             state = fold(_read_events(thread_id))
             # KHONG duoc bo qua thread da dong: quyet dinh cua chu du an
             # thuong duoc ghi khi thread vua dong (hai agent dong thuan xong).
@@ -834,16 +901,28 @@ def cmd_next(args):
         time.sleep(max(2, int(args.interval)))
 
 
+def resolve_view_project(paths, requested, chooser):
+    candidate = requested or remembered_project(paths) or chooser()
+    return canonical_project(candidate) if candidate else None
+
+
+def activate_view_project(paths, state, project, *, pid=None):
+    app_state = touch_app(paths, project, "", pid=pid)
+    state.update(project=app_state["project"], ids=[], current=None, sig=None,
+                 pending_new=False, queued={}, baselines={})
+    for agent in ("claude", "codex"):
+        set_presence(agent, "idle")
+    return app_state
+
+
 def cmd_view(args):
     """O xem don gian: nhin la biet hai agent dang noi gi va ai dang nghi."""
     try:
         import tkinter as tk
-        from tkinter import ttk
+        from tkinter import filedialog, ttk
     except ImportError:
         raise SystemExit("Không có tkinter trên máy này.")
     bridge_paths = RuntimePaths(Path(BUS))
-    project = os.path.abspath(args.project)
-
     root = tk.Tk()
     root.title("Trao đổi - Claude / Codex")
     # Do kich thuoc THAT cua man hinh roi tru taskbar. Truoc day dat cung
@@ -880,7 +959,6 @@ def cmd_view(args):
     status_var = tk.StringVar(value="...")
     tk.Label(top, textvariable=status_var, font=("Segoe UI", 14, "bold"),
              anchor="w").pack(side="left")
-
     nudge_var = tk.StringVar(value="")
     nudge = tk.Label(root, textvariable=nudge_var, anchor="w",
                      font=("Segoe UI", 13, "bold"), fg="white", bg="#b00020")
@@ -888,6 +966,18 @@ def cmd_view(args):
 
     state_ref = {"ids": [], "current": None, "sig": None,
                  "pending_new": False, "queued": {}, "baselines": {}}
+    try:
+        project = resolve_view_project(bridge_paths, args.project, lambda:
+            filedialog.askdirectory(parent=root, title="Chọn dự án"))
+        if not project:
+            root.destroy()
+            return 0
+        activate_view_project(bridge_paths, state_ref, project, pid=os.getpid())
+    except (InvalidStateError, OSError, json.JSONDecodeError) as exc:
+        root.destroy()
+        raise SystemExit(f"Không mở được dự án: {exc}")
+    tk.Button(top, text="ĐỔI DỰ ÁN...", command=lambda: change_project()).pack(
+        side="right", padx=8)
 
     # Hai khung duoi duoc xep TRUOC va ghim day (side="bottom"): trong Tk,
     # widget xep truoc duoc chia cho truoc, nen chung luon hien du man hinh
@@ -989,9 +1079,10 @@ def cmd_view(args):
             else:
                 cmd_new(argparse.Namespace(
                     title=body_text[:48], sender="user", id=None,
-                    max_rounds=None, decider=None, text=body_text, file=None))
+                    max_rounds=None, decider=None, debate=False, text=body_text,
+                    file=None, project=state_ref["project"]))
                 state_ref["ids"] = []          # buoc ve lai danh sach
-                state_ref["current"] = _all_thread_ids()[-1]
+                state_ref["current"] = thread_ids_for_project(state_ref["project"])[-1]
                 state_ref["pending_new"] = False
                 chat_msg.configure(fg="#157a3a")
                 chat_msg_var.set("Đã mở việc mới từ tin của bạn.")
@@ -1124,6 +1215,20 @@ def cmd_view(args):
     tk.Button(row, text="CHO THÊM 3 LƯỢT", width=18,
               command=extend_rounds).pack(side="left", padx=(6, 0))
 
+    def change_project():
+        chosen = filedialog.askdirectory(parent=root, title="Chọn dự án")
+        if not chosen:
+            return
+        try:
+            activate_view_project(bridge_paths, state_ref, chosen, pid=os.getpid())
+        except (InvalidStateError, OSError, json.JSONDecodeError) as exc:
+            status_var.set(f"LỖI: {exc}")
+            return
+        listbox.delete(0, "end")
+        text.configure(state="normal")
+        text.delete("1.0", "end")
+        text.configure(state="disabled")
+
     def refresh():
         # Bang do "can go tiep": co tin cho lau ma agent van ranh -> no khong
         # lang nghe. Nguong 45 giay de khong nhay lien tuc luc no vua nhan viec.
@@ -1133,7 +1238,7 @@ def cmd_view(args):
             "codex": "Mở task Codex đúng project và gửi “đọc TraoDoi” để task chạy join.",
         }
         for agent in ("codex", "claude"):
-            count, age = pending_for(agent)
+            count, age = pending_for(agent, state_ref["project"])
             if count and age >= 45 and get_presence(agent).get(
                     "state") != "thinking":
                 alerts.append(f"{agent.upper()} KHÔNG PHẢN HỒI ({count} tin, "
@@ -1147,7 +1252,7 @@ def cmd_view(args):
         # Viec DANG MO len dau (moi nhat truoc), viec xong xuong duoi va an
         # duoc. Truoc day xep theo ten nen viec dang lam chim giua dong viec
         # cu - chu du an khong biet go vao dau.
-        raw_ids = _all_thread_ids()
+        raw_ids = thread_ids_for_project(state_ref["project"])
         live, done = [], []
         for thread_id in raw_ids:
             st = fold(_read_events(thread_id))
@@ -1199,13 +1304,15 @@ def cmd_view(args):
         if not state_ref["ids"]:
             text.configure(state="normal")
             text.delete("1.0", "end")
-            text.insert("end", "Chưa có việc nào. Gõ vào ô dưới rồi bấm GỬI "
-                               "để mở việc mới." + chr(10), "head")
+            empty = legacy_notice() or ("Chưa có việc nào cho dự án này. Việc của "
+                                        "dự án khác vẫn còn; đổi dự án để xem.")
+            text.insert("end", empty + chr(10), "head")
             text.configure(state="disabled")
             state_ref["sig"] = None
         thread_id = state_ref["current"]
         try:
-            app_state = touch_app(bridge_paths, project, thread_id or "", pid=os.getpid())
+            app_state = touch_app(bridge_paths, state_ref["project"], thread_id or "",
+                                  pid=os.getpid())
         except InvalidStateError as exc:
             status_var.set(f"LỖI: {exc}")
             nudge_var.set(str(exc)); nudge.pack(fill="x", padx=8, pady=(0, 4), after=top)
@@ -1224,13 +1331,14 @@ def cmd_view(args):
         wake_error = False
         if thread_id:
             prior = state_ref["queued"].get(thread_id, QueueResult(0, 0, "IDLE"))
-            queued = queue_codex_once(bridge_paths, project, after=prior.queued,
+            queued = queue_codex_once(bridge_paths, state_ref["project"], after=prior.queued,
                                       attempted=prior.attempted)
             if (queued.status, prior.status, queued.attempted) == \
                     ("IDLE", "WAKE_ERROR", prior.attempted): queued = prior
             state_ref["queued"][thread_id] = queued
             wake_error = queued.status == "WAKE_ERROR"
-        status_var.set("CLAUDE: " + listener_status(bridge_paths, "claude",
+        status_var.set(f"Dự án: {Path(state_ref['project']).name} — "
+            f"{state_ref['project']}  |  CLAUDE: " + listener_status(bridge_paths, "claude",
             baseline=baselines["claude"]) + "  |  CODEX: " + listener_status(
             bridge_paths, "codex", baseline=baselines["codex"], wake_error=wake_error))
         if thread_id:
@@ -1320,7 +1428,8 @@ def cmd_view(args):
 
     def close_view():
         try:
-            touch_app(bridge_paths, project, state_ref["current"] or "", pid=os.getpid(), now=0)
+            touch_app(bridge_paths, state_ref["project"],
+                      state_ref["current"] or "", pid=os.getpid(), now=0)
         except Exception: pass
         root.destroy()
 
@@ -1368,6 +1477,7 @@ def build_parser():
     n.add_argument("--title", required=True)
     n.add_argument("--from", dest="sender", required=True, choices=AGENTS)
     n.add_argument("--id")
+    n.add_argument("--project", required=True)
     n.add_argument("--max-rounds", type=int, dest="max_rounds")
     n.add_argument("--decider", choices=AGENTS)
     n.add_argument("--debate", action="store_true",
@@ -1393,6 +1503,7 @@ def build_parser():
     d.set_defaults(func=cmd_decide)
 
     r = sub.add_parser("read", help="Doc tin chua doc cua mot agent")
+    r.add_argument("--project", required=True)
     r.add_argument("--for", dest="agent", required=True, choices=AGENTS)
     r.add_argument("--peek", action="store_true",
                    help="Xem ma khong danh dau da doc")
@@ -1414,10 +1525,12 @@ def build_parser():
     s.set_defaults(func=cmd_show)
 
     ls = sub.add_parser("list", help="Liet ke thread")
+    ls.add_argument("--project", required=True)
     ls.add_argument("--open", dest="open_only", action="store_true")
     ls.set_defaults(func=cmd_list)
 
     w = sub.add_parser("watch", help="Chan cho tin moi (dung cho Monitor)")
+    w.add_argument("--project", required=True)
     w.add_argument("--for", dest="agent", required=True, choices=AGENTS)
     w.add_argument("--interval", type=int, default=5)
     w.add_argument("--once", action="store_true")
@@ -1437,6 +1550,7 @@ def build_parser():
     ex.set_defaults(func=cmd_extend)
 
     nx = sub.add_parser("next", help="CHAN cho toi khi co viec, in ra roi thoat")
+    nx.add_argument("--project", required=True)
     nx.add_argument("--for", dest="agent", required=True, choices=AGENTS)
     nx.add_argument("--interval", type=int, default=3)
     nx.add_argument("--timeout", type=int, default=0,
@@ -1447,8 +1561,12 @@ def build_parser():
 
     v = sub.add_parser("view", help="Mo o xem hoi thoai (Tkinter)")
     v.add_argument("--interval", type=int, default=2)
-    v.add_argument("--project", default=os.getcwd())
+    v.add_argument("--project")
     v.set_defaults(func=cmd_view)
+
+    m = sub.add_parser("migrate", help="Gắn project tường minh cho việc legacy")
+    m.add_argument("--project", required=True)
+    m.set_defaults(func=cmd_migrate)
 
     c = sub.add_parser("config", help="Xem/sua so vong va nguoi chot mac dinh")
     c.add_argument("--max-rounds", type=int, dest="max_rounds")

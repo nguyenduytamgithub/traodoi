@@ -1,4 +1,8 @@
+import argparse
 import ast
+from contextlib import redirect_stdout
+import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -7,8 +11,10 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
-from traodoi_bridge import RuntimePaths, session_lock
+import traodoi
+from traodoi_bridge import InvalidStateError, RuntimePaths, session_lock
 
 
 class TraoDoiGovernanceTests(unittest.TestCase):
@@ -19,6 +25,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         self.script = Path(__file__).with_name("traodoi.py")
         self.env = os.environ.copy()
         self.env["TRAODOI_HOME"] = str(self.home)
+        traodoi._set_bus(self.home)
 
     def run_cli(self, *args, success=True):
         result = subprocess.run(
@@ -56,9 +63,394 @@ class TraoDoiGovernanceTests(unittest.TestCase):
     def test_explicit_home_wins_over_environment(self):
         home = self.home / "explicit"
         self.run_cli("--home", str(home), "new", "--id", "explicit-home", "--title",
-                     "Dung dung runtime", "--from", "user", "--text", "hello")
+                     "Dung dung runtime", "--from", "user", "--project", str(self.home),
+                     "--text", "hello")
         self.assertTrue((home / "threads" / "explicit-home.jsonl").is_file())
         self.assertFalse((self.home / "threads" / "explicit-home.jsonl").exists())
+
+    def test_new_thread_records_canonical_project_and_fold_tracks_migration(self):
+        project_a = self.home / "Dự án A"
+        project_b = self.home / "Dự án B"
+        project_a.mkdir()
+        project_b.mkdir()
+        traodoi.cmd_new(argparse.Namespace(
+            title="Project scoped", sender="user", id="project-scoped",
+            max_rounds=None, decider=None, debate=False, text="hello",
+            file=None, project=str(project_a),
+        ))
+
+        state = traodoi.fold(traodoi._read_events("project-scoped"))
+        self.assertEqual(os.path.normcase(str(project_a.resolve())), state["project"])
+
+        traodoi._append(traodoi._thread_path("project-scoped"), {
+            "kind": "meta_update", "project": os.path.normcase(str(project_b.resolve())),
+        })
+        traodoi._EVENTS_CACHE.clear()
+        migrated = traodoi.fold(traodoi._read_events("project-scoped"))
+        self.assertEqual(os.path.normcase(str(project_b.resolve())), migrated["project"])
+
+    def test_repo_context_and_post_head_follow_thread_project(self):
+        project_a = self.home / "repo-a"
+        project_b = self.home / "repo-b"
+        project_a.mkdir()
+        project_b.mkdir()
+        canonical_a = os.path.normcase(str(project_a.resolve()))
+        canonical_b = os.path.normcase(str(project_b.resolve()))
+        calls = []
+
+        def fake_git(argv, *, cwd, **_kwargs):
+            canonical = os.path.normcase(str(Path(cwd).resolve()))
+            calls.append((tuple(argv), canonical))
+            if argv[-2:] == ("branch", "--show-current"):
+                output = "branch-a\n" if canonical == canonical_a else "branch-b\n"
+            else:
+                output = "aaaaaaa\n" if canonical == canonical_a else "bbbbbbb\n"
+            return subprocess.CompletedProcess(argv, 0, stdout=output)
+
+        traodoi._CTX_CACHE.clear()
+        with patch("subprocess.run", side_effect=fake_git):
+            context_a = traodoi._repo_context(project_a)
+            context_b = traodoi._repo_context(project_b)
+
+        self.assertEqual(("branch-a", "aaaaaaa"),
+                         (context_a["branch"], context_a["head"]))
+        self.assertEqual(("branch-b", "bbbbbbb"),
+                         (context_b["branch"], context_b["head"]))
+        self.assertEqual({canonical_a, canonical_b}, {cwd for _argv, cwd in calls})
+
+        with patch.object(traodoi, "_repo_context", return_value={
+            "repo": "repo-a", "project": canonical_a,
+            "branch": "branch-a", "head": "post-head", "host": "test",
+        }):
+            traodoi.cmd_new(argparse.Namespace(
+                title="Post context", sender="user", id="post-context",
+                max_rounds=None, decider=None, debate=False, text="first",
+                file=None, project=str(project_a),
+            ))
+            traodoi.cmd_post(argparse.Namespace(
+                thread="post-context", sender="user", agree=False,
+                text="second", file=None,
+            ))
+        self.assertEqual("post-head", self.events("post-context")[-1]["head"])
+
+    def test_context_banner_is_neutral_and_uses_project_path(self):
+        project = self.home / "repo"
+        project.mkdir()
+        canonical = os.path.normcase(str(project.resolve()))
+        with patch.object(traodoi, "_repo_context", return_value={
+            "repo": "repo", "project": canonical,
+            "branch": "main", "head": "abc1234", "host": "test",
+        }):
+            banner = traodoi.context_banner({"project": canonical, "context": {}})
+
+        self.assertIn(canonical, banner)
+        self.assertIn(
+            "Phải đọc hướng dẫn của project hiện tại, gồm AGENTS.md và CLAUDE.md nếu có.",
+            banner,
+        )
+        for forbidden in ("luat vang", "3 tang loi", "Salework",
+                          str(self.script.resolve().parent)):
+            with self.subTest(forbidden=forbidden):
+                self.assertNotIn(forbidden, banner)
+
+    def test_thread_filter_excludes_other_project_and_legacy(self):
+        project_a = self.home / "A"
+        project_b = self.home / "B"
+        project_a.mkdir()
+        project_b.mkdir()
+        self.direct_thread("thread-a", project_a)
+        self.direct_thread("thread-b", project_b)
+        traodoi._append(traodoi._thread_path("legacy"), {
+            "kind": "meta", "id": "legacy", "title": "Legacy",
+        })
+
+        self.assertEqual(["thread-a"], traodoi.thread_ids_for_project(project_a))
+        self.assertEqual(["thread-b"], traodoi.thread_ids_for_project(project_b))
+
+    def test_project_filter_covers_pending_read_list_next_and_join_backlog(self):
+        project_a = self.home / "A"
+        project_b = self.home / "B"
+        project_a.mkdir()
+        project_b.mkdir()
+        self.direct_thread("a-one", project_a, text="message-a-one")
+        self.direct_thread("a-two", project_a, text="message-a-two")
+        self.direct_thread("b-one", project_b, text="message-b")
+        traodoi._append(traodoi._thread_path("legacy"), {
+            "kind": "meta", "id": "legacy", "title": "Legacy",
+        })
+        traodoi._append(traodoi._thread_path("legacy"), {
+            "kind": "message", "from": "user", "at": traodoi._now(),
+            "text": "message-legacy", "round": 1,
+        })
+
+        self.assertEqual(2, traodoi.pending_for("codex", project_a)[0])
+
+        listed = io.StringIO()
+        with redirect_stdout(listed):
+            traodoi.cmd_list(argparse.Namespace(
+                project=str(project_a), open_only=False,
+            ))
+        self.assertIn("a-one", listed.getvalue())
+        self.assertIn("a-two", listed.getvalue())
+        self.assertNotIn("b-one", listed.getvalue())
+        self.assertNotIn("legacy", listed.getvalue())
+
+        read = io.StringIO()
+        with redirect_stdout(read):
+            traodoi.cmd_read(argparse.Namespace(
+                agent="codex", project=str(project_a), thread=None,
+                peek=False, quiet=False, full=False,
+            ))
+        self.assertIn("message-a-one", read.getvalue())
+        self.assertIn("message-a-two", read.getvalue())
+        self.assertNotIn("message-b", read.getvalue())
+        self.assertNotIn("message-legacy", read.getvalue())
+        cursor = json.loads((self.home / "cursors" / "codex.json").read_text(
+            encoding="utf-8"
+        ))
+        self.assertEqual({"a-one", "a-two"}, set(cursor))
+
+        traodoi.cmd_post(argparse.Namespace(
+            thread="a-two", sender="user", agree=False,
+            text="next-a", file=None,
+        ))
+        next_output = io.StringIO()
+        with redirect_stdout(next_output):
+            traodoi.cmd_next(argparse.Namespace(
+                agent="codex", project=str(project_a), interval=0,
+                timeout=1, quiet=True,
+            ))
+        self.assertIn("next-a", next_output.getvalue())
+        self.assertNotIn("message-b", next_output.getvalue())
+
+        paths = RuntimePaths(self.home)
+        traodoi.touch_app(paths, project_a, "a-one", pid=123)
+        traodoi.bind_session(paths, "claude", project_a, "claude-a")
+        joined = io.StringIO()
+        with redirect_stdout(joined):
+            traodoi.cmd_join(argparse.Namespace(
+                agent="claude", project=str(project_a), session="claude-a",
+                bind=True,
+            ))
+        self.assertIn("a-two", joined.getvalue())
+        self.assertNotIn("b-one", joined.getvalue())
+        self.assertNotIn("legacy", joined.getvalue())
+
+    def test_watch_and_gui_route_through_project_filter(self):
+        tree = ast.parse(self.script.read_text(encoding="utf-8"))
+        functions = {
+            node.name: node for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+        }
+        watch_source = ast.unparse(functions["cmd_watch"])
+        view_source = ast.unparse(functions["cmd_view"])
+
+        self.assertIn("thread_ids_for_project(args.project)", watch_source)
+        self.assertNotIn("_all_thread_ids()", watch_source)
+        self.assertIn("thread_ids_for_project(state_ref['project'])", view_source)
+
+    def test_agent_cli_commands_require_project_without_cwd_fallback(self):
+        commands = (
+            ("new", "--title", "Scoped", "--from", "user", "--text", "hello"),
+            ("read", "--for", "codex"),
+            ("list",),
+            ("watch", "--for", "codex", "--once"),
+            ("next", "--for", "codex", "--timeout", "1"),
+        )
+        for command in commands:
+            with self.subTest(command=command[0]):
+                result = self.run_cli(*command, success=False)
+                self.assertIn("--project", result.stdout + result.stderr)
+
+        view_args = traodoi.build_parser().parse_args(["view"])
+        self.assertIsNone(view_args.project)
+
+    def test_view_project_resolution_uses_explicit_last_or_picker(self):
+        project_a = self.home / "A"
+        project_b = self.home / "B"
+        project_c = self.home / "C"
+        for project in (project_a, project_b, project_c):
+            project.mkdir()
+        paths = RuntimePaths(self.home / "bus")
+        traodoi.touch_app(paths, project_a, "a", pid=1)
+        chooser_calls = []
+
+        explicit = traodoi.resolve_view_project(
+            paths, str(project_b), lambda: chooser_calls.append(True)
+        )
+        remembered = traodoi.resolve_view_project(
+            paths, None, lambda: chooser_calls.append(True)
+        )
+        picked = traodoi.resolve_view_project(
+            RuntimePaths(self.home / "empty-bus"), None, lambda: str(project_c)
+        )
+
+        self.assertEqual(os.path.normcase(str(project_b.resolve())), explicit)
+        self.assertEqual(os.path.normcase(str(project_a.resolve())), remembered)
+        self.assertEqual(os.path.normcase(str(project_c.resolve())), picked)
+        self.assertEqual([], chooser_calls)
+
+    def test_invalid_or_cancelled_project_preserves_view_state(self):
+        paths = RuntimePaths(self.home / "bus")
+        original = {
+            "project": "old", "ids": ["a"], "current": "a", "sig": (1,),
+            "pending_new": True, "queued": {"a": 1}, "baselines": {"a": 1},
+        }
+        state = dict(original)
+
+        self.assertIsNone(traodoi.resolve_view_project(paths, None, lambda: ""))
+        self.assertEqual(original, state)
+        with self.assertRaises(InvalidStateError):
+            traodoi.activate_view_project(
+                paths, state, self.home / "missing-project", pid=2
+            )
+        self.assertEqual(original, state)
+        self.assertFalse((paths.home / "app.json").exists())
+
+    def test_project_switch_resets_selection_presence_and_binding(self):
+        project_a = self.home / "A"
+        project_b = self.home / "B"
+        project_a.mkdir()
+        project_b.mkdir()
+        paths = RuntimePaths(self.home)
+        traodoi.touch_app(paths, project_a, "thread-a", pid=1)
+        traodoi.bind_session(paths, "claude", project_a, "claude-a")
+        traodoi.set_presence("claude", "thinking", "thread-a")
+        traodoi.set_presence("codex", "thinking", "thread-a")
+        state = {
+            "project": os.path.normcase(str(project_a.resolve())),
+            "ids": ["thread-a"], "current": "thread-a", "sig": (1,),
+            "pending_new": True, "queued": {"thread-a": 1},
+            "baselines": {"thread-a": 1},
+        }
+
+        app_state = traodoi.activate_view_project(
+            paths, state, project_b, pid=2
+        )
+        canonical_b = os.path.normcase(str(project_b.resolve()))
+
+        self.assertEqual(canonical_b, state["project"])
+        self.assertEqual([], state["ids"])
+        self.assertIsNone(state["current"])
+        self.assertIsNone(state["sig"])
+        self.assertFalse(state["pending_new"])
+        self.assertEqual({}, state["queued"])
+        self.assertEqual({}, state["baselines"])
+        self.assertEqual(canonical_b, app_state["project"])
+        self.assertEqual((None, None),
+                         (app_state["claude_session"], app_state["codex_session"]))
+        self.assertEqual("", app_state["channel"])
+        for agent in ("claude", "codex"):
+            with self.subTest(agent=agent):
+                presence = traodoi.get_presence(agent)
+                self.assertEqual("idle", presence["state"])
+                self.assertEqual("", presence["thread"])
+
+    def test_legacy_migration_backs_up_hashes_and_tags_threads(self):
+        target = self.home / "Salework"
+        other = self.home / "Other"
+        target.mkdir()
+        other.mkdir()
+        traodoi._ensure_dirs()
+        for thread_id in ("legacy-a", "legacy-b"):
+            traodoi._append(traodoi._thread_path(thread_id), {
+                "kind": "meta", "id": thread_id, "title": thread_id,
+            })
+        self.direct_thread("scoped", other)
+        originals = {
+            path.name: path.read_bytes()
+            for path in sorted((self.home / "threads").glob("*.jsonl"))
+        }
+
+        result = traodoi.migrate_legacy_threads(target)
+        backup = Path(result["backup"])
+        manifest = json.loads((backup / "manifest.json").read_text(
+            encoding="utf-8"
+        ))
+        canonical = os.path.normcase(str(target.resolve()))
+
+        self.assertEqual(2, result["migrated"])
+        self.assertEqual(len(originals), manifest["file_count"])
+        self.assertEqual(sum(map(len, originals.values())), manifest["total_bytes"])
+        self.assertEqual(set(originals), set(manifest["files"]))
+        for name, original in originals.items():
+            with self.subTest(name=name):
+                self.assertEqual(original, (backup / "threads" / name).read_bytes())
+                self.assertEqual(len(original), manifest["files"][name]["bytes"])
+                self.assertEqual(hashlib.sha256(original).hexdigest(),
+                                 manifest["files"][name]["sha256"])
+        for thread_id in ("legacy-a", "legacy-b"):
+            events = traodoi._read_events(thread_id)
+            self.assertEqual(
+                {"kind": "meta_update", "project": canonical}, events[-1]
+            )
+            self.assertEqual(canonical, traodoi.fold(events)["project"])
+        self.assertEqual(originals["scoped.jsonl"],
+                         (self.home / "threads" / "scoped.jsonl").read_bytes())
+
+    def test_legacy_migration_rolls_back_on_write_failure(self):
+        target = self.home / "Salework"
+        target.mkdir()
+        traodoi._ensure_dirs()
+        for thread_id in ("legacy-a", "legacy-b"):
+            traodoi._append(traodoi._thread_path(thread_id), {
+                "kind": "meta", "id": thread_id, "title": thread_id,
+            })
+        originals = {
+            path.name: path.read_bytes()
+            for path in sorted((self.home / "threads").glob("*.jsonl"))
+        }
+        real_append = traodoi._append
+        append_count = 0
+
+        def fail_after_one(path, record):
+            nonlocal append_count
+            append_count += 1
+            if append_count == 2:
+                raise OSError("injected append failure")
+            real_append(path, record)
+
+        with patch.object(traodoi, "_append", side_effect=fail_after_one):
+            with self.assertRaisesRegex(OSError, "injected append failure"):
+                traodoi.migrate_legacy_threads(target)
+
+        for name, original in originals.items():
+            with self.subTest(name=name):
+                self.assertEqual(
+                    original, (self.home / "threads" / name).read_bytes()
+                )
+        self.assertEqual([], traodoi.thread_ids_for_project(target))
+
+    def test_legacy_notice_is_truthful_in_list_read_and_gui(self):
+        project = self.home / "Salework"
+        project.mkdir()
+        traodoi._ensure_dirs()
+        for thread_id in ("legacy-a", "legacy-b"):
+            traodoi._append(traodoi._thread_path(thread_id), {
+                "kind": "meta", "id": thread_id, "title": thread_id,
+            })
+        expected = ("Có 2 việc chưa gắn dự án. Chạy lệnh migrate với đường dẫn "
+                    "dự án để gắn.")
+
+        listed = io.StringIO()
+        with redirect_stdout(listed):
+            traodoi.cmd_list(argparse.Namespace(
+                project=str(project), open_only=False,
+            ))
+        read = io.StringIO()
+        with redirect_stdout(read):
+            traodoi.cmd_read(argparse.Namespace(
+                agent="codex", project=str(project), thread=None,
+                peek=False, quiet=False, full=False,
+            ))
+
+        self.assertIn(expected, listed.getvalue())
+        self.assertIn(expected, read.getvalue())
+        self.assertEqual(expected, traodoi.legacy_notice())
+        tree = ast.parse(self.script.read_text(encoding="utf-8"))
+        view = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
+                    and node.name == "cmd_view")
+        self.assertIn("legacy_notice()", ast.unparse(view))
 
     def test_user_visible_copy_uses_vietnamese_diacritics(self):
         tree = ast.parse(self.script.read_text(encoding="utf-8"))
@@ -108,7 +500,8 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             ("DANG MO", "ĐANG MỞ"),
             ("DONG Y", "ĐỒNG Ý"),
             ("DUNG TRAO DOI", "DỪNG TRAO ĐỔI"),
-            ("Chua co viec nao.", "Chưa có việc nào."),
+            ("Chua co viec nao cho du an nay.",
+             "Chưa có việc nào cho dự án này."),
             ("toi da ", "tối đa "),
             (" vong/ben  |  nguoi chot: ", " vòng/bên  |  người chốt: "),
             ("CHUA duoc phep phan bien nhau; chung chi tra loi ban", "CHƯA được phép phản biện nhau; chúng chỉ trả lời bạn"),
@@ -243,6 +636,8 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             "new",
             "--id",
             thread_id,
+            "--project",
+            str(self.home),
             "--title",
             "Kiem thu quan tri",
             "--from",
@@ -255,6 +650,13 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             "--text",
             "Chu du an mo viec",
         )
+
+    def direct_thread(self, thread_id, project, *, text="hello"):
+        traodoi.cmd_new(argparse.Namespace(
+            title=thread_id, sender="user", id=thread_id,
+            max_rounds=None, decider=None, debate=False,
+            text=text, file=None, project=str(project),
+        ))
 
     def events(self, thread_id):
         path = self.home / "threads" / f"{thread_id}.jsonl"
@@ -400,6 +802,8 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             "new",
             "--id",
             "operator-controls",
+            "--project",
+            str(self.home),
             "--title",
             "Kiem thu quyen dieu phoi",
             "--from",
@@ -442,6 +846,8 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             "new",
             "--id",
             "self-decider",
+            "--project",
+            str(self.home),
             "--title",
             "Agent khong tu dat quyen chot",
             "--from",
@@ -460,6 +866,8 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             "new",
             "--id",
             "user-appoints-agent",
+            "--project",
+            str(self.home),
             "--title",
             "Chu du an dat nguoi chot",
             "--from",

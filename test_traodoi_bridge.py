@@ -112,6 +112,30 @@ class RuntimePathsTests(unittest.TestCase):
                         traodoi_bridge.touch_app(paths, project, "other", pid=2, now=101)
                     self.assertEqual(original_app, (paths.home / "app.json").read_text(encoding="utf-8"))
 
+    def test_canonical_and_remembered_project_are_validated(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            paths = RuntimePaths(root / "bus")
+            project = root / "Dự án A"
+            project.mkdir()
+
+            canonical = traodoi_bridge.canonical_project(project)
+            traodoi_bridge.touch_app(paths, project, "thread-a", pid=1, now=10)
+
+            self.assertEqual(os.path.normcase(str(project.resolve())), canonical)
+            self.assertEqual(canonical, traodoi_bridge.remembered_project(paths))
+
+            missing = str((root / "missing").resolve())
+            write_mapping_atomic(paths.bindings_file, {
+                "version": 1,
+                "last_project": missing,
+                "projects": {
+                    missing: {"claude_session": None, "codex_session": None},
+                },
+            })
+            with self.assertRaises(InvalidStateError):
+                traodoi_bridge.remembered_project(paths)
+
     def test_listener_status_uses_ack_baseline_timeout_and_wake_error(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             paths = RuntimePaths(Path(temp_dir) / "bus"); project = Path(temp_dir) / "project"; project.mkdir()

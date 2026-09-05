@@ -42,6 +42,7 @@ def _current_project(path):
     if not project.is_dir():
         raise InvalidStateError(f"Project directory does not exist: {project}")
     return str(project)
+canonical_project = _current_project
 def _read_bindings(paths):
     if not paths.bindings_file.exists():
         return {"version": 1, "last_project": None, "projects": {}}
@@ -69,6 +70,9 @@ def _remember_binding(paths, project, claude_session, codex_session):
         state["last_project"] = project
         state["projects"][project] = sessions
         write_mapping_atomic(paths.bindings_file, state)
+def remembered_project(paths):
+    project = _read_bindings(paths)["last_project"]
+    return canonical_project(project) if project else None
 def _read_app(paths):
     state = read_mapping(paths.home / "app.json"); heartbeat = state.get("heartbeat_at")
     invalid = state and (set(state) != _APP_FIELDS or isinstance(heartbeat, bool)
