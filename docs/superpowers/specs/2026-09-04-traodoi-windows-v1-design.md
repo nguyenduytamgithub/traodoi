@@ -260,7 +260,7 @@ Repo Salework chỉ được chạm năm path đã nêu ở Mục 6: bốn file 
 | A | 70 insertions | 100 insertions | 8 |
 | B | 130 insertions | 170 insertions | 14 |
 | C | 0 | 0 | 0 |
-| D | 190 dòng `install.py` | 220 dòng `install.py` | 12 |
+| D | 380 dòng `install.py` | 460 dòng `install.py` | 12 |
 
 `INSTALL.cmd` tối đa 20 dòng. README public v1 tối đa 120 dòng. LICENSE không tính vào trần.
 

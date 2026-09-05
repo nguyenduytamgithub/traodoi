@@ -8,7 +8,7 @@
 
 **Tech Stack:** Windows CMD, Python 3.11+ standard library, PowerShell/WScript shortcut COM, Tkinter, `unittest`, UTF-8 JSON/Markdown.
 
-**Baseline and limits:** Start at `b1f6d66`. `install.py` targets 190 production lines and hard-stops at 220. `INSTALL.cmd` hard-stops at 20 physical lines, UTF-8 without BOM. `README.md` hard-stops at 120 lines. Add at most 12 test methods; this plan specifies 11. Do not add another runtime or test module.
+**Baseline and limits:** Start at `b1f6d66`. After measured review and explicit owner approval, `install.py` targets 380 production lines and hard-stops at 460. `INSTALL.cmd` hard-stops at 20 physical lines, UTF-8 without BOM. `README.md` hard-stops at 120 lines. Add at most 12 test methods; this plan specifies 11. Do not add another runtime or test module. Measure after every task; reaching 460 triggers redesign, never a third speculative increase.
 
 **Known v1 limitation outside Package D:** A real restart test produced two concurrent GUI processes because `traodoi.py:cmd_view` has no process-wide single-instance lock; `session_lock` protects listeners only. Current append-only JSONL and atomic replace prevent torn history files, while the remaining observed risk is a lost binding update that is repaired when the agent session binds again. The private v1 accepts this as a documented warning: do not expand Package D into `traodoi.py`, tell recipients to close an extra window if opened twice, and reserve a focused single-instance fix for later if it becomes disruptive.
 
@@ -222,7 +222,7 @@ Expected: update has no duplicates; rollback is exact; concurrent user edits sur
 (Get-Content -LiteralPath install.py).Count
 ```
 
-Expected: at or below 150 lines after the transaction layer. If above 150, stop here and report the measured subsystem costs before adding doctor/uninstall; do not wait until Task 7 or compress statements to hide the overrun.
+Expected: at or below 330 lines after the transaction layer. If above 330, stop here and report the measured subsystem costs before adding doctor/uninstall; do not wait until Task 7 or compress statements to hide the overrun.
 
 ### Task 5: Add read-only doctor, owned-only uninstall, and source-independent runtime
 
@@ -348,7 +348,7 @@ Expected: 54 tests pass (43 baseline + 11 Package D), syntax succeeds, and diff 
 git diff --numstat b1f6d66 -- install.py INSTALL.cmd README.md test_traodoi.py
 ```
 
-Expected: `install.py <= 220`, `INSTALL.cmd <= 20`, `README.md <= 120`, exactly 11 new test methods. Stop before adding any production line above the hard cap; do not compress unrelated statements to evade it.
+Expected: `install.py <= 460`, `INSTALL.cmd <= 20`, `README.md <= 120`, exactly 11 new test methods. Stop before adding any production line above the hard cap; do not compress unrelated statements to evade it.
 
 - [ ] **Step 3: Audit ownership and source independence**
 
