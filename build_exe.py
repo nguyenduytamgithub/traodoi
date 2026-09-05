@@ -1,0 +1,199 @@
+"""Build and verify the private Windows TraoDoi executable package."""
+
+import argparse
+import hashlib
+from pathlib import Path, PurePosixPath
+import re
+import shutil
+import subprocess
+import sys
+
+import traodoi_exe
+
+
+PRODUCT = "TraoDoi"
+VERSION = "1.0.0"
+ROOT = Path(__file__).resolve().parent
+BUILD_ROOT = ROOT / "build" / "exe"
+DIST_ROOT = ROOT / "dist" / "exe"
+RUNTIME_DIR = BUILD_ROOT / "TraoDoi.dist"
+REPORT_PATH = BUILD_ROOT / "compilation-report.xml"
+SETUP_PATH = DIST_ROOT / "TraoDoi-Setup.exe"
+
+
+class ArtifactPolicyError(RuntimeError):
+    """The build contains source, private data, or files outside its manifest."""
+
+
+def _windows_version(version):
+    parts = str(version).split(".")
+    if not parts or len(parts) > 4 or any(not part.isdigit() for part in parts):
+        raise ValueError(f"Invalid numeric Windows version: {version}")
+    return ".".join((parts + ["0"] * 4)[:4])
+
+
+def nuitka_command(interpreter, entrypoint, output_dir, report_path, *, version=VERSION):
+    output_dir = Path(output_dir).resolve()
+    report_path = Path(report_path).resolve()
+    return [
+        str(Path(interpreter).resolve()),
+        "-m", "nuitka",
+        "--mode=standalone",
+        "--enable-plugin=tk-inter",
+        "--windows-console-mode=attach",
+        "--zig",
+        "--python-flag=no_docstrings",
+        "--output-filename=TraoDoi.exe",
+        f"--output-dir={output_dir}",
+        f"--report={report_path}",
+        "--product-name=TraoDoi",
+        f"--product-version={_windows_version(version)}",
+        f"--file-version={_windows_version(version)}",
+        str(Path(entrypoint).resolve()),
+    ]
+
+
+def _private_markers():
+    text = ("c:" + "\\" + "users" + "\\", "salework" + "-")
+    return tuple(
+        marker.encode(encoding).lower()
+        for marker in text
+        for encoding in ("utf-8", "utf-16le")
+    )
+
+
+_THREAD_ASCII = re.compile(rb"20\d{6}-\d{4}-[a-z0-9-]{8,}", re.IGNORECASE)
+_THREAD_UTF16 = re.compile(
+    rb"2\x000\x00(?:\d\x00){6}-\x00(?:\d\x00){4}-\x00(?:[a-z0-9-]\x00){8,}",
+    re.IGNORECASE,
+)
+
+
+def _check_private_bytes(path):
+    data = Path(path).read_bytes().lower()
+    if any(marker in data for marker in _private_markers()):
+        raise ArtifactPolicyError(f"Artifact chứa đường dẫn hoặc tên dự án riêng: {path}")
+    if _THREAD_ASCII.search(data) or _THREAD_UTF16.search(data):
+        raise ArtifactPolicyError(f"Artifact chứa mã thread riêng: {path}")
+
+
+def _check_runtime_name(name):
+    path = PurePosixPath(name)
+    parts = tuple(part.casefold() for part in path.parts)
+    if any(part in {".git", ".codegraph", "docs", "plans"} for part in parts):
+        raise ArtifactPolicyError(f"Runtime chứa metadata hoặc tài liệu build: {name}")
+    if path.name.casefold().startswith("test_"):
+        raise ArtifactPolicyError(f"Runtime chứa test: {name}")
+
+
+def verify_runtime_tree(runtime_dir):
+    runtime_dir = Path(runtime_dir).resolve()
+    try:
+        manifest = traodoi_exe.verify_runtime(runtime_dir)
+    except (traodoi_exe.RuntimeVerificationError, OSError) as exc:
+        raise ArtifactPolicyError(str(exc)) from exc
+    for name in manifest["files"]:
+        _check_runtime_name(name)
+        _check_private_bytes(runtime_dir / Path(*name.split("/")))
+    return manifest
+
+
+def verify_private_artifact(setup_path, report_path):
+    setup_path = Path(setup_path).resolve()
+    report_path = Path(report_path).resolve()
+    if not setup_path.is_file() or not report_path.is_file():
+        raise ArtifactPolicyError("Thiếu Setup hoặc báo cáo biên dịch")
+    _check_private_bytes(setup_path)
+    return {"sha256": _sha256(setup_path), "size": setup_path.stat().st_size}
+
+
+def _sha256(path):
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _runtime_build_id(runtime_dir):
+    runtime_dir = Path(runtime_dir)
+    digest = hashlib.sha256()
+    for path in sorted(item for item in runtime_dir.rglob("*") if item.is_file()
+                       and item.name != traodoi_exe.MANIFEST_NAME):
+        digest.update(path.relative_to(runtime_dir).as_posix().encode("utf-8"))
+        digest.update(bytes.fromhex(_sha256(path)))
+    return digest.hexdigest()[:24]
+
+
+def _run(command):
+    print(subprocess.list2cmdline([str(part) for part in command]))
+    subprocess.run([str(part) for part in command], check=True)
+
+
+def _standalone_output(build_root):
+    candidates = (
+        Path(build_root) / "TraoDoi.dist",
+        Path(build_root) / "traodoi_exe.dist",
+    )
+    found = [path for path in candidates if path.is_dir()]
+    if len(found) != 1:
+        raise ArtifactPolicyError(f"Không xác định được runtime Nuitka: {found}")
+    if found[0] != candidates[0]:
+        if candidates[0].exists():
+            raise ArtifactPolicyError(f"Đích runtime đã tồn tại: {candidates[0]}")
+        found[0].replace(candidates[0])
+    return candidates[0]
+
+
+def build_runtime(interpreter=sys.executable):
+    BUILD_ROOT.mkdir(parents=True, exist_ok=True)
+    command = nuitka_command(interpreter, ROOT / "traodoi_exe.py", BUILD_ROOT, REPORT_PATH)
+    _run(command)
+    runtime = _standalone_output(BUILD_ROOT)
+    build_id = _runtime_build_id(runtime)
+    manifest = traodoi_exe.create_runtime_manifest(
+        runtime, version=VERSION, build_id=build_id,
+    )
+    traodoi_exe.write_runtime_manifest(runtime, manifest)
+    verify_runtime_tree(runtime)
+    print(f"Runtime: {runtime}")
+    print(f"Build ID: {build_id}")
+    return runtime
+
+
+def nsis_command(makensis, runtime_dir, output_file, script):
+    return [
+        str(Path(makensis).resolve()),
+        "/V4", "/WX", "/INPUTCHARSET", "UTF8",
+        f"/DRUNTIME_DIR={Path(runtime_dir).resolve()}",
+        f"/DOUTPUT_FILE={Path(output_file).resolve()}",
+        str(Path(script).resolve()),
+    ]
+
+
+def build_setup(runtime_dir, makensis):
+    DIST_ROOT.mkdir(parents=True, exist_ok=True)
+    _run(nsis_command(makensis, runtime_dir, SETUP_PATH, ROOT / "TraoDoi.nsi"))
+    evidence = verify_private_artifact(SETUP_PATH, REPORT_PATH)
+    print(f"Setup: {SETUP_PATH}")
+    print(f"SHA-256: {evidence['sha256']} | Size: {evidence['size']} bytes")
+    return SETUP_PATH
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--runtime-only", action="store_true")
+    parser.add_argument("--makensis")
+    args = parser.parse_args(argv)
+    runtime = build_runtime()
+    if args.runtime_only:
+        return 0
+    makensis = args.makensis or shutil.which("makensis.exe")
+    if not makensis:
+        parser.error("Không tìm thấy makensis.exe; truyền --makensis với đường dẫn NSIS 3.12")
+    build_setup(runtime, makensis)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,89 @@
+# TraoDoi Windows EXE
+
+Gói riêng cho Windows 10/11 x64, cài theo người dùng và không yêu cầu Python ở
+máy nhận. Runtime được biên dịch bằng CPython 3.14 x64 và Nuitka 4.2.1; Setup
+dùng NSIS 3.12.
+
+## Build
+
+Tạo một virtual environment riêng ngoài repository, rồi cài đúng dependency:
+
+```powershell
+py -3.14 -m venv "$env:TEMP\traodoi-exe-toolchain\py314"
+& "$env:TEMP\traodoi-exe-toolchain\py314\Scripts\python.exe" -m pip install --disable-pip-version-check -r .\requirements-build.txt
+$env:NUITKA_CACHE_DIR = "$env:TEMP\traodoi-exe-toolchain\nuitka-cache"
+$env:PIP_CACHE_DIR = "$env:TEMP\traodoi-exe-toolchain\pip-cache"
+& "$env:TEMP\traodoi-exe-toolchain\py314\Scripts\python.exe" .\build_exe.py --runtime-only
+```
+
+Build hoàn chỉnh truyền đường dẫn NSIS 3.12 nếu nó không có trong `PATH`:
+
+```powershell
+& "$env:TEMP\traodoi-exe-toolchain\py314\Scripts\python.exe" .\build_exe.py `
+  --makensis "$env:TEMP\traodoi-exe-toolchain\nsis-3.12-portable\nsis-3.12\makensis.exe"
+```
+
+Lệnh Nuitka do `build_exe.py` sinh luôn dùng `--mode=standalone`, plugin
+`tk-inter`, `--windows-console-mode=attach`, Zig, `no_docstrings`, báo cáo XML
+ngoài runtime và không dùng onefile hay PyInstaller.
+
+## Hồ sơ toolchain đã dùng
+
+- Python 3.14.5 x64 và Nuitka 4.2.1 trong virtual environment riêng. Sau bước
+  Nuitka, `$toolRoot` chiếm 47.398.541 byte.
+- Zig 0.16.0 lấy từ gói `ziglang` trên PyPI. Wheel Windows x64 có SHA-256
+  `089A16A4EB5A2F45151993342F8FABAD24FF1A0723DC146642895C29208A3939`;
+  sau bước Zig, `$toolRoot` chiếm 608.550.590 byte.
+- Dependency Walker do Nuitka lấy từ `https://dependencywalker.com`; ZIP có
+  SHA-256 `35DB68A613874A2E8C1422EB0EA7861F825FC71717D46DABF1F249CE9634B4F1`.
+- NSIS 3.12 portable lấy từ trang phát hành chính thức SourceForge. ZIP có
+  SHA-256 `56581F90DB321581C5381193D796FFFCF2D24B2F8FED2160A6C6A3BAA67F2C4F`;
+  sau bước NSIS, `$toolRoot` chiếm 618.177.704 byte.
+- Sau cache biên dịch và build chẩn đoán, kích thước cao nhất đã đo là
+  1.123.314.117 byte. Không công cụ nào được thêm vào `PATH` hoặc cài system-wide.
+
+## Kiểm tra và chẩn đoán
+
+```powershell
+& .\build\exe\TraoDoi.dist\TraoDoi.exe --help
+& .\build\exe\TraoDoi.dist\TraoDoi.exe --exe-verify-runtime .\build\exe\TraoDoi.dist
+& "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" -Scan -ScanType 3 `
+  -File .\dist\exe\TraoDoi-Setup.exe -DisableRemediation
+```
+
+Sau mỗi lần cài hoặc cập nhật, phải đóng và mở lại các phiên Claude để hook mới
+được nạp. Lịch sử vẫn nằm ở `%USERPROFILE%\.traodoi`; runtime nằm ở
+`%LOCALAPPDATA%\TraoDoi\app`.
+
+Setup chưa được ký số nên Windows SmartScreen có thể hiện cảnh báo uy tín. Cảnh
+báo unsigned không được báo cáo như một phát hiện malware; kết quả Defender phải
+được ghi riêng.
+
+## Kết quả acceptance trên máy build
+
+- Runtime tách khỏi source: `--help`, verify, tạo thread, bind, post đều trả `0`;
+  hook wake trả đúng `2` và lệnh wake gọi thẳng `TraoDoi.exe`.
+- GUI chạy detached chỉ tạo cửa sổ Tk `Trao đổi - Claude / Codex`, không thấy cửa
+  sổ console riêng, và đóng sạch với mã `0`.
+- Hook đang chờ vẫn hoàn tất sau khi thư mục runtime bị đổi tên; không mất late
+  import. Dòng wake giữ đường dẫn lúc tiến trình bắt đầu, phù hợp update thật khi
+  runtime mới được promote lại vào đường dẫn `app` chuẩn.
+- Setup trong layout người dùng cô lập: cài mới `0`, chạy lại cùng build `0`,
+  nâng cấp lần lượt từ hook Python và build EXE trước, giữ đúng một nhóm hook cho
+  mỗi event và một marker Codex. PATH của probe không có Python; runtime vẫn verify,
+  mở help, tạo thread và lưu đủ phản hồi Claude/Codex. Config hỏng trả `1`, giữ
+  nguyên byte và không tạo app; runtime bị sửa một byte cũng verify trả `1`.
+- NSIS 3.12 xác nhận đọc `TraoDoi.nsi` ở chế độ `UTF8`; thông báo tiếng Việt không
+  còn bị biên dịch từ ACP.
+- Microsoft Defender CLI 4.18.26080.3-0 trả `0` và `found no threats` cho runtime
+  lẫn Setup. Đây không thay thế SmartScreen/reputation của chữ ký số.
+
+Toolchain tạm chỉ được đặt dưới `%TEMP%\traodoi-exe-toolchain`. Trước khi xóa,
+phải kiểm tra đường dẫn tuyệt đối đúng thư mục này; không xóa rộng `%TEMP%`.
+
+```powershell
+$toolRoot = (Resolve-Path -LiteralPath "$env:TEMP\traodoi-exe-toolchain").Path
+$expected = [System.IO.Path]::GetFullPath("$env:TEMP\traodoi-exe-toolchain")
+if ($toolRoot -ne $expected) { throw "Từ chối xóa sai toolchain: $toolRoot" }
+Remove-Item -LiteralPath $toolRoot -Recurse -Force
+```

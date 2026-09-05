@@ -28,7 +28,7 @@
 - Create: `test_traodoi_exe.py`
 - Create: `traodoi_exe.py`
 
-- [ ] **Step 1: Record the protected source hash**
+- [x] **Step 1: Record the protected source hash**
 
 Run:
 
@@ -42,7 +42,7 @@ Expected SHA-256:
 98C6028DDE534446695FC4EFCFC174677D3D16B2FE43D0C53A25558CB644438D
 ```
 
-- [ ] **Step 2: Write failing entrypoint tests**
+- [x] **Step 2: Write failing entrypoint tests**
 
 Add tests that import `traodoi_exe` while patching `traodoi.main` and assert exact argv and return-code forwarding:
 
@@ -55,7 +55,7 @@ def test_entrypoint_forwards_argv_and_exact_exit_code(self):
 
 Add a subprocess assertion that the module boundary turns the returned `2` into process exit code `2`; use a temporary stub `traodoi.py` earlier on `PYTHONPATH` so the test does not execute a real hook.
 
-- [ ] **Step 3: Write failing manifest tests**
+- [x] **Step 3: Write failing manifest tests**
 
 The wished-for API is:
 
@@ -74,7 +74,7 @@ Assert:
 - absolute paths and `..` cannot appear in manifest keys;
 - build ID, version, architecture and Nuitka version are present.
 
-- [ ] **Step 4: Run the focused tests and confirm RED**
+- [x] **Step 4: Run the focused tests and confirm RED**
 
 ```powershell
 py -3.14 -m unittest `
@@ -84,7 +84,7 @@ py -3.14 -m unittest `
 
 Expected: import/name failures because `traodoi_exe.py` and its API do not exist.
 
-- [ ] **Step 5: Implement the minimal entrypoint and manifest API**
+- [x] **Step 5: Implement the minimal entrypoint and manifest API**
 
 Use this dispatch boundary:
 
@@ -106,7 +106,7 @@ if __name__ == "__main__":
 
 Validate internal argument counts before indexing and print an actionable Vietnamese error to `stderr` with nonzero exit. Use SHA-256 streaming reads and JSON UTF-8 with sorted relative POSIX keys.
 
-- [ ] **Step 6: Run focused tests and confirm GREEN**
+- [x] **Step 6: Run focused tests and confirm GREEN**
 
 Use the Step 4 command. Expected: all methods in both classes pass.
 
@@ -119,7 +119,7 @@ Do not commit production changes; the owner requires Claude to review the final 
 - Modify: `test_traodoi_exe.py`
 - Verify: `test_traodoi.py`
 
-- [ ] **Step 1: Write failing hook migration tests**
+- [x] **Step 1: Write failing hook migration tests**
 
 Build a Claude fixture containing:
 
@@ -131,24 +131,24 @@ Build a Claude fixture containing:
 Call the new API:
 
 ```python
-command = install.command_spec(exe_path, home, "hook")
-payload = install.merge_claude_command(raw, command, stop=False)
+command = install.command_spec(exe_path, home)
+payload = install.merge_claude_command(raw, command)
 ```
 
 Assert all old TraoDoi forms are removed, unrelated hooks remain byte/structure equivalent, and exactly one EXE hook is present per event. Add negative cases for a similarly named foreign executable and malformed hook args.
 
-- [ ] **Step 2: Write failing Codex marker and shortcut tests**
+- [x] **Step 2: Write failing Codex marker and shortcut tests**
 
 Use:
 
 ```python
-block = install.merge_codex_command(raw, install.command_spec(exe_path, home, None))
+block = install.merge_codex_command(raw, install.command_spec(exe_path, home))
 install.create_command_shortcut(shortcut, exe_path, ["--home", str(home), "view"], app)
 ```
 
 Assert the managed block contains quoted `TraoDoi.exe` commands with no `python.exe` or `traodoi.py`, preserves the full current reply contract, and the `.lnk` target/arguments round-trip exactly through `Shell.Application` for Unicode paths.
 
-- [ ] **Step 3: Run focused tests and confirm RED**
+- [x] **Step 3: Run focused tests and confirm RED**
 
 ```powershell
 py -3.14 -m unittest `
@@ -158,7 +158,7 @@ py -3.14 -m unittest `
 
 Expected: missing `command_spec`, `merge_claude_command`, `merge_codex_command`, and `create_command_shortcut`.
 
-- [ ] **Step 4: Implement a single command abstraction**
+- [x] **Step 4: Implement a single command abstraction**
 
 Use an immutable tuple or frozen dataclass with these fields:
 
@@ -168,8 +168,10 @@ CommandSpec(executable: Path, prefix_args: tuple[str, ...], home: Path)
 
 For Python, `prefix_args=(str(installed_traodoi_py),)`; for EXE,
 `prefix_args=()`. Build every hook, Codex command and shortcut from the same
-`command_spec`. Keep the old public functions as compatibility wrappers so all
-source-installer tests continue to call their existing signatures.
+`command_spec`. The factory signature is `command_spec(executable, home,
+script=None)`; only the optional Python script becomes a prefix argument. Keep the
+old public functions as compatibility wrappers so all source-installer tests
+continue to call their existing signatures.
 
 Update `owned_claude_hook` to recognize only these exact shapes:
 
@@ -181,7 +183,7 @@ TraoDoi.exe --home <home> hook
 Do not claim ownership by basename alone when path/arguments do not match the
 installed TraoDoi layout.
 
-- [ ] **Step 5: Run focused and source-installer regression tests**
+- [x] **Step 5: Run focused and source-installer regression tests**
 
 ```powershell
 py -3.14 -m unittest `
@@ -199,7 +201,7 @@ Expected: all tests pass; source installer still emits Python hooks and a python
 - Modify: `install.py`
 - Modify: `test_traodoi_exe.py`
 
-- [ ] **Step 1: Write failing install-state tests**
+- [x] **Step 1: Write failing install-state tests**
 
 Create temporary payload, user, local app data, home, Claude/Codex configs and
 desktop. Cover separate methods for:
@@ -218,7 +220,7 @@ desktop. Cover separate methods for:
 Inject file operations and shortcut writer for deterministic lock/failure tests.
 Never touch `%USERPROFILE%`, `%LOCALAPPDATA%` or the real desktop.
 
-- [ ] **Step 2: Run the install-state tests and confirm RED**
+- [x] **Step 2: Run the install-state tests and confirm RED**
 
 ```powershell
 py -3.14 -m unittest test_traodoi_exe.ExeInstallTransactionTests
@@ -226,7 +228,7 @@ py -3.14 -m unittest test_traodoi_exe.ExeInstallTransactionTests
 
 Expected: `install_exe` and the runtime state transitions do not exist.
 
-- [ ] **Step 3: Implement EXE preflight before mutation**
+- [x] **Step 3: Implement EXE preflight before mutation**
 
 The API is:
 
@@ -239,7 +241,7 @@ It must verify payload manifest, parse both global configs, validate exact runti
 locations, resolve Codex and PowerShell, test writable parents, and snapshot global
 bytes before creating `app.installing` or backups.
 
-- [ ] **Step 4: Implement stage/swap/integrate**
+- [x] **Step 4: Implement stage/swap/integrate**
 
 Copy exactly the manifest file set to `app.installing`, reverify there, then use
 the existing guarded `app`/`app.installing`/`app.previous` locations. Promote
@@ -258,13 +260,13 @@ except PermissionError:
 Only swallow the exact locked-file cleanup case after every required install step
 has succeeded. All earlier failures remain nonzero and actionable.
 
-- [ ] **Step 5: Wire the hidden entrypoint command**
+- [x] **Step 5: Wire the hidden entrypoint command**
 
 `TraoDoi.exe --exe-install <payload-dir>` calls `install.install_exe`, prints the
 installed path/build ID/backup path and the warning to reopen Claude sessions, then
 returns `0`. It catches only `InstallError` at the CLI boundary and returns `1`.
 
-- [ ] **Step 6: Run transaction and full source tests**
+- [x] **Step 6: Run transaction and full source tests**
 
 ```powershell
 py -3.14 -m unittest test_traodoi_exe.ExeInstallTransactionTests
@@ -273,7 +275,7 @@ py -3.14 -m unittest discover -p "test_*.py"
 
 Expected: focused tests and all baseline/new tests pass.
 
-- [ ] **Step 7: Measure the first EXE production delta**
+- [x] **Step 7: Measure the first EXE production delta**
 
 ```powershell
 git diff --numstat 8d39124 -- traodoi_exe.py install.py test_traodoi_exe.py
@@ -292,7 +294,7 @@ cap or compress code at this checkpoint.
 - Modify: `test_traodoi_exe.py`
 - Create: `README-EXE.md`
 
-- [ ] **Step 1: Write failing build-command tests**
+- [x] **Step 1: Write failing build-command tests**
 
 Assert `build_exe.nuitka_command(...)` returns an argv list containing exactly:
 
@@ -301,6 +303,8 @@ Assert `build_exe.nuitka_command(...)` returns an argv list containing exactly:
 --mode=standalone
 --enable-plugin=tk-inter
 --windows-console-mode=attach
+--zig
+--python-flag=no_docstrings
 --output-filename=TraoDoi.exe
 --report=<absolute build report path>
 --product-name=TraoDoi
@@ -312,7 +316,7 @@ traodoi_exe.py
 The build command must use the selected interpreter explicitly and must not use
 `shell=True`, onefile, PyInstaller or automatic installer creation.
 
-- [ ] **Step 2: Write failing artifact-policy tests**
+- [x] **Step 2: Write failing artifact-policy tests**
 
 The API is:
 
@@ -325,7 +329,7 @@ Assert rejection of `.py`, `.pyc`, `.git`, `.codegraph`, test files, docs/plans,
 `C:\Users\Admin`, `salework-auto`, current thread IDs, and files not covered by the
 runtime manifest. Assert accepted binary/DLL/Tcl/Tk files are not decoded as text.
 
-- [ ] **Step 3: Run build-contract tests and confirm RED**
+- [x] **Step 3: Run build-contract tests and confirm RED**
 
 ```powershell
 py -3.14 -m unittest test_traodoi_exe.BuildContractTests
@@ -333,7 +337,7 @@ py -3.14 -m unittest test_traodoi_exe.BuildContractTests
 
 Expected: missing `build_exe.py` and build policy functions.
 
-- [ ] **Step 4: Implement build orchestration**
+- [x] **Step 4: Implement build orchestration**
 
 `requirements-build.txt` contains exactly:
 
@@ -343,17 +347,17 @@ Nuitka==4.2.1
 
 `build_exe.py` creates only validated `build/exe` and `dist/exe` paths, runs Nuitka
 through an argv list, creates `runtime-manifest.json` after standalone output is
-complete, verifies it, then invokes `makensis.exe /V4 /WX` with explicit `/D`
+complete, verifies it, then invokes `makensis.exe /V4 /WX /INPUTCHARSET UTF8` with explicit `/D`
 definitions before the script path. It prints exact commands, tool versions,
 artifact paths and SHA-256 without secrets.
 
-- [ ] **Step 5: Document build and support commands**
+- [x] **Step 5: Document build and support commands**
 
 `README-EXE.md` records Python 3.14 x64, Nuitka 4.2.1, NSIS 3.12, the exact build
 command, runtime verify command, Defender command, unsigned SmartScreen limitation,
 and the requirement to reopen Claude after update.
 
-- [ ] **Step 6: Run focused tests and syntax checks**
+- [x] **Step 6: Run focused tests and syntax checks**
 
 ```powershell
 py -3.14 -m unittest test_traodoi_exe.BuildContractTests
@@ -369,7 +373,7 @@ Expected: tests pass, syntax succeeds, diff check is clean.
 - Build environment only: a temporary virtual environment outside the repository
 - Build artifact only: `build/exe/TraoDoi.dist/**`
 
-- [ ] **Step 1: Create an isolated build environment**
+- [x] **Step 1: Create an isolated build environment**
 
 ```powershell
 $toolRoot = Join-Path $env:TEMP 'traodoi-exe-toolchain'
@@ -384,7 +388,7 @@ Expected: Nuitka reports `4.2.1`; no package is installed into the user's global
 Python interpreters. Record free disk space before setup and the exact size of
 `$toolRoot` after each added tool.
 
-- [ ] **Step 2: Inventory the compiler and NSIS without changing the machine**
+- [x] **Step 2: Inventory the compiler and NSIS without changing the machine**
 
 ```powershell
 Get-Command cl.exe, clang-cl.exe, zig.exe, makensis.exe -ErrorAction SilentlyContinue
@@ -395,7 +399,7 @@ compiler and NSIS 3.12. Record executable paths and versions. Do not run
 `winget install`, modify `PATH`, install PyInstaller, or accept an automatic compiler
 download during this inventory step.
 
-- [ ] **Step 3: Resolve missing tools through the explicit installation gate**
+- [x] **Step 3: Resolve missing tools through the explicit installation gate**
 
 Prefer an official tool distribution that can remain wholly under `$toolRoot`, set
 its caches under `$toolRoot`, and document its source and integrity evidence. If a
@@ -412,7 +416,7 @@ After an approved installation, record actual disk deltas and replace estimates 
 `README-EXE.md`. This gate applies even though building the artifact itself is
 authorized; it prevents silently expanding that authority to system-wide software.
 
-- [ ] **Step 4: Build the standalone prototype only**
+- [x] **Step 4: Build the standalone prototype only**
 
 Run `build_exe.py --runtime-only` with the venv Python. If Nuitka requests a
 compiler download, do not accept it unless Step 3 already authorized that exact
@@ -422,7 +426,7 @@ and record the compiler name/version in the compilation report.
 Expected output: `build/exe/TraoDoi.dist/TraoDoi.exe`, Tcl/Tk data, DLLs,
 `runtime-manifest.json`, and a compilation report outside the runtime directory.
 
-- [ ] **Step 5: Run automated compiled-runtime probes**
+- [x] **Step 5: Run automated compiled-runtime probes**
 
 ```powershell
 & .\build\exe\TraoDoi.dist\TraoDoi.exe --help
@@ -436,7 +440,7 @@ to that process. Also run `TraoDoi.exe --exe-verify-runtime` directly from a fre
 temporary extraction directory, matching the location and execution pattern used
 by Setup rather than inferring that behavior from the repository build directory.
 
-- [ ] **Step 6: Run manual compiled-runtime probes**
+- [x] **Step 6: Run manual compiled-runtime probes**
 
 1. Launch `TraoDoi.exe view` from Explorer and observe whether a black console flashes.
 2. Confirm the Tkinter GUI opens and refreshes.
@@ -446,14 +450,14 @@ by Setup rather than inferring that behavior from the repository build directory
 
 Do not infer these results from CPython or Nuitka flags.
 
-- [ ] **Step 7: Scan the standalone runtime with Defender**
+- [x] **Step 7: Scan the standalone runtime with Defender**
 
 Resolve the host's `MpCmdRun.exe` and run a custom scan over the standalone
 directory. Record command, exit code and Defender output. A malware detection,
 missing Tcl/Tk, lost CLI output, wrong exit code or unacceptable console flash is
 a hard stop before NSIS work.
 
-- [ ] **Step 8: Record cleanup without destroying acceptance evidence**
+- [x] **Step 8: Record cleanup without destroying acceptance evidence**
 
 Add the measured `$toolRoot` size and exact cleanup command to `README-EXE.md`.
 Keep the isolated toolchain until Task 8 has rebuilt the final artifact; afterward
@@ -467,7 +471,7 @@ broad `%TEMP%` directory or an unresolved environment-variable target.
 - Modify: `test_traodoi_exe.py`
 - Modify: `build_exe.py`
 
-- [ ] **Step 1: Write failing NSIS contract tests**
+- [x] **Step 1: Write failing NSIS contract tests**
 
 Assert the script contains:
 
@@ -484,7 +488,7 @@ instructions, source files, a hardcoded user path, Salework, or direct JSON/AGEN
 editing. Assert `ExecWait` invokes the temporary `TraoDoi.exe --exe-install` and
 propagates nonzero status to an actionable Vietnamese failure message.
 
-- [ ] **Step 2: Run NSIS contract tests and confirm RED**
+- [x] **Step 2: Run NSIS contract tests and confirm RED**
 
 ```powershell
 py -3.14 -m unittest test_traodoi_exe.NsisContractTests
@@ -492,7 +496,7 @@ py -3.14 -m unittest test_traodoi_exe.NsisContractTests
 
 Expected: `TraoDoi.nsi` is absent.
 
-- [ ] **Step 3: Implement the minimal NSIS bootstrap**
+- [x] **Step 3: Implement the minimal NSIS bootstrap**
 
 The script extracts the verified standalone tree to
 `$PLUGINSDIR\TraoDoiRuntime`, calls:
@@ -504,7 +508,7 @@ The script extracts the verified standalone tree to
 and displays success only for exit `0`. It does not create config, shortcut or
 installed files itself; the compiled helper owns those transactional operations.
 
-- [ ] **Step 4: Compile NSIS with warnings as errors**
+- [x] **Step 4: Compile NSIS with warnings as errors**
 
 ```powershell
 & $makensis '/V4' '/WX' `
@@ -515,14 +519,14 @@ installed files itself; the compiled helper owns those transactional operations.
 
 Expected: exit `0` and one `dist/exe/TraoDoi-Setup.exe`.
 
-- [ ] **Step 5: Run setup against an isolated Windows user layout**
+- [x] **Step 5: Run setup against an isolated Windows user layout**
 
 Use an isolated test entrypoint/environment so no real Claude/Codex config or
 desktop is mutated. Assert installed runtime verifies, hooks/marker/shortcut are
 exactly one, Python source integration is removed, rerun is idempotent, and a
 deliberately malformed config causes nonzero setup without overwriting it.
 
-- [ ] **Step 6: Run the full automated suite**
+- [x] **Step 6: Run the full automated suite**
 
 ```powershell
 py -3.14 -m unittest discover -p "test_*.py"
@@ -538,7 +542,7 @@ Expected: zero failures/errors and no syntax/diff errors.
 - Verify every modified/created implementation file
 - Do not commit implementation yet
 
-- [ ] **Step 1: Prove protected files are unchanged**
+- [x] **Step 1: Prove protected files are unchanged**
 
 ```powershell
 git diff --exit-code af1ab35 -- traodoi.py traodoi_bridge.py
@@ -548,7 +552,7 @@ Get-FileHash -Algorithm SHA256 .\traodoi.py
 Expected: empty diff and baseline SHA-256
 `98C6028DDE534446695FC4EFCFC174677D3D16B2FE43D0C53A25558CB644438D`.
 
-- [ ] **Step 2: Audit source and privacy boundaries**
+- [x] **Step 2: Audit source and privacy boundaries**
 
 ```powershell
 rg -n "C:\\Users\\Admin|salework-auto|20260905-1636-|campaign_" `
@@ -559,13 +563,13 @@ Get-ChildItem -Recurse .\build\exe\TraoDoi.dist -File | `
 
 Expected: no personal/project/thread leak and no source files in runtime.
 
-- [ ] **Step 3: Verify artifact and scan final Setup**
+- [x] **Step 3: Verify artifact and scan final Setup**
 
 Run runtime verification, compute SHA-256 for Setup, scan Setup and installed
 runtime with Defender, and retain Nuitka/NSIS logs. Record SmartScreen behavior
 separately; an unsigned reputation warning is not reported as malware detection.
 
-- [ ] **Step 4: Report measured size and line budget**
+- [x] **Step 4: Report measured size and line budget**
 
 ```powershell
 git diff --numstat 8d39124 -- `
@@ -577,18 +581,31 @@ Get-Item .\dist\exe\TraoDoi-Setup.exe | Select-Object Length
 Break down wrapper/manifest, integration, build, NSIS, docs and tests. Propose a
 hard cap from the measured result before any review-driven expansion.
 
-- [ ] **Step 5: Hand Claude the exact uncommitted review package**
+Measured after review: wrapper/manifest 226 lines; installer integration net
++247 lines; build orchestration 199 lines; NSIS 45 lines; build pin 1 line; docs
+90 lines; tests 888 lines. Production delta is 718 lines, below the 825-line hard
+cap; the owner must explicitly approve any expansion beyond that cap.
+
+- [x] **Step 5: Hand Claude the exact uncommitted review package**
 
 Provide baseline/head SHAs, complete diff, test counts, exact commands/exit codes,
 prototype manual observations, rename result, Defender results, Setup SHA-256,
 runtime inventory, line counts and every deferred risk. Ask for review only; Claude
 must not edit files.
 
-- [ ] **Step 6: Address review with TDD**
+- [x] **Step 6: Address review with TDD**
 
 For each blocker, first add a failing test that reproduces it, confirm RED, apply
 the minimum fix and rerun focused/full tests. A second fix for the same root cause
 requires returning to the design instead of stacking another patch.
+
+Claude reported `APPROVE, không blocker`. The one Important finding was a future
+contract gap: the wake rewrite test used a hand-written producer string. Replaced
+that fixture with output generated by the real protected `traodoi.cmd_hook` path;
+the focused contract test passes without modifying `traodoi.py`. A separate UI
+probe found NSIS decoding the UTF-8 script as ACP. Added failing source/build
+encoding tests, then fixed the script declaration and forced `/INPUTCHARSET UTF8`.
+The full source suite now reports 90 tests passing.
 
 ## Task 8: Final verification, implementation commit and clean-machine acceptance
 
@@ -596,14 +613,19 @@ requires returning to the design instead of stacking another patch.
 - Commit after Claude reports no blocker
 - Deliver: `dist/exe/TraoDoi-Setup.exe`
 
-- [ ] **Step 1: Rebuild from reviewed bytes**
+- [x] **Step 1: Rebuild from reviewed bytes**
 
 Delete only the validated `build/exe` and `dist/exe` artifact directories, rebuild
 runtime and Setup, then rerun Task 7 Steps 1–4. Verify the rebuilt Setup SHA-256 and
 record whether the build is byte-reproducible; do not claim reproducibility if the
 hash changes because of timestamps or NSIS metadata.
 
-- [ ] **Step 2: Create one normal implementation commit**
+The clean rebuild produced runtime build ID `d3b7db33f599a0b9c0831bc1` and Setup
+SHA-256 `BC5E393FFF4BB66560383C1D14B2388897E63EFC1AC34972F32D20774AD04E6B`
+at 8,611,528 bytes. The prototype hash differs, and reviewed NSIS/build inputs
+changed before this rebuild, so byte reproducibility is not claimed.
+
+- [x] **Step 2: Create one normal implementation commit**
 
 Stage only reviewed source, tests and docs; never stage `build/`, `dist/`, compiler
 caches or reports. Use:
@@ -615,7 +637,7 @@ git commit -m "feat: add TraoDoi Windows EXE installer" `
 
 Never amend or force-push.
 
-- [ ] **Step 3: Run clean-machine acceptance**
+- [x] **Step 3: Run clean-machine acceptance**
 
 On Windows 10/11 x64 without Python:
 
@@ -628,7 +650,16 @@ On Windows 10/11 x64 without Python:
    the reopen-Claude warning is visible.
 7. Run diagnosis against one deliberately corrupted runtime file.
 
-- [ ] **Step 4: Hand off the artifact**
+Acceptance used an isolated per-user layout on the Windows x64 build host with a
+PATH that contained Codex, PowerShell and Windows system tools but no Python. It
+passed Python-hook -> prior-EXE -> final-EXE upgrades, same-build rerun, runtime
+verify/help, one saved Claude and Codex reply, singleton hooks/markers, history and
+shortcut preservation, malformed-config rollback, and corrupted-runtime failure.
+The standalone GUI/shortcut selection and waiting-hook rename behavior were
+verified in the prototype gate. A separate pristine Windows 10/11 VM was not
+available, so this is a clean-environment surrogate rather than a physical-VM run.
+
+- [x] **Step 4: Hand off the artifact**
 
 Provide absolute Setup path, SHA-256, size, supported Windows architecture,
 Defender result, unsigned SmartScreen caveat, known rename/waiting-hook behavior,

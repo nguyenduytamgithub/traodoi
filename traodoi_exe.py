@@ -1,0 +1,226 @@
+"""Build-only entrypoint and integrity checks for the standalone runtime."""
+
+from contextlib import redirect_stderr
+import hashlib
+from importlib import metadata
+import io
+import json
+from pathlib import Path, PurePosixPath, PureWindowsPath
+import platform
+import re
+import sys
+import tempfile
+
+import traodoi
+
+
+MANIFEST_NAME = "runtime-manifest.json"
+MANIFEST_SCHEMA = 1
+PRODUCT = "TraoDoi"
+SOURCE_SUFFIXES = {".py", ".pyc"}
+
+
+class RuntimeVerificationError(RuntimeError):
+    """The standalone runtime does not exactly match its manifest."""
+
+
+def _sha256(path):
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _nuitka_version():
+    try:
+        return metadata.version("Nuitka")
+    except metadata.PackageNotFoundError:
+        return "not-installed"
+
+
+def _canonical_relative_path(value):
+    if not isinstance(value, str) or not value or "\\" in value:
+        raise RuntimeVerificationError(f"Đường dẫn manifest không hợp lệ: {value!r}")
+    posix = PurePosixPath(value)
+    windows = PureWindowsPath(value)
+    if posix.is_absolute() or windows.is_absolute() or ".." in posix.parts:
+        raise RuntimeVerificationError(f"Đường dẫn manifest thoát runtime: {value!r}")
+    if posix.as_posix() != value or any(part in ("", ".") for part in posix.parts):
+        raise RuntimeVerificationError(f"Đường dẫn manifest không chuẩn: {value!r}")
+    if posix.suffix.lower() in SOURCE_SUFFIXES:
+        raise RuntimeVerificationError(f"Runtime chứa mã nguồn Python: {value}")
+    return value
+
+
+def _runtime_files(runtime):
+    runtime = Path(runtime)
+    if not runtime.is_dir():
+        raise RuntimeVerificationError(f"Không tìm thấy thư mục runtime: {runtime}")
+    files = {}
+    for path in runtime.rglob("*"):
+        if path.is_symlink():
+            raise RuntimeVerificationError(f"Runtime chứa liên kết không được phép: {path}")
+        if not path.is_file() or path.name == MANIFEST_NAME:
+            continue
+        relative = path.relative_to(runtime).as_posix()
+        _canonical_relative_path(relative)
+        files[relative] = path
+    return dict(sorted(files.items()))
+
+
+def create_runtime_manifest(runtime, *, version, build_id):
+    files = _runtime_files(runtime)
+    return {
+        "schema": MANIFEST_SCHEMA,
+        "product": PRODUCT,
+        "version": str(version),
+        "build_id": str(build_id),
+        "architecture": platform.machine() or "unknown",
+        "nuitka_version": _nuitka_version(),
+        "files": {name: _sha256(path) for name, path in files.items()},
+    }
+
+
+def write_runtime_manifest(runtime, manifest):
+    runtime = Path(runtime)
+    runtime.mkdir(parents=True, exist_ok=True)
+    target = runtime / MANIFEST_NAME
+    payload = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    with tempfile.NamedTemporaryFile(dir=runtime, prefix=MANIFEST_NAME + ".", delete=False) as stream:
+        temporary = Path(stream.name)
+        stream.write(payload)
+        stream.flush()
+    temporary.replace(target)
+
+
+def _load_manifest(runtime):
+    try:
+        manifest = json.loads((Path(runtime) / MANIFEST_NAME).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise RuntimeVerificationError(f"Không đọc được manifest runtime: {exc}") from exc
+    if not isinstance(manifest, dict):
+        raise RuntimeVerificationError("Manifest runtime phải là object JSON")
+    if manifest.get("schema") != MANIFEST_SCHEMA or manifest.get("product") != PRODUCT:
+        raise RuntimeVerificationError("Manifest runtime sai schema hoặc sản phẩm")
+    for key in ("version", "build_id", "architecture", "nuitka_version"):
+        if not isinstance(manifest.get(key), str) or not manifest[key]:
+            raise RuntimeVerificationError(f"Manifest runtime thiếu {key}")
+    files = manifest.get("files")
+    if not isinstance(files, dict):
+        raise RuntimeVerificationError("Manifest runtime thiếu bảng files")
+    return manifest
+
+
+def verify_runtime(runtime):
+    runtime = Path(runtime)
+    manifest = _load_manifest(runtime)
+    expected = manifest["files"]
+    for name, digest in expected.items():
+        _canonical_relative_path(name)
+        if not isinstance(digest, str) or len(digest) != 64:
+            raise RuntimeVerificationError(f"Hash manifest không hợp lệ: {name}")
+        try:
+            int(digest, 16)
+        except ValueError as exc:
+            raise RuntimeVerificationError(f"Hash manifest không hợp lệ: {name}") from exc
+    actual = _runtime_files(runtime)
+    if set(actual) != set(expected):
+        missing = sorted(set(expected) - set(actual))
+        extra = sorted(set(actual) - set(expected))
+        raise RuntimeVerificationError(f"Runtime thiếu/thừa file; thiếu={missing}, thừa={extra}")
+    for name, path in actual.items():
+        if _sha256(path) != expected[name].lower():
+            raise RuntimeVerificationError(f"Hash runtime không khớp: {name}")
+    return manifest
+
+
+def _best_effort_print(message, *, file=None):
+    try:
+        print(message, file=file)
+    except (AttributeError, OSError):
+        pass
+
+
+def _invalid_internal_command(message):
+    _best_effort_print(f"[LỖI] {message}", file=sys.stderr)
+    return 1
+
+
+def install_exe_cli(argv):
+    import install
+
+    if len(argv) != 1:
+        return _invalid_internal_command("Lệnh cài EXE cần đúng một thư mục payload")
+    payload = Path(argv[0]).resolve()
+    try:
+        result = install.install_exe(
+            payload, install.layout(source=payload), printer=_best_effort_print,
+        )
+    except install.InstallError as exc:
+        _best_effort_print(f"[LỖI] {exc}", file=sys.stderr)
+        return 1
+    _best_effort_print(f"Đã cài TraoDoi tại: {result['app']}")
+    _best_effort_print(f"Build: {result['build_id']} | Backup: {result['backup']}")
+    _best_effort_print("Hãy đóng và mở lại các phiên Claude đang chạy.")
+    return 0
+
+
+_SOURCE_WAKE_COMMAND = re.compile(
+    r'(?m)^(\[TRAODOI_WAKE\] Run: )"[^"\r\n]*" "[^"\r\n]*" (?=--home )'
+)
+
+
+def _is_hook_command(argv):
+    index = 0
+    while index < len(argv):
+        token = argv[index]
+        if token == "--home":
+            index += 2
+            continue
+        if token.startswith("--home="):
+            index += 1
+            continue
+        return token == "hook"
+    return False
+
+
+def _run_traodoi(argv):
+    launcher = Path(sys.argv[0]).resolve()
+    if launcher.suffix.casefold() != ".exe" or not _is_hook_command(argv):
+        return traodoi.main(argv)
+
+    captured = io.StringIO()
+    try:
+        with redirect_stderr(captured):
+            result = traodoi.main(argv)
+    except BaseException:
+        sys.stderr.write(captured.getvalue())
+        raise
+    output = captured.getvalue()
+    if result == 2:
+        output = _SOURCE_WAKE_COMMAND.sub(
+            lambda match: f'{match.group(1)}"{launcher}" ', output,
+        )
+    sys.stderr.write(output)
+    return result
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["--exe-verify-runtime"]:
+        if len(argv) != 2:
+            return _invalid_internal_command("Lệnh verify cần đúng một thư mục runtime")
+        try:
+            verify_runtime(Path(argv[1]).resolve())
+        except RuntimeVerificationError as exc:
+            print(f"[LỖI] {exc}", file=sys.stderr)
+            return 1
+        return 0
+    if argv[:1] == ["--exe-install"]:
+        return install_exe_cli(argv[1:])
+    return _run_traodoi(argv)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

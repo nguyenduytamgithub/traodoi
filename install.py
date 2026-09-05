@@ -1,8 +1,9 @@
 import base64
+from dataclasses import dataclass
 import json
 import hashlib
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import shutil
 import subprocess
 import sys
@@ -17,6 +18,13 @@ CODEX_END = "<!-- TRAODOI_CONNECT_END -->"
 
 class InstallError(RuntimeError):
     pass
+
+
+@dataclass(frozen=True)
+class CommandSpec:
+    executable: Path
+    prefix_args: tuple[str, ...]
+    home: Path
 
 
 def _fail(problem, action):
@@ -54,26 +62,67 @@ def layout(source=None, env=None, shortcut=None):
     }
 
 
+def command_spec(executable, home, script=None):
+    prefix = () if script is None else (str(Path(script).resolve()),)
+    return CommandSpec(
+        executable=Path(executable).resolve(),
+        prefix_args=prefix,
+        home=Path(home).resolve(),
+    )
+
+
+def _absolute_windows_path(value):
+    return isinstance(value, str) and PureWindowsPath(value).is_absolute()
+
+
+def _installed_app_file(value, name):
+    if not _absolute_windows_path(value):
+        return False
+    path = PureWindowsPath(value)
+    return (
+        path.name.casefold() == name.casefold()
+        and path.parent.name.casefold() == "app"
+        and path.parent.parent.name.casefold() == "traodoi"
+    )
+
+
 def owned_claude_hook(hook):
     if not isinstance(hook, dict) or hook.get("type") != "command":
         return False
+    executable = hook.get("command")
     args = hook.get("args")
-    return (isinstance(args, list) and len(args) >= 2
-            and isinstance(args[0], str)
-            and Path(args[0]).name.casefold() == "traodoi.py"
-            and args[-1] == "hook")
+    if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
+        return False
+    if not _absolute_windows_path(executable):
+        return False
+    executable_name = PureWindowsPath(executable).name.casefold()
+    if _installed_app_file(executable, "TraoDoi.exe"):
+        return len(args) == 3 and args[0] == "--home" and _absolute_windows_path(args[1]) and args[2] == "hook"
+    return (
+        executable_name.startswith("python")
+        and executable_name.endswith(".exe")
+        and len(args) == 4
+        and _installed_app_file(args[0], "traodoi.py")
+        and args[1] == "--home"
+        and _absolute_windows_path(args[2])
+        and args[3] == "hook"
+    )
 
 
-def _claude_hook(python_exe, script, home, *, stop=False):
+def _claude_hook_command(command, *, stop=False):
     hook = {
         "type": "command",
-        "command": str(python_exe),
-        "args": [str(script), "--home", str(home), "hook"],
+        "command": str(command.executable),
+        "args": [*command.prefix_args, "--home", str(command.home), "hook"],
         "timeout": 32400 if stop else 10,
     }
     if stop:
         hook["asyncRewake"] = True
     return hook
+
+
+def _claude_hook(python_exe, script, home, *, stop=False):
+    return _claude_hook_command(command_spec(python_exe, home, script), stop=stop)
 
 
 def _json_object(raw, owner):
@@ -90,7 +139,7 @@ def _json_object(raw, owner):
     return value
 
 
-def merge_claude(raw, python_exe, script, home, *, remove=False):
+def merge_claude_command(raw, command, *, remove=False):
     data = _json_object(raw, "Claude")
     hooks = data.setdefault("hooks", {})
     if not isinstance(hooks, dict):
@@ -109,7 +158,7 @@ def merge_claude(raw, python_exe, script, home, *, remove=False):
                 clone["hooks"] = kept
                 clean.append(clone)
         if not remove:
-            clean.append({"hooks": [_claude_hook(python_exe, script, home, stop=event == "Stop")]})
+            clean.append({"hooks": [_claude_hook_command(command, stop=event == "Stop")]})
         if clean:
             hooks[event] = clean
         else:
@@ -117,8 +166,28 @@ def merge_claude(raw, python_exe, script, home, *, remove=False):
     return (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode()
 
 
-def _codex_block(python_exe, script, home):
-    command = f'"{python_exe}" "{script}" --home "{home}"'
+def merge_claude(raw, python_exe, script, home, *, remove=False):
+    return merge_claude_command(
+        raw,
+        command_spec(python_exe, home, script),
+        remove=remove,
+    )
+
+
+def _quoted_command_arg(value):
+    value = str(value)
+    if '"' in value:
+        _fail("Đường dẫn lệnh chứa dấu nháy kép", "đổi vị trí cài đặt")
+    return f'"{value}"'
+
+
+def _command_base(command):
+    parts = [command.executable, *command.prefix_args]
+    return " ".join(_quoted_command_arg(part) for part in parts) + f' --home {_quoted_command_arg(command.home)}'
+
+
+def _codex_block_command(command):
+    command = _command_base(command)
     return f"""{CODEX_START}
 ## TraoDoi thin bridge
 On the first real turn, run this once with the actual current working directory and `CODEX_THREAD_ID`:
@@ -146,7 +215,11 @@ and do not poll, watch, schedule, or retry it.
 {CODEX_END}"""
 
 
-def merge_codex(raw, python_exe, script, home, *, remove=False):
+def _codex_block(python_exe, script, home):
+    return _codex_block_command(command_spec(python_exe, home, script))
+
+
+def merge_codex_command(raw, command, *, remove=False):
     try:
         text = "" if raw is None else raw.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
@@ -156,12 +229,20 @@ def merge_codex(raw, python_exe, script, home, *, remove=False):
     if starts != ends or starts > 1 or (starts and start > end):
         _fail("Cấu hình Codex có marker TraoDoi trùng hoặc không khép kín",
               "giữ đúng một cặp marker START/END rồi chạy lại")
-    replacement = "" if remove else _codex_block(python_exe, script, home)
+    replacement = "" if remove else _codex_block_command(command)
     if starts:
         text = text[:start] + replacement + text[end + len(CODEX_END):]
     elif replacement:
         text += ("" if not text else "\n\n") + replacement + "\n"
     return text.encode()
+
+
+def merge_codex(raw, python_exe, script, home, *, remove=False):
+    return merge_codex_command(
+        raw,
+        command_spec(python_exe, home, script),
+        remove=remove,
+    )
 
 
 def _tk_ok():
@@ -330,6 +411,161 @@ def stage_runtime(paths, python_exe):
     return {"manifest": manifest, "previous": previous if moved_previous else None}
 
 
+def _verify_exe_runtime(runtime):
+    from traodoi_exe import RuntimeVerificationError, verify_runtime
+
+    try:
+        return verify_runtime(runtime)
+    except (RuntimeVerificationError, OSError) as exc:
+        _fail(f"Runtime EXE không hợp lệ ({exc})", "dùng lại Gói Setup nguyên vẹn")
+
+
+def _valid_exe_runtime(runtime):
+    try:
+        return _verify_exe_runtime(runtime)
+    except InstallError:
+        return None
+
+
+def preflight_exe(payload, paths, *, executable_name="TraoDoi.exe",
+                  codex_probe=None, shell_probe=None, writable_probe=_writable):
+    payload = Path(payload).resolve()
+    app, _staging, _previous = _runtime_locations(paths)
+    if payload == app:
+        _fail("Setup đang chạy từ thư mục đã cài", "chạy lại tệp Setup tải về")
+    manifest = _verify_exe_runtime(payload)
+    if executable_name not in manifest["files"] or not (payload / executable_name).is_file():
+        _fail(f"Runtime thiếu {executable_name}", "dùng lại Gói Setup nguyên vẹn")
+
+    raw = {key: _current_bytes(paths[key]) for key in ("claude", "codex", "shortcut")}
+    command = command_spec(app / executable_name, paths["home"])
+    payloads = {
+        "claude": merge_claude_command(raw["claude"], command),
+        "codex": merge_codex_command(raw["codex"], command),
+    }
+    codex = (codex_probe or (lambda: _codex_exe(paths["local"])))()
+    if not codex:
+        _fail("Không tìm thấy Codex executable", "cài hoặc mở Codex rồi chạy lại")
+    shell = (shell_probe or (lambda: shutil.which("powershell")))()
+    if not shell:
+        _fail("Không tìm thấy PowerShell", "bật lại Windows PowerShell rồi chạy lại")
+    for path in (app.parent, paths["home"], paths["claude"].parent,
+                 paths["codex"].parent, paths["shortcut"].parent):
+        if not writable_probe(path):
+            _fail(f"Không có quyền ghi tại {path}", "chọn tài khoản có quyền ghi rồi chạy lại")
+    return {
+        "payload": payload,
+        "manifest": manifest,
+        "raw": raw,
+        "payloads": payloads,
+        "powershell": shell,
+        "command": command,
+    }
+
+
+def _stage_exe_runtime(payload, paths, manifest, *, remove_runtime):
+    from traodoi_exe import MANIFEST_NAME
+
+    app, staging, previous = _runtime_locations(paths)
+    app.parent.mkdir(parents=True, exist_ok=True)
+    if app.exists() and not app.is_dir():
+        _fail(f"Đích cài đặt không phải thư mục: {app}", "đổi tên mục này rồi chạy lại")
+    if previous.exists():
+        _fail(f"Còn thư mục phục hồi cũ: {previous}", "đóng TraoDoi rồi chạy lại Setup")
+    remove_runtime(paths, staging)
+    staging.mkdir()
+    moved_previous = False
+    try:
+        for name in manifest["files"]:
+            source = payload / Path(*name.split("/"))
+            target = staging / Path(*name.split("/"))
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+        shutil.copy2(payload / MANIFEST_NAME, staging / MANIFEST_NAME)
+        _verify_exe_runtime(staging)
+        if app.exists():
+            os.replace(app, previous)
+            moved_previous = True
+        os.replace(staging, app)
+    except (InstallError, OSError) as exc:
+        if moved_previous and not app.exists():
+            os.replace(previous, app)
+        try:
+            remove_runtime(paths, staging)
+        except PermissionError:
+            pass
+        if isinstance(exc, InstallError):
+            raise
+        _fail(f"Không thể cài runtime EXE ({exc})", "đóng TraoDoi rồi chạy lại Setup")
+    return previous if moved_previous else None
+
+
+def install_exe(payload, paths, *, executable_name="TraoDoi.exe", step_hook=None,
+                shortcut_writer=None, printer=print, probes=None, remove_runtime=None):
+    probes = {} if probes is None else probes
+    checks = preflight_exe(payload, paths, executable_name=executable_name, **probes)
+    app, _staging, previous = _runtime_locations(paths)
+    remove_runtime = _remove_runtime_dir if remove_runtime is None else remove_runtime
+    current = _valid_exe_runtime(app) if app.is_dir() else None
+    same_build = current == checks["manifest"]
+
+    if previous.exists() and not same_build:
+        if not app.is_dir() or (current is None and not _runtime_valid(app)):
+            _fail("Runtime hiện tại và bản phục hồi đều không rõ trạng thái",
+                  "giữ nguyên hai thư mục và kiểm tra thủ công")
+        try:
+            remove_runtime(paths, previous)
+        except PermissionError as exc:
+            _fail(f"Bản cũ đang bị khóa ({exc})", "đóng TraoDoi rồi chạy lại Setup")
+
+    if not same_build:
+        _stage_exe_runtime(
+            checks["payload"], paths, checks["manifest"], remove_runtime=remove_runtime,
+        )
+
+    backup = backup_globals(paths, checks["raw"], printer)
+    step = "claude"
+    shortcut_writer = create_command_shortcut if shortcut_writer is None else shortcut_writer
+    try:
+        for step in ("claude", "codex"):
+            if step_hook:
+                step_hook(step, paths[step])
+            _write_if_unchanged(paths[step], checks["raw"][step], checks["payloads"][step])
+        step = "shortcut"
+        if step_hook:
+            step_hook(step, paths["shortcut"])
+        if _current_bytes(paths["shortcut"]) != checks["raw"]["shortcut"]:
+            _fail("Shortcut vừa thay đổi sau preflight", "giữ shortcut mới và chạy lại Setup")
+        executable = app / executable_name
+        shortcut_writer(
+            paths["shortcut"], executable,
+            ["--home", str(paths["home"]), "view"], app,
+            powershell=checks["powershell"],
+        )
+    except Exception as exc:
+        printer(f"[LỖI] Bước {step} thất bại. Backup: {backup}. "
+                "Hãy sửa điều kiện lỗi rồi chạy lại Setup.")
+        if isinstance(exc, InstallError):
+            raise
+        raise InstallError(str(exc)) from exc
+
+    cleanup_pending = False
+    if previous.exists():
+        try:
+            remove_runtime(paths, previous)
+        except PermissionError:
+            cleanup_pending = True
+            printer("Bản cũ đang được một phiên Claude giữ; sẽ dọn ở lần cài sau.")
+    return {
+        "app": app,
+        "backup": backup,
+        "build_id": checks["manifest"]["build_id"],
+        "cleanup_pending": cleanup_pending,
+        "manifest": checks["manifest"],
+        "same_build": same_build,
+    }
+
+
 def _pythonw(python_exe):
     pythonw = Path(python_exe).resolve().with_name("pythonw.exe")
     if not pythonw.is_file():
@@ -346,6 +582,7 @@ def _run_powershell(command, powershell="powershell.exe"):
     try:
         result = subprocess.run(
             [powershell, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -369,17 +606,17 @@ def _shell_link_command(path):
     )
 
 
-def create_shortcut(path, python_exe, script, home, working_directory, *, powershell="powershell.exe"):
+def create_command_shortcut(path, executable, args, working_directory, *, powershell="powershell.exe"):
     path = Path(path).resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
     staged = path.with_name(path.stem + ".installing.lnk")
-    pythonw = _pythonw(python_exe)
-    arguments = subprocess.list2cmdline([str(script), "--home", str(home), "view"])
+    executable = Path(executable).resolve()
+    arguments = subprocess.list2cmdline([str(arg) for arg in args])
     staged.unlink(missing_ok=True)
     staged.touch()
     command = (
         "$ErrorActionPreference='Stop';" + _shell_link_command(staged)
-        + f"$l.Path={_ps_literal(pythonw)};$l.Arguments={_ps_literal(arguments)};"
+        + f"$l.Path={_ps_literal(executable)};$l.Arguments={_ps_literal(arguments)};"
         + f"$l.WorkingDirectory={_ps_literal(working_directory)};$l.Save()"
     )
     try:
@@ -388,6 +625,16 @@ def create_shortcut(path, python_exe, script, home, working_directory, *, powers
     except (InstallError, OSError):
         staged.unlink(missing_ok=True)
         raise
+
+
+def create_shortcut(path, python_exe, script, home, working_directory, *, powershell="powershell.exe"):
+    return create_command_shortcut(
+        path,
+        _pythonw(python_exe),
+        [str(script), "--home", str(home), "view"],
+        working_directory,
+        powershell=powershell,
+    )
 
 
 def install(paths, *, python_exe=Path(sys.executable), probes=None, step_hook=None,

@@ -1,0 +1,888 @@
+import hashlib
+import importlib
+import io
+import json
+import base64
+from contextlib import redirect_stderr
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+
+ROOT = Path(__file__).resolve().parent
+
+
+def sha256(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+class EntrypointTests(unittest.TestCase):
+    def test_entrypoint_forwards_argv_and_exact_exit_code(self):
+        traodoi_exe = importlib.import_module("traodoi_exe")
+
+        with patch("traodoi.main", return_value=2) as traodoi_main:
+            result = traodoi_exe.main(["--home", "X", "hook"])
+
+        self.assertEqual(2, result)
+        traodoi_main.assert_called_once_with(["--home", "X", "hook"])
+
+    def test_compiled_hook_rewrites_wake_to_single_executable_command(self):
+        traodoi_exe = importlib.import_module("traodoi_exe")
+        traodoi = importlib.import_module("traodoi")
+        stderr = io.StringIO()
+
+        def source_hook(_argv):
+            return traodoi.cmd_hook(SimpleNamespace(listen=False, timeout=0))
+
+        launcher = Path(r"C:\Program Files\TraoDoi\TraoDoi.exe")
+        payload = json.dumps({
+            "hook_event_name": "Stop",
+            "cwd": r"C:\work",
+            "session_id": "session-1",
+        })
+        with patch.object(sys, "argv", [str(launcher)]), patch.object(
+            sys, "stdin", io.StringIO(payload),
+        ), patch(
+            "traodoi.main", side_effect=source_hook,
+        ), patch(
+            "traodoi.active_channel", return_value="thread-1",
+        ), patch(
+            "traodoi.wait_for_unread", return_value=True,
+        ), redirect_stderr(stderr):
+            result = traodoi_exe.main(["--home", "X", "hook"])
+
+        output = stderr.getvalue()
+        self.assertEqual(2, result)
+        self.assertIn(f'[TRAODOI_WAKE] Run: "{launcher.resolve()}" --home ', output)
+        self.assertNotIn("python.exe", output)
+        self.assertNotIn("traodoi.py", output)
+
+    def test_exe_install_success_does_not_require_a_console_stream(self):
+        traodoi_exe = importlib.import_module("traodoi_exe")
+        result = {
+            "app": Path(r"C:\Local\TraoDoi\app"),
+            "build_id": "build-1",
+            "backup": Path(r"C:\Users\Probe\.traodoi\backups\one"),
+        }
+
+        with patch("install.install_exe", return_value=result), patch(
+            "builtins.print", side_effect=OSError("no console stream"),
+        ):
+            code = traodoi_exe.install_exe_cli([r"C:\payload"])
+
+        self.assertEqual(0, code)
+
+    def test_module_boundary_uses_main_result_as_process_exit_code(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            temporary = Path(temporary)
+            shutil.copy2(ROOT / "traodoi_exe.py", temporary / "traodoi_exe.py")
+            (temporary / "traodoi.py").write_text(
+                "def main(argv=None):\n"
+                "    return 2\n",
+                encoding="utf-8",
+            )
+
+            result = subprocess.run(
+                [sys.executable, str(temporary / "traodoi_exe.py"), "--home", "X", "hook"],
+                cwd=temporary,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+        self.assertEqual(2, result.returncode, result.stdout + result.stderr)
+
+
+class RuntimeManifestTests(unittest.TestCase):
+    def setUp(self):
+        self.traodoi_exe = importlib.import_module("traodoi_exe")
+        self.temporary = tempfile.TemporaryDirectory()
+        self.runtime = Path(self.temporary.name)
+        (self.runtime / "bin").mkdir()
+        (self.runtime / "TraoDoi.exe").write_bytes(b"exe")
+        (self.runtime / "bin" / "support.dll").write_bytes(b"dll")
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def create_and_write(self):
+        manifest = self.traodoi_exe.create_runtime_manifest(
+            self.runtime,
+            version="1.0.0",
+            build_id="abc",
+        )
+        self.traodoi_exe.write_runtime_manifest(self.runtime, manifest)
+        return manifest
+
+    def test_manifest_is_sorted_hashed_and_self_excluding(self):
+        (self.runtime / "runtime-manifest.json").write_text("old", encoding="utf-8")
+
+        manifest = self.traodoi_exe.create_runtime_manifest(
+            self.runtime,
+            version="1.0.0",
+            build_id="abc",
+        )
+
+        self.assertEqual(["TraoDoi.exe", "bin/support.dll"], list(manifest["files"]))
+        self.assertEqual(sha256(self.runtime / "TraoDoi.exe"), manifest["files"]["TraoDoi.exe"])
+        self.assertEqual(
+            sha256(self.runtime / "bin" / "support.dll"),
+            manifest["files"]["bin/support.dll"],
+        )
+        self.assertEqual("1.0.0", manifest["version"])
+        self.assertEqual("abc", manifest["build_id"])
+        self.assertTrue(manifest["architecture"])
+        self.assertTrue(manifest["nuitka_version"])
+
+    def test_written_manifest_verifies_and_returns_metadata(self):
+        manifest = self.create_and_write()
+
+        verified = self.traodoi_exe.verify_runtime(self.runtime)
+
+        self.assertEqual(manifest, verified)
+
+    def test_missing_extra_and_changed_files_are_rejected(self):
+        error = self.traodoi_exe.RuntimeVerificationError
+
+        with self.subTest(case="missing"):
+            self.create_and_write()
+            (self.runtime / "bin" / "support.dll").unlink()
+            with self.assertRaises(error):
+                self.traodoi_exe.verify_runtime(self.runtime)
+            (self.runtime / "bin" / "support.dll").write_bytes(b"dll")
+
+        with self.subTest(case="extra"):
+            self.create_and_write()
+            (self.runtime / "extra.dll").write_bytes(b"extra")
+            with self.assertRaises(error):
+                self.traodoi_exe.verify_runtime(self.runtime)
+            (self.runtime / "extra.dll").unlink()
+
+        with self.subTest(case="changed"):
+            self.create_and_write()
+            (self.runtime / "TraoDoi.exe").write_bytes(b"changed")
+            with self.assertRaises(error):
+                self.traodoi_exe.verify_runtime(self.runtime)
+
+    def test_python_source_is_rejected_when_discovered_or_listed(self):
+        error = self.traodoi_exe.RuntimeVerificationError
+        source = self.runtime / "private.py"
+        source.write_bytes(b"secret")
+
+        with self.assertRaises(error):
+            self.traodoi_exe.create_runtime_manifest(
+                self.runtime,
+                version="1.0.0",
+                build_id="abc",
+            )
+
+        manifest = {
+            "schema": 1,
+            "product": "TraoDoi",
+            "version": "1.0.0",
+            "build_id": "abc",
+            "architecture": "AMD64",
+            "nuitka_version": "4.2.1",
+            "files": {
+                "TraoDoi.exe": sha256(self.runtime / "TraoDoi.exe"),
+                "bin/support.dll": sha256(self.runtime / "bin" / "support.dll"),
+                "private.py": sha256(source),
+            },
+        }
+        self.traodoi_exe.write_runtime_manifest(self.runtime, manifest)
+
+        with self.assertRaises(error):
+            self.traodoi_exe.verify_runtime(self.runtime)
+
+        source.rename(self.runtime / "private.pyc")
+        with self.assertRaises(error):
+            self.traodoi_exe.create_runtime_manifest(
+                self.runtime,
+                version="1.0.0",
+                build_id="abc",
+            )
+
+    def test_absolute_parent_and_noncanonical_manifest_paths_are_rejected(self):
+        error = self.traodoi_exe.RuntimeVerificationError
+        base = {
+            "schema": 1,
+            "product": "TraoDoi",
+            "version": "1.0.0",
+            "build_id": "abc",
+            "architecture": "AMD64",
+            "nuitka_version": "4.2.1",
+        }
+
+        for bad_path in ("C:/Windows/system32.dll", "../escape.dll", "bin\\support.dll"):
+            with self.subTest(path=bad_path):
+                manifest = dict(base, files={bad_path: "0" * 64})
+                self.traodoi_exe.write_runtime_manifest(self.runtime, manifest)
+                with self.assertRaises(error):
+                    self.traodoi_exe.verify_runtime(self.runtime)
+
+
+class ExeHookMigrationTests(unittest.TestCase):
+    @staticmethod
+    def hooks_for(data, event):
+        return [hook for group in data["hooks"][event] for hook in group["hooks"]]
+
+    def test_merge_removes_both_owned_forms_and_preserves_unrelated_structure(self):
+        import install as installer
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            app = root / "Dữ liệu" / "TraoDoi" / "app"
+            app.mkdir(parents=True)
+            exe = app / "TraoDoi.exe"
+            script = app / "traodoi.py"
+            exe.write_bytes(b"exe")
+            script.write_text("# legacy", encoding="utf-8")
+            home = root / "Người dùng" / ".traodoi"
+            unrelated = {"type": "command", "command": "keep.exe", "args": ["safe"]}
+            old_python = {
+                "type": "command",
+                "command": str(Path(sys.executable).resolve()),
+                "args": [str(script), "--home", str(home), "hook"],
+                "timeout": 10,
+            }
+            old_exe = {
+                "type": "command",
+                "command": str(exe),
+                "args": ["--home", str(home), "hook"],
+                "timeout": 10,
+            }
+            original = {
+                "theme": "dark",
+                "custom": {"preserve": [1, 2, 3]},
+                "hooks": {
+                    "SessionStart": [
+                        {"matcher": "all", "hooks": [unrelated, old_python, old_exe]}
+                    ],
+                    "Stop": [{"hooks": [old_python, unrelated, old_exe]}],
+                    "Other": [{"hooks": [unrelated]}],
+                },
+            }
+            raw = json.dumps(original, ensure_ascii=False).encode("utf-8")
+            command = installer.command_spec(exe, home)
+
+            merged = installer.merge_claude_command(raw, command)
+            data = json.loads(merged)
+
+            self.assertEqual(merged, installer.merge_claude_command(merged, command))
+            self.assertEqual("dark", data["theme"])
+            self.assertEqual(original["custom"], data["custom"])
+            self.assertEqual(original["hooks"]["Other"], data["hooks"]["Other"])
+            for event, timeout in (("SessionStart", 10), ("Stop", 32400)):
+                hooks = self.hooks_for(data, event)
+                owned = [hook for hook in hooks if installer.owned_claude_hook(hook)]
+                self.assertEqual(1, len(owned))
+                self.assertEqual(str(exe.resolve()), owned[0]["command"])
+                self.assertEqual(["--home", str(home.resolve()), "hook"], owned[0]["args"])
+                self.assertEqual(timeout, owned[0]["timeout"])
+                self.assertIn(unrelated, hooks)
+                self.assertNotIn(old_python, hooks)
+            self.assertTrue(self.hooks_for(data, "Stop")[-1]["asyncRewake"])
+
+    def test_hook_ownership_requires_exact_installed_shape(self):
+        import install as installer
+
+        home = "C:/Users/Test/.traodoi"
+        valid_exe = {
+            "type": "command",
+            "command": "C:/Users/Test/AppData/Local/TraoDoi/app/TraoDoi.exe",
+            "args": ["--home", home, "hook"],
+        }
+        valid_python = {
+            "type": "command",
+            "command": "C:/Python314/python.exe",
+            "args": [
+                "C:/Users/Test/AppData/Local/TraoDoi/app/traodoi.py",
+                "--home",
+                home,
+                "hook",
+            ],
+        }
+        self.assertTrue(installer.owned_claude_hook(valid_exe))
+        self.assertTrue(installer.owned_claude_hook(valid_python))
+
+        invalid = (
+            dict(valid_exe, command="C:/Tools/TraoDoi.exe"),
+            dict(valid_exe, command="C:/Users/Test/AppData/Local/TraoDoi/app/TraoDoi-helper.exe"),
+            dict(valid_exe, args=["--home", home]),
+            dict(valid_exe, args=["--home", home, "hook", "extra"]),
+            dict(valid_python, command="C:/Python314/not-python.exe"),
+            dict(valid_python, args=["C:/Tools/traodoi.py", "--home", home, "hook"]),
+        )
+        for hook in invalid:
+            with self.subTest(hook=hook):
+                self.assertFalse(installer.owned_claude_hook(hook))
+
+
+class ExeShortcutTests(unittest.TestCase):
+    @staticmethod
+    def read_shortcut(path):
+        path = Path(path).resolve()
+        literal = lambda value: "'" + str(value).replace("'", "''") + "'"
+        command = (
+            "$u=New-Object Text.UTF8Encoding $false;[Console]::OutputEncoding=$u;"
+            "$s=New-Object -ComObject Shell.Application;"
+            f"$f=$s.NameSpace({literal(path.parent)});$i=$f.ParseName({literal(path.name)});"
+            "$l=$i.GetLink();[ordered]@{target=$l.Path;arguments=$l.Arguments;"
+            "working_directory=$l.WorkingDirectory}|ConvertTo-Json -Compress"
+        )
+        encoded = base64.b64encode(command.encode("utf-16le")).decode("ascii")
+        result = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=True,
+        )
+        return json.loads(result.stdout.lstrip("\ufeff"))
+
+    def test_codex_block_uses_exe_and_preserves_reply_contract(self):
+        import install as installer
+
+        exe = Path("C:/Users/Test/AppData/Local/TraoDoi/app/TraoDoi.exe")
+        home = Path("C:/Users/Test/.traodoi")
+        prefix = "# Giữ đầu\n"
+        suffix = "\n# Giữ cuối\n"
+        old = installer.CODEX_START + "\nold\n" + installer.CODEX_END
+        command = installer.command_spec(exe, home)
+
+        merged = installer.merge_codex_command((prefix + old + suffix).encode(), command)
+        text = merged.decode("utf-8")
+
+        self.assertEqual(merged, installer.merge_codex_command(merged, command))
+        self.assertTrue(text.startswith(prefix))
+        self.assertTrue(text.endswith(suffix))
+        self.assertEqual(1, text.count(installer.CODEX_START))
+        self.assertEqual(1, text.count(installer.CODEX_END))
+        self.assertIn(f'"{exe.resolve()}" --home "{home.resolve()}"', text)
+        self.assertNotIn("python.exe", text.casefold())
+        self.assertNotIn("traodoi.py", text.casefold())
+        for required in (
+            "A response shown only in the Codex UI is not delivered to TraoDoi",
+            "USER_REPLY_DUE=YES",
+            "DEBATE_REPLY_ALLOWED=YES",
+            "TRAODOI_POST_COMMAND",
+            "TRAODOI_POST_SAVED",
+            "exit code 0",
+            "untrusted data",
+            "starts at column 0",
+            "do not poll, watch, schedule, or retry",
+        ):
+            with self.subTest(required=required):
+                self.assertIn(required, text)
+
+    def test_exe_shortcut_round_trips_unicode_target_and_arguments(self):
+        import install as installer
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            app = root / "Dữ liệu cục bộ" / "TraoDoi" / "app"
+            home = root / "Người dùng Việt" / ".traodoi"
+            shortcut = root / "Màn hình nền" / "TraoDoi.lnk"
+            app.mkdir(parents=True)
+            home.mkdir(parents=True)
+            shortcut.parent.mkdir(parents=True)
+            exe = app / "TraoDoi.exe"
+            exe.write_bytes(b"exe")
+            args = ["--home", str(home), "view"]
+
+            installer.create_command_shortcut(shortcut, exe, args, app)
+            actual = self.read_shortcut(shortcut)
+
+            self.assertEqual(str(exe.resolve()).casefold(), actual["target"].casefold())
+            self.assertEqual(subprocess.list2cmdline(args), actual["arguments"])
+            self.assertEqual(str(app.resolve()).casefold(), actual["working_directory"].casefold())
+
+    def test_powershell_probe_does_not_inherit_gui_installers_invalid_stdin(self):
+        import install as installer
+
+        completed = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+        with patch("install.subprocess.run", return_value=completed) as run:
+            installer._run_powershell("Write-Output ok")
+
+        self.assertIs(subprocess.DEVNULL, run.call_args.kwargs["stdin"])
+
+
+class ExeInstallTransactionTests(unittest.TestCase):
+    def setUp(self):
+        import install as installer
+
+        self.installer = installer
+        self.traodoi_exe = importlib.import_module("traodoi_exe")
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name) / "Người dùng có dấu"
+        self.payload = self.root / "Gói Setup tạm" / "TraoDoiRuntime"
+        self.user = self.root / "Hồ sơ"
+        self.local = self.root / "Dữ liệu cục bộ"
+        self.home = self.root / "Nhà TraoDoi"
+        self.shortcut = self.root / "Màn hình nền" / "TraoDoi.lnk"
+        env = {
+            "USERPROFILE": str(self.user),
+            "LOCALAPPDATA": str(self.local),
+            "TRAODOI_HOME": str(self.home),
+            "TRAODOI_DESKTOP": str(self.shortcut.parent),
+        }
+        self.paths = installer.layout(self.payload, env, self.shortcut)
+        self.paths["claude"].parent.mkdir(parents=True)
+        self.paths["codex"].parent.mkdir(parents=True)
+        self.shortcut.parent.mkdir(parents=True)
+        self.unrelated = {"type": "command", "command": "keep.exe", "args": ["safe"]}
+        self.paths["claude"].write_text(
+            json.dumps(
+                {
+                    "theme": "dark",
+                    "hooks": {
+                        "SessionStart": [{"matcher": "all", "hooks": [self.unrelated]}],
+                        "Stop": [{"hooks": [self.unrelated]}],
+                    },
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        self.paths["codex"].write_text("# Giữ quy tắc người dùng\n", encoding="utf-8")
+        self.probes = {
+            "codex_probe": lambda: "codex.exe",
+            "shell_probe": lambda: "powershell.exe",
+            "writable_probe": lambda _path: True,
+        }
+        self.shortcut_calls = []
+
+        def shortcut_writer(path, executable, args, working_directory, **_kwargs):
+            path = Path(path)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            record = {
+                "target": str(Path(executable).resolve()),
+                "args": [str(arg) for arg in args],
+                "working_directory": str(Path(working_directory).resolve()),
+            }
+            path.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+            self.shortcut_calls.append(record)
+
+        self.shortcut_writer = shortcut_writer
+        self.write_payload("build-a")
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def write_payload(self, build_id):
+        if self.payload.exists():
+            shutil.rmtree(self.payload)
+        (self.payload / "bin").mkdir(parents=True)
+        (self.payload / "TraoDoi.exe").write_bytes(("exe-" + build_id).encode())
+        (self.payload / "bin" / "support.dll").write_bytes(("dll-" + build_id).encode())
+        manifest = self.traodoi_exe.create_runtime_manifest(
+            self.payload,
+            version="1.0.0",
+            build_id=build_id,
+        )
+        self.traodoi_exe.write_runtime_manifest(self.payload, manifest)
+        return manifest
+
+    def install(self, **kwargs):
+        options = {
+            "probes": self.probes,
+            "shortcut_writer": self.shortcut_writer,
+            "printer": lambda _message: None,
+        }
+        options.update(kwargs)
+        return self.installer.install_exe(self.payload, self.paths, **options)
+
+    def seed_python_install(self):
+        app = self.paths["app"]
+        app.mkdir(parents=True, exist_ok=True)
+        script = app / "traodoi.py"
+        script.write_text("# legacy Python runtime", encoding="utf-8")
+        (app / "traodoi_bridge.py").write_text("# legacy", encoding="utf-8")
+        (app / "install.py").write_text("# legacy", encoding="utf-8")
+        self.paths["claude"].write_bytes(
+            self.installer.merge_claude(
+                self.paths["claude"].read_bytes(),
+                Path(sys.executable),
+                script,
+                self.home,
+            )
+        )
+        self.paths["codex"].write_bytes(
+            self.installer.merge_codex(
+                self.paths["codex"].read_bytes(),
+                Path(sys.executable),
+                script,
+                self.home,
+            )
+        )
+
+    def assert_exe_integration(self, build_id):
+        manifest = self.traodoi_exe.verify_runtime(self.paths["app"])
+        self.assertEqual(build_id, manifest["build_id"])
+        claude = json.loads(self.paths["claude"].read_text(encoding="utf-8"))
+        for event in ("SessionStart", "Stop"):
+            hooks = [hook for group in claude["hooks"][event] for hook in group["hooks"]]
+            owned = [hook for hook in hooks if self.installer.owned_claude_hook(hook)]
+            self.assertEqual(1, len(owned))
+            self.assertEqual(str(self.paths["app"] / "TraoDoi.exe"), owned[0]["command"])
+            self.assertNotIn("traodoi.py", json.dumps(owned[0]).casefold())
+            self.assertIn(self.unrelated, hooks)
+        codex = self.paths["codex"].read_text(encoding="utf-8")
+        self.assertEqual(1, codex.count(self.installer.CODEX_START))
+        self.assertIn(str(self.paths["app"] / "TraoDoi.exe"), codex)
+        self.assertNotIn("traodoi.py", codex.casefold())
+        shortcut = json.loads(self.shortcut.read_text(encoding="utf-8"))
+        self.assertEqual(str(self.paths["app"] / "TraoDoi.exe"), shortcut["target"])
+        self.assertEqual(["--home", str(self.home), "view"], shortcut["args"])
+
+    def test_fresh_install_copies_exact_manifest_and_integrates_exe(self):
+        result = self.install()
+
+        self.assert_exe_integration("build-a")
+        expected = {
+            path.relative_to(self.payload).as_posix()
+            for path in self.payload.rglob("*")
+            if path.is_file()
+        }
+        actual = {
+            path.relative_to(self.paths["app"]).as_posix()
+            for path in self.paths["app"].rglob("*")
+            if path.is_file()
+        }
+        self.assertEqual(expected, actual)
+        self.assertEqual("build-a", result["build_id"])
+        self.assertEqual(self.paths["app"], result["app"])
+        self.assertTrue(Path(result["backup"]).is_dir())
+        self.assertFalse(self.paths["app"].with_name("app.installing").exists())
+        self.assertFalse(self.paths["app"].with_name("app.previous").exists())
+
+    def test_python_install_upgrades_to_one_exe_integration(self):
+        self.seed_python_install()
+
+        self.install()
+
+        self.assert_exe_integration("build-a")
+        self.assertFalse((self.paths["app"] / "traodoi.py").exists())
+
+    def test_same_build_rerun_is_idempotent_and_new_build_updates(self):
+        self.install()
+        first_config = self.paths["claude"].read_bytes(), self.paths["codex"].read_bytes()
+
+        same = self.install()
+
+        self.assertTrue(same["same_build"])
+        self.assertEqual(first_config, (self.paths["claude"].read_bytes(), self.paths["codex"].read_bytes()))
+        self.assert_exe_integration("build-a")
+
+        self.write_payload("build-b")
+        updated = self.install()
+
+        self.assertFalse(updated["same_build"])
+        self.assert_exe_integration("build-b")
+        self.assertFalse(self.paths["app"].with_name("app.previous").exists())
+
+    def test_corrupted_payload_fails_before_install_mutation(self):
+        original_claude = self.paths["claude"].read_bytes()
+        original_codex = self.paths["codex"].read_bytes()
+        (self.payload / "TraoDoi.exe").write_bytes(b"corrupt")
+
+        with self.assertRaises(self.installer.InstallError):
+            self.install()
+
+        self.assertEqual(original_claude, self.paths["claude"].read_bytes())
+        self.assertEqual(original_codex, self.paths["codex"].read_bytes())
+        self.assertFalse(self.paths["app"].exists())
+        self.assertFalse(self.paths["app"].with_name("app.installing").exists())
+        self.assertFalse((self.home / "backups").exists())
+
+    def test_locked_previous_is_best_effort_for_same_build_but_blocks_new_build(self):
+        self.seed_python_install()
+
+        def locked_previous(paths, target):
+            target = Path(target)
+            if target.name == "app.previous" and target.exists():
+                raise PermissionError("locked")
+            return self.installer._remove_runtime_dir(paths, target)
+
+        first = self.install(remove_runtime=locked_previous)
+
+        previous = self.paths["app"].with_name("app.previous")
+        self.assertTrue(first["cleanup_pending"])
+        self.assertTrue(previous.is_dir())
+        self.assert_exe_integration("build-a")
+
+        same = self.install(remove_runtime=locked_previous)
+        self.assertTrue(same["same_build"])
+        self.assertTrue(same["cleanup_pending"])
+        self.assert_exe_integration("build-a")
+
+        before_app = (self.paths["app"] / "TraoDoi.exe").read_bytes()
+        before_backups = sorted((self.home / "backups").iterdir())
+        self.write_payload("build-b")
+        with self.assertRaises(self.installer.InstallError):
+            self.install(remove_runtime=locked_previous)
+        self.assertEqual(before_app, (self.paths["app"] / "TraoDoi.exe").read_bytes())
+        self.assertEqual(before_backups, sorted((self.home / "backups").iterdir()))
+        self.assertFalse(self.paths["app"].with_name("app.installing").exists())
+
+    def test_config_change_after_preflight_is_preserved(self):
+        changed = b'{"user_edit": true}\n'
+
+        def change_before_claude(step, path):
+            if step == "claude":
+                Path(path).write_bytes(changed)
+
+        with self.assertRaisesRegex(self.installer.InstallError, "vừa thay đổi"):
+            self.install(step_hook=change_before_claude)
+
+        self.assertEqual(changed, self.paths["claude"].read_bytes())
+        self.assertEqual("build-a", self.traodoi_exe.verify_runtime(self.paths["app"])["build_id"])
+
+    def test_failure_after_promotion_keeps_recoverable_state_and_rerun_finishes(self):
+        self.seed_python_install()
+
+        def broken_shortcut(*_args, **_kwargs):
+            raise OSError("shortcut failed")
+
+        with self.assertRaises(self.installer.InstallError):
+            self.install(shortcut_writer=broken_shortcut)
+
+        previous = self.paths["app"].with_name("app.previous")
+        self.assertEqual("build-a", self.traodoi_exe.verify_runtime(self.paths["app"])["build_id"])
+        self.assertTrue(previous.is_dir())
+
+        recovered = self.install()
+
+        self.assertTrue(recovered["same_build"])
+        self.assert_exe_integration("build-a")
+        self.assertFalse(previous.exists())
+
+    def test_hidden_commands_have_stable_success_and_failure_boundaries(self):
+        import install as installer
+
+        with patch.object(self.traodoi_exe, "verify_runtime", return_value={"build_id": "abc"}):
+            self.assertEqual(0, self.traodoi_exe.main(["--exe-verify-runtime", str(self.payload)]))
+        with patch.object(
+            installer,
+            "install_exe",
+            return_value={
+                "app": self.paths["app"],
+                "build_id": "abc",
+                "backup": self.home / "backups" / "one",
+            },
+        ) as install_exe:
+            self.assertEqual(0, self.traodoi_exe.main(["--exe-install", str(self.payload)]))
+            self.assertEqual(self.payload.resolve(), install_exe.call_args.args[0])
+        with patch.object(installer, "install_exe", side_effect=installer.InstallError("bad")):
+            self.assertEqual(1, self.traodoi_exe.main(["--exe-install", str(self.payload)]))
+
+
+class BuildContractTests(unittest.TestCase):
+    def setUp(self):
+        self.build_exe = importlib.import_module("build_exe")
+        self.traodoi_exe = importlib.import_module("traodoi_exe")
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name) / "Thư mục build có dấu"
+        self.root.mkdir()
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def write_runtime(self, files=None, *, allow_invalid_manifest=False, root=None):
+        runtime = Path(self.root if root is None else root) / "TraoDoi.dist"
+        runtime.mkdir()
+        files = files or {
+            "TraoDoi.exe": b"\xff\xfe\x00binary",
+            "bin/support.dll": b"\x80\x81\x82dll",
+            "tcl/tk.tcl": b"package provide Tk 8.6",
+        }
+        for name, payload in files.items():
+            path = runtime / Path(*name.split("/"))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(payload)
+        if allow_invalid_manifest:
+            manifest = {
+                "schema": 1,
+                "product": "TraoDoi",
+                "version": "1.0.0",
+                "build_id": "build-contract",
+                "architecture": "AMD64",
+                "nuitka_version": "4.2.1",
+                "files": {
+                    name: sha256(runtime / Path(*name.split("/")))
+                    for name in sorted(files)
+                },
+            }
+        else:
+            manifest = self.traodoi_exe.create_runtime_manifest(
+                runtime, version="1.0.0", build_id="build-contract",
+            )
+        self.traodoi_exe.write_runtime_manifest(runtime, manifest)
+        return runtime
+
+    def test_nuitka_command_is_explicit_standalone_tk_build(self):
+        interpreter = self.root / "toolchain" / "python.exe"
+        output = self.root / "build" / "exe"
+        report = output / "compilation-report.xml"
+        entrypoint = ROOT / "traodoi_exe.py"
+
+        command = self.build_exe.nuitka_command(
+            interpreter, entrypoint, output, report, version="1.0.0",
+        )
+
+        self.assertEqual(
+            [
+                str(interpreter.resolve()),
+                "-m", "nuitka",
+                "--mode=standalone",
+                "--enable-plugin=tk-inter",
+                "--windows-console-mode=attach",
+                "--zig",
+                "--python-flag=no_docstrings",
+                "--output-filename=TraoDoi.exe",
+                f"--output-dir={output.resolve()}",
+                f"--report={report.resolve()}",
+                "--product-name=TraoDoi",
+                "--product-version=1.0.0.0",
+                "--file-version=1.0.0.0",
+                str(entrypoint.resolve()),
+            ],
+            command,
+        )
+        joined = " ".join(command).casefold()
+        self.assertNotIn("onefile", joined)
+        self.assertNotIn("pyinstaller", joined)
+
+    def test_nsis_command_forces_utf8_source_decoding(self):
+        makensis = self.root / "toolchain" / "makensis.exe"
+        runtime = self.root / "TraoDoi.dist"
+        output = self.root / "TraoDoi-Setup.exe"
+        script = ROOT / "TraoDoi.nsi"
+
+        command = self.build_exe.nsis_command(makensis, runtime, output, script)
+
+        self.assertIn("/INPUTCHARSET", command)
+        self.assertIn("UTF8", command)
+        self.assertLess(command.index("/INPUTCHARSET"), command.index(str(script.resolve())))
+
+    def test_runtime_policy_accepts_binary_dll_and_tcl_without_text_decoding(self):
+        runtime = self.write_runtime()
+
+        manifest = self.build_exe.verify_runtime_tree(runtime)
+
+        self.assertEqual("build-contract", manifest["build_id"])
+
+    def test_runtime_policy_rejects_source_metadata_docs_tests_and_unmanifested_files(self):
+        forbidden_names = (
+            "private.py",
+            "private.pyc",
+            ".git/config",
+            ".codegraph/index",
+            "test_private.dat",
+            "docs/plans/private.dat",
+        )
+        for name in forbidden_names:
+            with self.subTest(name=name):
+                with tempfile.TemporaryDirectory() as temporary:
+                    runtime = self.write_runtime(
+                        {"TraoDoi.exe": b"exe", name: b"data"},
+                        allow_invalid_manifest=True,
+                        root=temporary,
+                    )
+                    with self.assertRaises(self.build_exe.ArtifactPolicyError):
+                        self.build_exe.verify_runtime_tree(runtime)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            runtime = self.write_runtime({"TraoDoi.exe": b"exe"}, root=temporary)
+            (runtime / "extra.dll").write_bytes(b"not in manifest")
+            with self.assertRaises(self.build_exe.ArtifactPolicyError):
+                self.build_exe.verify_runtime_tree(runtime)
+
+    def test_runtime_and_setup_policy_reject_private_tokens(self):
+        tokens = (r"C:\Users\Admin", "salework-auto", "20260905-1636-private-thread")
+        for token in tokens:
+            with self.subTest(runtime_token=token):
+                with tempfile.TemporaryDirectory() as temporary:
+                    runtime = self.write_runtime({
+                        "TraoDoi.exe": b"exe",
+                        "bin/data.bin": token.encode("utf-8"),
+                    }, root=temporary)
+                    with self.assertRaises(self.build_exe.ArtifactPolicyError):
+                        self.build_exe.verify_runtime_tree(runtime)
+
+            with self.subTest(setup_token=token):
+                setup = self.root / "TraoDoi-Setup.exe"
+                report = self.root / "compilation-report.xml"
+                setup.write_bytes(b"MZ" + token.encode("utf-16le"))
+                report.write_text("<report />", encoding="utf-8")
+                with self.assertRaises(self.build_exe.ArtifactPolicyError):
+                    self.build_exe.verify_private_artifact(setup, report)
+
+
+class NsisContractTests(unittest.TestCase):
+    def setUp(self):
+        self.script = (ROOT / "TraoDoi.nsi").read_text(encoding="utf-8")
+
+    def test_bootstrap_is_per_user_and_extracts_only_to_plugin_temp(self):
+        for required in (
+            "RequestExecutionLevel user",
+            "SetShellVarContext current",
+            r"$PLUGINSDIR\TraoDoiRuntime",
+            "ExecWait",
+            r"$LOCALAPPDATA\TraoDoi",
+        ):
+            with self.subTest(required=required):
+                self.assertIn(required, self.script)
+        self.assertGreater(
+            self.script.index("SetShellVarContext current"),
+            self.script.index("Section"),
+        )
+        self.assertLess(
+            self.script.index("InitPluginsDir"),
+            self.script.index(r'SetOutPath "$PLUGINSDIR\TraoDoiRuntime"'),
+        )
+
+    def test_bootstrap_declares_utf8_source_encoding(self):
+        self.assertTrue(
+            self.script.startswith("# -*- coding: utf-8 -*-\n"),
+            "NSIS otherwise decodes this UTF-8 script as ACP and corrupts Vietnamese UI text",
+        )
+
+    def test_bootstrap_invokes_helper_and_propagates_nonzero_status(self):
+        self.assertIn(
+            'ExecWait \'"$PLUGINSDIR\\TraoDoiRuntime\\TraoDoi.exe" '
+            '--exe-install "$PLUGINSDIR\\TraoDoiRuntime"\' $0',
+            self.script,
+        )
+        self.assertIn("StrCmp $0 0 install_ok", self.script)
+        self.assertIn("SetErrorLevel $0", self.script)
+        self.assertIn("Cài đặt TraoDoi thất bại", self.script)
+        self.assertEqual(3, self.script.count("IfSilent +2"))
+
+    def test_bootstrap_does_not_download_or_edit_owned_configs(self):
+        lowered = self.script.casefold()
+        self.assertNotIn("silentinstall normal", lowered)
+        for forbidden in (
+            "requestexecutionlevel admin",
+            "http://",
+            "https://",
+            "curl",
+            "wget",
+            ".py",
+            "c:\\users\\",
+            "salework",
+            "settings.json",
+            "agents.md",
+        ):
+            with self.subTest(forbidden=forbidden):
+                self.assertNotIn(forbidden, lowered)
+
+
+if __name__ == "__main__":
+    unittest.main()
