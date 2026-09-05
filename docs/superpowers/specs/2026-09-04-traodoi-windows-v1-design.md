@@ -177,8 +177,13 @@ Không file Salework nào khác được thay đổi. Đây là một commit ch�
 
 ### 7.1 Hợp đồng
 
+- Bản v1 được phát hành trước dưới dạng ZIP gửi riêng. Người nhận giải nén, bấm đúp `INSTALL.cmd`, rồi mở shortcut TraoDoi; không cần Git, GitHub, `pip` hoặc mạng trong lúc cài.
 - Yêu cầu Windows, Python 3.11+ và Tkinter.
-- `INSTALL.cmd` tối đa 15 dòng, chỉ tìm `py -3` rồi `python` và gọi `install.py`.
+- `INSTALL.cmd` tối đa 20 dòng, lưu UTF-8 không BOM, đặt console về code page 65001 và chọn Python theo thứ tự fail-safe sau:
+  1. chạy `py -0p` chỉ để kiểm kê; chỉ khi đầu ra có literal `-V:3.` mới gọi `py -V:PythonCore/3`;
+  2. chấp nhận launcher runtime khi `sys.version_info >= (3, 11)`; nếu runtime cao nhất vẫn quá cũ thì tiếp tục fallback thay vì dừng sớm;
+  3. fallback qua các `python.exe` thật trên `PATH`; bộ lọc dùng literal `\WindowsApps` không có dấu gạch ngược cuối, mỗi ứng viên được truyền có quote vào subroutine và kiểm bằng `%~1`, chỉ dựa vào exit code, đồng thời nuốt `stderr`;
+  4. nếu không có ứng viên đạt yêu cầu thì báo rõ bằng tiếng Việt rằng không có Python 3.11+ hợp lệ, Python hiện có có thể quá cũ và người dùng cần làm gì; không mở Microsoft Store, không tự tải runtime.
 - `install.py` dùng standard library và cung cấp install, doctor, uninstall.
 - Không tải hoặc tự cài dependency.
 
@@ -187,17 +192,20 @@ Không file Salework nào khác được thay đổi. Đây là một commit ch�
 Installer:
 
 1. từ chối nếu source chính là `%LOCALAPPDATA%\TraoDoi\app`;
-2. kiểm Python, Tkinter, Codex executable và file cấu hình Claude/Codex;
-3. backup các file global sắp sửa dưới TraoDoi home;
-4. copy `traodoi.py`, `traodoi_bridge.py` và `install.py` vào một staging directory rồi thay bản installed tại `%LOCALAPPDATA%\TraoDoi\app`;
-5. merge đúng TraoDoi hooks vào `~/.claude/settings.json`, giữ mọi hook khác;
-6. thêm/thay đúng marker block TraoDoi trong `~/.codex/AGENTS.md`;
-7. tạo một shortcut trỏ bản installed;
-8. chạy doctor và in installed path cùng version/hash.
+2. đọc và parse toàn bộ file cấu hình Claude/Codex cần chạm trước mutation đầu tiên; file vắng có thể được tạo, nhưng file tồn tại mà sai định dạng phải dừng với vị trí lỗi và không tự sửa;
+3. kiểm Python, Tkinter và Codex executable;
+4. backup các file global sắp sửa dưới TraoDoi home và in đường dẫn backup;
+5. copy `traodoi.py`, `traodoi_bridge.py` và `install.py` vào một staging directory rồi thay bản installed tại `%LOCALAPPDATA%\TraoDoi\app`;
+6. merge đúng TraoDoi hooks vào `~/.claude/settings.json`, giữ mọi hook khác;
+7. thêm/thay đúng marker block TraoDoi trong `~/.codex/AGENTS.md`;
+8. tạo một shortcut trỏ bản installed;
+9. chạy doctor và in installed path cùng version/hash.
 
 Hook và shortcut không bao giờ trỏ source tải về. Sau cài, người dùng có thể xóa source. Chạy installer từ source phiên bản mới là cách cập nhật thủ công của v1. Guard self-copy chỉ chặn thao tác install/update; `--doctor` và `--uninstall` vẫn phải chạy được bằng bản `install.py` trong thư mục installed.
 
-Nếu lỗi giữa chừng, installer rollback phần config/shortcut do lượt đó đổi và giữ thông tin chẩn đoán. Không ghi đè toàn bộ file global bằng backup cũ sau khi người dùng đã có thay đổi mới.
+Nếu lỗi giữa chừng, installer rollback phần config/shortcut do lượt đó đổi và giữ thông tin chẩn đoán. Backup là bằng chứng để phục hồi thủ công; rollback tự động chỉ áp dụng khi trạng thái hiện tại vẫn đúng hậu ảnh do lượt cài vừa ghi. Không ghi đè toàn bộ file global bằng backup cũ sau khi người dùng đã có thay đổi mới.
+
+Mọi lỗi cài đặt phải in thông báo tiếng Việt có dấu, nêu điều kiện nào hỏng, vị trí liên quan và việc người dùng cần làm tiếp. Mã thoát không được là dấu hiệu duy nhất.
 
 ### 7.3 Doctor và uninstall
 
@@ -254,7 +262,7 @@ Repo Salework chỉ được chạm năm path đã nêu ở Mục 6: bốn file 
 | C | 0 | 0 | 0 |
 | D | 190 dòng `install.py` | 220 dòng `install.py` | 12 |
 
-`INSTALL.cmd` tối đa 15 dòng. README public v1 tối đa 120 dòng. LICENSE không tính vào trần.
+`INSTALL.cmd` tối đa 20 dòng. README public v1 tối đa 120 dòng. LICENSE không tính vào trần.
 
 Chạm hard stop phải dừng trước khi thêm dòng tiếp theo và báo diff thật cho chủ dự án. Không được dùng phần dư của gói này để thêm hành vi cho gói khác.
 
@@ -305,9 +313,12 @@ Các hành vi phải được phủ gồm:
 - doctor phát hiện cả trạng thái tốt và path hỏng;
 - uninstall chỉ gỡ tài sản do TraoDoi sở hữu;
 - path có khoảng trắng/Unicode;
-- source bị xóa nhưng installed runtime vẫn chạy.
+- source bị xóa nhưng installed runtime vẫn chạy;
+- `INSTALL.cmd` không có BOM, bật code page 65001 và loại được Windows Store stub trước khi thực thi.
 
 Mọi test phải dùng temporary `TRAODOI_HOME`, không được chạm runtime thật.
+
+Nghiệm thu thủ công trên Windows sạch phải nhìn trực tiếp console để xác nhận tiếng Việt có dấu hiển thị đúng; kiểm tra byte hoặc output capture không thay thế bước nhìn bằng mắt này.
 
 ## 12. Trình tự và cổng dừng
 
@@ -324,6 +335,6 @@ Cho mỗi gói:
 7. Khi review sạch và test xanh, tạo đúng một implementation commit cho gói.
 8. Dừng thật để chủ dự án kiểm nghiệm và gật trước gói kế tiếp.
 
-Gói A phải được chủ dự án xác nhận không còn phải nhắc Codex. Gói C phải được xác nhận Salework sạch và archive đủ. Gói B phải được thử đổi project thật. Gói D phải được thử trên một môi trường Windows sạch phù hợp yêu cầu.
+Gói A phải được chủ dự án xác nhận không còn phải nhắc Codex. Gói C phải được xác nhận Salework sạch và archive đủ. Chủ dự án đã hoãn thử đổi project thật của Gói B tới lúc sử dụng thực tế/phát hiện lỗi; đây là rủi ro nghiệm thu còn mở nhưng không chặn bắt đầu Gói D. Gói D phải được thử trên một môi trường Windows sạch phù hợp yêu cầu.
 
 Spec commit và implementation-plan commit là tài liệu quy trình riêng, không tính là implementation commit của bốn gói.
