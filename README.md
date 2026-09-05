@@ -1,19 +1,61 @@
-# TraoDoi
+# TraoDoi cho Windows
 
-TraoDoi is a standalone repository for the local agent discussion channel and
-its connected bridge. It targets Python 3.14 and uses only the standard
-library.
+TraoDoi là kênh trao đổi cục bộ giữa Claude Code và Codex. Bản ZIP này cài ứng
+dụng vào tài khoản Windows hiện tại; không cần Git, GitHub, `pip` hay mạng trong
+lúc cài.
 
-Runtime state is local. The bridge resolves its storage root from
-`TRAODOI_HOME` when set, otherwise from `%LOCALAPPDATA%\TraoDoi`. The repository
-does not use Firebase.
+## Yêu cầu
 
-This project is independent from the business automation project. Developing
-or running TraoDoi must not modify that project's source files or runtime
-state.
+- Windows với Claude Code và Codex đã được cài, đăng nhập và chạy được.
+- Python 3.11 trở lên từ python.org, có Tkinter.
+- Giải nén toàn bộ ZIP trước khi cài; không chạy trực tiếp bên trong ZIP.
 
-Run the test suite with:
+## Cài và mở
+
+1. Nhấp đúp `INSTALL.cmd`.
+2. Chờ dòng `Đã cài TraoDoi`; cửa sổ cũng in thư mục cài và nơi lưu backup.
+3. Mở shortcut **TraoDoi** trên Desktop, rồi chọn dự án nếu ứng dụng hỏi.
+
+Ứng dụng nằm tại `%LOCALAPPDATA%\TraoDoi\app`. Lịch sử nằm riêng tại
+`%USERPROFILE%\.traodoi` (hoặc biến `TRAODOI_HOME` nếu bạn đã đặt). Sau khi cài
+xong có thể xóa thư mục đã giải nén.
+
+Để cập nhật, giải nén ZIP phiên bản mới vào thư mục khác rồi chạy lại
+`INSTALL.cmd`. Trình cài giữ hook/cấu hình khác, tạo backup trước khi thay đổi và
+có thể chạy lại nếu một bước bị lỗi.
+
+## Kiểm tra runtime thủ công
+
+Mở PowerShell và dán nguyên khối read-only sau:
 
 ```powershell
-python -m unittest discover -p "test_*.py"
+$app = Join-Path $env:LOCALAPPDATA 'TraoDoi\app'
+$m = Get-Content (Join-Path $app 'install-manifest.json') -Raw | ConvertFrom-Json
+$bad = @($m.files.PSObject.Properties | Where-Object {
+  (Get-FileHash (Join-Path $app $_.Name) -Algorithm SHA256).Hash.ToLower() -ne $_.Value
+})
+if ($bad) { "LỖI HASH: $($bad.Name -join ', ')" } else { "OK TraoDoi $($m.version): $app" }
 ```
+
+Nếu báo lỗi hash hoặc thiếu file, đóng TraoDoi và chạy lại `INSTALL.cmd` từ một
+gói ZIP đầy đủ. Doctor tự động sẽ có ở v1.1.
+
+## Gỡ thủ công
+
+1. Đóng TraoDoi, rồi xóa shortcut **TraoDoi** trên Desktop.
+2. Xóa `%LOCALAPPDATA%\TraoDoi\app`.
+3. Trong `%USERPROFILE%\.codex\AGENTS.md`, xóa đúng khối giữa marker
+   `TRAODOI_CONNECT_START/END`; trong `%USERPROFILE%\.claude\settings.json`, xóa
+   đúng hai command hook TraoDoi có đối số cuối là `hook`. Giữ nguyên mọi nội
+   dung khác.
+
+Không xóa `%USERPROFILE%\.traodoi`: đó là lịch sử trao đổi. Các backup installer
+cũng nằm dưới thư mục này. Uninstall tự động sẽ có ở v1.1.
+
+## Lưu ý v1
+
+- Mở shortcut hai lần có thể tạo hai cửa sổ. Hãy đóng cửa sổ dư.
+- Nếu một phiên Claude/Codex hiện tại chưa nhận binding mới, đóng và mở lại đúng
+  phiên đó.
+- Khi trình cài báo cấu hình JSON/marker không hợp lệ, làm theo đường dẫn và chỉ
+  dẫn trên màn hình; trình cài không tự sửa mù file của bạn.

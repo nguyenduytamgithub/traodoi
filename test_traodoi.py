@@ -1,11 +1,13 @@
 import argparse
 import ast
+import base64
 from contextlib import redirect_stdout
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -881,6 +883,534 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             "nguoi chot: claude",
             self.run_cli("show", "user-appoints-agent").stdout.lower(),
         )
+
+
+class TraoDoiInstallerTests(unittest.TestCase):
+    @staticmethod
+    def read_shortcut_independently(path):
+        path = Path(path).resolve()
+        literal = lambda value: "'" + str(value).replace("'", "''") + "'"
+        command = (
+            "$u=New-Object Text.UTF8Encoding $false;[Console]::OutputEncoding=$u;"
+            "$s=New-Object -ComObject Shell.Application;"
+            f"$f=$s.NameSpace({literal(path.parent)});$i=$f.ParseName({literal(path.name)});"
+            "$l=$i.GetLink();[ordered]@{target=$l.Path;arguments=$l.Arguments;"
+            "working_directory=$l.WorkingDirectory}|ConvertTo-Json -Compress"
+        )
+        encoded = base64.b64encode(command.encode("utf-16le")).decode("ascii")
+        result = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", check=True,
+        )
+        return json.loads(result.stdout.lstrip("\ufeff"))
+
+    def test_install_cmd_selects_safe_python_and_has_stable_utf8_contract(self):
+        launcher = Path(__file__).with_name("INSTALL.cmd")
+        raw = launcher.read_bytes()
+        self.assertFalse(raw.startswith(b"\xef\xbb\xbf"))
+        self.assertEqual(raw.count(b"\n"), raw.count(b"\r\n"))
+        text = raw.decode("utf-8")
+        self.assertLessEqual(len(text.splitlines()), 20)
+        self.assertIn("chcp 65001", text.lower())
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            package = root / "Gói cài đặt"
+            fake_bin = root / "launcher"
+            store_bin = root / "Microsoft" / "WindowsApps"
+            good_bin = root / "Python tốt"
+            for folder in (package, fake_bin, store_bin, good_bin):
+                folder.mkdir(parents=True)
+            shutil.copy2(launcher, package / launcher.name)
+            (package / "install.py").write_text(
+                "import os, pathlib, sys\n"
+                "pathlib.Path(os.environ['INSTALL_SENTINEL']).write_text(sys.executable, encoding='utf-8')\n"
+                "print('Đã chạy trình cài')\n",
+                encoding="utf-8",
+            )
+
+            py_calls = root / "py-calls.txt"
+            store_sentinel = root / "store-called.txt"
+            good_sentinel = root / "good-called.txt"
+            install_sentinel = root / "installed.txt"
+            (store_bin / "python.cmd").write_bytes(
+                ('@echo off\r\n>"%STORE_SENTINEL%" echo called\r\n'
+                 'exit /b 90\r\n').encode("utf-8"),
+            )
+            (good_bin / "python.cmd").write_bytes(
+                ('@echo off\r\n>"%GOOD_SENTINEL%" echo called\r\n'
+                 '"%REAL_PYTHON%" %*\r\nexit /b %errorlevel%\r\n').encode("utf-8"),
+            )
+            env = os.environ.copy()
+            env.update(
+                REAL_PYTHON=sys.executable,
+                PY_CALLS=str(py_calls),
+                STORE_SENTINEL=str(store_sentinel),
+                GOOD_SENTINEL=str(good_sentinel),
+                INSTALL_SENTINEL=str(install_sentinel),
+                USERPROFILE=str(root / "Người dùng"),
+                LOCALAPPDATA=str(root / "Dữ liệu cục bộ"),
+                TRAODOI_HOME=str(root / "Nhà TraoDoi"),
+            )
+            system32 = str(Path(os.environ["SystemRoot"]) / "System32")
+
+            def run(fake_py, *, include_good=True):
+                (fake_bin / "py.cmd").write_bytes(fake_py.encode("utf-8"))
+                for sentinel in (py_calls, store_sentinel, good_sentinel, install_sentinel):
+                    sentinel.unlink(missing_ok=True)
+                path_parts = [str(fake_bin), str(store_bin)]
+                if include_good:
+                    path_parts.append(str(good_bin))
+                path_parts.append(system32)
+                scene_env = dict(env, PATH=os.pathsep.join(path_parts))
+                return subprocess.run(
+                    ["cmd.exe", "/d", "/c", str(package / "INSTALL.cmd")],
+                    cwd=package,
+                    env=scene_env,
+                    input="\n",
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                )
+
+            no_inventory = run(
+                '@echo off\r\nif "%~1"=="-0p" exit /b 0\r\n'
+                '>>"%PY_CALLS%" echo %*\r\nexit /b 97\r\n'
+            )
+            self.assertEqual(0, no_inventory.returncode, no_inventory.stdout + no_inventory.stderr)
+            self.assertFalse(py_calls.exists())
+            self.assertFalse(store_sentinel.exists())
+            self.assertTrue(good_sentinel.exists())
+            self.assertIn("Đã chạy trình cài", no_inventory.stdout)
+
+            with_inventory = run(
+                '@echo off\r\nif "%~1"=="-0p" goto inventory\r\n'
+                'if "%~1"=="-V:PythonCore/3" goto run\r\nexit /b 97\r\n'
+                ':inventory\r\necho  -V:3.14 * C:\\Fake\\python.exe\r\nexit /b 0\r\n'
+                ':run\r\n>>"%PY_CALLS%" echo %*\r\n'
+                '"%REAL_PYTHON%" %2 %3 %4 %5 %6 %7 %8 %9\r\nexit /b %errorlevel%\r\n'
+            )
+            self.assertEqual(0, with_inventory.returncode, with_inventory.stdout + with_inventory.stderr)
+            self.assertIn("-V:PythonCore/3", py_calls.read_text(encoding="utf-8"))
+            self.assertFalse(good_sentinel.exists())
+            self.assertTrue(
+                install_sentinel.exists(),
+                (with_inventory.stdout + with_inventory.stderr
+                 + py_calls.read_text(encoding="utf-8")),
+            )
+
+            old_launcher = run(
+                '@echo off\r\nif "%~1"=="-0p" (echo  -V:3.10 * C:\\Fake\\python.exe& exit /b 0)\r\n'
+                '>>"%PY_CALLS%" echo %*\r\nexit /b 1\r\n'
+            )
+            self.assertEqual(0, old_launcher.returncode, old_launcher.stdout + old_launcher.stderr)
+            self.assertIn("-V:PythonCore/3", py_calls.read_text(encoding="utf-8"))
+            self.assertTrue(good_sentinel.exists())
+
+            missing = run(
+                '@echo off\r\nif "%~1"=="-0p" exit /b 0\r\nexit /b 97\r\n',
+                include_good=False,
+            )
+            self.assertNotEqual(0, missing.returncode)
+            self.assertFalse(store_sentinel.exists())
+            self.assertIn("Không tìm thấy Python 3.11", missing.stdout)
+
+    def test_claude_hook_merge_preserves_other_hooks_and_rejects_invalid_json(self):
+        import install as installer
+
+        python_exe = Path("C:/Python 3.14/python.exe")
+        script = Path("C:/Users/Test/AppData/Local/TraoDoi/app/traodoi.py")
+        home = Path("C:/Users/Test/.traodoi")
+        unrelated = {"type": "command", "command": "keep.exe", "args": ["safe"]}
+        old_owned = {
+            "type": "command",
+            "command": "C:/old/python.exe",
+            "args": ["C:/old/traodoi.py", "--home", "C:/old/home", "hook"],
+        }
+        original = {
+            "theme": "dark",
+            "custom": {"keep": True},
+            "hooks": {
+                "SessionStart": [{"matcher": "all", "hooks": [unrelated, old_owned]}],
+                "Stop": [{"hooks": [unrelated]}],
+                "Other": [{"hooks": [unrelated]}],
+            },
+        }
+        raw = json.dumps(original, ensure_ascii=False).encode("utf-8")
+        merged = installer.merge_claude(raw, python_exe, script, home)
+        again = installer.merge_claude(merged, python_exe, script, home)
+        data = json.loads(merged)
+
+        self.assertEqual(merged, again)
+        self.assertEqual("dark", data["theme"])
+        self.assertEqual({"keep": True}, data["custom"])
+        self.assertEqual(original["hooks"]["Other"], data["hooks"]["Other"])
+        for event, timeout in (("SessionStart", 10), ("Stop", 32400)):
+            hooks = [hook for group in data["hooks"][event] for hook in group["hooks"]]
+            owned = [hook for hook in hooks if installer.owned_claude_hook(hook)]
+            self.assertEqual(1, len(owned))
+            self.assertEqual(str(python_exe), owned[0]["command"])
+            self.assertEqual([str(script), "--home", str(home), "hook"], owned[0]["args"])
+            self.assertEqual(timeout, owned[0]["timeout"])
+            self.assertIn(unrelated, hooks)
+        self.assertTrue(data["hooks"]["Stop"][-1]["hooks"][0]["asyncRewake"])
+        self.assertIn("SessionStart", json.loads(installer.merge_claude(None, python_exe, script, home))["hooks"])
+
+        for invalid in (b"{bad", b"[]", b'{"hooks": []}', b'{"hooks": {"Stop": {}}}'):
+            with self.subTest(invalid=invalid):
+                with self.assertRaisesRegex(installer.InstallError, "Claude.*Cách xử lý"):
+                    installer.merge_claude(invalid, python_exe, script, home)
+
+    def test_codex_marker_is_idempotent_and_replaces_only_owned_block(self):
+        import install as installer
+
+        python_exe = Path("C:/Python/python.exe")
+        script = Path("C:/Installed TraoDoi/traodoi.py")
+        home = Path("C:/Người dùng/.traodoi")
+        prefix = "# Luật riêng\nGiữ nguyên phần đầu.\n"
+        suffix = "\n# Phần sau\nCũng giữ nguyên.\n"
+        old = (
+            installer.CODEX_START + "\nold source path\n" + installer.CODEX_END
+        )
+        merged = installer.merge_codex((prefix + old + suffix).encode(), python_exe, script, home)
+
+        self.assertEqual(merged, installer.merge_codex(merged, python_exe, script, home))
+        text = merged.decode("utf-8")
+        self.assertTrue(text.startswith(prefix))
+        self.assertTrue(text.endswith(suffix))
+        self.assertEqual(1, text.count(installer.CODEX_START))
+        self.assertEqual(1, text.count(installer.CODEX_END))
+        self.assertIn(str(script), text)
+        self.assertIn(str(python_exe), text)
+        self.assertIn(str(home), text)
+        self.assertNotIn("old source path", text)
+        self.assertIn(installer.CODEX_START, installer.merge_codex(None, python_exe, script, home).decode())
+
+        invalid_cases = (
+            (installer.CODEX_START + "\nmissing end").encode(),
+            (old + "\n" + old).encode(),
+            (installer.CODEX_END + "\n" + installer.CODEX_START).encode(),
+        )
+        for invalid in invalid_cases:
+            with self.subTest(invalid=invalid):
+                with self.assertRaisesRegex(installer.InstallError, "Codex.*Cách xử lý"):
+                    installer.merge_codex(invalid, python_exe, script, home)
+
+    def test_preflight_reports_actionable_errors_before_any_mutation(self):
+        import install as installer
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            env = dict(
+                os.environ,
+                USERPROFILE=str(root / "Người dùng"),
+                LOCALAPPDATA=str(root / "Local Data"),
+                TRAODOI_HOME=str(root / "TraoDoi Home"),
+            )
+            shortcut = root / "Desktop" / "TraoDoi.lnk"
+            valid = installer.layout(Path(__file__).parent, env, shortcut)
+
+            def assert_clean(paths, **probes):
+                watched = (paths["app"], paths["claude"], paths["codex"], paths["shortcut"])
+                before = {path: path.read_bytes() if path.is_file() else None for path in watched}
+                with self.assertRaisesRegex(installer.InstallError, "Cách xử lý") as raised:
+                    installer.preflight(paths, **probes)
+                after = {path: path.read_bytes() if path.is_file() else None for path in watched}
+                self.assertEqual(before, after)
+                self.assertRegex(str(raised.exception), "Python|Tkinter|Codex|PowerShell|cấu hình|ghi")
+
+            missing_source = root / "Thiếu source"
+            missing_source.mkdir()
+            for name in ("traodoi.py", "install.py"):
+                (missing_source / name).write_text("# fixture\n", encoding="utf-8")
+            assert_clean(
+                installer.layout(missing_source, env, shortcut),
+                tk_probe=lambda: True,
+                codex_probe=lambda: "codex.exe",
+                shell_probe=lambda: "powershell.exe",
+                writable_probe=lambda _path: True,
+            )
+
+            common = dict(
+                codex_probe=lambda: "codex.exe",
+                shell_probe=lambda: "powershell.exe",
+                writable_probe=lambda _path: True,
+            )
+            assert_clean(valid, tk_probe=lambda: False, **common)
+            assert_clean(valid, tk_probe=lambda: True, codex_probe=lambda: None,
+                         shell_probe=common["shell_probe"], writable_probe=common["writable_probe"])
+            assert_clean(valid, tk_probe=lambda: True, codex_probe=common["codex_probe"],
+                         shell_probe=lambda: None, writable_probe=common["writable_probe"])
+
+            valid["claude"].parent.mkdir(parents=True)
+            valid["claude"].write_text("{bad", encoding="utf-8")
+            assert_clean(valid, tk_probe=lambda: True, **common)
+            valid["claude"].unlink()
+            assert_clean(valid, tk_probe=lambda: True, codex_probe=common["codex_probe"],
+                         shell_probe=common["shell_probe"], writable_probe=lambda _path: False)
+
+    def test_install_copies_runtime_to_fixed_path_and_refuses_self_copy(self):
+        import install as installer
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source = root / "Gói nguồn"
+            source.mkdir()
+            expected_hashes = {}
+            for number, name in enumerate(installer.RUNTIME_FILES, start=1):
+                payload = f"# runtime {number}: {name}\n".encode()
+                (source / name).write_bytes(payload)
+                expected_hashes[name] = hashlib.sha256(payload).hexdigest()
+            (source / "khong-duoc-copy.txt").write_text("extra", encoding="utf-8")
+            env = dict(
+                os.environ,
+                USERPROFILE=str(root / "Người dùng"),
+                LOCALAPPDATA=str(root / "Dữ liệu cục bộ"),
+                TRAODOI_HOME=str(root / "Nhà TraoDoi"),
+            )
+            paths = installer.layout(source, env, root / "Màn hình" / "TraoDoi.lnk")
+
+            result = installer.stage_runtime(paths, Path(sys.executable))
+
+            self.assertEqual(
+                set(installer.RUNTIME_FILES) | {"install-manifest.json"},
+                {path.name for path in paths["app"].iterdir()},
+            )
+            manifest = json.loads((paths["app"] / "install-manifest.json").read_text("utf-8"))
+            self.assertEqual(installer.VERSION, manifest["version"])
+            self.assertEqual(str(Path(sys.executable).resolve()), manifest["python"])
+            self.assertEqual(expected_hashes, manifest["files"])
+            self.assertEqual(manifest, result["manifest"])
+
+            installed_paths = dict(paths, source=paths["app"])
+            with self.assertRaisesRegex(installer.InstallError, "đang chạy từ thư mục đã cài"):
+                installer.stage_runtime(installed_paths, Path(sys.executable))
+
+    def test_shortcut_targets_installed_script_with_unicode_paths(self):
+        import install as installer
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source = root / "Nguồn cài đặt"
+            app = root / "Dữ liệu cục bộ" / "TraoDoi" / "app"
+            home = root / "Người dùng Việt" / ".traodoi"
+            shortcut = root / "Màn hình nền" / "TraoDoi.lnk"
+            script = app / "traodoi.py"
+            source.mkdir()
+            app.mkdir(parents=True)
+            home.mkdir(parents=True)
+            script.write_text("# installed\n", encoding="utf-8")
+
+            installer.create_shortcut(shortcut, Path(sys.executable), script, home, app)
+            actual = self.read_shortcut_independently(shortcut)
+            pythonw = Path(sys.executable).resolve().with_name("pythonw.exe")
+            expected_args = subprocess.list2cmdline([str(script), "--home", str(home), "view"])
+
+            self.assertEqual(str(pythonw).casefold(), actual["target"].casefold())
+            self.assertEqual(expected_args, actual["arguments"])
+            self.assertEqual(str(app).casefold(), actual["working_directory"].casefold())
+            self.assertNotIn(str(source), actual["arguments"])
+
+    def test_rerun_installer_updates_runtime_without_duplicate_owned_config(self):
+        import install as installer
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source = root / "Gói cài"
+            source.mkdir()
+            env = dict(
+                os.environ,
+                USERPROFILE=str(root / "Người dùng"),
+                LOCALAPPDATA=str(root / "Dữ liệu"),
+                TRAODOI_HOME=str(root / "Lịch sử"),
+            )
+            paths = installer.layout(source, env, root / "Màn hình" / "TraoDoi.lnk")
+            paths["claude"].parent.mkdir(parents=True)
+            paths["codex"].parent.mkdir(parents=True)
+            unrelated = {"type": "command", "command": "keep.exe", "args": ["safe"]}
+            paths["claude"].write_text(
+                json.dumps({"theme": "dark", "hooks": {"Stop": [{"hooks": [unrelated]}]}}),
+                encoding="utf-8",
+            )
+            paths["codex"].write_text("# Giữ nguyên\n", encoding="utf-8")
+            probes = {
+                "tk_probe": lambda: True,
+                "codex_probe": lambda: "codex.exe",
+                "shell_probe": lambda: "powershell.exe",
+                "writable_probe": lambda _path: True,
+            }
+
+            def write_source(version):
+                for name in installer.RUNTIME_FILES:
+                    (source / name).write_text(f"# {name} version {version}\n", encoding="utf-8")
+
+            write_source("A")
+            installer.install(paths, python_exe=Path(sys.executable), probes=probes)
+            write_source("B")
+            installer.install(paths, python_exe=Path(sys.executable), probes=probes)
+
+            manifest = json.loads((paths["app"] / "install-manifest.json").read_text("utf-8"))
+            for name in installer.RUNTIME_FILES:
+                self.assertIn("version B", (paths["app"] / name).read_text("utf-8"))
+                self.assertEqual(hashlib.sha256((source / name).read_bytes()).hexdigest(),
+                                 manifest["files"][name])
+            claude = json.loads(paths["claude"].read_text("utf-8"))
+            for event in ("SessionStart", "Stop"):
+                hooks = [hook for group in claude["hooks"][event] for hook in group["hooks"]]
+                self.assertEqual(1, sum(installer.owned_claude_hook(hook) for hook in hooks))
+            self.assertIn(unrelated, claude["hooks"]["Stop"][0]["hooks"])
+            codex = paths["codex"].read_text("utf-8")
+            self.assertEqual(1, codex.count(installer.CODEX_START))
+            self.assertEqual(1, codex.count(installer.CODEX_END))
+            link = self.read_shortcut_independently(paths["shortcut"])
+            self.assertIn(str(paths["app"] / "traodoi.py"), link["arguments"])
+            self.assertFalse(paths["app"].with_name("app.previous").exists())
+
+    def test_mid_install_failure_keeps_atomic_state_and_rerun_recovers(self):
+        import install as installer
+
+        def fixture(root):
+            source = root / "Nguồn"
+            source.mkdir()
+            for name in installer.RUNTIME_FILES:
+                (source / name).write_text(f"# complete {name}\n", encoding="utf-8")
+            env = dict(
+                os.environ,
+                USERPROFILE=str(root / "Người dùng"),
+                LOCALAPPDATA=str(root / "Local"),
+                TRAODOI_HOME=str(root / "Home"),
+            )
+            paths = installer.layout(source, env, root / "Desktop" / "TraoDoi.lnk")
+            paths["claude"].parent.mkdir(parents=True)
+            paths["codex"].parent.mkdir(parents=True)
+            paths["claude"].write_bytes(b'{"theme":"light"}\n')
+            paths["codex"].write_bytes(b"# user codex\n")
+            probes = {
+                "tk_probe": lambda: True,
+                "codex_probe": lambda: "codex.exe",
+                "shell_probe": lambda: "powershell.exe",
+                "writable_probe": lambda _path: True,
+            }
+            return paths, probes
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            paths, probes = fixture(Path(temp_dir))
+            before = {key: paths[key].read_bytes() for key in ("claude", "codex")}
+
+            def fail_shortcut(*_args, **_kwargs):
+                raise installer.InstallError("shortcut injected failure")
+
+            with self.assertRaises(installer.InstallError):
+                installer.install(paths, python_exe=Path(sys.executable), probes=probes,
+                                  shortcut_writer=fail_shortcut)
+            backups = sorted((paths["home"] / "backups").glob("install-*"))
+            self.assertTrue(backups)
+            self.assertEqual(before["claude"], (backups[-1] / "claude-settings.json").read_bytes())
+            self.assertEqual(before["codex"], (backups[-1] / "codex-AGENTS.md").read_bytes())
+            self.assertEqual(installer.VERSION, json.loads(
+                (paths["app"] / "install-manifest.json").read_text("utf-8"))["version"])
+            json.loads(paths["claude"].read_text("utf-8"))
+            self.assertEqual(1, paths["codex"].read_text("utf-8").count(installer.CODEX_START))
+            self.assertFalse(paths["shortcut"].exists())
+
+            installer.install(paths, python_exe=Path(sys.executable), probes=probes)
+            self.assertTrue(paths["shortcut"].is_file())
+            self.assertFalse(paths["app"].with_name("app.previous").exists())
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            paths, probes = fixture(Path(temp_dir))
+            original_codex = paths["codex"].read_bytes()
+
+            def concurrent_edit(step, path):
+                if step == "claude":
+                    data = json.loads(path.read_text("utf-8"))
+                    data["concurrent_user_edit"] = True
+                    path.write_text(json.dumps(data), encoding="utf-8")
+
+            with self.assertRaisesRegex(installer.InstallError, "vừa thay đổi"):
+                installer.install(paths, python_exe=Path(sys.executable), probes=probes,
+                                  step_hook=concurrent_edit)
+            self.assertTrue(json.loads(paths["claude"].read_text("utf-8"))["concurrent_user_edit"])
+            self.assertEqual(original_codex, paths["codex"].read_bytes())
+            self.assertFalse(paths["shortcut"].exists())
+
+            installer.install(paths, python_exe=Path(sys.executable), probes=probes)
+            claude = json.loads(paths["claude"].read_text("utf-8"))
+            self.assertTrue(claude["concurrent_user_edit"])
+            self.assertTrue(paths["shortcut"].is_file())
+
+    def test_cli_installs_and_runtime_survives_source_deletion(self):
+        import install as installer
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            package = root / "Gói TraoDoi"
+            fake_bin = root / "Công cụ"
+            package.mkdir()
+            fake_bin.mkdir()
+            for name in ("INSTALL.cmd", "README.md", *installer.RUNTIME_FILES):
+                shutil.copy2(Path(__file__).with_name(name), package / name)
+            (fake_bin / "codex.cmd").write_bytes(b"@exit /b 0\r\n")
+            (fake_bin / "py.cmd").write_bytes(
+                ('@echo off\r\nif "%~1"=="-0p" goto inventory\r\n'
+                 'if "%~1"=="-V:PythonCore/3" goto run\r\nexit /b 97\r\n'
+                 ':inventory\r\necho  -V:3.14 * C:\\Fake\\python.exe\r\nexit /b 0\r\n'
+                 ':run\r\n"%REAL_PYTHON%" %2 %3 %4 %5 %6 %7 %8 %9\r\n'
+                 'exit /b %errorlevel%\r\n').encode()
+            )
+            system32 = Path(os.environ["SystemRoot"]) / "System32"
+            env = dict(
+                os.environ,
+                USERPROFILE=str(root / "Người dùng Việt"),
+                LOCALAPPDATA=str(root / "Dữ liệu cục bộ"),
+                TRAODOI_HOME=str(root / "Lịch sử TraoDoi"),
+                TRAODOI_DESKTOP=str(root / "Màn hình nền"),
+                REAL_PYTHON=sys.executable,
+                PATH=os.pathsep.join((str(fake_bin), str(system32),
+                                      str(system32 / "WindowsPowerShell/v1.0"))),
+                PYTHONUTF8="1",
+            )
+            result = subprocess.run(
+                ["cmd.exe", "/d", "/c", str(package / "INSTALL.cmd")],
+                cwd=package,
+                env=env,
+                input="\n",
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+            self.assertIn("Đã cài TraoDoi", result.stdout)
+            paths = installer.layout(package, env)
+            for path in (paths["app"] / "install-manifest.json", paths["claude"],
+                         paths["codex"], paths["shortcut"]):
+                self.assertTrue(path.is_file(), path)
+            readme = (package / "README.md").read_text("utf-8")
+            diagnostic = readme.split("```powershell\n", 1)[1].split("\n```", 1)[0]
+            encoded = base64.b64encode(diagnostic.encode("utf-16le")).decode("ascii")
+            checked = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+                env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            )
+            self.assertEqual(0, checked.returncode, checked.stdout + checked.stderr)
+            self.assertIn("OK TraoDoi", checked.stdout)
+
+            shutil.rmtree(package)
+            elsewhere = root / "Thư mục khác"
+            elsewhere.mkdir()
+            help_result = subprocess.run(
+                [sys.executable, str(paths["app"] / "traodoi.py"), "--help"],
+                cwd=elsewhere,
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            self.assertEqual(0, help_result.returncode, help_result.stdout + help_result.stderr)
+            self.assertNotIn(str(package), help_result.stdout + help_result.stderr)
 
 
 if __name__ == "__main__":

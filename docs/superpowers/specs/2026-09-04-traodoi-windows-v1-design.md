@@ -184,7 +184,7 @@ Không file Salework nào khác được thay đổi. Đây là một commit ch�
   2. chấp nhận launcher runtime khi `sys.version_info >= (3, 11)`; nếu runtime cao nhất vẫn quá cũ thì tiếp tục fallback thay vì dừng sớm;
   3. fallback qua các `python.exe` thật trên `PATH`; bộ lọc dùng literal `\WindowsApps` không có dấu gạch ngược cuối, mỗi ứng viên được truyền có quote vào subroutine và kiểm bằng `%~1`, chỉ dựa vào exit code, đồng thời nuốt `stderr`;
   4. nếu không có ứng viên đạt yêu cầu thì báo rõ bằng tiếng Việt rằng không có Python 3.11+ hợp lệ, Python hiện có có thể quá cũ và người dùng cần làm gì; không mở Microsoft Store, không tự tải runtime.
-- `install.py` dùng standard library và cung cấp install, doctor, uninstall.
+- `install.py` dùng standard library và cung cấp install/update qua CLI mặc định. Doctor đầy đủ và uninstall tự động được hoãn sang v1.1 theo quyết định chủ dự án ngày 05/09/2026.
 - Không tải hoặc tự cài dependency.
 
 ### 7.2 Install
@@ -195,29 +195,21 @@ Installer:
 2. đọc và parse toàn bộ file cấu hình Claude/Codex cần chạm trước mutation đầu tiên; file vắng có thể được tạo, nhưng file tồn tại mà sai định dạng phải dừng với vị trí lỗi và không tự sửa;
 3. kiểm Python, Tkinter và Codex executable;
 4. backup các file global sắp sửa dưới TraoDoi home và in đường dẫn backup;
-5. copy `traodoi.py`, `traodoi_bridge.py` và `install.py` vào một staging directory rồi thay bản installed tại `%LOCALAPPDATA%\TraoDoi\app`;
+5. copy `traodoi.py`, `traodoi_bridge.py` và `install.py` vào một staging directory rồi thay bản installed tại `%LOCALAPPDATA%\TraoDoi\app`; runtime phải được promote và xác minh xong trước khi ghi bất kỳ cấu hình nào, để trạng thái dở dang không bao giờ có hook trỏ vào app rỗng;
 6. merge đúng TraoDoi hooks vào `~/.claude/settings.json`, giữ mọi hook khác;
 7. thêm/thay đúng marker block TraoDoi trong `~/.codex/AGENTS.md`;
 8. tạo một shortcut trỏ bản installed;
-9. chạy doctor và in installed path cùng version/hash.
+9. in installed path, version/hash và vị trí backup.
 
-Hook và shortcut không bao giờ trỏ source tải về. Sau cài, người dùng có thể xóa source. Chạy installer từ source phiên bản mới là cách cập nhật thủ công của v1. Guard self-copy chỉ chặn thao tác install/update; `--doctor` và `--uninstall` vẫn phải chạy được bằng bản `install.py` trong thư mục installed.
+Hook và shortcut không bao giờ trỏ source tải về. Sau cài, người dùng có thể xóa source. Chạy installer từ source phiên bản mới là cách cập nhật thủ công của v1. Installer từ chối tự cài khi chạy bằng bản `install.py` trong thư mục installed.
 
-Nếu lỗi giữa chừng, installer rollback phần config/shortcut do lượt đó đổi và giữ thông tin chẩn đoán. Backup là bằng chứng để phục hồi thủ công; rollback tự động chỉ áp dụng khi trạng thái hiện tại vẫn đúng hậu ảnh do lượt cài vừa ghi. Không ghi đè toàn bộ file global bằng backup cũ sau khi người dùng đã có thay đổi mới.
+Nếu lỗi giữa chừng, installer giữ backup, báo đúng bước hỏng và hướng dẫn chạy lại `INSTALL.cmd`. Mỗi file được ghi nguyên tử; mọi transform đều lũy đẳng. Ngay trước khi ghi config hoặc shortcut, installer so lại bytes hiện tại với ảnh đã đọc ở preflight và dừng nếu người dùng/tiến trình khác vừa sửa. Lần chạy sau dọn staging cũ và xử lý đủ ba trạng thái recovery: chỉ có app; app hợp lệ cùng previous; hoặc app mất nhưng previous còn. Không tự rollback hay ghi đè thay đổi mới của người dùng.
 
 Mọi lỗi cài đặt phải in thông báo tiếng Việt có dấu, nêu điều kiện nào hỏng, vị trí liên quan và việc người dùng cần làm tiếp. Mã thoát không được là dấu hiệu duy nhất.
 
-### 7.3 Doctor và uninstall
+### 7.3 Chẩn đoán và gỡ cài đặt v1
 
-Doctor là read-only và kiểm:
-
-- installed runtime còn tồn tại và hash đọc được;
-- Python/Tkinter chạy được;
-- shortcut trỏ đúng installed path;
-- Claude hook và Codex marker cùng trỏ đúng installed path;
-- runtime home đọc/ghi được.
-
-Uninstall chỉ gỡ marker, hook, shortcut và installed runtime thuộc TraoDoi. Nó giữ lịch sử/runtime trong `~/.traodoi` mặc định và in rõ đường dẫn để chủ máy tự quyết định xóa sau.
+Để giữ bản cài private v1 nhỏ và chạy được dưới hard cap đã chốt, doctor đầy đủ và uninstall tự động chuyển sang v1.1. README v1 cung cấp lệnh read-only đối chiếu `install-manifest.json` cùng ba bước gỡ tay. Gỡ tay không xóa lịch sử/runtime trong `~/.traodoi` mặc định.
 
 ## 8. Public snapshot
 

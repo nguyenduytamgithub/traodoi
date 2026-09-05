@@ -2,13 +2,13 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. The owner assigned implementation to Codex; Claude reviews this plan and the final uncommitted working tree.
 
-**Goal:** Deliver a private Windows ZIP whose recipient can extract it, double-click `INSTALL.cmd`, and receive an installed, diagnosable TraoDoi app without Git, `pip`, network access, manual hook editing, or source-path dependencies.
+**Goal:** Deliver a private Windows ZIP whose recipient can extract it, double-click `INSTALL.cmd`, and receive an installed TraoDoi app without Git, `pip`, network access, manual hook editing, or source-path dependencies.
 
-**Architecture:** Keep the runtime source-only and standard-library-only. `INSTALL.cmd` performs a narrow, non-downloading Python bootstrap; `install.py` owns pure configuration transforms plus a small transactional filesystem layer for install/update, doctor, and uninstall. Install generates an `install-manifest.json` beside the three Python files so doctor and rollback can verify the installed snapshot without the downloaded source. Claude hooks, the Codex marker block, the desktop shortcut, and the installed runtime all point to `%LOCALAPPDATA%\TraoDoi\app`; conversation state remains in `TRAODOI_HOME` or `%USERPROFILE%\.traodoi` and is never removed automatically.
+**Architecture:** Keep the runtime source-only and standard-library-only. `INSTALL.cmd` performs a narrow, non-downloading Python bootstrap; `install.py` owns pure configuration transforms plus a safely rerunnable install/update layer. Install generates an `install-manifest.json` beside the three Python files for manual diagnosis without the downloaded source. Claude hooks, the Codex marker block, the desktop shortcut, and the installed runtime all point to `%LOCALAPPDATA%\TraoDoi\app`; conversation state remains in `TRAODOI_HOME` or `%USERPROFILE%\.traodoi` and is never removed automatically. Full doctor and automatic uninstall are v1.1 work.
 
-**Tech Stack:** Windows CMD, Python 3.11+ standard library, PowerShell/WScript shortcut COM, Tkinter, `unittest`, UTF-8 JSON/Markdown.
+**Tech Stack:** Windows CMD, Python 3.11+ standard library, PowerShell Shell.Application COM, Tkinter, `unittest`, UTF-8 JSON/Markdown.
 
-**Baseline and limits:** Start at `b1f6d66`. After measured review and explicit owner approval, `install.py` targets 380 production lines and hard-stops at 460. `INSTALL.cmd` hard-stops at 20 physical lines, UTF-8 without BOM. `README.md` hard-stops at 120 lines. Add at most 12 test methods; this plan specifies 11. Do not add another runtime or test module. Measure after every task; reaching 460 triggers redesign, never a third speculative increase.
+**Baseline and limits:** Start at `b1f6d66`. After measured review and explicit owner approval, `install.py` targets 380 production lines and hard-stops at 460. `INSTALL.cmd` hard-stops at 20 physical lines, UTF-8 without BOM. `README.md` hard-stops at 120 lines. Add at most 12 test methods; revised v1 specifies 9. Do not add another runtime or test module. Measure after every task; reaching 460 triggers redesign, never a third speculative increase.
 
 **Known v1 limitation outside Package D:** A real restart test produced two concurrent GUI processes because `traodoi.py:cmd_view` has no process-wide single-instance lock; `session_lock` protects listeners only. Current append-only JSONL and atomic replace prevent torn history files, while the remaining observed risk is a lost binding update that is repaired when the agent session binds again. The private v1 accepts this as a documented warning: do not expand Package D into `traodoi.py`, tell recipients to close an extra window if opened twice, and reserve a focused single-instance fix for later if it becomes disruptive.
 
@@ -153,9 +153,9 @@ Add:
 1. `test_install_copies_runtime_to_fixed_path_and_refuses_self_copy`
 2. `test_shortcut_targets_installed_script_with_unicode_paths`
 
-The first installs from a temporary source, asserts exactly the three allowlisted runtime Python files plus generated `install-manifest.json` exist under the temporary `%LOCALAPPDATA%\TraoDoi\app`, and asserts default install/update is rejected when `install.py` itself runs from that installed directory. `--doctor` and `--uninstall` must remain allowed there.
+The first installs from a temporary source, asserts exactly the three allowlisted runtime Python files plus generated `install-manifest.json` exist under the temporary `%LOCALAPPDATA%\TraoDoi\app`, and asserts install/update is rejected when `install.py` itself runs from that installed directory.
 
-The second uses paths containing spaces and Vietnamese characters. Create/read the actual temporary `.lnk` through PowerShell/WScript COM, then assert:
+The second uses paths containing spaces and Vietnamese characters. Create/read the actual temporary `.lnk` through PowerShell `Shell.Application`, then assert:
 
 - target is `pythonw.exe` beside the selected `sys.executable` (fail preflight if absent);
 - arguments quote installed `traodoi.py`, `--home`, and `view` correctly;
@@ -172,13 +172,13 @@ Create staging only under the validated `%LOCALAPPDATA%\TraoDoi` parent. Copy th
 
 - [ ] **Step 4: Implement shortcut create/read helpers**
 
-Use `powershell.exe -NoProfile -NonInteractive` with `WScript.Shell.CreateShortcut`. Quote PowerShell literals safely, capture errors as UTF-8, and expose a read helper returning target, arguments, and working directory for doctor/uninstall ownership checks. No source-side `MO_TRAODOI.vbs` is installed or referenced.
+Use `powershell.exe -NoProfile -NonInteractive` with Unicode-safe `Shell.Application`: Python creates an empty staged `.lnk`, then `ParseName(...).GetLink()` sets its target, arguments, and working directory. `WScript.Shell.CreateShortcut` is forbidden because measured Windows PowerShell 5.1 tests corrupted Vietnamese paths before saving them. Quote PowerShell literals safely and capture errors as UTF-8. The test reads the link independently; production v1 does not carry a read helper used only by deferred doctor/uninstall. No source-side `MO_TRAODOI.vbs` is installed or referenced.
 
 - [ ] **Step 5: Run both tests and confirm GREEN**
 
 Expected: installed hashes equal source, self-copy is rejected only for install/update, and the Unicode `.lnk` round-trip is exact.
 
-### Task 4: Make install/update transactional and rollback only owned unchanged outputs
+### Task 4: Make install/update safely rerunnable without overwriting concurrent edits
 
 **Files:**
 - Modify: `install.py`
@@ -189,32 +189,32 @@ Expected: installed hashes equal source, self-copy is rejected only for install/
 Add:
 
 1. `test_rerun_installer_updates_runtime_without_duplicate_owned_config`
-2. `test_mid_install_failure_rolls_back_only_unchanged_installer_outputs`
+2. `test_mid_install_failure_keeps_atomic_state_and_rerun_recovers`
 
 The rerun test installs version A, changes the temporary source bytes to version B, reruns, and asserts all installed hashes update while Claude has exactly one owned hook per event, Codex has exactly one marker block, and the shortcut still targets installed paths.
 
-The rollback test injects a shortcut/config failure after at least two successful mutations. Assert runtime/config/shortcut states still equal their before images when their current bytes equal the installer's recorded after image. During rollback, inject a concurrent user edit into one global file; assert installer warns and leaves that newer edit untouched rather than restoring a stale full-file backup.
+The failure test injects a shortcut failure after runtime and both configs were written. Assert every visible file is complete, the backup contains exact pre-install bytes, and rerunning completes without duplicates. In a second scene, inject a concurrent user edit after preflight but before its config write; assert the installer stops before overwriting that edit and a clean rerun preserves it.
 
 - [ ] **Step 2: Run both tests and confirm RED**
 
-Expected: no transaction journal/rollback exists.
+Expected: no orchestration, backup, compare-before-write, or startup recovery exists.
 
-- [ ] **Step 3: Add backup and compare-before-rollback transaction logic**
+- [ ] **Step 3: Add backup, compare-before-write, and rerun recovery**
 
-Before the first mutation, copy every existing global file/shortcut that may change into `%TRAODOI_HOME%\backups\install-<timestamp>-<suffix>` and print that directory. Track each file mutation as `(path, before_bytes_or_none, exact_after_bytes)`.
+Before the first mutation, copy every existing global file/shortcut that may change into `%TRAODOI_HOME%\backups\install-<timestamp>-<suffix>` and print that directory. Immediately before writing each global config or replacing the shortcut, compare current bytes with the exact preflight snapshot; if they differ, stop without overwriting the newer edit.
 
-On failure, walk mutations in reverse. The `exact_after_bytes` for every asset must be read back from disk immediately after the successful write; never regenerate expected bytes later. This is mandatory for `.lnk`, whose binary bytes are nondeterministic even when target, arguments, and working directory are identical.
+Every individual file write is atomic and every transform is idempotent. Promote and verify runtime before writing any config so a failed install can leave only a valid app with some later owned outputs missing. On the next run, clean exact stale staging paths and handle all runtime recovery states before reinstalling:
 
-- restore/delete only when the current bytes still equal the recorded after bytes;
-- otherwise preserve the current file and print a conflict warning;
-- restore the previous installed runtime only when the current app still matches the promoted manifest and hashes;
-- remove only exact staging/recovery directories beneath the validated app parent.
+- app valid and no previous: continue normally;
+- app valid and previous exists: remove exact previous;
+- app missing and previous exists: restore previous, then reinstall;
+- app invalid and previous exists: restore the valid previous without touching paths outside the validated app root.
 
-On success, remove the temporary previous-runtime directory but keep the user-visible backup. Config transforms and shortcut creation must be idempotent.
+On any failure, print the failed step, backup path, and an actionable instruction to fix the condition and rerun `INSTALL.cmd`; do not auto-rollback global files. On success, remove the exact temporary previous-runtime directory but keep the user-visible backup.
 
 - [ ] **Step 4: Run both focused tests and confirm GREEN**
 
-Expected: update has no duplicates; rollback is exact; concurrent user edits survive.
+Expected: update has no duplicates; mid-install state is complete per file; rerun finishes; concurrent edits survive.
 
 - [ ] **Step 5: Measure the production line budget early**
 
@@ -222,52 +222,29 @@ Expected: update has no duplicates; rollback is exact; concurrent user edits sur
 (Get-Content -LiteralPath install.py).Count
 ```
 
-Expected: at or below 330 lines after the transaction layer. If above 330, stop here and report the measured subsystem costs before adding doctor/uninstall; do not wait until Task 7 or compress statements to hide the overrun.
+Report the exact measured subsystem costs and stop for a scope check before adding the CLI. The owner chose the reduced v1 scope on 05/09/2026. The final hard cap remains 460; do not compress statements to hide an overrun.
 
-### Task 5: Add read-only doctor, owned-only uninstall, and source-independent runtime
+### Task 5: Add the install CLI and prove source-independent runtime
 
 **Files:**
 - Modify: `install.py`
 - Modify: `test_traodoi.py`
 
-- [ ] **Step 1: Add three failing lifecycle tests**
+- [ ] **Step 1: Add one failing end-to-end test**
 
-Add:
+Add `test_cli_installs_and_runtime_survives_source_deletion`. Copy the four package source files to a temporary Unicode package, provide a fake detectable Codex executable and isolated user environment, then run the copied `install.py` as a real subprocess. Assert success text, installed manifest/config/shortcut, and zero exit. Delete the package and run installed `traodoi.py --help` from another working directory; it must not mention or require the deleted source.
 
-1. `test_doctor_reports_healthy_and_each_owned_path_breakage`
-2. `test_uninstall_removes_only_owned_assets_and_preserves_runtime_home`
-3. `test_installed_runtime_runs_after_source_is_deleted`
+- [ ] **Step 2: Run the test and confirm RED**
 
-Doctor first verifies a healthy temp install, then uses subtests to break one installed file/hash, Claude hook, Codex marker, shortcut target, Tkinter probe, and runtime-home access check. Each broken state must produce a named Vietnamese failure and nonzero return. Doctor must not change any watched bytes; use `os.access`/metadata for the read-only home check rather than a persistent probe file.
+Expected: `install.py` has no executable entrypoint, so no installation appears.
 
-Uninstall fixtures include unrelated Claude hooks, unrelated Codex text, a non-TraoDoi shortcut candidate, runtime history under `TRAODOI_HOME`, and installer backups. Assert only exact owned hooks/marker/verified shortcut/installed app are removed. Runtime history and backups remain, and output tells the user where they remain. Invalid global config must fail before partial uninstall.
+- [ ] **Step 3: Implement the minimal CLI**
 
-For source independence, install from a copied temporary package, delete that source directory, and run installed `install.py --doctor` plus installed `traodoi.py --help` from another working directory. Neither command may mention or require the deleted source.
+With no arguments, resolve the default layout and call `install()`. Print installed path, version, aggregate manifest hash, backup path, and an actionable Vietnamese success/failure message. Reject unsupported arguments clearly and return nonzero. Catch `InstallError` at the CLI boundary only.
 
-- [ ] **Step 2: Run the three tests and confirm RED**
+- [ ] **Step 4: Run the focused test and confirm GREEN**
 
-Expected: lifecycle commands are absent/incomplete.
-
-- [ ] **Step 3: Implement doctor**
-
-Doctor is read-only and prints one `[OK]` or `[LỖI]` line per contract:
-
-- installed runtime files exist and their SHA-256/version exactly match `install-manifest.json`;
-- current Python is >=3.11, Tkinter imports, and sibling `pythonw.exe` exists;
-- Claude has exactly the two expected installed hooks;
-- Codex has exactly one expected installed marker block;
-- shortcut target/arguments/working directory point only to installed paths;
-- runtime home is present/readable and its existing parent reports writable without leaving a file.
-
-Return zero only when every check passes. Print installed path, `VERSION`, and aggregate hash.
-
-- [ ] **Step 4: Implement uninstall with the same ownership rules**
-
-Preflight all global config first. Remove only hook objects recognized as TraoDoi-owned, the exact marker block, a shortcut whose inspected target/arguments identify installed TraoDoi, and the validated installed app directory. Reuse compare-before-rollback if a later removal fails. Preserve `%USERPROFILE%\.traodoi`/`TRAODOI_HOME` and backups unconditionally.
-
-- [ ] **Step 5: Run the three focused tests and confirm GREEN**
-
-Expected: doctor distinguishes every broken state, uninstall preserves unrelated/user runtime data, and installed commands survive source deletion.
+Expected: the real CLI installs successfully and installed runtime works after the source directory is deleted.
 
 ### Task 6: Write recipient instructions and build the clean private ZIP
 
@@ -283,8 +260,8 @@ Keep it at or below 120 lines and write concise Vietnamese instructions:
 2. install: extract ZIP and double-click `INSTALL.cmd`;
 3. use: open desktop shortcut, choose project if prompted;
 4. update: extract a newer ZIP and rerun `INSTALL.cmd`;
-5. diagnose: installed `install.py --doctor` command;
-6. uninstall: installed `install.py --uninstall`, with history preserved;
+5. diagnose: a read-only paste-and-run command that verifies installed manifest hashes;
+6. uninstall: three manual owned-only steps, with history preserved;
 7. no Git/GitHub/`pip`/network needed during install;
 8. uninstall preserves conversation history under `%USERPROFILE%\.traodoi` by default;
 9. v1 may open two GUI windows when the shortcut is opened twice; close the extra window, and reopen the affected Claude/Codex session if its binding appears stale.
@@ -293,7 +270,7 @@ Correct the stale current claims: minimum Python is 3.11+, and default runtime h
 
 - [ ] **Step 2: Run focused Package D tests**
 
-Run the 11 exact new methods and confirm `OK`.
+Run the 9 exact new methods and confirm `OK`.
 
 - [ ] **Step 3: Build an allowlisted ZIP in a temporary staging directory**
 
@@ -337,7 +314,7 @@ python -m py_compile install.py traodoi.py traodoi_bridge.py test_traodoi.py tes
 git diff --check
 ```
 
-Expected: 54 tests pass (43 baseline + 11 Package D), syntax succeeds, and diff check has no errors other than known LF/CRLF warnings.
+Expected: 52 tests pass (43 baseline + 9 Package D), syntax succeeds, and diff check has no errors other than known LF/CRLF warnings.
 
 - [ ] **Step 2: Enforce all hard caps from `b1f6d66`**
 
@@ -348,7 +325,7 @@ Expected: 54 tests pass (43 baseline + 11 Package D), syntax succeeds, and diff 
 git diff --numstat b1f6d66 -- install.py INSTALL.cmd README.md test_traodoi.py
 ```
 
-Expected: `install.py <= 460`, `INSTALL.cmd <= 20`, `README.md <= 120`, exactly 11 new test methods. Stop before adding any production line above the hard cap; do not compress unrelated statements to evade it.
+Expected: `install.py <= 460`, `INSTALL.cmd <= 20`, `README.md <= 120`, exactly 9 new test methods. Stop before adding any production line above the hard cap; do not compress unrelated statements to evade it.
 
 - [ ] **Step 3: Audit ownership and source independence**
 
@@ -361,12 +338,12 @@ Expected: no personal/source project path; exact marker pair; safe launcher lite
 
 - [ ] **Step 4: Ask Claude to review the exact uncommitted working tree**
 
-Report baseline SHA, production/test numstat, exact 11 tests, full-suite/syntax/diff output, line counts, ZIP allowlist/privacy results, and the deferred visual acceptance items. Claude reviews only; Codex retains implementation ownership. Do not commit until Claude reports no blocker.
+Report baseline SHA, production/test numstat, exact 9 tests, full-suite/syntax/diff output, line counts, ZIP allowlist/privacy results, and the deferred visual acceptance items. Claude reviews only; Codex retains implementation ownership. Do not commit until Claude reports no blocker.
 
 ### Task 8: Commit Package D and stop at the clean-Windows acceptance gate
 
 **Files:**
-- Commit: `INSTALL.cmd`, `install.py`, `README.md`, `test_traodoi.py`
+- Commit: `INSTALL.cmd`, `install.py`, `README.md`, `test_traodoi.py`, and the approved scope changes in this plan/spec
 - Deliver: `dist/TraoDoi-Windows-v1.zip`
 
 - [ ] **Step 1: Re-run verification after review fixes**
@@ -376,7 +353,7 @@ Repeat Task 7 Steps 1-3 and rebuild/reverify the ZIP from the reviewed bytes.
 - [ ] **Step 2: Create one normal implementation commit**
 
 ```powershell
-git add -- INSTALL.cmd install.py README.md test_traodoi.py
+git add -- INSTALL.cmd install.py README.md test_traodoi.py docs/superpowers/plans/2026-09-05-traodoi-windows-installer.md docs/superpowers/specs/2026-09-04-traodoi-windows-v1-design.md
 git commit -m "feat: add TraoDoi Windows installer" -m "Co-Authored-By: Claude <noreply@anthropic.com>"
 ```
 
@@ -391,8 +368,8 @@ On a clean compatible Windows user profile, visually verify:
 - installed path, version/hash, backup path, and shortcut are visible;
 - source extraction can be deleted and shortcut still opens TraoDoi;
 - rerunning a newer ZIP updates without duplicating hooks/marker;
-- doctor detects one deliberately broken owned path;
-- uninstall removes owned assets while preserving `%USERPROFILE%\.traodoi`.
+- README manifest diagnosis distinguishes one deliberately broken runtime file;
+- manual uninstall steps remove owned assets while preserving `%USERPROFILE%\.traodoi`.
 
 The owner explicitly deferred the real multi-project switch test; report it as an open acceptance risk, not as passed.
 
