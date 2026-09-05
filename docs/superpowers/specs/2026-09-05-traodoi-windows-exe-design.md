@@ -71,16 +71,18 @@ chung phải nằm ở ranh giới rõ và được test trực tiếp.
 
 Setup chạy theo user hiện tại, không nâng quyền:
 
-1. Giải payload vào `%LOCALAPPDATA%\TraoDoi\app.installing`.
-2. Chạy kiểm manifest từ runtime staging và dừng trước mutation nếu thiếu/sai file.
-3. Kiểm trạng thái `app`, `app.installing`, `app.previous` và build ID hiện có.
-4. Đổi `app` thành `app.previous`, rồi promote `app.installing` thành `app`.
-5. Nếu promote thất bại, phục hồi `app.previous` khi có thể và báo đúng bước lỗi.
-6. Chạy runtime mới ở chế độ integration sau khi swap hoàn tất.
-7. Integration đọc/parse toàn bộ Claude settings và Codex AGENTS trước mutation,
+1. NSIS giải payload vào thư mục tạm riêng của chính Setup.
+2. Chạy `TraoDoi.exe` từ thư mục tạm để kiểm manifest; helper này không nằm trong
+   bất kỳ thư mục installed nào sắp bị rename.
+3. Helper copy payload đã xác minh vào `%LOCALAPPDATA%\TraoDoi\app.installing`.
+4. Kiểm trạng thái `app`, `app.installing`, `app.previous` và build ID hiện có.
+5. Đổi `app` thành `app.previous`, rồi promote `app.installing` thành `app`.
+6. Nếu promote thất bại, phục hồi `app.previous` khi có thể và báo đúng bước lỗi.
+7. Helper tạm tiếp tục integration cho đường dẫn runtime mới sau khi swap hoàn tất.
+8. Integration đọc/parse toàn bộ Claude settings và Codex AGENTS trước mutation,
    backup các file sắp chạm, rồi merge nguyên tử có compare-before-write.
-8. Chỉ sau integration thành công mới tạo shortcut trỏ `TraoDoi.exe`.
-9. Xóa `app.previous` theo best-effort. File EXE cũ bị tiến trình hook giữ không
+9. Chỉ sau integration thành công mới tạo shortcut trỏ `TraoDoi.exe`.
+10. Xóa `app.previous` theo best-effort. File EXE cũ bị tiến trình hook giữ không
    được biến một lượt cài thành công thành thất bại.
 
 Một setup chạy lại cùng build phải có thể hoàn tất integration/shortcut mà không
