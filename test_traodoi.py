@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 from unittest.mock import patch
 
@@ -250,6 +251,118 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         self.assertIn("thread_ids_for_project(args.project)", watch_source)
         self.assertNotIn("_all_thread_ids()", watch_source)
         self.assertIn("thread_ids_for_project(state_ref['project'])", view_source)
+
+    def test_view_never_schedules_an_unguarded_refresh(self):
+        tree = ast.parse(self.script.read_text(encoding="utf-8"))
+        view = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
+                    and node.name == "cmd_view")
+        scheduled = [
+            call.args[1].id
+            for call in ast.walk(view)
+            if isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Attribute)
+            and call.func.attr == "after"
+            and len(call.args) >= 2
+            and isinstance(call.args[1], ast.Name)
+            and call.args[1].id in {"refresh", "safe_refresh"}
+        ]
+
+        self.assertNotIn("refresh", scheduled)
+        self.assertGreaterEqual(scheduled.count("safe_refresh"), 1)
+
+    def test_view_logs_and_reschedules_an_exception_after_the_first_cycle(self):
+        project = self.home / "project"
+        project.mkdir()
+        fail_refresh = {"now": False}
+
+        class Variable:
+            def __init__(self, value=None, **_kwargs):
+                self.value = value
+
+            def get(self):
+                return self.value
+
+            def set(self, value):
+                self.value = value
+
+        class Widget:
+            def __init__(self, *_args, **_kwargs):
+                self.value = ""
+
+            def pack(self, *_args, **_kwargs): pass
+            def pack_forget(self): pass
+            def pack_propagate(self, *_args): pass
+            def configure(self, *_args, **_kwargs): pass
+            def tag_configure(self, *_args, **_kwargs): pass
+            def bind(self, *_args, **_kwargs): pass
+            def delete(self, *_args, **_kwargs): pass
+            def insert(self, *_args, **_kwargs): pass
+            def itemconfig(self, *_args, **_kwargs): pass
+            def selection_clear(self, *_args): pass
+            def selection_set(self, *_args): pass
+            def curselection(self): return ()
+            def yview(self): return (0.0, 1.0)
+            def yview_moveto(self, *_args): pass
+            def see(self, *_args): pass
+            def set(self, value): self.value = value
+            def get(self, *_args): return self.value
+            def update_idletasks(self): pass
+
+        class Root(Widget):
+            def __init__(self):
+                super().__init__()
+                self.callbacks = []
+                self.callbacks_after_failure = None
+
+            def title(self, *_args): pass
+            def winfo_screenwidth(self): return 1280
+            def winfo_screenheight(self): return 900
+            def geometry(self, *_args): pass
+            def minsize(self, *_args): pass
+            def protocol(self, *_args): pass
+            def destroy(self): pass
+            def after(self, delay, callback):
+                self.callbacks.append((delay, callback))
+
+            def mainloop(self):
+                callback = self.callbacks[-1][1]
+                before = len(self.callbacks)
+                fail_refresh["now"] = True
+                try:
+                    callback()
+                except Exception:
+                    pass  # Tkinter reports callback errors without escaping mainloop.
+                self.callbacks_after_failure = len(self.callbacks) - before
+
+        root = Root()
+        fake_tk = types.ModuleType("tkinter")
+        fake_tk.TclError = RuntimeError
+        fake_tk.Tk = lambda: root
+        for name in ("Frame", "Label", "Button", "LabelFrame", "Checkbutton",
+                     "Listbox", "Text", "Scrollbar"):
+            setattr(fake_tk, name, Widget)
+        fake_tk.StringVar = Variable
+        fake_tk.BooleanVar = Variable
+        fake_tk.filedialog = types.SimpleNamespace(
+            askdirectory=lambda **_kwargs: str(project))
+        fake_tk.ttk = types.SimpleNamespace(Combobox=Widget)
+
+        def pending_for(_agent, _project):
+            if fail_refresh["now"]:
+                raise RuntimeError("refresh failure after startup")
+            return 0, 0
+
+        with patch.dict(sys.modules, {"tkinter": fake_tk}), \
+                patch.object(traodoi, "pending_for", side_effect=pending_for):
+            result = traodoi.cmd_view(argparse.Namespace(
+                interval=2, project=str(project)))
+
+        error_log = self.home / "view_error.log"
+        self.assertEqual(0, result)
+        self.assertTrue(error_log.is_file())
+        self.assertIn("refresh failure after startup",
+                      error_log.read_text(encoding="utf-8"))
+        self.assertEqual(1, root.callbacks_after_failure)
 
     def test_agent_cli_commands_require_project_without_cwd_fallback(self):
         commands = (

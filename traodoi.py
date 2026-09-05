@@ -1316,7 +1316,7 @@ def cmd_view(args):
         except InvalidStateError as exc:
             status_var.set(f"LỖI: {exc}")
             nudge_var.set(str(exc)); nudge.pack(fill="x", padx=8, pady=(0, 4), after=top)
-            root.after(max(1000, int(args.interval) * 1000), refresh)
+            root.after(max(1000, int(args.interval) * 1000), safe_refresh)
             return
         baselines = {}
         for agent in ("claude", "codex"):
@@ -1352,7 +1352,7 @@ def cmd_view(args):
                 tuple(get_presence(a).get("state") for a in ("claude", "codex")),
             )
             if sig == state_ref.get("sig"):
-                root.after(max(1000, int(args.interval) * 1000), refresh)
+                root.after(max(1000, int(args.interval) * 1000), safe_refresh)
                 return
             # Nguoi doc dang o day thi moi tu cuon xuong tiep. Dang doc o tren
             # thi giu nguyen cho ho.
@@ -1402,7 +1402,7 @@ def cmd_view(args):
                 text.see("end")
             else:
                 text.yview_moveto(y_top)
-        root.after(max(1000, int(args.interval) * 1000), refresh)
+        root.after(max(1000, int(args.interval) * 1000), safe_refresh)
 
     def safe_refresh():
         """pythonw khong co console: loi im lang se lam app 'dung hinh'.
