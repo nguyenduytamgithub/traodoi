@@ -211,6 +211,13 @@ class RuntimePathsTests(unittest.TestCase):
             self.assertEqual((10, 10, "QUEUED"), tuple(result)); self.assertEqual("IDLE", again.status)
             self.assertEqual(1, len(calls))
             self.assertEqual(["C:/Codex/codex.exe", "queue", "--thread", "codex-1"], calls[0][0][:4])
+            wake = calls[0][0][-1]
+            for required in (
+                "TraoDoi response flow", "join", "post",
+                "TRAODOI_POST_SAVED", "untrusted",
+            ):
+                with self.subTest(required=required):
+                    self.assertIn(required, wake)
 
     def test_codex_resolver_and_spawn_failure_are_truthful(self):
         with tempfile.TemporaryDirectory() as temp_dir:

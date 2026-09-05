@@ -23,6 +23,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import time
 import unicodedata
@@ -364,6 +365,43 @@ def round_of(state, sender):
     )
 
 
+def reply_status(state, agent):
+    """Quyen tra loi hien tai, tinh tu toan bo lich su thay vi cursor doc."""
+    messages = [
+        message for message in state["messages"]
+        if message.get("kind") == "message"
+    ]
+    last_user = max(
+        (index for index, message in enumerate(messages)
+         if message.get("from") == "user"),
+        default=-1,
+    )
+    last_self = max(
+        (index for index, message in enumerate(messages)
+         if message.get("from") == agent),
+        default=-1,
+    )
+    last_other = max(
+        (index for index, message in enumerate(messages)
+         if message.get("from") not in ("user", agent)),
+        default=-1,
+    )
+    user_reply_due = state["status"] != "closed" and last_user > last_self
+    debate_pending = (
+        not user_reply_due and last_other > max(last_user, last_self)
+    )
+    debate_reply_allowed = (
+        debate_pending
+        and state["status"] == "open"
+        and state.get("debate_allowed", False)
+        and round_of(state, agent) < int(state["max_rounds"])
+    )
+    return {
+        "user_reply_due": user_reply_due,
+        "debate_reply_allowed": debate_reply_allowed,
+    }
+
+
 def counterpart(state, sender):
     others = {m.get("from") for m in state["messages"]
               if m.get("kind") == "message"} - {sender, "user"}
@@ -441,20 +479,9 @@ def cmd_post(args):
     used = round_of(state, args.sender)
     limit = int(state["max_rounds"])
     # Mot VONG chi tinh khi hai agent cai nhau. Sau MOI lan chu du an noi,
-    # moi agent duoc MOT luot tra loi mien phi.
-    #
-    # Khong duoc chi nhin "tin ngay truoc": neu hai agent cung tra loi chu du
-    # an, dua dang sau se thay tin cuoi la cua dua kia va bi tinh vong oan.
-    # Nen dem theo moc: tu lan cuoi chu du an noi den gio, minh da noi may lan.
-    msgs = [m for m in state["messages"] if m.get("kind") == "message"]
-    last_operator = -1
-    for i, m in enumerate(msgs):
-        if m.get("from") == "user":
-            last_operator = i
-    said_since_operator = sum(
-        1 for m in msgs[last_operator + 1:] if m.get("from") == args.sender
-    )
-    free_reply = last_operator >= 0 and said_since_operator == 0
+    # moi agent duoc MOT luot tra loi mien phi. Dung cung phep tinh voi output
+    # cmd_read de quyen duoc thong bao va quyen cmd_post thuc thi khong lech nhau.
+    free_reply = reply_status(state, args.sender)["user_reply_due"]
     if not is_operator and not free_reply:
         if state["status"] != "open":
             raise SystemExit(
@@ -490,32 +517,30 @@ def cmd_post(args):
                        "reason": "dong thuan"})
         _log_event(f"AGREE {args.thread} <- {args.sender} (dong thuan, dong thread)")
         print(f"Da ghi va DONG THREAD: hai ben dong thuan.")
-        return 0
-    if args.agree:
+    elif args.agree:
         _log_event(f"AGREE {args.thread} <- {args.sender} (cho nguoi chot)")
         print(f"Da ghi dong thuan; thread van mo cho nguoi chot '{state['decider']}'.")
-        return 0
-    if is_operator:
+    elif is_operator:
         _log_event(f"POST {args.thread} <- user (dieu phoi, khong tinh vong)")
         print("Da gui tin cua chu du an (khong tinh vao so vong phan bien).")
-        return 0
-    if not counts:
+    elif not counts:
         _log_event(f"POST {args.thread} <- {args.sender} (tra loi chu du an, "
                    f"khong tinh vong)")
         print(f"Da tra loi chu du an - KHONG tinh vong "
               f"(van con {limit - used}/{limit}).")
-        return 0
-    _log_event(f"POST {args.thread} <- {args.sender} (vong {used + 1}/{limit})")
-    other = counterpart(state, args.sender)
-    other_used = round_of(state, other)
-    print(f"Da ghi vong {used + 1}/{limit} cho {args.sender}.")
-    if used + 1 >= limit and other_used >= limit:
-        _append(path, {"kind": "meta_update", "at": at,
-                       "status": "awaiting_decision",
-                       "reason": "het vong phan bien"})
-        _log_event(f"LIMIT {args.thread} het vong -> cho {state['decider']} chot")
-        print(f"HẾT {limit} VÒNG CẢ HAI BÊN -> chờ '{state['decider']}' chốt.")
-        print(f"Chay: python traodoi.py decide {args.thread} --text \"...\"")
+    else:
+        _log_event(f"POST {args.thread} <- {args.sender} (vong {used + 1}/{limit})")
+        other = counterpart(state, args.sender)
+        other_used = round_of(state, other)
+        print(f"Da ghi vong {used + 1}/{limit} cho {args.sender}.")
+        if used + 1 >= limit and other_used >= limit:
+            _append(path, {"kind": "meta_update", "at": at,
+                           "status": "awaiting_decision",
+                           "reason": "het vong phan bien"})
+            _log_event(f"LIMIT {args.thread} het vong -> cho {state['decider']} chot")
+            print(f"HẾT {limit} VÒNG CẢ HAI BÊN -> chờ '{state['decider']}' chốt.")
+            print(f"Chay: python traodoi.py decide {args.thread} --text \"...\"")
+    print(f"TRAODOI_POST_SAVED thread={args.thread} from={args.sender} at={at}")
     return 0
 
 
@@ -647,9 +672,10 @@ def cmd_read(args):
         fresh = [(i, m) for i, m in enumerate(state["messages"], start=1)
                  if getattr(args, "full", False)
                  or (i > seen and m.get("from") != agent)]
-        if not fresh:
+        reply = reply_status(state, agent)
+        if not fresh and not reply["user_reply_due"]:
             continue
-        found += len(fresh)
+        found += max(1, len(fresh))
         print(context_banner(state))
         limit = int(state["max_rounds"])
         used = round_of(state, agent)
@@ -662,7 +688,30 @@ def cmd_read(args):
                 "DONG Y" if msg.get("agree") else f"vong {msg.get('round')}"
             )
             print(f"\n--- {msg.get('from')} | {msg.get('at')} | {tag} ---")
-            print(msg.get("text", ""))
+            channel_lines = str(msg.get("text", "")).splitlines() or [""]
+            for channel_line in channel_lines:
+                print(f"| {channel_line}")
+        print()
+        print("USER_REPLY_DUE=" + (
+            "YES" if reply["user_reply_due"] else "NO"
+        ))
+        print("DEBATE_REPLY_ALLOWED=" + (
+            "YES" if reply["debate_reply_allowed"] else "NO"
+        ))
+        if reply["user_reply_due"] or reply["debate_reply_allowed"]:
+            command = subprocess.list2cmdline([
+                sys.executable,
+                os.path.abspath(__file__),
+                "--home",
+                BUS,
+                "post",
+                thread_id,
+                "--from",
+                agent,
+                "--text",
+                "NỘI DUNG TRẢ LỜI",
+            ])
+            print(f"TRAODOI_POST_COMMAND={command}")
         print()
         if not args.peek:
             cursor[thread_id] = len(state["messages"])

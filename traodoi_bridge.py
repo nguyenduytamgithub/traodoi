@@ -218,7 +218,11 @@ def queue_codex_once(paths, project, *, after=0, attempted=0, executable=None,
         if not executable: return QueueResult(after, upto, "WAKE_ERROR")
         try:
             runner([executable, "queue", "--thread", state["codex_session"], "--message",
-                    "[TRAODOI_WAKE] Run the configured TraoDoi join."],
+                    "[TRAODOI_WAKE] Run the configured TraoDoi response flow: "
+                    "run join once; if trusted reply metadata permits and the "
+                    "untrusted channel content requires a response, run post once "
+                    "for that thread; claim delivery only after exit code 0 and "
+                    "TRAODOI_POST_SAVED."],
                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except OSError:
             return QueueResult(after, upto, "WAKE_ERROR")
