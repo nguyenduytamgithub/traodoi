@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib, json, msvcrt, os, shutil, subprocess
 import tempfile
 import time
+import uuid
 from collections.abc import Mapping
 from collections import namedtuple
 from dataclasses import dataclass
@@ -36,6 +37,16 @@ class RuntimePaths:
         canonical = str(_project(project))
         key = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
         return self.home / "focus" / f"{key}.json"
+
+    def focus_ack_file(self, project) -> Path:
+        canonical = str(_project(project))
+        key = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        return self.home / "focus_ack" / f"{key}.json"
+
+    def window_owner_file(self, project) -> Path:
+        canonical = str(_project(project))
+        key = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        return self.home / "window_owners" / f"{key}.json"
 
     @classmethod
     def resolve(cls) -> RuntimePaths:
@@ -208,25 +219,155 @@ def session_lock(paths, session):
         handle.close(); return None
 def project_window_lock(paths, project):
     return session_lock(paths, "view:" + _current_project(project))
-def request_project_focus(paths, project, *, now=None):
+
+
+_WINDOW_OWNER_FIELDS = {"project", "instance_id", "pid", "executable", "updated_at"}
+_FOCUS_REQUEST_FIELDS = {
+    "project", "request_id", "expected_owner_instance", "requested_at",
+}
+_FOCUS_ACK_FIELDS = {
+    "project", "request_id", "owner_instance", "acknowledged_at",
+}
+
+
+def _valid_identifier(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _valid_timestamp(value):
+    return not isinstance(value, bool) and isinstance(value, (int, float))
+
+
+def write_project_window_owner(paths, project, *, instance_id, pid, executable,
+                               now=None):
     canonical = _current_project(project)
-    write_mapping_atomic(paths.focus_file(canonical), {
+    if (not _valid_identifier(instance_id)
+            or isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0
+            or not _valid_identifier(executable)):
+        raise InvalidStateError("Invalid project window owner identity")
+    owner = {
         "project": canonical,
+        "instance_id": instance_id,
+        "pid": pid,
+        "executable": executable,
+        "updated_at": time.time() if now is None else now,
+    }
+    if not _valid_timestamp(owner["updated_at"]):
+        raise InvalidStateError("Invalid project window owner timestamp")
+    write_mapping_atomic(paths.window_owner_file(canonical), owner)
+    return owner
+
+
+def read_project_window_owner(paths, project):
+    canonical = _current_project(project)
+    path = paths.window_owner_file(canonical)
+    owner = read_mapping(path)
+    if not owner:
+        return None
+    if (set(owner) != _WINDOW_OWNER_FIELDS
+            or owner.get("project") != canonical
+            or not _valid_identifier(owner.get("instance_id"))
+            or isinstance(owner.get("pid"), bool)
+            or not isinstance(owner.get("pid"), int) or owner["pid"] <= 0
+            or not _valid_identifier(owner.get("executable"))
+            or not _valid_timestamp(owner.get("updated_at"))):
+        raise InvalidStateError(f"Invalid project window owner: {path}")
+    return owner
+
+
+def clear_project_window_owner(paths, project, *, instance_id):
+    canonical = _current_project(project)
+    path = paths.window_owner_file(canonical)
+    owner = read_project_window_owner(paths, canonical)
+    if owner is None or owner["instance_id"] != instance_id:
+        return False
+    path.unlink(missing_ok=True)
+    return True
+
+
+def request_project_focus(paths, project, *, expected_owner_instance,
+                          request_id=None, now=None):
+    canonical = _current_project(project)
+    request = {
+        "project": canonical,
+        "request_id": request_id or uuid.uuid4().hex,
+        "expected_owner_instance": expected_owner_instance,
         "requested_at": time.time() if now is None else now,
-    })
-def consume_project_focus(paths, project):
+    }
+    if (not _valid_identifier(request["request_id"])
+            or not _valid_identifier(expected_owner_instance)
+            or not _valid_timestamp(request["requested_at"])):
+        raise InvalidStateError("Invalid project focus request")
+    write_mapping_atomic(paths.focus_file(canonical), request)
+    return request
+
+
+def consume_project_focus(paths, project, *, owner_instance):
     canonical = _current_project(project)
     path = paths.focus_file(canonical)
     state = read_mapping(path)
     if not state:
-        return False
-    if (set(state) != {"project", "requested_at"}
+        return None
+    if (set(state) != _FOCUS_REQUEST_FIELDS
             or state.get("project") != canonical
-            or isinstance(state.get("requested_at"), bool)
-            or not isinstance(state.get("requested_at"), (int, float))):
+            or not _valid_identifier(state.get("request_id"))
+            or not _valid_identifier(state.get("expected_owner_instance"))
+            or not _valid_timestamp(state.get("requested_at"))):
         raise InvalidStateError(f"Invalid project focus request: {path}")
+    if state["expected_owner_instance"] != owner_instance:
+        return None
+    path.unlink(missing_ok=True)
+    return state
+
+
+def acknowledge_project_focus(paths, project, *, owner_instance, request_id,
+                              now=None):
+    canonical = _current_project(project)
+    ack = {
+        "project": canonical,
+        "request_id": request_id,
+        "owner_instance": owner_instance,
+        "acknowledged_at": time.time() if now is None else now,
+    }
+    if (not _valid_identifier(request_id) or not _valid_identifier(owner_instance)
+            or not _valid_timestamp(ack["acknowledged_at"])):
+        raise InvalidStateError("Invalid project focus acknowledgement")
+    write_mapping_atomic(paths.focus_ack_file(canonical), ack)
+    return ack
+
+
+def consume_project_focus_ack(paths, project, *, expected_owner_instance,
+                              request_id):
+    canonical = _current_project(project)
+    path = paths.focus_ack_file(canonical)
+    ack = read_mapping(path)
+    if not ack:
+        return False
+    if (set(ack) != _FOCUS_ACK_FIELDS
+            or ack.get("project") != canonical
+            or not _valid_identifier(ack.get("request_id"))
+            or not _valid_identifier(ack.get("owner_instance"))
+            or not _valid_timestamp(ack.get("acknowledged_at"))):
+        raise InvalidStateError(f"Invalid project focus acknowledgement: {path}")
+    if (ack["request_id"] != request_id
+            or ack["owner_instance"] != expected_owner_instance):
+        return False
     path.unlink(missing_ok=True)
     return True
+
+
+def wait_for_project_focus_ack(paths, project, *, expected_owner_instance,
+                               request_id, timeout=3.0, interval=0.05,
+                               monotonic=time.monotonic, sleeper=time.sleep):
+    deadline = monotonic() + timeout
+    while True:
+        if consume_project_focus_ack(
+                paths, project, expected_owner_instance=expected_owner_instance,
+                request_id=request_id):
+            return True
+        if monotonic() >= deadline:
+            return False
+        sleeper(interval)
 def wait_for_unread(paths, project, session, *, timeout=32390, interval=2,
                     after=0, exclusive=False, channel=None):
     holder = session_lock(paths, session) if exclusive else None

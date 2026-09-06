@@ -187,6 +187,126 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             command[2:],
         )
 
+    def test_owner_verification_refuses_every_identity_or_image_mismatch(self):
+        project = self.home / "focus-project"; project.mkdir()
+        paths = RuntimePaths(self.home / "focus-bus")
+        executable = str((self.home / "TraoDoi-GUI.exe").resolve())
+        expected = {
+            "project": traodoi.canonical_project(project),
+            "instance_id": "owner-a",
+            "pid": 81,
+            "executable": executable,
+            "updated_at": 100,
+        }
+        cases = (
+            (None, executable, "owner record is gone"),
+            ({**expected, "instance_id": "owner-b"}, executable, "instance changed"),
+            ({**expected, "executable": str(self.home / "python.exe")},
+             str(self.home / "python.exe"), "wrong executable name"),
+            (expected, str(self.home / "another" / "TraoDoi-GUI.exe"),
+             "live image mismatch"),
+        )
+
+        for current, live_image, label in cases:
+            with self.subTest(label=label):
+                owner_path = paths.window_owner_file(project)
+                owner_path.unlink(missing_ok=True)
+                if current is not None:
+                    traodoi.write_mapping_atomic(owner_path, current)
+                terminated = []
+                ok, _reason = traodoi.terminate_project_window_owner(
+                    paths, project, expected,
+                    process_image=lambda _pid, image=live_image: image,
+                    terminator=lambda pid: terminated.append(pid) or True,
+                )
+                self.assertFalse(ok)
+                self.assertEqual([], terminated)
+
+    def test_focus_recovery_waits_for_ack_and_requires_operator_click(self):
+        project = self.home / "focus-recovery"; project.mkdir()
+        paths = RuntimePaths(self.home / "focus-recovery-bus")
+        old_executable = str((self.home / "TraoDoi-GUI.exe").resolve())
+        traodoi.write_project_window_owner(
+            paths, project, instance_id="old-owner", pid=91,
+            executable=old_executable, now=100,
+        )
+        order = []
+
+        result = traodoi.claim_project_window(
+            paths, project, pid=92, executable=old_executable,
+            lock_factory=lambda _paths, _project: None,
+            ack_waiter=lambda *_args, **_kwargs: order.append("wait") or True,
+            confirm_recovery=lambda _owner: order.append("confirm") or True,
+            show_error=lambda message: self.fail(message),
+        )
+
+        self.assertIsNone(result)
+        self.assertEqual(["wait"], order)
+
+        order.clear()
+        result = traodoi.claim_project_window(
+            paths, project, pid=92, executable=old_executable,
+            lock_factory=lambda _paths, _project: None,
+            ack_waiter=lambda *_args, **_kwargs: order.append("wait") or False,
+            confirm_recovery=lambda _owner: order.append("confirm") or False,
+            show_error=lambda message: self.fail(message),
+            process_image=lambda _pid: old_executable,
+            terminator=lambda _pid: order.append("terminate") or True,
+        )
+
+        self.assertIsNone(result)
+        self.assertEqual(["wait", "confirm"], order)
+
+    def test_operator_approved_recovery_rechecks_owner_then_reclaims_lock(self):
+        project = self.home / "approved-recovery"; project.mkdir()
+        paths = RuntimePaths(self.home / "approved-recovery-bus")
+        executable = str((self.home / "TraoDoi-GUI.exe").resolve())
+        traodoi.write_project_window_owner(
+            paths, project, instance_id="old-owner", pid=101,
+            executable=executable, now=100,
+        )
+        new_lock = unittest.mock.Mock()
+        locks = iter((None, new_lock))
+        order = []
+
+        claimed = traodoi.claim_project_window(
+            paths, project, pid=102, executable=executable,
+            lock_factory=lambda _paths, _project: next(locks),
+            ack_waiter=lambda *_args, **_kwargs: order.append("wait") or False,
+            confirm_recovery=lambda _owner: order.append("confirm") or True,
+            show_error=lambda message: self.fail(message),
+            process_image=lambda _pid: executable,
+            terminator=lambda pid: order.append(("terminate", pid)) or True,
+            instance_id_factory=lambda: "new-owner",
+        )
+
+        self.assertEqual(new_lock, claimed["lock"])
+        self.assertEqual("new-owner", claimed["instance_id"])
+        self.assertEqual(["wait", "confirm", ("terminate", 101)], order)
+        self.assertEqual(
+            "new-owner",
+            traodoi.read_project_window_owner(paths, project)["instance_id"],
+        )
+
+    def test_owner_write_failure_releases_newly_acquired_window_lock(self):
+        project = self.home / "owner-write-failure"; project.mkdir()
+        paths = RuntimePaths(self.home / "owner-write-failure-bus")
+        holder = unittest.mock.Mock()
+
+        with patch.object(
+                traodoi, "write_project_window_owner",
+                side_effect=OSError("disk failure")), self.assertRaises(OSError):
+            traodoi.claim_project_window(
+                paths, project, pid=111,
+                executable=str(self.home / "TraoDoi-GUI.exe"),
+                lock_factory=lambda _paths, _project: holder,
+                ack_waiter=lambda *_args, **_kwargs: self.fail("unexpected wait"),
+                confirm_recovery=lambda _owner: self.fail("unexpected prompt"),
+                show_error=lambda message: self.fail(message),
+            )
+
+        holder.close.assert_called_once_with()
+
     def test_project_filter_covers_pending_read_list_next_and_join_backlog(self):
         project_a = self.home / "A"
         project_b = self.home / "B"

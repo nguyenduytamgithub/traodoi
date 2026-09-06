@@ -31,10 +31,13 @@ import time
 import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
-from traodoi_bridge import (InvalidStateError, QueueResult, RuntimePaths, active_channel,
-    bind_session, canonical_project, channel_message_count, consume_project_focus,
-    listener_status, project_window_lock, queue_codex_once, remembered_project,
-    request_project_focus, touch_app, wait_for_unread, write_mapping_atomic)
+from traodoi_bridge import (InvalidStateError, QueueResult, RuntimePaths,
+    acknowledge_project_focus, active_channel, bind_session, canonical_project,
+    channel_message_count, clear_project_window_owner, consume_project_focus,
+    listener_status, project_window_lock, queue_codex_once,
+    read_project_window_owner, remembered_project, request_project_focus,
+    touch_app, wait_for_project_focus_ack, wait_for_unread,
+    write_mapping_atomic, write_project_window_owner)
 
 # Kiem thu PHAI tro sang thu muc khac bang bien moi truong TRAODOI_HOME.
 # Da xay ra that 03/09: chay kiem thu thang tren kenh that lam xoa thread,
@@ -1699,6 +1702,155 @@ def activate_view_project(paths, state, project, *, pid=None):
     return app_state
 
 
+def _canonical_executable(executable):
+    return os.path.normcase(str(Path(executable).resolve(strict=False)))
+
+
+def windows_process_image(pid):
+    if os.name != "nt":
+        raise OSError("Chỉ xác minh tiến trình cửa sổ TraoDoi trên Windows")
+    import ctypes
+    from ctypes import wintypes
+
+    query_limited_information = 0x1000
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    handle = kernel32.OpenProcess(query_limited_information, False, pid)
+    if not handle:
+        raise OSError(ctypes.get_last_error(), "Không mở được tiến trình cửa sổ cũ")
+    try:
+        size = wintypes.DWORD(32768)
+        buffer = ctypes.create_unicode_buffer(size.value)
+        if not kernel32.QueryFullProcessImageNameW(
+                handle, 0, buffer, ctypes.byref(size)):
+            raise OSError(ctypes.get_last_error(), "Không đọc được file tiến trình cửa sổ cũ")
+        return buffer.value
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def terminate_windows_process(pid):
+    if os.name != "nt":
+        raise OSError("Chỉ đóng tiến trình cửa sổ TraoDoi trên Windows")
+    import ctypes
+    from ctypes import wintypes
+
+    process_terminate = 0x0001
+    synchronize = 0x00100000
+    wait_object_0 = 0
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    kernel32.TerminateProcess.restype = wintypes.BOOL
+    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    handle = kernel32.OpenProcess(process_terminate | synchronize, False, pid)
+    if not handle:
+        raise OSError(ctypes.get_last_error(), "Không mở được tiến trình cửa sổ cũ để đóng")
+    try:
+        if not kernel32.TerminateProcess(handle, 1):
+            raise OSError(ctypes.get_last_error(), "Không đóng được tiến trình cửa sổ cũ")
+        return kernel32.WaitForSingleObject(handle, 3000) == wait_object_0
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def terminate_project_window_owner(paths, project, expected_owner, *,
+                                   process_image=windows_process_image,
+                                   terminator=terminate_windows_process):
+    try:
+        current = read_project_window_owner(paths, project)
+    except (InvalidStateError, OSError, json.JSONDecodeError) as exc:
+        return False, f"Không xác minh được cửa sổ cũ: {exc}"
+    if current is None:
+        return False, "Cửa sổ cũ không còn owner record; không đóng tiến trình."
+    identity_fields = ("project", "instance_id", "pid", "executable")
+    if any(current.get(field) != expected_owner.get(field) for field in identity_fields):
+        return False, "Owner cửa sổ đã thay đổi; không đóng tiến trình."
+    expected_executable = _canonical_executable(current["executable"])
+    if Path(expected_executable).name.casefold() != "traodoi-gui.exe":
+        return False, "Owner không phải TraoDoi-GUI.exe; không đóng tiến trình."
+    try:
+        live_executable = process_image(current["pid"])
+    except OSError as exc:
+        return False, f"Không xác minh được tiến trình cửa sổ cũ: {exc}"
+    if _canonical_executable(live_executable) != expected_executable:
+        return False, "File tiến trình đang chạy không khớp owner; không đóng tiến trình."
+    try:
+        if not terminator(current["pid"]):
+            return False, "Tiến trình cửa sổ cũ chưa dừng; không nhận khóa dự án."
+    except OSError as exc:
+        return False, f"Không đóng được cửa sổ cũ: {exc}"
+    return True, None
+
+
+def claim_project_window(paths, project, *, pid, executable, confirm_recovery,
+                         show_error, lock_factory=project_window_lock,
+                         ack_waiter=wait_for_project_focus_ack,
+                         process_image=windows_process_image,
+                         terminator=terminate_windows_process,
+                         instance_id_factory=None, focus_timeout=3.0,
+                         release_timeout=3.0, sleeper=time.sleep,
+                         monotonic=time.monotonic):
+    if instance_id_factory is None:
+        import uuid
+        instance_id_factory = lambda: uuid.uuid4().hex
+    instance_id = instance_id_factory()
+    executable = _canonical_executable(executable)
+    holder = lock_factory(paths, project)
+    if holder is None:
+        owner = read_project_window_owner(paths, project)
+        if owner is None:
+            show_error("Dự án đang bị khóa nhưng không có owner record để xác minh.")
+            return None
+        request = request_project_focus(
+            paths, project, expected_owner_instance=owner["instance_id"],
+        )
+        if ack_waiter(
+                paths, project,
+                expected_owner_instance=owner["instance_id"],
+                request_id=request["request_id"], timeout=focus_timeout):
+            return None
+        if not confirm_recovery(owner):
+            return None
+        stopped, reason = terminate_project_window_owner(
+            paths, project, owner, process_image=process_image,
+            terminator=terminator,
+        )
+        if not stopped:
+            show_error(reason)
+            return None
+        deadline = monotonic() + release_timeout
+        while holder is None:
+            holder = lock_factory(paths, project)
+            if holder is not None:
+                break
+            if monotonic() >= deadline:
+                show_error("Cửa sổ cũ đã dừng nhưng khóa dự án chưa được giải phóng.")
+                return None
+            sleeper(0.05)
+    try:
+        owner = write_project_window_owner(
+            paths, project, instance_id=instance_id, pid=pid,
+            executable=executable,
+        )
+    except Exception:
+        holder.close()
+        raise
+    return {"lock": holder, "instance_id": instance_id, "owner": owner}
+
+
 def cmd_view(args):
     """O xem don gian: nhin la biet hai agent dang noi gi va ai dang nghi."""
     try:
@@ -1750,20 +1902,44 @@ def cmd_view(args):
 
     state_ref = {"ids": [], "current": None, "sig": None,
                  "pending_new": False, "queued": {}, "baselines": {},
-                 "window_lock": None}
+                 "window_lock": None, "window_instance": None,
+                 "window_executable": None}
     try:
         project = resolve_view_project(bridge_paths, args.project, lambda:
             filedialog.askdirectory(parent=root, title="Chọn dự án"))
         if not project:
             root.destroy()
             return 0
-        state_ref["window_lock"] = project_window_lock(bridge_paths, project)
-        if state_ref["window_lock"] is None:
-            request_project_focus(bridge_paths, project)
+        claimed = claim_project_window(
+            bridge_paths, project, pid=os.getpid(), executable=sys.executable,
+            confirm_recovery=lambda owner: messagebox.askyesno(
+                "Cửa sổ cũ không phản hồi",
+                "Cửa sổ TraoDoi đang giữ dự án không xác nhận yêu cầu mở lại.\n\n"
+                f"PID: {owner['pid']}\n"
+                f"File: {owner['executable']}\n\n"
+                "Đóng cửa sổ cũ và mở dự án trong cửa sổ này?",
+                parent=root, default="no",
+            ),
+            show_error=lambda message: messagebox.showerror(
+                "Không thể phục hồi cửa sổ", message, parent=root,
+            ),
+        )
+        if claimed is None:
             root.destroy()
             return 0
+        state_ref["window_lock"] = claimed["lock"]
+        state_ref["window_instance"] = claimed["instance_id"]
+        state_ref["window_executable"] = claimed["owner"]["executable"]
         activate_view_project(bridge_paths, state_ref, project, pid=os.getpid())
     except (InvalidStateError, OSError, json.JSONDecodeError) as exc:
+        if state_ref.get("window_instance"):
+            try:
+                clear_project_window_owner(
+                    bridge_paths, project,
+                    instance_id=state_ref["window_instance"],
+                )
+            except (InvalidStateError, OSError, json.JSONDecodeError):
+                pass
         if state_ref.get("window_lock"):
             state_ref["window_lock"].close()
         root.destroy()
@@ -2165,8 +2341,22 @@ def cmd_view(args):
             back_active_btn.pack_forget()
 
     def refresh():
-        if consume_project_focus(bridge_paths, state_ref["project"]):
+        write_project_window_owner(
+            bridge_paths, state_ref["project"],
+            instance_id=state_ref["window_instance"], pid=os.getpid(),
+            executable=state_ref["window_executable"],
+        )
+        focus_request = consume_project_focus(
+            bridge_paths, state_ref["project"],
+            owner_instance=state_ref["window_instance"],
+        )
+        if focus_request:
             bring_to_front()
+            acknowledge_project_focus(
+                bridge_paths, state_ref["project"],
+                owner_instance=state_ref["window_instance"],
+                request_id=focus_request["request_id"],
+            )
         alerts = []
         for agent in ("codex", "claude"):
             alert = semantic_nudge(agent, state_ref["project"])
@@ -2384,6 +2574,13 @@ def cmd_view(args):
             touch_app(bridge_paths, state_ref["project"],
                       state_ref["current"] or "", pid=os.getpid(), now=0)
         except Exception: pass
+        try:
+            clear_project_window_owner(
+                bridge_paths, state_ref["project"],
+                instance_id=state_ref["window_instance"],
+            )
+        except Exception:
+            pass
         if state_ref.get("window_lock"):
             state_ref["window_lock"].close()
         root.destroy()

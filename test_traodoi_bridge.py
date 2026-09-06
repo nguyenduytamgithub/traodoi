@@ -98,7 +98,7 @@ class ProjectRuntimeTests(unittest.TestCase):
                 paths, "codex", project_b, "codex-a", now=101,
             ))
 
-    def test_project_window_locks_are_scoped_and_focus_is_consumed_once(self):
+    def test_project_window_locks_are_scoped_and_focus_is_correlated(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             paths = RuntimePaths(root / "bus")
@@ -125,9 +125,66 @@ class ProjectRuntimeTests(unittest.TestCase):
                 first.close()
                 second_project.close()
 
-            traodoi_bridge.request_project_focus(paths, project_a)
-            self.assertTrue(traodoi_bridge.consume_project_focus(paths, project_a))
-            self.assertFalse(traodoi_bridge.consume_project_focus(paths, project_a))
+            traodoi_bridge.write_project_window_owner(
+                paths, project_a, instance_id="owner-a", pid=41,
+                executable=r"C:\Program Files\TraoDoi\TraoDoi-GUI.exe", now=100,
+            )
+            request = traodoi_bridge.request_project_focus(
+                paths, project_a, expected_owner_instance="owner-a",
+                request_id="request-a", now=101,
+            )
+            consumed = traodoi_bridge.consume_project_focus(
+                paths, project_a, owner_instance="owner-a",
+            )
+            self.assertEqual(request, consumed)
+            traodoi_bridge.acknowledge_project_focus(
+                paths, project_a, owner_instance="owner-a",
+                request_id=consumed["request_id"], now=102,
+            )
+            self.assertFalse(traodoi_bridge.consume_project_focus_ack(
+                paths, project_a, expected_owner_instance="owner-a",
+                request_id="wrong-request",
+            ))
+            self.assertTrue(traodoi_bridge.consume_project_focus_ack(
+                paths, project_a, expected_owner_instance="owner-a",
+                request_id="request-a",
+            ))
+            self.assertFalse(traodoi_bridge.consume_project_focus_ack(
+                paths, project_a, expected_owner_instance="owner-a",
+                request_id="request-a",
+            ))
+
+    def test_project_window_owner_requires_exact_identity_to_clear(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            paths = RuntimePaths(root / "bus")
+            project = root / "project"; project.mkdir()
+            expected = {
+                "project": traodoi_bridge.canonical_project(project),
+                "instance_id": "instance-a",
+                "pid": 73,
+                "executable": r"C:\Program Files\TraoDoi\TraoDoi-GUI.exe",
+                "updated_at": 123.5,
+            }
+
+            traodoi_bridge.write_project_window_owner(
+                paths, project, instance_id="instance-a", pid=73,
+                executable=expected["executable"], now=123.5,
+            )
+
+            self.assertEqual(expected, traodoi_bridge.read_project_window_owner(
+                paths, project,
+            ))
+            self.assertFalse(traodoi_bridge.clear_project_window_owner(
+                paths, project, instance_id="instance-b",
+            ))
+            self.assertEqual(expected, traodoi_bridge.read_project_window_owner(
+                paths, project,
+            ))
+            self.assertTrue(traodoi_bridge.clear_project_window_owner(
+                paths, project, instance_id="instance-a",
+            ))
+            self.assertIsNone(traodoi_bridge.read_project_window_owner(paths, project))
 
     def test_app_binding_and_status_follow_the_visible_app_lifecycle(self):
         with tempfile.TemporaryDirectory() as temp_dir:
