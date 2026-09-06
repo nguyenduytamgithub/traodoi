@@ -52,6 +52,11 @@ file ở hai bản trùng tuyệt đối. Manifest cuối cùng bao phủ cả h
 
 ## Kiểm tra và chẩn đoán
 
+`python -m unittest` kiểm tra hợp đồng source, cursor, build và installer nhưng
+không tự tạo Windows ConPTY. Khi bàn giao lỗi mất output, phải báo riêng hai loại
+bằng chứng: số test tự động và kết quả chạy EXE thật trực tiếp dưới PTY; không
+được suy diễn loại thứ hai từ loại thứ nhất.
+
 ```powershell
 & .\build\exe\TraoDoi.dist\TraoDoi.exe --help
 & .\build\exe\TraoDoi.dist\TraoDoi.exe --exe-verify-runtime .\build\exe\TraoDoi.dist

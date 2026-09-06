@@ -3,6 +3,16 @@
 Ngày: 2026-09-06
 Trạng thái: chủ dự án đã duyệt phạm vi qua chỉ thị trực tiếp “sửa luôn” sau khi Codex và Claude thống nhất chẩn đoán.
 
+## Ngoại lệ phạm vi lõi được bảo vệ
+
+Thiết kế EXE ngày 2026-09-05 từng khóa phạm vi là không đổi hành vi nghiệp vụ
+trong `traodoi.py`. Bản sửa lần này bắt buộc thay `cmd_read` để cursor chỉ tiến
+sau khi writer giao payload thành công; commit `4fca61d` vì vậy là một ngoại lệ
+có chủ đích, được chủ dự án cho phép bằng chỉ thị “sửa luôn”. Ngoại lệ này chỉ
+áp dụng cho bất biến giao output/cursor đã nêu trong tài liệu này, không tự động
+gỡ quy tắc bảo vệ `traodoi.py` cho các thay đổi về sau. Vì file lõi cũng được
+dùng bởi bản nguồn trên các máy khác, bàn giao phải nêu rõ phạm vi ảnh hưởng đó.
+
 ## Vấn đề đã tái hiện
 
 Bản EXE hiện tại có ba lỗi liên quan nhưng độc lập:
@@ -112,6 +122,10 @@ directory là runtime đã cài.
 - Hook/Codex vẫn gọi CLI; shortcut gọi trực tiếp launcher GUI, không gọi
   PowerShell lúc mở ứng dụng.
 - Toàn bộ suite cũ vẫn xanh.
+
+Con số unit test chỉ chứng minh các hợp đồng code ở trên; tên fixture có chữ
+`pty` không biến nó thành kiểm thử ConPTY/PTY thật. Không được dùng số test để
+thay cho bước nghiệm thu artifact dưới đây.
 
 ### Nghiệm thu artifact thật
 
