@@ -15,7 +15,8 @@ Bản EXE hiện tại có ba lỗi liên quan nhưng độc lập:
 
 ## Yêu cầu
 
-- Giữ một `TraoDoi.exe` cho cả GUI và CLI.
+- Giữ `TraoDoi.exe` làm CLI ổn định cho hook/agent; GUI dùng launcher
+  `TraoDoi-GUI.exe` không có console nhưng chia sẻ cùng runtime.
 - Mọi đổi console mode phải qua acceptance EXE thật; mở GUI từ shortcut không được để lại cửa sổ console.
 - `join` và `read` phải giao output dưới PTY thật.
 - Cursor chỉ được tiến sau khi toàn bộ payload đã được writer ghi và flush thành công.
@@ -26,23 +27,37 @@ Bản EXE hiện tại có ba lỗi liên quan nhưng độc lập:
 
 ## Các phương án đã cân nhắc
 
-### A. Một EXE, writer được tiêm vào luồng đọc — chọn
+### A. Một EXE, writer được tiêm vào luồng đọc — đã bị nghiệm thu thực tế loại
 
 `cmd_read` dựng trọn payload trước. Hàm gọi cung cấp writer; cursor chỉ được lưu sau khi writer trả về thành công. Bản Python dùng stdout và flush. Wrapper EXE cung cấp writer cho `join/read` qua stderr và prefix lệnh `[TraoDoi.exe]` để dựng post command.
 
 Acceptance EXE thật cho thấy writer/flush chưa đủ: executable dùng PE GUI/`attach` làm PowerShell trả quyền điều khiển trước khi `join` kịp xuất, nên byte vẫn mất dù `sys.stderr.write()` báo thành công. Vì vậy runtime dùng `--windows-console-mode=force` để shell chờ CLI; shortcut GUI chạy qua một PowerShell ẩn làm console cha. Tk vẫn hiện bình thường, còn console không xuất hiện riêng trên desktop.
 
-Ưu điểm: giữ một runtime EXE, CLI có quan hệ chờ/exit code đúng và GUI qua shortcut không có console riêng. Nhược điểm: shortcut phụ thuộc PowerShell, vốn đã là dependency được preflight của installer.
+Ảnh nghiệm thu ngày 2026-09-06 cho thấy Windows Terminal vẫn giữ PowerShell
+thành một tab đen tên `TraoDoi` trong suốt vòng đời GUI. Shortcut thực tế có
+`WindowStyle=1`; `-WindowStyle Hidden` chỉ là tham số của PowerShell và không
+ẩn được cửa sổ terminal host đã được Windows tạo trước đó. Vì vậy biến thể này
+không đạt yêu cầu GUI dù CLI đã hoạt động đúng.
 
 ### B. Đổi Nuitka sang `--windows-console-mode=force` và chạy GUI trực tiếp — loại
 
 CLI sẽ có console chắc chắn hơn nhưng mở GUI có thể nháy cửa sổ đen. Đây là hồi quy trực tiếp với trải nghiệm người dùng.
 
-Biến thể được chọn là `force` cho runtime nhưng không chạy GUI trực tiếp: shortcut tạo PowerShell ẩn trước rồi gọi EXE, nên CLI và GUI có đường khởi chạy phù hợp riêng mà không nhân đôi runtime.
+Biến thể PowerShell ẩn đã được thử với runtime `force` để tránh chạy GUI trực
+tiếp, nhưng ảnh nghiệm thu thực tế ở trên đã bác bỏ giả định rằng terminal host
+sẽ được ẩn.
 
-### C. Tách `TraoDoi.exe` và `TraoDoiCLI.exe` — để dành
+### C. Tách launcher CLI và GUI trong cùng runtime — chọn sau nghiệm thu
 
-Ranh giới GUI/CLI rõ nhưng làm tăng build, manifest, installer, shortcut, hook và kiểm thử. Chưa cần thiết cho bản vá này; chỉ xem lại nếu phương án A không qua nghiệm thu PTY thật.
+Build cùng entrypoint hai lần: `TraoDoi.exe` dùng console mode `force`, còn
+`TraoDoi-GUI.exe` dùng console mode `disable`. Hai bản phải có cùng tập file hỗ
+trợ và cùng hash; build dừng nếu khác, chỉ launcher GUI được ghép vào runtime
+CLI sau kiểm tra. Hook và lệnh agent tiếp tục gọi `TraoDoi.exe`; shortcut gọi
+thẳng `TraoDoi-GUI.exe --home ... view`, không qua PowerShell khi chạy.
+
+Phương án này tăng một lần biên dịch nhưng loại bỏ phụ thuộc vào hành vi ẩn cửa
+sổ của PowerShell/Windows Terminal. Manifest bao phủ cả hai EXE nên installer
+vẫn sao chép và xác minh atomically như trước.
 
 ## Thiết kế chi tiết
 
@@ -62,6 +77,14 @@ Nếu payload rỗng, không gọi writer. Nếu writer ném lỗi, `cmd_read` �
 - command prefix chỉ gồm đường dẫn launcher `TraoDoi.exe` hiện tại.
 
 Các lệnh khác tiếp tục đường hiện có. Hook vẫn giữ bộ viết lại wake hiện tại trong phạm vi bản vá, trừ khi refactor dùng chung prefix làm code nhỏ và rõ hơn mà không đổi output.
+
+### Launcher GUI và shortcut
+
+`TraoDoi-GUI.exe` chạy cùng entrypoint nhưng được Nuitka biên dịch với Windows
+GUI subsystem (`--windows-console-mode=disable`). Installer preflight bắt buộc
+cả `TraoDoi.exe` và `TraoDoi-GUI.exe` có mặt trong manifest. Shortcut có target
+trực tiếp là launcher GUI, arguments chỉ gồm `--home <home> view`, và working
+directory là runtime đã cài.
 
 ### Lệnh phản hồi
 
@@ -83,6 +106,11 @@ Các lệnh khác tiếp tục đường hiện có. Hook vẫn giữ bộ viế
 - `cmd_join` truyền writer và prefix qua `cmd_read`.
 - Prefix EXE tạo `TRAODOI_POST_COMMAND` gọi `TraoDoi.exe`, không chứa `python.exe`/`traodoi.py`.
 - Wrapper chỉ áp dụng đường giao EXE cho `read/join`; GUI/hook giữ hợp đồng hiện có.
+- Build sinh CLI mode `force` và GUI mode `disable`, rồi chỉ ghép khi support
+  tree của hai runtime trùng tên và hash.
+- Installer từ chối payload thiếu launcher GUI trước mọi mutation.
+- Hook/Codex vẫn gọi CLI; shortcut gọi trực tiếp launcher GUI, không gọi
+  PowerShell lúc mở ứng dụng.
 - Toàn bộ suite cũ vẫn xanh.
 
 ### Nghiệm thu artifact thật
@@ -94,7 +122,8 @@ Sau khi build lại:
 3. Xác nhận output chứa nội dung, `USER_REPLY_DUE` và post command gọi `TraoDoi.exe`.
 4. Chạy post command trên home tạm; xác nhận exit 0 và `TRAODOI_POST_SAVED`.
 5. Tái hiện writer thất bại bằng test tự động và xác nhận cursor không tiến.
-6. Mở GUI từ shortcut và xác nhận không có cửa sổ console đen.
+6. Xác nhận PE subsystem của CLI là console và của GUI là Windows GUI; mở GUI
+   từ shortcut và xác nhận không tạo tab/cửa sổ console đen.
 
 PIPE chỉ là kiểm tra bổ sung, không thay thế nghiệm thu PTY.
 
