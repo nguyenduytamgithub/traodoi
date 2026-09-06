@@ -593,6 +593,21 @@ class ExeInstallTransactionTests(unittest.TestCase):
         self.assertFalse(self.paths["app"].with_name("app.installing").exists())
         self.assertFalse(self.paths["app"].with_name("app.previous").exists())
 
+    def test_cleanup_keeps_validated_path_lexical_under_windows_virtualization(self):
+        app = self.paths["app"]
+        staging = app.with_name("app.installing")
+        previous = app.with_name("app.previous")
+        previous.mkdir(parents=True)
+        (previous / "old.txt").write_text("old", encoding="utf-8")
+        virtualized = self.root / "Packages" / "LocalCache" / "app.previous"
+
+        with patch(
+            "install._runtime_locations", return_value=(app, staging, previous),
+        ), patch.object(Path, "resolve", return_value=virtualized):
+            self.installer._remove_runtime_dir(self.paths, previous)
+
+        self.assertFalse(previous.exists())
+
     def test_python_install_upgrades_to_one_exe_integration(self):
         self.seed_python_install()
 

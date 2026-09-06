@@ -274,9 +274,14 @@ def ensure_source_allowed(paths):
               "chạy INSTALL.cmd từ thư mục ZIP đã giải nén")
 
 
+def _lexical_absolute(path):
+    """Normalize an installer-owned path without following Windows aliases."""
+    return Path(os.path.abspath(os.fspath(Path(path).expanduser())))
+
+
 def _runtime_locations(paths):
-    root = (paths["local"] / "TraoDoi").resolve()
-    app = paths["app"].resolve()
+    root = _lexical_absolute(paths["local"] / "TraoDoi")
+    app = _lexical_absolute(paths["app"])
     if app.parent != root or app.name != "app":
         _fail(f"Đường dẫn cài đặt không an toàn: {app}", "giữ đích mặc định dưới LOCALAPPDATA")
     locations = app, app.with_name("app.installing"), app.with_name("app.previous")
@@ -287,7 +292,7 @@ def _runtime_locations(paths):
 
 def _remove_runtime_dir(paths, path):
     app, staging, previous = _runtime_locations(paths)
-    path = Path(path).resolve()
+    path = _lexical_absolute(path)
     if path not in (staging, previous) or path.parent != app.parent:
         _fail(f"Từ chối xóa đường dẫn không thuộc installer: {path}", "dọn thủ công nếu cần")
     if path.exists():
