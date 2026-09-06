@@ -29,15 +29,21 @@ có thể chạy lại nếu một bước bị lỗi.
 - **GỬI** đăng yêu cầu thông thường và dừng phiên THẢO LUẬN đang chạy.
 - **THẢO LUẬN** yêu cầu hai agent kiểm bằng chứng, phản biện không giới hạn
   lượt rồi gửi kết luận `[ĐỒNG THUẬN]`; chế độ này không giao quyền thực thi.
-- **CHỐT** chọn người thực hiện, giao đúng phạm vi và đóng việc. Chỉ quyết định
+- **CHỐT** chọn người thực hiện và giao đúng phạm vi; việc vẫn mở cho tới khi
+  chủ dự án bấm **ĐÓNG VIỆC**. Chỉ quyết định
   mới, giao đúng agent, kèm metadata `TRAODOI_DECISION` của ứng dụng mới cấp
-  quyền; xem lại lịch sử không giao lại việc. **CHO THÊM 3 LƯỢT** mở lại việc.
+  quyền; xem lại lịch sử không giao lại việc. **CHO THÊM 3 LƯỢT** chỉ tăng lượt.
+- Mỗi dự án có một cửa sổ và tối đa một việc hoạt động. Danh sách lọc theo
+  **ĐANG MỞ / ĐÃ ĐÓNG / TẤT CẢ**; **MỞ LẠI** là hành động riêng.
 
 Mỗi lượt `read`, `next` hoặc `join` cần agent xử lý sẽ sinh sẵn
 `TRAODOI_POST_COMMAND` và `TRAODOI_ACK_COMMAND` cùng một mốc
 `--reply-through`. Agent dùng nguyên lệnh được sinh: `POST` khi cần trả lời,
 `ACK` khi đã xử lý nhưng không cần đăng tin. Nhờ vậy, một tin mới đến trong lúc
 agent đang soạn không bị một bài trả lời từ snapshot cũ vô tình đánh dấu xong.
+Quyết định được giao còn sinh lệnh báo cáo một chiều với `--decision-index`:
+`done` khi hoàn tất hoặc `needs_user` khi cần chủ dự án. Báo cáo vẫn vào đúng
+timeline nếu việc đã đóng và không tự mở lại chat.
 
 Xem [hướng dẫn TraoDoi](docs/TRAODOI.md) để biết quy tắc giao việc, CLI
 `decide --assignee codex|claude|both|none` và giới hạn nhận diện marker khi dán tin.
@@ -72,7 +78,7 @@ cũng nằm dưới thư mục này. Uninstall tự động sẽ có ở v1.1.
 
 ## Lưu ý v1
 
-- Mở shortcut hai lần có thể tạo hai cửa sổ. Hãy đóng cửa sổ dư.
+- Mở lại cùng dự án sẽ đưa cửa sổ hiện có lên trước; mỗi dự án khác có cửa sổ riêng.
 - Nếu một phiên Claude/Codex hiện tại chưa nhận binding mới, đóng và mở lại đúng
   phiên đó.
 - Khi trình cài báo cấu hình JSON/marker không hợp lệ, làm theo đường dẫn và chỉ

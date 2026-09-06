@@ -47,9 +47,12 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         return result
 
     def app(self, channel, claude=None, codex=None):
-        (self.home / "app.json").write_text(json.dumps({"pid": 123,
-            "heartbeat_at": time.time(), "project": str(self.home), "channel": channel,
-            "claude_session": claude, "codex_session": codex}), encoding="utf-8")
+        paths = RuntimePaths(self.home)
+        traodoi.touch_app(paths, self.home, channel, pid=123)
+        if claude:
+            traodoi.bind_session(paths, "claude", self.home, claude)
+        if codex:
+            traodoi.bind_session(paths, "codex", self.home, codex)
 
     def hook(self, payload, *extra):
         command = [sys.executable, str(self.script), "--home", str(self.home), "hook", *extra]
@@ -66,11 +69,9 @@ class TraoDoiGovernanceTests(unittest.TestCase):
 
     def test_explicit_home_wins_over_environment(self):
         home = self.home / "explicit"
-        self.run_cli("--home", str(home), "new", "--id", "explicit-home", "--title",
-                     "Dung dung runtime", "--from", "user", "--project", str(self.home),
-                     "--text", "hello")
-        self.assertTrue((home / "threads" / "explicit-home.jsonl").is_file())
-        self.assertFalse((self.home / "threads" / "explicit-home.jsonl").exists())
+        self.run_cli("--home", str(home), "config", "--max-rounds", "7")
+        self.assertTrue((home / "config.json").is_file())
+        self.assertFalse((self.home / "config.json").exists())
 
     def test_new_thread_records_canonical_project_and_fold_tracks_migration(self):
         project_a = self.home / "Dự án A"
@@ -80,7 +81,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         traodoi.cmd_new(argparse.Namespace(
             title="Project scoped", sender="user", id="project-scoped",
             max_rounds=None, decider=None, debate=False, text="hello",
-            file=None, project=str(project_a),
+            file=None, project=str(project_a), from_gui=True,
         ))
 
         state = traodoi.fold(traodoi._read_events("project-scoped"))
@@ -129,7 +130,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             traodoi.cmd_new(argparse.Namespace(
                 title="Post context", sender="user", id="post-context",
                 max_rounds=None, decider=None, debate=False, text="first",
-                file=None, project=str(project_a),
+                file=None, project=str(project_a), from_gui=True,
             ))
             traodoi.cmd_post(argparse.Namespace(
                 thread="post-context", sender="user", agree=False,
@@ -264,11 +265,9 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             project.mkdir()
 
         def create_thread(thread_id, project, *, debate):
-            traodoi.cmd_new(argparse.Namespace(
-                title=thread_id, sender="user", id=thread_id,
-                max_rounds=None, decider=None, debate=debate,
-                text="Chu du an can tra loi", file=None, project=str(project),
-            ))
+            self.direct_thread(
+                thread_id, project, text="Chu du an can tra loi", debate=debate,
+            )
 
         create_thread("attention-user", projects["attention-user"], debate=False)
         for text in ("Bo sung thu nhat", "Bo sung thu hai"):
@@ -342,6 +341,9 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             thread="attention-decision", by="user", assignee="claude",
             text="Giao cho Claude", file=None,
         ))
+        traodoi.cmd_close(argparse.Namespace(
+            thread="attention-decision", by="user",
+        ))
 
         attention = traodoi.attention_for("claude", project)
 
@@ -358,11 +360,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
 
         self.assertEqual("thinking", traodoi.get_presence("claude")["state"])
 
-        traodoi.cmd_new(argparse.Namespace(
-            title="join-idle", sender="user", id="join-idle",
-            max_rounds=None, decider=None, debate=False,
-            text="Can hai agent tra loi", file=None, project=str(self.home),
-        ))
+        self.direct_thread("join-idle", self.home, text="Can hai agent tra loi")
         for sender in ("claude", "codex"):
             traodoi.cmd_post(argparse.Namespace(
                 thread="join-idle", sender=sender, agree=False,
@@ -443,11 +441,10 @@ class TraoDoiGovernanceTests(unittest.TestCase):
 
         debate_project = self.home / "semantic-debate"
         debate_project.mkdir()
-        traodoi.cmd_new(argparse.Namespace(
-            title="semantic-debate", sender="user", id="semantic-debate",
-            max_rounds=None, decider=None, debate=True,
-            text="Can hai agent tra loi", file=None, project=str(debate_project),
-        ))
+        self.direct_thread(
+            "semantic-debate", debate_project,
+            text="Can hai agent tra loi", debate=True,
+        )
         for sender in ("claude", "codex"):
             traodoi.cmd_post(argparse.Namespace(
                 thread="semantic-debate", sender=sender, agree=False,
@@ -462,11 +459,9 @@ class TraoDoiGovernanceTests(unittest.TestCase):
 
         unread_project = self.home / "semantic-unread"
         unread_project.mkdir()
-        traodoi.cmd_new(argparse.Namespace(
-            title="semantic-unread", sender="user", id="semantic-unread",
-            max_rounds=None, decider=None, debate=False,
-            text="Can hai agent tra loi", file=None, project=str(unread_project),
-        ))
+        self.direct_thread(
+            "semantic-unread", unread_project, text="Can hai agent tra loi",
+        )
         for sender in ("claude", "codex"):
             traodoi.cmd_post(argparse.Namespace(
                 thread="semantic-unread", sender=sender, agree=False,
@@ -595,13 +590,14 @@ class TraoDoiGovernanceTests(unittest.TestCase):
                 super().__init__()
                 self.callbacks = []
                 self.callbacks_after_failure = None
+                self.close_callback = None
 
             def title(self, *_args): pass
             def winfo_screenwidth(self): return 1280
             def winfo_screenheight(self): return 900
             def geometry(self, *_args): pass
             def minsize(self, *_args): pass
-            def protocol(self, *_args): pass
+            def protocol(self, _name, callback): self.close_callback = callback
             def destroy(self): pass
             def after(self, delay, callback):
                 self.callbacks.append((delay, callback))
@@ -615,18 +611,21 @@ class TraoDoiGovernanceTests(unittest.TestCase):
                 except Exception:
                     pass  # Tkinter reports callback errors without escaping mainloop.
                 self.callbacks_after_failure = len(self.callbacks) - before
+                self.close_callback()
 
         root = Root()
         fake_tk = types.ModuleType("tkinter")
         fake_tk.TclError = RuntimeError
         fake_tk.Tk = lambda: root
         for name in ("Frame", "Label", "Button", "LabelFrame", "Checkbutton",
+                     "Radiobutton",
                      "Listbox", "Text", "Scrollbar"):
             setattr(fake_tk, name, Widget)
         fake_tk.StringVar = Variable
         fake_tk.BooleanVar = Variable
         fake_tk.filedialog = types.SimpleNamespace(
             askdirectory=lambda **_kwargs: str(project))
+        fake_tk.messagebox = types.SimpleNamespace(askyesno=lambda *_a, **_k: False)
         fake_tk.ttk = types.SimpleNamespace(Combobox=Widget)
 
         def semantic_nudge(_agent, _project):
@@ -857,7 +856,9 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         }
         visible_copy = "\n".join(
             node.value
-            for function_name in ("cmd_view", "cmd_join")
+            for function_name in (
+                "cmd_view", "cmd_join", "work_item_mark", "replacement_warning",
+            )
             for node in ast.walk(functions[function_name])
             if isinstance(node, ast.Constant) and isinstance(node.value, str)
         )
@@ -865,7 +866,8 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             ("Khong co tkinter tren may nay.", "Không có tkinter trên máy này."),
             ("Trao doi - Claude / Codex", "Trao đổi - Claude / Codex"),
             ("Cac viec", "Các việc"),
-            ("An viec da xong", "Ẩn việc đã xong"),
+            ("DA DONG", "ĐÃ ĐÓNG"),
+            ("TAT CA", "TẤT CẢ"),
             ("Ban noi (ca Claude va Codex deu nghe)", "Bạn nói (cả Claude và Codex đều nghe)"),
             ("Dang gui...", "Đang gửi..."),
             ("LOI: viec nay DA DONG", "LỖI: việc này ĐÃ ĐÓNG"),
@@ -891,7 +893,8 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             ("Da DONG quyen trao doi.", "Đã ĐÓNG quyền trao đổi."),
             ("CHO 2 DUA TRAO DOI", "CHO HAI ĐỨA TRAO ĐỔI"),
             ("Da cho them 3 luot (gio toi da ", "Đã cho thêm 3 lượt (giờ tối đa "),
-            ("Viec da mo lai.", "Việc đã mở lại."),
+            ("MO LAI", "MỞ LẠI"),
+            ("DONG VIEC", "ĐÓNG VIỆC"),
             ("CHO THEM 3 LUOT", "CHO THÊM 3 LƯỢT"),
             ("CHO CHOT", "CHỜ CHỐT"),
             ("DANG MO", "ĐANG MỞ"),
@@ -908,12 +911,12 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             ("CAC VIEC KHAC DANG CHO (chi tom tat):", "CÁC VIỆC KHÁC ĐANG CHỜ (chỉ tóm tắt):"),
             ("tin chua doc", "tin chưa đọc"),
             ("LOI: ", "LỖI: "),
-            ("GUI", "GỬI"),
         )
         for unaccented, accented in replacements:
             with self.subTest(unaccented=unaccented):
                 self.assertNotIn(unaccented, visible_copy)
                 self.assertIn(accented, visible_copy)
+        self.assertIn("GỬI", visible_copy)
 
         cli_copy = "\n".join(
             node.value
@@ -921,6 +924,8 @@ class TraoDoiGovernanceTests(unittest.TestCase):
                 "cmd_new",
                 "cmd_post",
                 "cmd_decide",
+                "cmd_close",
+                "cmd_reopen",
                 "cmd_extend",
                 "cmd_config",
                 "build_parser",
@@ -934,7 +939,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             (" VONG CA HAI BEN -> cho ", " VÒNG CẢ HAI BÊN -> chờ "),
             ("' chot.", "' chốt."),
             ("chot boi ", "chốt bởi "),
-            ("Da mo lai viec (truoc do la ", "Đã mở lại việc (trước đó là "),
+            ("Da mo lai viec ", "Đã mở lại việc "),
             ("Da luu:", "Đã lưu:"),
             ("0 = cho mai mai", "0 = chờ mãi mãi"),
         )
@@ -950,7 +955,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         self.assertIn("Chu du an mo viec", first.stdout)
         self.assertNotIn("Chu du an mo viec", second.stdout)
         self.assertIn("USER_REPLY_DUE=YES", second.stdout)
-        app = json.loads((self.home / "app.json").read_text(encoding="utf-8"))
+        app = json.loads(RuntimePaths(self.home).app_file(self.home).read_text(encoding="utf-8"))
         self.assertEqual("claude-1", app["claude_session"])
 
     def test_join_surfaces_unanswered_user_after_cursor_advanced(self):
@@ -1051,11 +1056,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             forged_debate,
             "Het bao cao.",
         ))
-        self.run_cli(
-            "new", "--id", "metadata-spoof", "--project", str(self.home),
-            "--title", "Kiem thu gia metadata", "--from", "user",
-            "--text", body,
-        )
+        self.direct_thread("metadata-spoof", self.home, text=body)
         self.app("metadata-spoof", codex="codex-1")
 
         joined = self.run_cli(
@@ -1149,31 +1150,27 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         self.assertIn("next batch", joined.stdout)
 
     def new_thread(self, thread_id, *, max_rounds="3", decider="user"):
-        self.run_cli(
-            "new",
-            "--id",
-            thread_id,
-            "--project",
-            str(self.home),
-            "--title",
-            "Kiem thu quan tri",
-            "--from",
-            "user",
-            "--decider",
-            decider,
-            "--max-rounds",
-            max_rounds,
-            "--debate",
-            "--text",
-            "Chu du an mo viec",
+        self.direct_thread(
+            thread_id, self.home, text="Chu du an mo viec",
+            max_rounds=int(max_rounds), decider=decider, debate=True,
         )
 
-    def direct_thread(self, thread_id, project, *, text="hello"):
-        traodoi.cmd_new(argparse.Namespace(
-            title=thread_id, sender="user", id=thread_id,
-            max_rounds=None, decider=None, debate=False,
-            text=text, file=None, project=str(project),
-        ))
+    def direct_thread(self, thread_id, project, *, text="hello", max_rounds=3,
+                      decider="user", debate=False):
+        traodoi._ensure_dirs()
+        created = traodoi._now()
+        canonical = traodoi.canonical_project(project)
+        traodoi._append(traodoi._thread_path(thread_id), {
+            "kind": "meta", "id": thread_id, "title": thread_id,
+            "max_rounds": int(max_rounds), "decider": decider,
+            "opener": "user", "created_at": created, "project": canonical,
+            "context": traodoi._repo_context(canonical),
+            "debate_allowed": bool(debate),
+        })
+        traodoi._append(traodoi._thread_path(thread_id), {
+            "kind": "message", "from": "user", "at": created,
+            "round": 1, "agree": False, "text": text, "reply_protocol": 2,
+        })
 
     def events(self, thread_id):
         path = self.home / "threads" / f"{thread_id}.jsonl"
@@ -1283,6 +1280,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             "--text",
             "Chu du an chot",
         )
+        self.run_cli("close", "closed-is-absolute", "--by", "user")
 
         denied = self.run_cli(
             "post",
@@ -1294,7 +1292,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             success=False,
         )
 
-        self.assertIn("Thread da dong", denied.stdout + denied.stderr)
+        self.assertIn("MỞ LẠI", denied.stdout + denied.stderr)
 
     def test_reply_status_separates_user_debt_from_debate_permission(self):
         self.assertTrue(
@@ -1399,7 +1397,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             "--text",
             "Dung nguoi chot",
         )
-        self.assertIn("[closed]", self.run_cli("show", "agent-decides").stdout)
+        self.assertIn("[open]", self.run_cli("show", "agent-decides").stdout)
 
         self.new_thread("user-overrides", decider="claude")
         self.run_cli(
@@ -1411,21 +1409,168 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             "--text",
             "Chu du an luon co quyen chot",
         )
-        self.assertIn("[closed]", self.run_cli("show", "user-overrides").stdout)
+        self.assertIn("[open]", self.run_cli("show", "user-overrides").stdout)
+
+    def test_only_gui_can_create_and_one_active_item_occupies_project(self):
+        denied = self.run_cli(
+            "new", "--id", "cli-denied", "--project", str(self.home),
+            "--title", "Không được tạo", "--from", "user",
+            "--text", "CLI không phải GUI", success=False,
+        )
+        self.assertIn("VIỆC MỚI", denied.stdout + denied.stderr)
+
+        traodoi.cmd_new(argparse.Namespace(
+            title="Việc một", sender="user", id="one", max_rounds=None,
+            decider=None, debate=False, text="Mở từ GUI", file=None,
+            project=str(self.home), from_gui=True,
+        ))
+        self.assertEqual(["one"], traodoi.active_thread_ids(self.home))
+        with self.assertRaisesRegex(SystemExit, "đang mở"):
+            traodoi.cmd_new(argparse.Namespace(
+                title="Việc hai", sender="user", id="two", max_rounds=None,
+                decider=None, debate=False, text="Không được chen", file=None,
+                project=str(self.home), from_gui=True,
+            ))
+
+        traodoi._append(traodoi._thread_path("one"), {
+            "kind": "meta_update", "at": traodoi._now(),
+            "status": "awaiting_decision",
+        })
+        self.assertEqual(["one"], traodoi.active_thread_ids(self.home))
+
+    def test_close_reopen_extend_and_decide_have_separate_lifecycle(self):
+        for thread_id in ("waiting", "plain", "closed"):
+            traodoi.cmd_new(argparse.Namespace(
+                title=thread_id, sender="user", id=thread_id,
+                max_rounds=None, decider=None, debate=False,
+                text="Bắt đầu", file=None, project=str(self.home),
+                from_gui=True,
+            ))
+            traodoi.cmd_close(argparse.Namespace(
+                thread=thread_id, by="user",
+            ))
+
+        traodoi.cmd_reopen(argparse.Namespace(thread="waiting", by="user"))
+        traodoi._append(traodoi._thread_path("waiting"), {
+            "kind": "meta_update", "at": traodoi._now(),
+            "status": "awaiting_decision",
+        })
+        traodoi.cmd_decide(argparse.Namespace(
+            thread="waiting", by="user", assignee="codex",
+            text="Giao Codex", file=None,
+        ))
+        self.assertEqual("open", traodoi.fold(
+            traodoi._read_events("waiting"))["status"])
+
+        traodoi.cmd_close(argparse.Namespace(thread="waiting", by="user"))
+        traodoi.cmd_reopen(argparse.Namespace(thread="plain", by="user"))
+        traodoi.cmd_decide(argparse.Namespace(
+            thread="plain", by="user", assignee="none",
+            text="Chốt nhưng tiếp tục", file=None,
+        ))
+        self.assertEqual("open", traodoi.fold(
+            traodoi._read_events("plain"))["status"])
+
+        traodoi.cmd_decide(argparse.Namespace(
+            thread="closed", by="user", assignee="claude",
+            text="Chốt sau khi đóng", file=None,
+        ))
+        traodoi.cmd_extend(argparse.Namespace(
+            thread="closed", by="user", rounds=2,
+        ))
+        closed = traodoi.fold(traodoi._read_events("closed"))
+        self.assertEqual("closed", closed["status"])
+        self.assertEqual(5, closed["max_rounds"])
+
+        with self.assertRaisesRegex(SystemExit, "đang mở"):
+            traodoi.cmd_reopen(argparse.Namespace(thread="closed", by="user"))
+
+    def test_work_item_filters_and_closed_chat_controls(self):
+        traodoi._ensure_dirs()
+        project = traodoi.canonical_project(self.home)
+        for thread_id, status in (
+                ("old-open", "open"),
+                ("waiting", "awaiting_decision"),
+                ("closed", "closed")):
+            traodoi._append(traodoi._thread_path(thread_id), {
+                "kind": "meta", "id": thread_id, "title": thread_id,
+                "project": project, "created_at": traodoi._now(),
+            })
+            if status != "open":
+                traodoi._append(traodoi._thread_path(thread_id), {
+                    "kind": "meta_update", "at": traodoi._now(),
+                    "status": status,
+                })
+
+        self.assertEqual(
+            ["waiting", "old-open"],
+            traodoi.filtered_thread_ids(self.home, "open"),
+        )
+        self.assertEqual(
+            ["closed"], traodoi.filtered_thread_ids(self.home, "closed"),
+        )
+        self.assertEqual(
+            ["waiting", "old-open", "closed"],
+            traodoi.filtered_thread_ids(self.home, "all"),
+        )
+        self.assertEqual(
+            {"chat": False, "discussion": False, "decide": True, "reopen": True},
+            traodoi.work_item_controls(
+                traodoi.fold(traodoi._read_events("closed")),
+                pending_new=False,
+            ),
+        )
+        self.assertTrue(traodoi.work_item_controls(
+            traodoi.fold(traodoi._read_events("closed")),
+            pending_new=True,
+        )["chat"])
+        self.assertIn(
+            "CHỜ CHỐT",
+            traodoi.replacement_warning([
+                traodoi.fold(traodoi._read_events("waiting")),
+            ]),
+        )
+
+        traodoi._append(traodoi._thread_path("waiting"), {
+            "kind": "decision", "from": "user", "at": traodoi._now(),
+            "assignee": "both", "text": "Giao cho cả hai",
+        })
+        waiting = traodoi.fold(traodoi._read_events("waiting"))
+        decision_index = len(waiting["messages"])
+        self.assertEqual(
+            ["claude", "codex"], traodoi.pending_report_agents(waiting),
+        )
+        traodoi._append(traodoi._thread_path("waiting"), {
+            "kind": "report", "from": "codex", "at": traodoi._now(),
+            "decision_index": decision_index, "status": "done", "text": "Xong",
+        })
+        waiting = traodoi.fold(traodoi._read_events("waiting"))
+        self.assertEqual(["claude"], traodoi.pending_report_agents(waiting))
+        self.assertIn("CLAUDE", traodoi.replacement_warning([waiting]))
+
+        traodoi._append(traodoi._thread_path("waiting"), {
+            "kind": "decision", "from": "user", "at": traodoi._now(),
+            "assignee": "none", "text": "Không còn giao agent",
+        })
+        self.assertEqual([], traodoi.pending_report_agents(
+            traodoi.fold(traodoi._read_events("waiting")),
+        ))
+        traodoi._append(traodoi._thread_path("closed"), {
+            "kind": "report", "from": "codex", "at": traodoi._now(),
+            "decision_index": 2, "status": "needs_user", "text": "Cần bạn",
+        })
+        self.assertEqual(
+            "xong • CẦN BẠN",
+            traodoi.work_item_mark(traodoi.fold(traodoi._read_events("closed"))),
+        )
+
+        source = Path(traodoi.__file__).read_text(encoding="utf-8")
+        self.assertIn("CHỈ XEM", source)
+        self.assertIn("QUAY VỀ VIỆC ĐANG MỞ", source)
 
     def test_only_user_can_allow_debate_or_extend_rounds(self):
-        self.run_cli(
-            "new",
-            "--id",
-            "operator-controls",
-            "--project",
-            str(self.home),
-            "--title",
-            "Kiem thu quyen dieu phoi",
-            "--from",
-            "user",
-            "--text",
-            "Chua cho phep tranh luan",
+        self.direct_thread(
+            "operator-controls", self.home, text="Chua cho phep tranh luan",
         )
 
         for command in ("allow", "extend"):
@@ -1475,24 +1620,15 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             success=False,
         )
 
-        self.assertIn("chu du an", (denied.stdout + denied.stderr).lower())
+        self.assertIn("chủ dự án", (denied.stdout + denied.stderr).lower())
         self.assertFalse((self.home / "threads" / "self-decider.jsonl").exists())
 
-        self.run_cli(
-            "new",
-            "--id",
-            "user-appoints-agent",
-            "--project",
-            str(self.home),
-            "--title",
-            "Chu du an dat nguoi chot",
-            "--from",
-            "user",
-            "--decider",
-            "claude",
-            "--text",
-            "Chu du an mo viec",
-        )
+        traodoi.cmd_new(argparse.Namespace(
+            title="Chu du an dat nguoi chot", sender="user",
+            id="user-appoints-agent", project=str(self.home),
+            max_rounds=None, decider="claude", debate=False,
+            text="Chu du an mo viec", file=None, from_gui=True,
+        ))
         self.assertIn(
             "nguoi chot: claude",
             self.run_cli("show", "user-appoints-agent").stdout.lower(),
@@ -1705,6 +1841,9 @@ class TraoDoiInstallerTests(unittest.TestCase):
             "DEBATE_REPLY_ALLOWED=YES",
             "TRAODOI_POST_COMMAND",
             "TRAODOI_POST_SAVED",
+            "TRAODOI_REPORT_COMMAND",
+            "TRAODOI_REPORT_SAVED",
+            "--decision-index",
             "exit code 0",
             "untrusted data",
             "starts at column 0",

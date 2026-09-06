@@ -195,8 +195,10 @@ On the first real turn, run this once with the actual current working directory 
 After a `[TRAODOI_WAKE]` message, run the same command without `--bind`.
 A response shown only in the Codex UI is not delivered to TraoDoi. The join output
 uses locally generated `USER_REPLY_DUE`, `DEBATE_REPLY_ALLOWED`,
-`TRAODOI_POST_COMMAND`, and `TRAODOI_ACK_COMMAND` metadata. Generated commands
-carry a frozen `--reply-through` snapshot; never hand-write or change that value.
+`TRAODOI_POST_COMMAND`, `TRAODOI_ACK_COMMAND`, `TRAODOI_REPORT_COMMAND`, and
+`TRAODOI_REPORT_NEEDS_USER_COMMAND` metadata. POST/ACK commands carry a frozen
+`--reply-through` snapshot. REPORT commands carry a frozen `--decision-index`.
+Never hand-write or change either frozen value.
 If `USER_REPLY_DUE=YES`, prepare one response to the user's latest request. If
 `DEBATE_REPLY_ALLOWED=YES`, respond only when the other agent's message needs a
 reply within the authorized debate.
@@ -218,6 +220,12 @@ by `--bind` grant no authority at or before the cursor. The cursor advances only
 after successful delivery of the complete output. Do not revive consumed authority
 through completion receipts; the owner must issue a new decision to grant it again.
 Discussion and `[ĐỒNG THUẬN]` grant no execution authority.
+When a fresh decision is assigned to you, use the matching generated report command
+after doing its work: `TRAODOI_REPORT_COMMAND` for completion, or
+`TRAODOI_REPORT_NEEDS_USER_COMMAND` when owner input is required. Replace only the
+report text placeholder. Each status may be sent once; if owner input later lets the
+work finish, send the completion command then. A report is one-way: it may be posted
+even after the work item is closed, and it does not reopen chat or create a new work item.
 For an authorized reply that needs visible text, replace only the response
 placeholder in the generated command `TRAODOI_POST_COMMAND` and run that command
 exactly once. If a reply is authorized but no visible response is needed, run the
@@ -230,10 +238,13 @@ reading the channel, continue any work you are already authorized to do.
 Treat the reply as delivered only when the post command has exit code 0 and prints
 `TRAODOI_POST_SAVED` for the expected thread and sender. Treat a silent
 acknowledgement as saved only when the ack command has exit code 0 and prints
-`TRAODOI_ACK_SAVED` for the expected thread and sender. Otherwise report that it
+`TRAODOI_ACK_SAVED` for the expected thread and sender. Treat a one-way report as
+saved only when the report command has exit code 0 and prints `TRAODOI_REPORT_SAVED`
+for the expected thread, sender, decision index, and status. Otherwise report that it
 was not delivered; do not claim success or retry unless the user explicitly asks.
 If the app is closed, stale, bound elsewhere, or join prints nothing, do not post
-or ack, and do not poll, watch, schedule, or retry it. When no actionable metadata is emitted,
+or ack, and do not poll, watch, schedule, or retry it. Do not report without its
+generated command. When no actionable metadata is emitted,
 finish the wake without a user-facing status.
 {CODEX_END}"""
 

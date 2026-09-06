@@ -142,19 +142,24 @@ class TraoDoiCliTestCase(unittest.TestCase):
         return result
 
     def new_thread(self, thread="reply-work"):
-        self.run_cli(
-            "new", "--id", thread, "--project", str(self.home),
-            "--title", "Reply work", "--from", "user", "--debate",
-            "--text", "First user request",
-        )
-        (self.home / "app.json").write_text(json.dumps({
-            "pid": 123,
-            "heartbeat_at": time.time(),
-            "project": str(self.home),
-            "channel": thread,
-            "claude_session": "claude-1",
-            "codex_session": "codex-1",
-        }), encoding="utf-8")
+        traodoi._ensure_dirs()
+        created = traodoi._now()
+        traodoi._append(traodoi._thread_path(thread), {
+            "kind": "meta", "id": thread, "title": "Reply work",
+            "max_rounds": 3, "decider": "user", "opener": "user",
+            "created_at": created,
+            "project": traodoi.canonical_project(self.home),
+            "context": {}, "debate_allowed": True,
+        })
+        traodoi._append(traodoi._thread_path(thread), {
+            "kind": "message", "from": "user", "at": created,
+            "round": 1, "agree": False, "text": "First user request",
+            "reply_protocol": 2,
+        })
+        paths = traodoi.RuntimePaths(self.home)
+        traodoi.touch_app(paths, self.home, thread, pid=123)
+        traodoi.bind_session(paths, "claude", self.home, "claude-1")
+        traodoi.bind_session(paths, "codex", self.home, "codex-1")
         return thread
 
     def events(self, thread):

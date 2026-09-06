@@ -48,7 +48,7 @@ A report is accepted only when the referenced message index identifies an owner 
 
 Reports never enter `state["messages"]`; they do not consume reply indexes, count debate rounds, create reply debt, wake the other agent, reopen a work item, or create a new one. `fold` keeps `reports` and a display-only `timeline` in original JSONL append order. GUI and `show` render the timeline; agent `read`, `join`, `watch`, `actionable`, and attention calculations continue to use messages only.
 
-A fresh assigned decision emits frozen `TRAODOI_REPORT_COMMAND` and `TRAODOI_NEEDS_USER_COMMAND` values containing the decision index. The matching command prints `TRAODOI_REPORT_SAVED` only after the report event is durable. GUI refresh signatures include report count. Closed items with unseen reports show `CÓ BÁO CÁO` or `CẦN BẠN`; `needs_user` offers `MỞ LẠI`.
+A fresh assigned decision emits frozen `TRAODOI_REPORT_COMMAND` and `TRAODOI_REPORT_NEEDS_USER_COMMAND` values containing the decision index. The matching command prints `TRAODOI_REPORT_SAVED` only after the report event is durable. GUI refresh signatures include report count. Closed items with reports show `CÓ BÁO CÁO` or `CẦN BẠN`; `needs_user` offers `MỞ LẠI`.
 
 ## Compatibility And Failure Handling
 

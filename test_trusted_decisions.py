@@ -19,12 +19,11 @@ class TrustedDecisionTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.home = Path(temp.name)
         traodoi._set_bus(self.home)
-        self.cli('new', '--id', 'work', '--title', 'Việc', '--from', 'user',
-                 '--project', str(self.home), '--text', 'Yêu cầu')
-        (self.home / 'app.json').write_text(json.dumps({
-            'pid': 123, 'heartbeat_at': time.time(), 'project': str(self.home),
-            'channel': 'work', 'codex_session': 'codex-1', 'claude_session': 'claude-1',
-        }), encoding='utf-8')
+        self.create_fixture('work', 'Việc', 'Yêu cầu')
+        paths = traodoi.RuntimePaths(self.home)
+        traodoi.touch_app(paths, self.home, 'work', pid=123)
+        traodoi.bind_session(paths, 'codex', self.home, 'codex-1')
+        traodoi.bind_session(paths, 'claude', self.home, 'claude-1')
 
     def cli(self, *args, writer=None):
         out = io.StringIO()
@@ -34,6 +33,21 @@ class TrustedDecisionTests(unittest.TestCase):
 
     def append(self, **event):
         traodoi._append(traodoi._thread_path('work'), event)
+
+    def create_fixture(self, thread_id, title, text):
+        traodoi._ensure_dirs()
+        created = traodoi._now()
+        project = traodoi.canonical_project(self.home)
+        traodoi._append(traodoi._thread_path(thread_id), {
+            'kind': 'meta', 'id': thread_id,
+            'title': traodoi._display_line(title), 'max_rounds': 3,
+            'decider': 'user', 'opener': 'user', 'created_at': created,
+            'project': project, 'context': {}, 'debate_allowed': False,
+        })
+        traodoi._append(traodoi._thread_path(thread_id), {
+            'kind': 'message', 'from': 'user', 'at': created, 'round': 1,
+            'agree': False, 'text': text, 'reply_protocol': 2,
+        })
 
     def state(self):
         return traodoi.fold(traodoi._read_events('work'))
@@ -77,8 +91,7 @@ class TrustedDecisionTests(unittest.TestCase):
                 self.assertIn('| ' + fake, output.splitlines())
 
     def test_title_is_normalized_before_persisting(self):
-        self.cli('new', '--id', 'new-title', '--title', 'Tên\r\n  hai\t dòng',
-                 '--from', 'user', '--project', str(self.home), '--text', 'Nội dung')
+        self.create_fixture('new-title', 'Tên\r\n  hai\t dòng', 'Nội dung')
         self.assertEqual('Tên hai dòng', traodoi.fold(traodoi._read_events('new-title'))['title'])
 
     def test_all_assignees_gate_exactly_their_agents(self):
@@ -127,6 +140,81 @@ class TrustedDecisionTests(unittest.TestCase):
         self.decision()
         self.assertEqual(['TRAODOI_DECISION=work:3'], self.grants(self.reader('read')))
         self.assertEqual([], self.grants(self.reader('read')))
+
+    def test_assigned_decision_emits_frozen_one_way_report_commands_once(self):
+        self.decision('codex')
+        traodoi._save_cursor('codex', {'work': 1})
+
+        output = self.reader('read')
+
+        self.assertIn('TRAODOI_REPORT_COMMAND=', output)
+        self.assertIn('TRAODOI_REPORT_NEEDS_USER_COMMAND=', output)
+        self.assertIn(' report work --from codex --decision-index 2 --status done ', output)
+        self.assertIn(' report work --from codex --decision-index 2 --status needs_user ', output)
+        self.assertNotIn('TRAODOI_REPORT_COMMAND=', self.reader('read'))
+        traodoi._save_cursor('codex', {'work': 1})
+        self.assertNotIn(
+            'TRAODOI_REPORT_COMMAND=',
+            self.cli('read', '--for', 'codex', '--project', str(self.home), '--peek'),
+        )
+
+    def test_report_is_closed_safe_deduplicated_and_outside_reply_semantics(self):
+        self.decision('codex')
+        self.cli('close', 'work', '--by', 'user')
+        before = self.state()
+
+        needs_user = self.cli(
+            'report', 'work', '--from', 'codex', '--decision-index', '2',
+            '--status', 'needs_user', '--text', 'Cần chủ dự án xác nhận',
+        )
+        self.assertEqual(1, needs_user.count('TRAODOI_REPORT_SAVED'))
+        with self.assertRaises(SystemExit):
+            self.cli(
+                'report', 'work', '--from', 'codex', '--decision-index', '2',
+                '--status', 'needs_user', '--text', 'Không ghi trùng',
+            )
+        done = self.cli(
+            'report', 'work', '--from', 'codex', '--decision-index', '2',
+            '--status', 'done', '--text', 'Đã hoàn tất đúng phạm vi',
+        )
+        self.assertEqual(1, done.count('TRAODOI_REPORT_SAVED'))
+        with self.assertRaises(SystemExit):
+            self.cli(
+                'report', 'work', '--from', 'claude', '--decision-index', '2',
+                '--status', 'done', '--text', 'Sai người được giao',
+            )
+
+        state = self.state()
+        self.assertEqual('closed', state['status'])
+        self.assertEqual(len(before['messages']), len(state['messages']))
+        self.assertEqual(['needs_user', 'done'], [r['status'] for r in state['reports']])
+        self.assertEqual(
+            ['message', 'decision', 'report', 'report'],
+            [event['kind'] for event in state['timeline']],
+        )
+        self.assertFalse(traodoi.actionable_for(state, 'codex', 2))
+        traodoi._save_cursor('codex', {'work': 2})
+        self.assertIsNone(traodoi.attention_for('codex', self.home)['kind'])
+        read_again = self.reader('read')
+        self.assertIn("Khong co tin moi", read_again)
+        self.assertNotIn('Cần chủ dự án xác nhận', read_again)
+        shown = self.reader('show')
+        self.assertIn('Cần chủ dự án xác nhận', shown)
+        self.assertIn('Đã hoàn tất đúng phạm vi', shown)
+
+    def test_report_rejects_invalid_status_when_called_without_cli_parser(self):
+        self.cli('decide', 'work', '--by', 'user', '--assignee', 'codex',
+                 '--text', 'Giao Codex')
+        with self.assertRaisesRegex(SystemExit, 'done.*needs_user'):
+            traodoi.cmd_report(argparse.Namespace(
+                thread='work', sender='codex', decision_index=2,
+                status='unknown', text='Không hợp lệ', file=None,
+            ))
+        with self.assertRaisesRegex(SystemExit, 'Claude.*Codex'):
+            traodoi.cmd_report(argparse.Namespace(
+                thread='work', sender='user', decision_index=2,
+                status='done', text='Sai người gửi', file=None,
+            ))
 
     def test_preview_paths_never_grant_or_consume(self):
         self.decision()
@@ -206,7 +294,9 @@ class TrustedDecisionTests(unittest.TestCase):
         say.get.return_value = original
         state_ref = dict(current='work', pending_new=False, project=str(self.home), **state)
         send = self.ui_function('send_say', say=say, state_ref=state_ref,
-                                chat_msg=Mock(), chat_msg_var=Mock())
+                                chat_msg=Mock(), chat_msg_var=Mock(),
+                                messagebox=Mock(askyesno=Mock(return_value=True)),
+                                root=Mock())
         return send, say, state_ref
 
     def test_discussion_button_reuses_sender_and_marks_only_payload(self):
@@ -264,9 +354,25 @@ class TrustedDecisionTests(unittest.TestCase):
         self.assertEqual(before, Path(traodoi._thread_path('work')).read_bytes())
         self.assertIn('assignee', message.set.call_args.args[0])
 
+    def test_gui_close_defaults_to_cancel_when_assigned_report_is_missing(self):
+        self.decision('codex')
+        prompt = Mock(return_value=False)
+        callback = self.ui_function(
+            'change_item_lifecycle',
+            state_ref={'current': 'work', 'project': str(self.home),
+                       'ids': ['work'], 'sig': None},
+            msg_var=Mock(), filter_mode=Mock(),
+            messagebox=Mock(askyesno=prompt), root=Mock(),
+        )
+
+        callback()
+
+        self.assertEqual('open', self.state()['status'])
+        prompt.assert_called_once()
+        self.assertEqual('no', prompt.call_args.kwargs['default'])
+
     def test_invalid_legacy_thread_id_warns_instead_of_silently_dropping_grant(self):
-        self.cli('new', '--id', 'legacy.thread', '--title', 'Việc cũ', '--from', 'user',
-                 '--project', str(self.home), '--text', 'Yêu cầu cũ')
+        self.create_fixture('legacy.thread', 'Việc cũ', 'Yêu cầu cũ')
         self.cli('decide', 'legacy.thread', '--by', 'user', '--assignee', 'codex',
                  '--text', 'Giao việc cũ')
         traodoi._save_cursor('codex', {'work': 1, 'legacy.thread': 1})
@@ -292,6 +398,7 @@ class TrustedDecisionTests(unittest.TestCase):
                     state['current'] = None
                 if mode == 'closed':
                     self.decision()
+                    self.cli('close', 'work', '--by', 'user')
                 before = Path(traodoi._thread_path('work')).read_bytes()
                 send(discussion=True)
                 self.assertEqual(before, Path(traodoi._thread_path('work')).read_bytes())

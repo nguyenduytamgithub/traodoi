@@ -177,6 +177,16 @@ def _print_message(message):
         print(f"| {safe}")
 
 
+def _print_report(report):
+    label = "CẦN BẠN" if report.get("status") == "needs_user" else "HOÀN TẤT"
+    print(f"\n--- {_display_line(report.get('from'))} | "
+          f"{_display_line(report.get('at'))} | BÁO CÁO: {label} "
+          f"(CHỐT #{_display_line(report.get('decision_index'))}) ---")
+    for line in str(report.get("text", "")).splitlines() or [""]:
+        safe = "".join(ch if ch.isprintable() or ch == "\t" else " " for ch in line)
+        print(f"| {safe}")
+
+
 def discussion_active(state):
     if state.get("status") == "closed":
         return False
@@ -221,7 +231,8 @@ def context_banner(state):
         "  Chi duoc bo dau o: ten file, ten ham, cau lenh, log, SHA, so lieu.",
         "",
         "  NGHĨA VỤ TRẢ LỜI:",
-        "  Chỉ dùng TRAODOI_POST_COMMAND hoặc TRAODOI_ACK_COMMAND do lệnh đọc sinh ra.",
+        "  Chỉ dùng TRAODOI_POST_COMMAND, TRAODOI_ACK_COMMAND hoặc",
+        "  TRAODOI_REPORT_COMMAND do lệnh đọc sinh ra.",
         "  Giữ nguyên mốc --reply-through đã đóng băng trong generated command.",
         "  Nếu cần trả lời hữu hình, thay đúng placeholder rồi chạy POST một lần.",
         "  Nếu không cần trả lời hữu hình, chạy ACK một lần và không báo cáo việc mình im lặng.",
@@ -529,6 +540,8 @@ def fold(events):
         "context": {},
         "debate_allowed": False,
         "messages": [],
+        "reports": [],
+        "timeline": [],
         "reply_acks": {"claude": 0, "codex": 0},
     }
     for ev in events or []:
@@ -544,6 +557,10 @@ def fold(events):
                     state[key] = ev[key]
         elif kind in ("message", "decision"):
             state["messages"].append(ev)
+            state["timeline"].append(ev)
+        elif kind == "report":
+            state["reports"].append(ev)
+            state["timeline"].append(ev)
         elif kind == "reply_ack" and ev.get("from") in ("claude", "codex"):
             through = ev.get("reply_through")
             if (isinstance(through, int) and not isinstance(through, bool)
@@ -587,10 +604,17 @@ def _reply_through(state, agent):
 
 def reply_status(state, agent):
     """Quyen tra loi hien tai, tinh tu toan bo lich su thay vi cursor doc."""
+    decision_boundary = max(
+        (
+            index for index, message in enumerate(state["messages"], start=1)
+            if message.get("kind") == "decision" and message.get("from") == "user"
+        ),
+        default=0,
+    )
     indexed = [
         (index, message)
         for index, message in enumerate(state["messages"], start=1)
-        if message.get("kind") == "message"
+        if index > decision_boundary and message.get("kind") == "message"
     ]
     user_messages = [item for item in indexed if item[1].get("from") == "user"]
     self_messages = [item for item in indexed if item[1].get("from") == agent]
@@ -707,10 +731,15 @@ def _require_operator(args):
 
 
 def cmd_new(args):
+    if not getattr(args, "from_gui", False):
+        raise SystemExit("Chỉ chủ dự án được tạo việc bằng nút VIỆC MỚI trong GUI.")
     _ensure_dirs()
     cfg = load_config()
     body = _text_from_args(args)
     project = canonical_project(args.project)
+    active = active_thread_ids(project)
+    if active:
+        raise SystemExit(f"Dự án đang mở việc '{active[0]}'; hãy đóng việc đó trước.")
     thread_id = args.id or (
         datetime.now().strftime("%Y%m%d-%H%M") + "-" + _slug(args.title)
     )
@@ -751,7 +780,7 @@ def cmd_post(args):
     # Chu du an la nguoi dieu phoi: duoc noi bat cu luc nao, khong tinh vong,
     # khong bi khoa khi thread dang cho chot. Chi thread da DONG moi cam han.
     if state["status"] == "closed":
-        raise SystemExit("Thread da dong. Mo viec moi neu con can ban.")
+        raise SystemExit("Việc đã đóng. Chủ dự án cần MỞ LẠI trước khi chat tiếp.")
     body = _text_from_args(args)
     used = round_of(state, args.sender)
     limit = int(state["max_rounds"])
@@ -824,12 +853,7 @@ def cmd_post(args):
     _append(_thread_path(args.thread), record)
     set_presence(args.sender, "idle")
     path = _thread_path(args.thread)
-    if args.agree and (is_operator or args.sender == state["decider"]):
-        _append(path, {"kind": "meta_update", "at": at, "status": "closed",
-                       "reason": "dong thuan"})
-        _log_event(f"AGREE {args.thread} <- {args.sender} (dong thuan, dong thread)")
-        print(f"Da ghi va DONG THREAD: hai ben dong thuan.")
-    elif args.agree:
+    if args.agree:
         _log_event(f"AGREE {args.thread} <- {args.sender} (cho nguoi chot)")
         print(f"Da ghi dong thuan; thread van mo cho nguoi chot '{state['decider']}'.")
     elif is_operator:
@@ -897,6 +921,58 @@ def cmd_ack(args):
     return 0
 
 
+def cmd_report(args):
+    """Append a one-way result for exactly one assigned owner decision."""
+    if args.sender not in ("claude", "codex"):
+        raise SystemExit("Chỉ Claude hoặc Codex được gửi báo cáo agent.")
+    events = _read_events(args.thread)
+    if events is None:
+        raise SystemExit(f"Không tìm thấy thread: {args.thread}")
+    state = fold(events)
+    if args.status not in ("done", "needs_user"):
+        raise SystemExit("--status phải là done hoặc needs_user.")
+    decision_index = args.decision_index
+    if (isinstance(decision_index, bool) or not isinstance(decision_index, int)
+            or decision_index < 1 or decision_index > len(state["messages"])):
+        raise SystemExit(
+            f"--decision-index phải nằm trong khoảng 1..{len(state['messages'])}."
+        )
+    decision = state["messages"][decision_index - 1]
+    assigned = decision.get("assignee")
+    if (decision.get("kind") != "decision" or decision.get("from") != "user"
+            or assigned not in (args.sender, "both")):
+        raise SystemExit(
+            "Báo cáo bị từ chối: quyết định không tồn tại hoặc không giao cho agent này."
+        )
+    duplicate = any(
+        report.get("from") == args.sender
+        and report.get("decision_index") == decision_index
+        and report.get("status") == args.status
+        for report in state["reports"]
+    )
+    if duplicate:
+        raise SystemExit(
+            "Báo cáo này đã được ghi; không ghi trùng cùng agent/quyết định/trạng thái."
+        )
+    body = _text_from_args(args)
+    at = _now()
+    _append(_thread_path(args.thread), {
+        "kind": "report", "from": args.sender, "at": at,
+        "decision_index": decision_index, "status": args.status,
+        "text": body,
+    })
+    set_presence(args.sender, "idle")
+    _log_event(
+        f"REPORT {args.thread} <- {args.sender} decision={decision_index} "
+        f"status={args.status}"
+    )
+    print(
+        f"TRAODOI_REPORT_SAVED thread={args.thread} from={args.sender} "
+        f"decision={decision_index} status={args.status} at={at}"
+    )
+    return 0
+
+
 def cmd_decide(args):
     assignee = getattr(args, "assignee", None)
     if assignee not in ("codex", "claude", "both", "none"):
@@ -917,10 +993,50 @@ def cmd_decide(args):
     path = _thread_path(args.thread)
     _append(path, {"kind": "decision", "from": args.by, "at": at,
                    "text": body, "assignee": assignee})
-    _append(path, {"kind": "meta_update", "at": at, "status": "closed",
-                   "reason": f"chốt bởi {args.by}"})
+    if state["status"] == "awaiting_decision":
+        _append(path, {"kind": "meta_update", "at": at, "status": "open",
+                       "reason": f"đã chốt bởi {args.by}, tiếp tục trao đổi"})
     _log_event(f"DECIDE {args.thread} <- {args.by}")
-    print(f"Da chot va dong thread {args.thread} (nguoi chot: {args.by}).")
+    print(f"Đã chốt việc {args.thread}; việc không tự đóng.")
+    return 0
+
+
+def cmd_close(args):
+    _require_operator(args)
+    events = _read_events(args.thread)
+    if events is None:
+        raise SystemExit(f"Không tìm thấy thread: {args.thread}")
+    state = fold(events)
+    if state["status"] == "closed":
+        print("Việc đã đóng.")
+        return 0
+    _append(_thread_path(args.thread), {
+        "kind": "meta_update", "at": _now(), "status": "closed",
+        "reason": "đóng bởi chủ dự án",
+    })
+    _log_event(f"CLOSE {args.thread} <- user")
+    print(f"Đã đóng việc {args.thread}; ô chat đã khóa.")
+    return 0
+
+
+def cmd_reopen(args):
+    _require_operator(args)
+    events = _read_events(args.thread)
+    if events is None:
+        raise SystemExit(f"Không tìm thấy thread: {args.thread}")
+    state = fold(events)
+    if state["status"] != "closed":
+        print("Việc đang mở.")
+        return 0
+    active = active_thread_ids(state["project"], exclude=args.thread)
+    if active:
+        raise SystemExit(f"Dự án đang mở việc '{active[0]}'; hãy đóng việc đó trước.")
+    _append(_thread_path(args.thread), {
+        "kind": "meta_update", "at": _now(), "status": "open",
+        "reason": "mở lại bởi chủ dự án",
+    })
+    _log_event(f"REOPEN {args.thread} <- user")
+    print(f"Đã mở lại việc {args.thread}.")
     return 0
 
 
@@ -956,6 +1072,114 @@ def _all_thread_ids():
 def thread_ids_for_project(project):
     canonical = canonical_project(project)
     return [thread_id for thread_id in _all_thread_ids() if fold(_read_events(thread_id)).get("project") == canonical]
+
+
+def active_thread_ids(project, *, exclude=None):
+    """Return work items that still occupy the project's single active slot."""
+    return [
+        thread_id
+        for thread_id in thread_ids_for_project(project)
+        if thread_id != exclude
+        and fold(_read_events(thread_id)).get("status") != "closed"
+    ]
+
+
+def filtered_thread_ids(project, mode):
+    """Return newest-first work items for one of the three GUI filters."""
+    if mode not in ("open", "closed", "all"):
+        raise ValueError(f"Unknown work-item filter: {mode}")
+    live, closed = [], []
+    for thread_id in thread_ids_for_project(project):
+        state = fold(_read_events(thread_id))
+        (closed if state.get("status") == "closed" else live).append(thread_id)
+    live.reverse()
+    closed.reverse()
+    if mode == "open":
+        return live
+    if mode == "closed":
+        return closed
+    return live + closed
+
+
+def work_item_controls(state, *, pending_new=False):
+    """Describe which GUI controls are meaningful for the selected item."""
+    selected = bool(state and state.get("id"))
+    closed = bool(selected and state.get("status") == "closed")
+    return {
+        "chat": bool(pending_new or (selected and not closed)),
+        "discussion": bool(selected and not closed and not pending_new),
+        "decide": selected,
+        "reopen": closed,
+    }
+
+
+def work_item_mark(state):
+    """Short GUI/list label including the latest one-way report."""
+    if state.get("status") == "closed":
+        base = "xong"
+    elif discussion_active(state):
+        base = "THẢO LUẬN"
+    elif state.get("status") == "awaiting_decision":
+        base = "CHỜ CHỐT"
+    else:
+        base = "ĐANG MỞ"
+    reports = state.get("reports", [])
+    if reports:
+        report_label = (
+            "CẦN BẠN" if reports[-1].get("status") == "needs_user"
+            else "BÁO CÁO"
+        )
+        return f"{base} • {report_label}"
+    return base
+
+
+def pending_report_agents(state):
+    """Agents still owing ``done`` for the newest owner decision."""
+    latest = None
+    for index, message in enumerate(state.get("messages", []), start=1):
+        if message.get("kind") == "decision" and message.get("from") == "user":
+            latest = (index, message)
+    if latest is None:
+        return []
+    decision_index, decision = latest
+    assignee = decision.get("assignee")
+    required = {
+        "claude": ["claude"],
+        "codex": ["codex"],
+        "both": ["claude", "codex"],
+    }.get(assignee, [])
+    done = {
+        report.get("from")
+        for report in state.get("reports", [])
+        if report.get("decision_index") == decision_index
+        and report.get("status") == "done"
+    }
+    return [agent for agent in required if agent not in done]
+
+
+def replacement_warning(states):
+    """Build the confirmation text used before replacing active work."""
+    states = list(states)
+    awaiting = [state for state in states if state.get("status") == "awaiting_decision"]
+    details = []
+    if awaiting:
+        details.append("Có việc đang CHỜ CHỐT.")
+    pending = []
+    for state in states:
+        agents = pending_report_agents(state)
+        if agents:
+            pending.append((state, agents))
+    if pending:
+        missing = "; ".join(
+            f"{state.get('title') or state.get('id')}: "
+            + ", ".join(agent.upper() for agent in agents)
+            for state, agents in pending
+        )
+        details.append(
+            "CHƯA CÓ BÁO CÁO hoàn tất từ: " + missing + "."
+        )
+    details.append("Tiếp tục sẽ đóng việc đang hoạt động rồi chuyển sang việc bạn chọn.")
+    return "\n\n".join(details)
 
 
 def legacy_notice():
@@ -1047,6 +1271,17 @@ def _actionable_post_command(args, reply_through, body):
     return rendered if rendered.isprintable() else None
 
 
+def _assigned_report_command(args, thread_id, decision_index, status):
+    command = [
+        *_reply_command_prefix(args),
+        "--home", BUS, "report", thread_id, "--from", args.agent,
+        "--decision-index", str(decision_index), "--status", status,
+        "--text", "NỘI DUNG BÁO CÁO",
+    ]
+    rendered = subprocess.list2cmdline(command)
+    return rendered if rendered.isprintable() else None
+
+
 def _render_read(args):
     """Render unread content without committing its cursor."""
     agent = args.agent
@@ -1089,6 +1324,19 @@ def _render_read(args):
                 )
                 if assigned_decision:
                     if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", thread_id):
+                        report_command = _assigned_report_command(
+                            args, thread_id, index, "done",
+                        )
+                        needs_user_command = _assigned_report_command(
+                            args, thread_id, index, "needs_user",
+                        )
+                        if report_command:
+                            print(f"TRAODOI_REPORT_COMMAND={report_command}")
+                        if needs_user_command:
+                            print(
+                                "TRAODOI_REPORT_NEEDS_USER_COMMAND="
+                                + needs_user_command
+                            )
                         print(f"TRAODOI_DECISION={thread_id}:{index}")
                     else:
                         print("CẢNH BÁO: không phát TRAODOI_DECISION vì mã việc "
@@ -1233,8 +1481,11 @@ def cmd_show(args):
     print(f"  tieu de : {_display_line(state['title'])}")
     print(f"  mo boi  : {_display_line(state['opener'])}  luc {_display_line(state['created_at'])}")
     print(f"  gioi han: {_display_line(state['max_rounds'])} vong/ben | nguoi chot: {_display_line(state['decider'])}")
-    for msg in state["messages"]:
-        _print_message(msg)
+    for event in state["timeline"]:
+        if event.get("kind") == "report":
+            _print_report(event)
+        else:
+            _print_message(event)
     return 0
 
 
@@ -1249,8 +1500,13 @@ def cmd_list(args):
         if args.open_only and state["status"] != "open":
             continue
         rounds = f"{round_of(state, 'claude')}/{round_of(state, 'codex')}"
+        report = ""
+        if state.get("reports"):
+            report = (" | BÁO CÁO: CẦN BẠN"
+                      if state["reports"][-1].get("status") == "needs_user"
+                      else " | BÁO CÁO: HOÀN TẤT")
         print(f"{_display_line(thread_id):46} {_display_line(state['status']):18} {rounds}"
-              f"  (toi da {_display_line(state['max_rounds'])})")
+              f"  (toi da {_display_line(state['max_rounds'])}){report}")
     return 0
 
 
@@ -1318,10 +1574,10 @@ def cmd_allow(args):
 
 
 def cmd_extend(args):
-    """Chu du an cho them luot tranh luan; mo lai viec da khoa/da dong.
+    """Chu du an cho them luot tranh luan ma khong doi trang thai viec.
 
     Dung khi hai agent chua thong nhat ma da het gioi han. Khong dung de thay
-    quyet dinh: quyet dinh van la viec cua chu du an.
+    quyet dinh hay mo lai viec: hai hanh dong do co lenh rieng.
     """
     _require_operator(args)
     events = _read_events(args.thread)
@@ -1333,14 +1589,10 @@ def cmd_extend(args):
     _append(_thread_path(args.thread), {
         "kind": "meta_update", "at": _now(),
         "max_rounds": new_limit,
-        "status": "open",
         "reason": f"chu du an cho them {add} luot",
     })
     _log_event(f"EXTEND {args.thread} +{add} luot -> {new_limit}")
-    was = state["status"]
     print(f"Da nang gioi han len {new_limit} luot moi ben.")
-    if was != "open":
-        print(f"Đã mở lại việc (trước đó là '{was}').")
     return 0
 
 
@@ -1426,7 +1678,7 @@ def cmd_view(args):
     """O xem don gian: nhin la biet hai agent dang noi gi va ai dang nghi."""
     try:
         import tkinter as tk
-        from tkinter import filedialog, ttk
+        from tkinter import filedialog, messagebox, ttk
     except ImportError:
         raise SystemExit("Không có tkinter trên máy này.")
     bridge_paths = RuntimePaths(Path(BUS))
@@ -1511,11 +1763,16 @@ def cmd_view(args):
     left.pack_propagate(False)
     tk.Label(left, text="Các việc", anchor="w",
              font=("Segoe UI", 12, "bold")).pack(fill="x")
-    hide_done = tk.BooleanVar(value=True)
-    tk.Checkbutton(left, text="Ẩn việc đã xong", variable=hide_done,
-                   font=("Segoe UI", 10), anchor="w",
-                   command=lambda: state_ref.__setitem__("ids", [])
-                   ).pack(fill="x")
+    filter_mode = tk.StringVar(value="open")
+    filter_row = tk.Frame(left)
+    filter_row.pack(fill="x", pady=(0, 4))
+    for label, value in (("ĐANG MỞ", "open"), ("ĐÃ ĐÓNG", "closed"),
+                         ("TẤT CẢ", "all")):
+        tk.Radiobutton(
+            filter_row, text=label, value=value, variable=filter_mode,
+            indicatoron=False, font=("Segoe UI", 9, "bold"),
+            command=lambda: state_ref.__setitem__("ids", []),
+        ).pack(side="left", fill="x", expand=True)
     listbox = tk.Listbox(left, exportselection=False,
                          font=("Segoe UI", 12))
     listbox.pack(fill="both", expand=True)
@@ -1586,6 +1843,18 @@ def cmd_view(args):
                 "'Việc mới'."
             )
             return "break"
+        displaced = []
+        if want_new:
+            conflict_ids = active_thread_ids(state_ref["project"])
+            conflict_states = [fold(_read_events(item_id)) for item_id in conflict_ids]
+            if conflict_ids and not messagebox.askyesno(
+                    "Đóng việc đang hoạt động?",
+                    replacement_warning(conflict_states), parent=root,
+                    default="no"):
+                say.insert("1.0", body_text)
+                chat_msg.configure(fg="#b00020")
+                chat_msg_var.set("Đã giữ nguyên việc đang hoạt động; chưa tạo việc mới.")
+                return "break"
         try:
             if thread_id:
                 cmd_post(argparse.Namespace(
@@ -1594,16 +1863,28 @@ def cmd_view(args):
                 chat_msg.configure(fg="#157a3a")
                 chat_msg_var.set("Đã gửi. Hai agent sẽ thấy ở lượt đọc kế tiếp.")
             else:
+                for item_id, old_state in zip(conflict_ids, conflict_states):
+                    displaced.append((item_id, old_state.get("status", "open")))
+                    cmd_close(argparse.Namespace(thread=item_id, by="user"))
                 cmd_new(argparse.Namespace(
                     title=body_text[:48], sender="user", id=None,
                     max_rounds=None, decider=None, debate=False, text=payload,
-                    file=None, project=state_ref["project"]))
+                    file=None, project=state_ref["project"], from_gui=True))
                 state_ref["ids"] = []          # buoc ve lai danh sach
                 state_ref["current"] = thread_ids_for_project(state_ref["project"])[-1]
                 state_ref["pending_new"] = False
                 chat_msg.configure(fg="#157a3a")
                 chat_msg_var.set("Đã mở việc mới từ tin của bạn.")
         except (SystemExit, OSError) as exc:
+            for item_id, old_status in displaced:
+                try:
+                    _append(_thread_path(item_id), {
+                        "kind": "meta_update", "at": _now(),
+                        "status": old_status,
+                        "reason": "hoàn tác vì không tạo được việc mới",
+                    })
+                except OSError:
+                    pass
             say.insert("1.0", body_text)  # tra lai chu, khong mat
             chat_msg.configure(fg="#b00020")
             chat_msg_var.set(f"LỖI: {exc}")
@@ -1614,14 +1895,23 @@ def cmd_view(args):
 
     say.bind("<Return>", _on_return)
     say.bind("<Shift-Return>", lambda e: None)   # xuong dong binh thuong
-    tk.Button(crow, text="GỬI", command=send_say, width=10,
-              height=2).pack(side="left")
-    tk.Button(crow, text="THẢO LUẬN", command=lambda: send_say(discussion=True),
-              width=12, height=2).pack(side="left", padx=(6, 0))
+    send_btn = tk.Button(crow, text="GỬI", command=send_say, width=10,
+                         height=2)
+    send_btn.pack(side="left")
+    discussion_btn = tk.Button(
+        crow, text="THẢO LUẬN", command=lambda: send_say(discussion=True),
+        width=12, height=2,
+    )
+    discussion_btn.pack(side="left", padx=(6, 0))
     tk.Label(chat, text="THẢO LUẬN: bàn đến khi đồng thuận, không giới hạn lượt. "
              "GỬI dừng chế độ; THẢO LUẬN bật lại.", anchor="w").pack(fill="x", padx=6)
     def arm_new():
         state_ref["pending_new"] = True
+        state_ref["sig"] = None
+        say.configure(state="normal")
+        send_btn.configure(state="normal")
+        discussion_btn.configure(state="disabled")
+        say.focus_set()
         chat_msg.configure(fg="#157a3a")
         chat_msg_var.set("ĐÃ BẬT chế độ VIỆC MỚI - gõ nội dung rồi bấm GỬI. "
                          "Bấm lại nút này để hủy.")
@@ -1629,6 +1919,7 @@ def cmd_view(args):
     def toggle_new():
         if state_ref.get("pending_new"):
             state_ref["pending_new"] = False
+            state_ref["sig"] = None
             chat_msg.configure(fg="#157a3a")
             chat_msg_var.set("Đã hủy chế độ việc mới; tin sẽ vào việc đang chọn.")
         else:
@@ -1701,7 +1992,8 @@ def cmd_view(args):
         except SystemExit as exc:
             msg_var.set(str(exc))
 
-    tk.Button(row, text="CHỐT", command=do_decide, width=10).pack(side="left")
+    decide_btn = tk.Button(row, text="CHỐT", command=do_decide, width=10)
+    decide_btn.pack(side="left")
 
     def toggle_debate():
         thread_id = state_ref.get("current")
@@ -1731,12 +2023,85 @@ def cmd_view(args):
             st = fold(_read_events(thread_id)) or {}
             state_ref["sig"] = None
             msg_var.set(f"Đã cho thêm 3 lượt (giờ tối đa "
-                        f"{st.get('max_rounds')}). Việc đã mở lại.")
+                        f"{st.get('max_rounds')}).")
         except SystemExit as exc:
             msg_var.set(str(exc))
 
-    tk.Button(row, text="CHO THÊM 3 LƯỢT", width=18,
-              command=extend_rounds).pack(side="left", padx=(6, 0))
+    extend_btn = tk.Button(row, text="CHO THÊM 3 LƯỢT", width=18,
+                           command=extend_rounds)
+    extend_btn.pack(side="left", padx=(6, 0))
+
+    def change_item_lifecycle():
+        thread_id = state_ref.get("current")
+        if not thread_id:
+            msg_var.set("Chưa chọn việc nào.")
+            return
+        state = fold(_read_events(thread_id)) or {}
+        displaced = []
+        try:
+            if state.get("status") == "closed":
+                conflict_ids = active_thread_ids(
+                    state_ref["project"], exclude=thread_id,
+                )
+                conflict_states = [
+                    fold(_read_events(item_id)) for item_id in conflict_ids
+                ]
+                if conflict_ids and not messagebox.askyesno(
+                        "Đóng việc đang hoạt động?",
+                        replacement_warning(conflict_states), parent=root,
+                        default="no"):
+                    return
+                for item_id, old_state in zip(conflict_ids, conflict_states):
+                    displaced.append((item_id, old_state.get("status", "open")))
+                    cmd_close(argparse.Namespace(thread=item_id, by="user"))
+                cmd_reopen(argparse.Namespace(thread=thread_id, by="user"))
+                filter_mode.set("open")
+                msg_var.set(f"Đã mở lại việc {thread_id}.")
+            else:
+                missing = pending_report_agents(state)
+                if missing and not messagebox.askyesno(
+                        "Đóng khi chưa có báo cáo?",
+                        "CHƯA CÓ BÁO CÁO hoàn tất từ: "
+                        + ", ".join(agent.upper() for agent in missing)
+                        + ".\n\nBạn vẫn muốn đóng việc này?",
+                        parent=root, default="no"):
+                    return
+                cmd_close(argparse.Namespace(thread=thread_id, by="user"))
+                filter_mode.set("closed")
+                msg_var.set(f"Đã đóng việc {thread_id}; ô chat đã khóa.")
+            state_ref["ids"] = []
+            state_ref["sig"] = None
+        except (SystemExit, OSError) as exc:
+            for item_id, old_status in displaced:
+                try:
+                    _append(_thread_path(item_id), {
+                        "kind": "meta_update", "at": _now(),
+                        "status": old_status,
+                        "reason": "hoàn tác vì không mở lại được việc khác",
+                    })
+                except OSError:
+                    pass
+            msg_var.set(str(exc))
+
+    lifecycle_btn = tk.Button(row, text="ĐÓNG VIỆC", width=14,
+                              command=change_item_lifecycle)
+    lifecycle_btn.pack(side="left", padx=(6, 0))
+
+    def return_to_active_item():
+        active = filtered_thread_ids(state_ref["project"], "open")
+        if not active:
+            msg_var.set("Dự án này chưa có việc đang mở.")
+            return
+        filter_mode.set("open")
+        state_ref["current"] = active[0]
+        state_ref["ids"] = []
+        state_ref["sig"] = None
+        msg_var.set("Đã quay về việc đang mở.")
+
+    back_active_btn = tk.Button(
+        row, text="QUAY VỀ VIỆC ĐANG MỞ", width=22,
+        command=return_to_active_item,
+    )
 
     def open_project():
         chosen = filedialog.askdirectory(parent=root, title="Chọn dự án")
@@ -1746,6 +2111,33 @@ def cmd_view(args):
             subprocess.Popen(project_view_command(chosen), cwd=canonical_project(chosen))
         except (InvalidStateError, OSError, json.JSONDecodeError) as exc:
             status_var.set(f"LỖI: {exc}")
+
+    def apply_item_controls(state):
+        controls = work_item_controls(
+            state, pending_new=bool(state_ref.get("pending_new")),
+        )
+        say.configure(state="normal" if controls["chat"] else "disabled")
+        send_btn.configure(state="normal" if controls["chat"] else "disabled")
+        discussion_btn.configure(
+            state="normal" if controls["discussion"] else "disabled",
+        )
+        decide_btn.configure(state="normal" if controls["decide"] else "disabled")
+        lifecycle_btn.configure(
+            text="MỞ LẠI" if controls["reopen"] else "ĐÓNG VIỆC",
+            state="normal" if controls["decide"] else "disabled",
+        )
+        closed = bool(state and state.get("status") == "closed")
+        debate_btn.configure(state="disabled" if closed else "normal")
+        extend_btn.configure(state="disabled" if closed else "normal")
+        active_elsewhere = bool(
+            closed and active_thread_ids(
+                state_ref["project"], exclude=state.get("id"),
+            )
+        )
+        if active_elsewhere:
+            back_active_btn.pack(side="left", padx=(6, 0))
+        else:
+            back_active_btn.pack_forget()
 
     def refresh():
         if consume_project_focus(bridge_paths, state_ref["project"]):
@@ -1766,37 +2158,17 @@ def cmd_view(args):
         else:
             nudge_var.set("")
             nudge.pack_forget()
-        # Viec DANG MO len dau (moi nhat truoc), viec xong xuong duoi va an
-        # duoc. Truoc day xep theo ten nen viec dang lam chim giua dong viec
-        # cu - chu du an khong biet go vao dau.
+        # Ba bo loc tach ro viec dang mo va da dong. Trong moi nhom, viec moi
+        # nhat nam tren cung.
         raw_ids = thread_ids_for_project(state_ref["project"])
-        live, done = [], []
-        for thread_id in raw_ids:
-            st = fold(_read_events(thread_id))
-            (done if st["status"] == "closed" else live).append(thread_id)
-        live.reverse()
-        done.reverse()
-        ids = live if hide_done.get() else live + done
-        # Viec DANG CHON khong bao gio bi an, du da xong. Truoc day chu du an
-        # bam CHOT xong la viec thanh 'closed' roi bi loc mat ngay - quyet
-        # dinh vua ghi bien mat truoc mat ho.
-        cur = state_ref.get("current")
-        if cur and cur not in ids and cur in raw_ids:
-            ids = [cur] + ids
+        ids = filtered_thread_ids(state_ref["project"], filter_mode.get())
         if ids != state_ref["ids"]:
             state_ref["ids"] = ids
             keep = state_ref["current"]
             listbox.delete(0, "end")
             for thread_id in ids:
                 st = fold(_read_events(thread_id))
-                if st["status"] == "closed":
-                    mark = "xong"
-                elif discussion_active(st):
-                    mark = "THẢO LUẬN"
-                elif st["status"] == "awaiting_decision":
-                    mark = "CHỜ CHỐT"
-                else:
-                    mark = "ĐANG MỞ"
+                mark = work_item_mark(st)
                 listbox.insert("end", f"[{mark}] {st['title'][:30]}")
                 if st["status"] != "closed":
                     listbox.itemconfig("end", foreground="#0a6b2f")
@@ -1820,6 +2192,11 @@ def cmd_view(args):
                 listbox.selection_set(0)
             except tk.TclError:
                 pass
+        selected_state = (
+            fold(_read_events(state_ref["current"]))
+            if state_ref.get("current") else None
+        )
+        apply_item_controls(selected_state)
         if not state_ref["ids"]:
             text.configure(state="normal")
             text.delete("1.0", "end")
@@ -1868,8 +2245,8 @@ def cmd_view(args):
             # lai moi 2 giay roi text.see("end") -> dang doc o tren bi keo
             # xuong day lien tuc.
             sig = (
-                thread_id, len(st["messages"]), st["status"],
-                st.get("debate_allowed"),
+                thread_id, len(st["messages"]), len(st["reports"]), st["status"],
+                st.get("debate_allowed"), bool(state_ref.get("pending_new")),
                 tuple(get_presence(a).get("state") for a in ("claude", "codex")),
             )
             if sig == state_ref.get("sig"):
@@ -1894,15 +2271,37 @@ def cmd_view(args):
                 "end",
                 f"{thread_id}  |  {st['status']}  |  tối đa "
                 f"{st['max_rounds']} vòng/bên  |  người chốt: "
-                f"{st['decider']}\n\n")
-            for m in st["messages"]:
-                sender = str(m.get("from") or "?")
-                tag = "CHỐT" if m.get("kind") == "decision" else (
-                    "ĐỒNG Ý" if m.get("agree") else f"vòng {m.get('round')}")
-                text.insert("end", f"[{sender}] {m.get('at')}  ({tag})\n",
+                f"{st['decider']}")
+            if st["reports"]:
+                report_label = ("CẦN BẠN" if st["reports"][-1].get("status") == "needs_user"
+                                else "HOÀN TẤT")
+                text.insert("end", f"  |  báo cáo: {report_label}")
+            text.insert("end", "\n\n")
+            for event in st["timeline"]:
+                sender = str(event.get("from") or "?")
+                if event.get("kind") == "report":
+                    report_label = ("CẦN BẠN" if event.get("status") == "needs_user"
+                                    else "HOÀN TẤT")
+                    tag = f"BÁO CÁO {report_label} · CHỐT #{event.get('decision_index')}"
+                else:
+                    tag = "CHỐT" if event.get("kind") == "decision" else (
+                        "ĐỒNG Ý" if event.get("agree") else f"vòng {event.get('round')}")
+                text.insert("end", f"[{sender}] {event.get('at')}  ({tag})\n",
                             (sender if sender in ("claude", "codex", "user")
                              else "head"))
-                text.insert("end", (m.get("text") or "").rstrip() + "\n\n")
+                text.insert("end", (event.get("text") or "").rstrip() + "\n\n")
+            if (st["reports"] and st["reports"][-1].get("status") == "needs_user"
+                    and st.get("status") == "closed"):
+                lifecycle_btn.configure(text="MỞ LẠI · CẦN BẠN")
+                text.insert(
+                    "end", ">>> Agent cần bạn phản hồi. Bấm MỞ LẠI để tiếp tục chat. <<<\n",
+                    "warn",
+                )
+            if st.get("status") == "closed":
+                text.insert(
+                    "end", ">>> CHỈ XEM — việc đã đóng, ô chat bị khóa. <<<\n",
+                    "warn",
+                )
             if discussion_active(st):
                 debate_btn.configure(text="DỪNG TRAO ĐỔI" if st.get("debate_allowed")
                                      else "CHO HAI ĐỨA TRAO ĐỔI")
@@ -2022,7 +2421,7 @@ def build_parser():
     o.add_argument(
         "--agree",
         action="store_true",
-        help="Ghi dong thuan; chi nguoi chot moi dong duoc thread",
+        help="Ghi đồng thuận; việc vẫn mở cho đến khi chủ dự án đóng",
     )
     o.add_argument("--reply-through", type=int)
     add_body(o)
@@ -2036,12 +2435,32 @@ def build_parser():
     a.add_argument("--reply-through", type=int, required=True)
     a.set_defaults(func=cmd_ack)
 
-    d = sub.add_parser("decide", help="Chot cuoi cung va dong thread")
+    rp = sub.add_parser("report", help="Báo cáo một chiều cho quyết định được giao")
+    rp.add_argument("thread")
+    rp.add_argument(
+        "--from", dest="sender", required=True, choices=("claude", "codex"),
+    )
+    rp.add_argument("--decision-index", type=int, required=True)
+    rp.add_argument("--status", required=True, choices=("done", "needs_user"))
+    add_body(rp)
+    rp.set_defaults(func=cmd_report)
+
+    d = sub.add_parser("decide", help="Ghi quyết định; không tự đóng việc")
     d.add_argument("thread")
     d.add_argument("--by", default="user", choices=AGENTS)
     d.add_argument("--assignee", required=True, choices=("codex", "claude", "both", "none"))
     add_body(d)
     d.set_defaults(func=cmd_decide)
+
+    cl = sub.add_parser("close", help="Đóng việc và khóa chat")
+    cl.add_argument("thread")
+    cl.add_argument("--by", required=True, choices=AGENTS)
+    cl.set_defaults(func=cmd_close)
+
+    ro = sub.add_parser("reopen", help="Mở lại một việc đã đóng")
+    ro.add_argument("thread")
+    ro.add_argument("--by", required=True, choices=AGENTS)
+    ro.set_defaults(func=cmd_reopen)
 
     r = sub.add_parser("read", help="Doc tin chua doc cua mot agent")
     r.add_argument("--project", required=True)
@@ -2084,7 +2503,7 @@ def build_parser():
                     help="Dong lai quyen trao doi")
     al.set_defaults(func=cmd_allow)
 
-    ex = sub.add_parser("extend", help="Cho them luot tranh luan; mo lai viec")
+    ex = sub.add_parser("extend", help="Cho thêm lượt; không đổi trạng thái việc")
     ex.add_argument("thread")
     ex.add_argument("--by", required=True, choices=AGENTS)
     ex.add_argument("--rounds", type=int, default=3)

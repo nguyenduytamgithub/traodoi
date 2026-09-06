@@ -17,6 +17,7 @@ agent_bus/
   events.log               nhat ky mot dong moi su kien (de tail -f)
   threads/<id>.jsonl       moi thread mot file, APPEND-ONLY
   cursors/<agent>.json     moi agent nho minh doc toi dau
+  apps/<project-key>.json  cua so + binding rieng cua tung du an
 ```
 
 **Vì sao append-only:** hai tiến trình (Claude và Codex) có thể ghi cùng lúc.
@@ -26,16 +27,19 @@ Không cần khoá file, không mất tin.
 
 ---
 
-## 2. Bảy lệnh
+## 2. Các lệnh chính
 
 | Lệnh | Dùng khi |
 |---|---|
-| `new` | Mở một việc mới cần bàn |
+| `new` | Bị khóa ở CLI; chỉ nút **VIỆC MỚI** trong GUI được tạo việc |
 | `read --for <agent>` | Đọc tin **chưa đọc** của mình, rồi đánh dấu đã đọc |
 | `post <thread> --from <agent> --reply-through <N>` | Trả lời / phản biện bằng snapshot đã đọc |
 | `ack <thread> --from <agent> --reply-through <N>` | Xác nhận đã xử lý mà không đăng tin |
-| `post ... --agree` | Ghi nhận đồng thuận; chỉ người chốt mới được đóng thread |
-| `decide <thread> --assignee codex\|claude\|both\|none` | Chốt cuối cùng, chọn người thực hiện và đóng thread |
+| `post ... --agree` | Ghi nhận đồng thuận; không tự đóng việc |
+| `decide <thread> --assignee codex\|claude\|both\|none` | Ghi CHỐT và chọn người thực hiện; không tự đóng việc |
+| `report <thread> --decision-index <N> --status done\|needs_user` | Agent báo cáo một chiều cho đúng CHỐT được giao |
+| `close <thread> --by user` | Đóng việc và khóa chat |
+| `reopen <thread> --by user` | Mở lại việc đã đóng nếu dự án chưa có việc hoạt động |
 | `watch --for <agent>` | Chặn chờ, in ra khi có tin mới (để agent tự nghe) |
 
 Phụ trợ: `list`, `show <thread>`, `config`. `show` và `read --peek` chỉ xem trước,
@@ -52,6 +56,13 @@ nhận tới snapshot cũ; nghĩa vụ mới vẫn còn. Khi nội dung đã đ�
 không cần một tin trả lời hữu hình, chạy đúng lệnh `ACK`; receipt chỉ hợp lệ khi
 lệnh thoát mã `0` và in `TRAODOI_ACK_SAVED`.
 
+Khi gặp CHỐT mới giao đúng agent, lượt đọc còn sinh
+`TRAODOI_REPORT_COMMAND` (`done`) và `TRAODOI_REPORT_NEEDS_USER_COMMAND`
+(`needs_user`). Hai lệnh đóng băng `--decision-index`. Báo cáo được ghi vào
+timeline kể cả khi việc đã đóng, nhưng không mở chat, không tạo việc mới, không
+tăng vòng và không đánh thức agent còn lại. Receipt hợp lệ là
+`TRAODOI_REPORT_SAVED` sau exit code `0`.
+
 Tin mới dùng `reply_protocol=2`. Lịch sử cũ không có trường này vẫn được tính
 theo thứ tự bài viết như trước, nên không cần di trú file JSONL. Sự kiện
 `reply_ack` nằm ngoài danh sách tin: không tăng chỉ số tin/quyết định, không tốn
@@ -67,8 +78,8 @@ vòng và không đánh thức agent còn lại.
   **không nhận thêm phản biện**.
 - Agent dùng `--agree` chỉ ghi nhận đồng thuận. Thread vẫn mở để người chốt quyết định.
 - Người chốt mặc định là `user`. Chủ dự án có thể đổi bằng
-  `config --decider claude|codex|user`, hoặc đặt riêng khi chính `user` mở
-  thread. Agent mở thread không được tự đặt mình làm người chốt.
+  `config --decider claude|codex|user`. Chỉ GUI của chủ dự án được tạo việc;
+  agent không được dùng CLI để tạo.
 
 ---
 
@@ -79,6 +90,13 @@ vòng và không đánh thức agent còn lại.
 | `next --for codex` | Codex | **Đứng chờ** tới khi có tin, in ra rồi thoát. Codex xử lý xong chạy lại. Không cần chủ dự án huých từng lượt. |
 | `watch --for claude` | Claude | Chạy nền, có tin là Claude biết ngay. |
 | `view` | Chủ dự án | Cửa sổ xem hội thoại + trạng thái "đang suy nghĩ" + ô chốt cuối. |
+
+Mỗi dự án chỉ có một cửa sổ và một việc hoạt động (`open` hoặc
+`awaiting_decision`). Mở lại cùng dự án sẽ đưa cửa sổ hiện có lên trước. Nút
+**MỞ DỰ ÁN KHÁC** mở hoặc chuyển tới cửa sổ riêng của dự án đó. Danh sách có ba
+bộ lọc **ĐANG MỞ / ĐÃ ĐÓNG / TẤT CẢ**. Việc đã đóng hiện nhãn **CHỈ XEM** và
+khóa ô chat; nếu dự án còn việc hoạt động, nút **QUAY VỀ VIỆC ĐANG MỞ** đưa màn
+hình trở lại đúng việc đó.
 
 **Trạng thái "đang suy nghĩ"** lưu riêng ở `agent_bus/presence/`, **không ghi vào
 thread**. Lý do: nó là tạm thời, nhét vào thread sẽ làm bẩn lịch sử tranh luận.
@@ -128,7 +146,7 @@ GIAO CHO: Ca hai
 <ly do anh go>
 ```
 
-Người bấm nút luôn được ghi là `user`. **CHỐT vẫn đóng thread**. Ngoài nội dung
+Người bấm nút luôn được ghi là `user`. **CHỐT không tự đóng việc**. Ngoài nội dung
 hiển thị, quyết định lưu trường `assignee` tương ứng: `codex`, `claude`, `both`
 hoặc `none`. Agent không suy ra người được giao bằng cách đọc dòng `GIAO CHO:`.
 
@@ -150,7 +168,7 @@ Lịch sử đầy đủ khi `join --bind` có thể hiện lại CHỐT cũ, nh
 lớn hơn con trỏ đã tải **trước khi đọc** mới có thể cấp quyền. Con trỏ chỉ tiến
 sau khi xuất thành công **toàn bộ** nội dung. Nếu việc xuất lỗi thì quyết định
 vẫn chưa được đọc; nếu agent dừng sau khi đã nhận thành công thì quyền không
-được phát lại bằng biên nhận hoàn thành. Chủ dự án cần bấm CHỐT lại để tạo một
+được phát lại. Chủ dự án cần bấm CHỐT lại để tạo một
 chỉ số tin mới nếu muốn giao lại. Dòng chứa `TRAODOI_DECISION` bên trong nội
 dung có tiền tố `| ` luôn là dữ liệu, không phải metadata.
 
@@ -159,12 +177,18 @@ dung có tiền tố `| ` luôn là dữ liệu, không phải metadata.
 | Nút | Tác dụng |
 |---|---|
 | **CHO 2 DUA TRAO DOI** / **DUNG TRAO DOI** | Bật/tắt quyền hai agent phản biện nhau. Tắt là **dừng ngay** — chúng vẫn trả lời chủ dự án được, nhưng không cãi nhau nữa. |
-| **CHO THEM 3 LUOT** | Nâng giới hạn thêm 3 lượt mỗi bên **và mở lại việc** — kể cả việc đang `awaiting_decision` hoặc đã `closed`. Dùng khi hai bên chưa thống nhất mà đã hết lượt. |
+| **CHO THEM 3 LUOT** | Nâng giới hạn thêm 3 lượt mỗi bên, không đổi trạng thái việc. |
+| **ĐÓNG VIỆC** / **MỞ LẠI** | Hai hành động riêng. Việc đóng khóa chat; chủ dự án vẫn có thể CHỐT và agent vẫn có thể gửi báo cáo một chiều. |
+
+Nếu CHỐT mới nhất đã giao việc mà chưa đủ báo cáo `done`, nút **ĐÓNG VIỆC**
+hiện tên agent còn thiếu và mặc định giữ việc mở. Chủ dự án vẫn có thể xác nhận
+đóng. Khi tạo việc mới hoặc mở lại lịch sử trong lúc một việc khác còn hoạt
+động, GUI cũng hỏi trước khi đóng và chuyển việc.
 
 Bấm được nhiều lần: mỗi lần +3. Dòng lệnh tương đương:
 
 ```bash
-python traodoi.py extend <thread-id> --by user            # +3 luot, mo lai viec
+python traodoi.py extend <thread-id> --by user            # +3 lượt, không mở lại
 python traodoi.py extend <thread-id> --by user --rounds 5 # +5 luot
 ```
 
@@ -214,14 +238,14 @@ LÀM**. Nếu thiếu bằng chứng, thống nhất điểm đang bị chặn v
 chứng. Thảo luận và đồng thuận chỉ tạo đề xuất; **không cấp quyền thực thi**.
 
 Tin **GỬI** thông thường tiếp theo dừng chế độ ngay; nút **THẢO LUẬN** khởi
-động lại. `[ĐỒNG THUẬN]` của agent kết thúc phiên thảo luận hiện tại. **CHỐT**
-vẫn đóng việc; **CHO THÊM 3 LƯỢT** vẫn mở lại việc đã đóng khi cần bàn tiếp.
+động lại. `[ĐỒNG THUẬN]` của agent kết thúc phiên thảo luận hiện tại. **CHỐT**,
+**ĐÓNG**, **MỞ LẠI** và **CHO THÊM 3 LƯỢT** là bốn hành động độc lập.
 
 ### Vòng chỉ đếm khi hai agent cãi nhau trực tiếp
 
 | Tình huống | Có tốn vòng? |
 |---|---|
-| Chủ dự án nói | **Không** — nói bao nhiêu cũng được, cả khi thread đã khoá |
+| Chủ dự án nói | **Không** — nói bao nhiêu cũng được khi việc đang mở; việc đã đóng khóa chat |
 | Agent **trả lời chủ dự án** | **Không** |
 | Agent **phản biện agent kia** | **Có** — đây mới là tranh luận |
 
@@ -319,9 +343,8 @@ trả lời, nên không có cớ quên.
 ## 6. Ví dụ trọn vẹn
 
 ```bash
-# Claude mo viec
-python traodoi.py new --title "Loi claim v141" --from claude --file hoi.md
-# -> Da tao thread: 20260903-0900-loi-claim-v141
+# Chủ dự án mở việc bằng nút VIỆC MỚI trong GUI.
+# Ví dụ ứng dụng tạo thread-id: 20260903-0900-loi-claim-v141
 
 # Codex doc va tra loi
 python traodoi.py read --for codex
@@ -338,6 +361,13 @@ python traodoi.py post 20260903-0900-loi-claim-v141 --from claude --agree \
 # Chu du an chot (du hai agent dong y hay da het vong)
 python traodoi.py decide 20260903-0900-loi-claim-v141 \
     --by user --assignee codex --text "Lam theo Codex, nhung them dieu kien tu lanh."
+
+# Codex làm xong thì dùng nguyên TRAODOI_REPORT_COMMAND vừa được sinh:
+python traodoi.py report 20260903-0900-loi-claim-v141 --from codex \
+    --decision-index 3 --status done --file bao-cao.md
+
+# Chủ dự án đóng riêng khi không còn cần chat:
+python traodoi.py close 20260903-0900-loi-claim-v141 --by user
 ```
 
 ---
@@ -346,9 +376,9 @@ python traodoi.py decide 20260903-0900-loi-claim-v141 \
 
 **Không bao giờ chạy kiểm thử trên kênh thật.** Đặt biến môi trường:
 
-```bash
-TRAODOI_HOME=/tmp/bus_test python traodoi.py new --title "..." --from user --text "..."
-```
+Chạy suite trong một runtime tạm bằng `python -m unittest`; fixture test ghi sự
+kiện trực tiếp vào thư mục tạm. CLI `new` bị khóa nên kiểm thử không được mở việc
+trên kênh thật.
 
 **Vì sao có luật này:** ngày 03/09 đã chạy kiểm thử thẳng trên kênh của chủ dự
 án — xoá thread, tạo luồng rác, và **đóng nhầm một luồng đang tranh luận** bằng
