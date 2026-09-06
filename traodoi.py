@@ -32,9 +32,9 @@ import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 from traodoi_bridge import (InvalidStateError, QueueResult, RuntimePaths, active_channel,
-    bind_session, canonical_project, channel_message_count, listener_status,
-    queue_codex_once, remembered_project, touch_app, wait_for_unread,
-    write_mapping_atomic)
+    bind_session, canonical_project, channel_message_count, consume_project_focus,
+    listener_status, project_window_lock, queue_codex_once, remembered_project,
+    request_project_focus, touch_app, wait_for_unread, write_mapping_atomic)
 
 # Kiem thu PHAI tro sang thu muc khac bang bien moi truong TRAODOI_HOME.
 # Da xay ra that 03/09: chay kiem thu thang tren kenh that lam xoa thread,
@@ -1402,6 +1402,17 @@ def resolve_view_project(paths, requested, chooser):
     return canonical_project(candidate) if candidate else None
 
 
+def project_view_command(project):
+    command = [sys.executable]
+    if not getattr(sys, "frozen", False):
+        command.append(str(Path(__file__).resolve()))
+    command.extend([
+        "--home", str(Path(BUS).resolve()), "view", "--project",
+        canonical_project(project),
+    ])
+    return command
+
+
 def activate_view_project(paths, state, project, *, pid=None):
     app_state = touch_app(paths, project, "", pid=pid)
     state.update(project=app_state["project"], ids=[], current=None, sig=None,
@@ -1461,18 +1472,27 @@ def cmd_view(args):
     # Chi hien khi that su can go "tiep" - xem ham refresh ben duoi.
 
     state_ref = {"ids": [], "current": None, "sig": None,
-                 "pending_new": False, "queued": {}, "baselines": {}}
+                 "pending_new": False, "queued": {}, "baselines": {},
+                 "window_lock": None}
     try:
         project = resolve_view_project(bridge_paths, args.project, lambda:
             filedialog.askdirectory(parent=root, title="Chọn dự án"))
         if not project:
             root.destroy()
             return 0
+        state_ref["window_lock"] = project_window_lock(bridge_paths, project)
+        if state_ref["window_lock"] is None:
+            request_project_focus(bridge_paths, project)
+            root.destroy()
+            return 0
         activate_view_project(bridge_paths, state_ref, project, pid=os.getpid())
     except (InvalidStateError, OSError, json.JSONDecodeError) as exc:
+        if state_ref.get("window_lock"):
+            state_ref["window_lock"].close()
         root.destroy()
         raise SystemExit(f"Không mở được dự án: {exc}")
-    tk.Button(top, text="ĐỔI DỰ ÁN...", command=lambda: change_project()).pack(
+    root.title(f"TraoDoi — {Path(project).name}")
+    tk.Button(top, text="MỞ DỰ ÁN KHÁC...", command=lambda: open_project()).pack(
         side="right", padx=8)
 
     # Hai khung duoi duoc xep TRUOC va ghim day (side="bottom"): trong Tk,
@@ -1718,21 +1738,18 @@ def cmd_view(args):
     tk.Button(row, text="CHO THÊM 3 LƯỢT", width=18,
               command=extend_rounds).pack(side="left", padx=(6, 0))
 
-    def change_project():
+    def open_project():
         chosen = filedialog.askdirectory(parent=root, title="Chọn dự án")
         if not chosen:
             return
         try:
-            activate_view_project(bridge_paths, state_ref, chosen, pid=os.getpid())
+            subprocess.Popen(project_view_command(chosen), cwd=canonical_project(chosen))
         except (InvalidStateError, OSError, json.JSONDecodeError) as exc:
             status_var.set(f"LỖI: {exc}")
-            return
-        listbox.delete(0, "end")
-        text.configure(state="normal")
-        text.delete("1.0", "end")
-        text.configure(state="disabled")
 
     def refresh():
+        if consume_project_focus(bridge_paths, state_ref["project"]):
+            bring_to_front()
         alerts = []
         for agent in ("codex", "claude"):
             alert = semantic_nudge(agent, state_ref["project"])
@@ -1843,8 +1860,8 @@ def cmd_view(args):
             wake_error = queued.status == "WAKE_ERROR"
         status_var.set(f"Dự án: {Path(state_ref['project']).name} — "
             f"{state_ref['project']}  |  CLAUDE: " + listener_status(bridge_paths, "claude",
-            baseline=baselines["claude"]) + "  |  CODEX: " + listener_status(
-            bridge_paths, "codex", baseline=baselines["codex"], wake_error=wake_error))
+            state_ref["project"], baseline=baselines["claude"]) + "  |  CODEX: " + listener_status(
+            bridge_paths, "codex", state_ref["project"], baseline=baselines["codex"], wake_error=wake_error))
         if thread_id:
             st = fold(_read_events(thread_id))
             # Chu ky noi dung: chi ve lai khi that su co gi doi. Truoc day ve
@@ -1943,6 +1960,8 @@ def cmd_view(args):
             touch_app(bridge_paths, state_ref["project"],
                       state_ref["current"] or "", pid=os.getpid(), now=0)
         except Exception: pass
+        if state_ref.get("window_lock"):
+            state_ref["window_lock"].close()
         root.destroy()
 
     root.protocol("WM_DELETE_WINDOW", close_view)

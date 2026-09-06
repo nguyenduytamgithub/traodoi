@@ -23,6 +23,20 @@ class RuntimePaths:
     def bindings_file(self) -> Path:
         return self.home / "bindings.json"
 
+    @property
+    def apps_dir(self) -> Path:
+        return self.home / "apps"
+
+    def app_file(self, project) -> Path:
+        canonical = str(_project(project))
+        key = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        return self.apps_dir / f"{key}.json"
+
+    def focus_file(self, project) -> Path:
+        canonical = str(_project(project))
+        key = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        return self.home / "focus" / f"{key}.json"
+
     @classmethod
     def resolve(cls) -> RuntimePaths:
         override = os.environ.get("TRAODOI_HOME")
@@ -73,46 +87,58 @@ def _remember_binding(paths, project, claude_session, codex_session):
 def remembered_project(paths):
     project = _read_bindings(paths)["last_project"]
     return canonical_project(project) if project else None
-def _read_app(paths):
-    state = read_mapping(paths.home / "app.json"); heartbeat = state.get("heartbeat_at")
+def _read_app(paths, project=None):
+    canonical = (str(_project(project)) if project is not None
+                 else remembered_project(paths))
+    if not canonical:
+        return {}
+    path = paths.app_file(canonical)
+    state = read_mapping(path)
+    if not state:
+        legacy = read_mapping(paths.home / "app.json")
+        if (legacy.get("project")
+                and str(_project(legacy["project"])) == canonical):
+            state = legacy
+    heartbeat = state.get("heartbeat_at")
     invalid = state and (set(state) != _APP_FIELDS or isinstance(heartbeat, bool)
         or not isinstance(heartbeat, (int, float))
         or not isinstance(state.get("project"), str)
+        or str(_project(state.get("project"))) != canonical
         or not isinstance(state.get("channel"), str))
     if invalid:
-        raise InvalidStateError("Invalid app.json")
+        raise InvalidStateError(f"Invalid project app state: {path}")
     return state
 def _app_live(state, now=None):
     return bool(state) and (time.time() if now is None else now) - state["heartbeat_at"] <= 30
 def touch_app(paths, project, channel, *, pid=None, now=None):
-    current = _read_app(paths); canonical = _current_project(project)
+    canonical = _current_project(project)
+    current = _read_app(paths, canonical)
     bindings = _read_bindings(paths)
     app_pid = os.getpid() if pid is None else pid
-    same = bool(current.get("project")) and str(_project(current["project"])) == canonical
     remembered = bindings["projects"].get(canonical, {})
     state = {"pid": app_pid, "heartbeat_at": time.time() if now is None else now,
              "project": canonical, "channel": channel,
-             "claude_session": current.get("claude_session") if same else remembered.get("claude_session"),
-             "codex_session": current.get("codex_session") if same else remembered.get("codex_session")}
+             "claude_session": current.get("claude_session", remembered.get("claude_session")),
+             "codex_session": current.get("codex_session", remembered.get("codex_session"))}
     _remember_binding(paths, canonical, state["claude_session"], state["codex_session"])
-    write_mapping_atomic(paths.home / "app.json", state)
+    write_mapping_atomic(paths.app_file(canonical), state)
     return state
 def bind_session(paths, agent, project, session, *, now=None):
     if agent not in {"claude", "codex"} or not session:
         return None
-    state = _read_app(paths)
     canonical = str(_project(project))
-    if (not _app_live(state, now) or str(_project(state["project"])) != canonical
-            or not state["channel"]):
+    state = _read_app(paths, canonical)
+    if not _app_live(state, now) or not state["channel"]:
         return None
     state["project"] = canonical
     state[f"{agent}_session"] = session
     _remember_binding(paths, canonical, state.get("claude_session"), state.get("codex_session"))
-    write_mapping_atomic(paths.home / "app.json", state)
+    write_mapping_atomic(paths.app_file(canonical), state)
     return state["channel"]
 def active_channel(paths, agent, project, session, *, now=None):
-    state = _read_app(paths)
-    if (not _app_live(state, now) or _project(state["project"]) != _project(project)
+    canonical = _current_project(project)
+    state = _read_app(paths, canonical)
+    if (not _app_live(state, now) or str(_project(state["project"])) != canonical
             or state.get(f"{agent}_session") != session):
         return None
     return state["channel"] or None
@@ -149,9 +175,10 @@ def _cursor_position(paths, agent, channel):
         return int(read_mapping(paths.home / "cursors" / f"{agent}.json").get(channel, 0))
     except (InvalidStateError, OSError, ValueError, json.JSONDecodeError):
         return 0
-def listener_status(paths, agent, *, baseline=None, wake_error=False, now=None):
+def listener_status(paths, agent, project=None, *, baseline=None, wake_error=False,
+                    now=None):
     try:
-        state = _read_app(paths)
+        state = _read_app(paths, project)
         if not state or not state.get(f"{agent}_session") or not state["channel"]:
             return "CHƯA KẾT NỐI"
         if wake_error:
@@ -179,6 +206,27 @@ def session_lock(paths, session):
         return handle
     except OSError:
         handle.close(); return None
+def project_window_lock(paths, project):
+    return session_lock(paths, "view:" + _current_project(project))
+def request_project_focus(paths, project, *, now=None):
+    canonical = _current_project(project)
+    write_mapping_atomic(paths.focus_file(canonical), {
+        "project": canonical,
+        "requested_at": time.time() if now is None else now,
+    })
+def consume_project_focus(paths, project):
+    canonical = _current_project(project)
+    path = paths.focus_file(canonical)
+    state = read_mapping(path)
+    if not state:
+        return False
+    if (set(state) != {"project", "requested_at"}
+            or state.get("project") != canonical
+            or isinstance(state.get("requested_at"), bool)
+            or not isinstance(state.get("requested_at"), (int, float))):
+        raise InvalidStateError(f"Invalid project focus request: {path}")
+    path.unlink(missing_ok=True)
+    return True
 def wait_for_unread(paths, project, session, *, timeout=32390, interval=2,
                     after=0, exclusive=False, channel=None):
     holder = session_lock(paths, session) if exclusive else None
@@ -207,8 +255,8 @@ def resolve_codex_executable(*, local_app_data=None, which=shutil.which):
 def queue_codex_once(paths, project, *, after=0, attempted=0, executable=None,
                      runner=subprocess.Popen):
     try:
-        state = _read_app(paths)
-        if (not _app_live(state) or _project(state["project"]) != _project(project)
+        state = _read_app(paths, project)
+        if (not _app_live(state)
                 or not state.get("codex_session")):
             return QueueResult(after, attempted, "IDLE")
         upto = _unread_upto(paths, "codex", state["channel"])

@@ -171,6 +171,21 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         self.assertEqual(["thread-a"], traodoi.thread_ids_for_project(project_a))
         self.assertEqual(["thread-b"], traodoi.thread_ids_for_project(project_b))
 
+    def test_project_view_command_keeps_each_window_on_one_project(self):
+        project = self.home / "Dự án riêng"
+        project.mkdir()
+        with patch.object(traodoi.sys, "executable", "C:/Python/python.exe"), \
+                patch.object(traodoi.sys, "frozen", False, create=True):
+            command = traodoi.project_view_command(project)
+
+        self.assertEqual("C:/Python/python.exe", command[0])
+        self.assertEqual(str(Path(traodoi.__file__).resolve()), command[1])
+        self.assertEqual(
+            ["--home", str(self.home.resolve()), "view", "--project",
+             os.path.normcase(str(project.resolve()))],
+            command[2:],
+        )
+
     def test_project_filter_covers_pending_read_list_next_and_join_backlog(self):
         project_a = self.home / "A"
         project_b = self.home / "B"

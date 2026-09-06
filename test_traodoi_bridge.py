@@ -47,31 +47,113 @@ class RuntimePathsTests(unittest.TestCase):
 
         self.assertEqual(override, paths.home)
 
+
+class ProjectRuntimeTests(unittest.TestCase):
+    def test_projects_keep_independent_live_channels_and_sessions(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            paths = RuntimePaths(root / "bus")
+            project_a = root / "A"; project_a.mkdir()
+            project_b = root / "B"; project_b.mkdir()
+
+            traodoi_bridge.touch_app(paths, project_a, "thread-a", pid=1, now=100)
+            traodoi_bridge.bind_session(paths, "codex", project_a, "codex-a", now=101)
+            traodoi_bridge.touch_app(paths, project_b, "thread-b", pid=2, now=100)
+            traodoi_bridge.bind_session(paths, "codex", project_b, "codex-b", now=101)
+
+            self.assertEqual(
+                "thread-a",
+                traodoi_bridge.active_channel(
+                    paths, "codex", project_a, "codex-a", now=102,
+                ),
+            )
+            self.assertEqual(
+                "thread-b",
+                traodoi_bridge.active_channel(
+                    paths, "codex", project_b, "codex-b", now=102,
+                ),
+            )
+            self.assertNotEqual(paths.app_file(project_a), paths.app_file(project_b))
+
+    def test_legacy_app_state_is_visible_only_to_its_project(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            paths = RuntimePaths(root / "bus")
+            project_a = root / "A"; project_a.mkdir()
+            project_b = root / "B"; project_b.mkdir()
+            write_mapping_atomic(paths.home / "app.json", {
+                "pid": 1, "heartbeat_at": 100,
+                "project": traodoi_bridge.canonical_project(project_a),
+                "channel": "legacy-a", "claude_session": None,
+                "codex_session": "codex-a",
+            })
+
+            self.assertEqual(
+                "legacy-a",
+                traodoi_bridge.active_channel(
+                    paths, "codex", project_a, "codex-a", now=101,
+                ),
+            )
+            self.assertIsNone(traodoi_bridge.active_channel(
+                paths, "codex", project_b, "codex-a", now=101,
+            ))
+
+    def test_project_window_locks_are_scoped_and_focus_is_consumed_once(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            paths = RuntimePaths(root / "bus")
+            project_a = root / "A"; project_a.mkdir()
+            project_b = root / "B"; project_b.mkdir()
+
+            first = traodoi_bridge.project_window_lock(paths, project_a)
+            self.assertIsNotNone(first)
+            second_project = traodoi_bridge.project_window_lock(paths, project_b)
+            self.assertIsNotNone(second_project)
+            try:
+                code = (
+                    "from pathlib import Path; import traodoi_bridge as b; "
+                    f"p=b.RuntimePaths(Path({str(paths.home)!r})); "
+                    f"h=b.project_window_lock(p, Path({str(project_a)!r})); "
+                    "print(bool(h)); h and h.close()"
+                )
+                busy = subprocess.run(
+                    [sys.executable, "-c", code], cwd=Path(__file__).parent,
+                    capture_output=True, text=True, encoding="utf-8", check=True,
+                ).stdout.strip()
+                self.assertEqual("False", busy)
+            finally:
+                first.close()
+                second_project.close()
+
+            traodoi_bridge.request_project_focus(paths, project_a)
+            self.assertTrue(traodoi_bridge.consume_project_focus(paths, project_a))
+            self.assertFalse(traodoi_bridge.consume_project_focus(paths, project_a))
+
     def test_app_binding_and_status_follow_the_visible_app_lifecycle(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             paths = RuntimePaths(Path(temp_dir)); project = Path(temp_dir) / "project"
             project.mkdir()
             traodoi_bridge.touch_app(paths, project, "channel-a", pid=41, now=100)
-            self.assertEqual("CHƯA KẾT NỐI", traodoi_bridge.listener_status(paths, "claude", now=101))
+            self.assertEqual("CHƯA KẾT NỐI", traodoi_bridge.listener_status(paths, "claude", project, now=101))
             self.assertEqual("channel-a", traodoi_bridge.bind_session(paths, "claude", project, "session-a", now=102))
             traodoi_bridge.bind_session(paths, "codex", project, "session-b", now=102)
             switched = traodoi_bridge.touch_app(paths, project, "channel-b", pid=41, now=103)
             self.assertEqual(("session-a", "session-b"), (switched["claude_session"], switched["codex_session"]))
-            self.assertEqual("ĐÃ NHỚ, CHƯA KIỂM TRA", traodoi_bridge.listener_status(paths, "claude", now=110))
+            self.assertEqual("ĐÃ NHỚ, CHƯA KIỂM TRA", traodoi_bridge.listener_status(paths, "claude", project, now=110))
             append_jsonl(paths.home / "threads/channel-b.jsonl", {"kind": "message",
                 "from": "user", "at": "1970-01-01T00:01:45+00:00"})
-            self.assertEqual("ĐANG GỌI", traodoi_bridge.listener_status(paths, "claude", now=110))
+            self.assertEqual("ĐANG GỌI", traodoi_bridge.listener_status(paths, "claude", project, now=110))
             self.assertIsNone(traodoi_bridge.bind_session(paths, "codex", project / "other", "wrong", now=110))
-            self.assertEqual("KHÔNG PHẢN HỒI", traodoi_bridge.listener_status(paths, "claude", now=134))
+            self.assertEqual("KHÔNG PHẢN HỒI", traodoi_bridge.listener_status(paths, "claude", project, now=134))
             paths.bindings_file.unlink()
-            legacy = read_mapping(paths.home / "app.json")
+            legacy = read_mapping(paths.app_file(project))
             legacy["project"] = str(project.resolve())
-            write_mapping_atomic(paths.home / "app.json", legacy)
+            write_mapping_atomic(paths.app_file(project), legacy)
             state = traodoi_bridge.touch_app(paths, project, "channel-a", pid=42, now=140)
             self.assertEqual(("session-a", "session-b"), (state["claude_session"], state["codex_session"]))
             self.assertEqual({"pid", "heartbeat_at", "project", "channel", "claude_session", "codex_session"}, set(state))
-            (paths.home / "app.json").write_text("[]", encoding="utf-8")
-            self.assertEqual("KHÔNG PHẢN HỒI", traodoi_bridge.listener_status(paths, "claude", now=141))
+            paths.app_file(project).write_text("[]", encoding="utf-8")
+            self.assertEqual("KHÔNG PHẢN HỒI", traodoi_bridge.listener_status(paths, "claude", project, now=141))
 
     def test_bindings_are_restored_only_for_the_canonical_project(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -101,7 +183,8 @@ class RuntimePathsTests(unittest.TestCase):
                      {"claude_session": None, "codex_session": None}}},
                 read_mapping(paths.bindings_file),
             )
-            original_app = (paths.home / "app.json").read_text(encoding="utf-8")
+            app_file = paths.app_file(project)
+            original_app = app_file.read_text(encoding="utf-8")
             invalid_values = ([], {"version": 2, "last_project": None, "projects": {}},
                 {"version": 1, "last_project": None, "projects": {"wrong": {"claude_session": 7,
                     "codex_session": None}}})
@@ -110,7 +193,7 @@ class RuntimePathsTests(unittest.TestCase):
                     paths.bindings_file.write_text(json.dumps(invalid), encoding="utf-8")
                     with self.assertRaisesRegex(InvalidStateError, re.escape(str(paths.bindings_file))):
                         traodoi_bridge.touch_app(paths, project, "other", pid=2, now=101)
-                    self.assertEqual(original_app, (paths.home / "app.json").read_text(encoding="utf-8"))
+                    self.assertEqual(original_app, app_file.read_text(encoding="utf-8"))
 
     def test_canonical_and_remembered_project_are_validated(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -140,20 +223,20 @@ class RuntimePathsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             paths = RuntimePaths(Path(temp_dir) / "bus"); project = Path(temp_dir) / "project"; project.mkdir()
             traodoi_bridge.touch_app(paths, project, "chat", pid=1, now=100)
-            self.assertEqual("CHƯA KẾT NỐI", traodoi_bridge.listener_status(paths, "codex", now=100))
+            self.assertEqual("CHƯA KẾT NỐI", traodoi_bridge.listener_status(paths, "codex", project, now=100))
             traodoi_bridge.bind_session(paths, "codex", project, "codex-1", now=100)
             self.assertEqual("ĐÃ NHỚ, CHƯA KIỂM TRA",
-                traodoi_bridge.listener_status(paths, "codex", baseline=0, now=100))
+                traodoi_bridge.listener_status(paths, "codex", project, baseline=0, now=100))
             append_jsonl(paths.home / "threads/chat.jsonl",
                 {"kind": "message", "from": "user", "at": "1970-01-01T00:01:40+00:00"})
-            self.assertEqual("ĐANG GỌI", traodoi_bridge.listener_status(paths, "codex", baseline=0, now=110))
+            self.assertEqual("ĐANG GỌI", traodoi_bridge.listener_status(paths, "codex", project, baseline=0, now=110))
             traodoi_bridge.touch_app(paths, project, "chat", pid=1, now=144)
             self.assertEqual("KHÔNG PHẢN HỒI",
-                traodoi_bridge.listener_status(paths, "codex", baseline=0, now=145))
+                traodoi_bridge.listener_status(paths, "codex", project, baseline=0, now=145))
             write_mapping_atomic(paths.home / "cursors/codex.json", {"chat": 1})
-            self.assertEqual("ĐÃ ĐỌC", traodoi_bridge.listener_status(paths, "codex", baseline=0, now=145))
+            self.assertEqual("ĐÃ ĐỌC", traodoi_bridge.listener_status(paths, "codex", project, baseline=0, now=145))
             self.assertEqual("KHÔNG PHẢN HỒI (WAKE_ERROR)",
-                traodoi_bridge.listener_status(paths, "codex", baseline=0, wake_error=True, now=145))
+                traodoi_bridge.listener_status(paths, "codex", project, baseline=0, wake_error=True, now=145))
 
     def test_unread_status_survives_missing_or_invalid_timestamp(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -163,7 +246,7 @@ class RuntimePathsTests(unittest.TestCase):
             traodoi_bridge.bind_session(paths, "claude", project, "s", now=100)
             for at in (None, "not-a-date"):
                 append_jsonl(paths.home / "threads/chat.jsonl", {"kind": "message", "from": "user", "at": at})
-            self.assertEqual("ĐANG GỌI", traodoi_bridge.listener_status(paths, "claude", now=101))
+            self.assertEqual("ĐANG GỌI", traodoi_bridge.listener_status(paths, "claude", project, now=101))
 
     def test_waiter_wakes_for_unread_but_stops_when_app_is_stale(self):
         with tempfile.TemporaryDirectory() as temp_dir:
