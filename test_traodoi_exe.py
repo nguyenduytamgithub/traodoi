@@ -63,6 +63,31 @@ class EntrypointTests(unittest.TestCase):
         self.assertNotIn("python.exe", output)
         self.assertNotIn("traodoi.py", output)
 
+    def test_compiled_user_prompt_hook_keeps_structured_context_on_stdout(self):
+        traodoi_exe = importlib.import_module("traodoi_exe")
+        launcher = Path(r"C:\Program Files\TraoDoi\TraoDoi.exe")
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        structured = {
+            "hookSpecificOutput": {
+                "hookEventName": "UserPromptSubmit",
+                "additionalContext": "advisory",
+            }
+        }
+
+        def source_main(_argv, **_kwargs):
+            print(json.dumps(structured))
+            return 0
+
+        with patch.object(sys, "argv", [str(launcher)]), patch(
+            "traodoi.main", side_effect=source_main,
+        ), redirect_stderr(stderr), patch("sys.stdout", stdout):
+            result = traodoi_exe.main(["--home", "X", "hook"])
+
+        self.assertEqual(0, result)
+        self.assertEqual(structured, json.loads(stdout.getvalue()))
+        self.assertEqual("", stderr.getvalue())
+
     def test_compiled_join_uses_stderr_delivery_and_exe_reply_prefix(self):
         traodoi_exe = importlib.import_module("traodoi_exe")
         launcher = Path(r"C:\Program Files\TraoDoi\TraoDoi.exe")
@@ -98,6 +123,7 @@ class EntrypointTests(unittest.TestCase):
         result = {
             "app": Path(r"C:\Local\TraoDoi\app"),
             "build_id": "build-1",
+            "verified_build_id": "build-1",
             "backup": Path(r"C:\Users\Probe\.traodoi\backups\one"),
         }
 
@@ -295,6 +321,7 @@ class ExeHookMigrationTests(unittest.TestCase):
                         {"matcher": "all", "hooks": [unrelated, old_python, old_exe]}
                     ],
                     "Stop": [{"hooks": [old_python, unrelated, old_exe]}],
+                    "UserPromptSubmit": [{"hooks": [unrelated, old_python, old_exe]}],
                     "Other": [{"hooks": [unrelated]}],
                 },
             }
@@ -308,7 +335,10 @@ class ExeHookMigrationTests(unittest.TestCase):
             self.assertEqual("dark", data["theme"])
             self.assertEqual(original["custom"], data["custom"])
             self.assertEqual(original["hooks"]["Other"], data["hooks"]["Other"])
-            for event, timeout in (("SessionStart", 10), ("Stop", 32400)):
+            for event, timeout in (
+                ("SessionStart", 10), ("Stop", 32400),
+                ("UserPromptSubmit", 10),
+            ):
                 hooks = self.hooks_for(data, event)
                 owned = [hook for hook in hooks if installer.owned_claude_hook(hook)]
                 self.assertEqual(1, len(owned))
@@ -500,6 +530,7 @@ class ExeInstallTransactionTests(unittest.TestCase):
                     "hooks": {
                         "SessionStart": [{"matcher": "all", "hooks": [self.unrelated]}],
                         "Stop": [{"hooks": [self.unrelated]}],
+                        "UserPromptSubmit": [{"hooks": [self.unrelated]}],
                     },
                 },
                 ensure_ascii=False,
@@ -583,7 +614,7 @@ class ExeInstallTransactionTests(unittest.TestCase):
         manifest = self.traodoi_exe.verify_runtime(self.paths["app"])
         self.assertEqual(build_id, manifest["build_id"])
         claude = json.loads(self.paths["claude"].read_text(encoding="utf-8"))
-        for event in ("SessionStart", "Stop"):
+        for event in ("SessionStart", "Stop", "UserPromptSubmit"):
             hooks = [hook for group in claude["hooks"][event] for hook in group["hooks"]]
             owned = [hook for hook in hooks if self.installer.owned_claude_hook(hook)]
             self.assertEqual(1, len(owned))

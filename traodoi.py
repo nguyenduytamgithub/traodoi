@@ -1349,7 +1349,8 @@ def _render_read(args):
             print("DEBATE_REPLY_ALLOWED=" + (
                 "YES" if reply["debate_reply_allowed"] else "NO"
             ))
-            if reply["user_reply_due"] or reply["debate_reply_allowed"]:
+            if (not getattr(args, "advisory", False)
+                    and (reply["user_reply_due"] or reply["debate_reply_allowed"])):
                 snapshot = len(state["messages"])
                 command = subprocess.list2cmdline([
                     *_reply_command_prefix(args),
@@ -1454,6 +1455,30 @@ def cmd_hook(args):
         project, session = payload["cwd"], payload["session_id"]
         if not isinstance(project, str) or not isinstance(session, str): return 0
         paths = RuntimePaths(Path(BUS))
+        if event == "UserPromptSubmit":
+            channel = active_channel(paths, "claude", project, session)
+            if not channel:
+                return 0
+            read_args = argparse.Namespace(
+                agent="claude", project=project, peek=True, quiet=True,
+                thread=channel, full=False, advisory=True,
+                command_prefix=getattr(args, "command_prefix", None),
+            )
+            context, _agent, _cursor, _actionable = _render_read(read_args)
+            if context:
+                advisory = (
+                    "Bản xem trước TraoDoi này chưa được đánh dấu đã đọc. "
+                    "Trước khi trả lời, gửi tin hoặc thực hiện quyết định, hãy chạy "
+                    "lệnh join được cấu hình để nhận metadata có thẩm quyền.\n\n"
+                    + context
+                )
+                print(json.dumps({
+                    "hookSpecificOutput": {
+                        "hookEventName": "UserPromptSubmit",
+                        "additionalContext": advisory,
+                    }
+                }, ensure_ascii=False))
+            return 0
         if event == "SessionStart" and not args.listen:
             return cmd_join(argparse.Namespace(
                 agent="claude", project=project, session=session, bind=True,

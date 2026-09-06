@@ -1094,6 +1094,42 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         stopped = self.hook(payload)
         self.assertEqual(2, stopped.returncode); self.assertIn("join --as claude", stopped.stderr)
 
+    def test_user_prompt_submit_injects_advisory_without_consuming_or_granting(self):
+        self.new_thread("prompt-context")
+        self.app("prompt-context", claude="claude-prompt")
+        payload = {
+            "hook_event_name": "UserPromptSubmit",
+            "cwd": str(self.home),
+            "session_id": "claude-prompt",
+        }
+
+        result = self.hook(payload)
+
+        self.assertEqual(0, result.returncode, result.stderr)
+        structured = json.loads(result.stdout)
+        context = structured["hookSpecificOutput"]["additionalContext"]
+        self.assertEqual(
+            "UserPromptSubmit",
+            structured["hookSpecificOutput"]["hookEventName"],
+        )
+        self.assertIn("Chu du an mo viec", context)
+        self.assertIn("chưa được đánh dấu đã đọc", context)
+        for forbidden in (
+            "TRAODOI_DECISION=",
+            "TRAODOI_POST_COMMAND=",
+            "TRAODOI_ACK_COMMAND=",
+            "TRAODOI_REPORT_COMMAND=",
+        ):
+            with self.subTest(forbidden=forbidden):
+                self.assertNotIn(forbidden, context)
+        self.assertFalse((self.home / "cursors" / "claude.json").exists())
+
+        joined = self.run_cli(
+            "join", "--as", "claude", "--project", str(self.home),
+            "--session", "claude-prompt",
+        )
+        self.assertIn("Chu du an mo viec", joined.stdout)
+
     def test_async_start_ignores_history_then_wakes_for_later_post(self):
         self.new_thread("listen"); self.app("listen")
         payload = json.dumps({"hook_event_name": "SessionStart", "cwd": str(self.home),
@@ -1784,6 +1820,7 @@ class TraoDoiInstallerTests(unittest.TestCase):
             "hooks": {
                 "SessionStart": [{"matcher": "all", "hooks": [unrelated, old_owned]}],
                 "Stop": [{"hooks": [unrelated]}],
+                "UserPromptSubmit": [{"hooks": [unrelated]}],
                 "Other": [{"hooks": [unrelated]}],
             },
         }
@@ -1796,7 +1833,9 @@ class TraoDoiInstallerTests(unittest.TestCase):
         self.assertEqual("dark", data["theme"])
         self.assertEqual({"keep": True}, data["custom"])
         self.assertEqual(original["hooks"]["Other"], data["hooks"]["Other"])
-        for event, timeout in (("SessionStart", 10), ("Stop", 32400)):
+        for event, timeout in (
+            ("SessionStart", 10), ("Stop", 32400), ("UserPromptSubmit", 10),
+        ):
             hooks = [hook for group in data["hooks"][event] for hook in group["hooks"]]
             owned = [hook for hook in hooks if installer.owned_claude_hook(hook)]
             self.assertEqual(1, len(owned))
@@ -2068,7 +2107,7 @@ class TraoDoiInstallerTests(unittest.TestCase):
                 self.assertEqual(hashlib.sha256((source / name).read_bytes()).hexdigest(),
                                  manifest["files"][name])
             claude = json.loads(paths["claude"].read_text("utf-8"))
-            for event in ("SessionStart", "Stop"):
+            for event in ("SessionStart", "Stop", "UserPromptSubmit"):
                 hooks = [hook for group in claude["hooks"][event] for hook in group["hooks"]]
                 self.assertEqual(1, sum(installer.owned_claude_hook(hook) for hook in hooks))
             self.assertIn(unrelated, claude["hooks"]["Stop"][0]["hooks"])
