@@ -36,7 +36,7 @@ class EntrypointTests(unittest.TestCase):
         traodoi = importlib.import_module("traodoi")
         stderr = io.StringIO()
 
-        def source_hook(_argv):
+        def source_hook(_argv, **_kwargs):
             return traodoi.cmd_hook(SimpleNamespace(listen=False, timeout=0))
 
         launcher = Path(r"C:\Program Files\TraoDoi\TraoDoi.exe")
@@ -61,6 +61,30 @@ class EntrypointTests(unittest.TestCase):
         self.assertIn(f'[TRAODOI_WAKE] Run: "{launcher.resolve()}" --home ', output)
         self.assertNotIn("python.exe", output)
         self.assertNotIn("traodoi.py", output)
+
+    def test_compiled_join_uses_stderr_delivery_and_exe_reply_prefix(self):
+        traodoi_exe = importlib.import_module("traodoi_exe")
+        launcher = Path(r"C:\Program Files\TraoDoi\TraoDoi.exe")
+        captured = io.StringIO()
+        observed = {}
+
+        def source_main(argv, **kwargs):
+            observed["argv"] = argv
+            observed["command_prefix"] = kwargs["command_prefix"]
+            kwargs["output_writer"]("PTY payload\n")
+            return 0
+
+        argv = ["--home", "X", "join", "--as", "codex",
+                "--project", "P", "--session", "S"]
+        with patch.object(sys, "argv", [str(launcher)]), patch(
+            "traodoi.main", side_effect=source_main,
+        ), redirect_stderr(captured):
+            result = traodoi_exe.main(argv)
+
+        self.assertEqual(0, result)
+        self.assertEqual(argv, observed["argv"])
+        self.assertEqual([str(launcher.resolve())], observed["command_prefix"])
+        self.assertEqual("PTY payload\n", captured.getvalue())
 
     def test_exe_install_success_does_not_require_a_console_stream(self):
         traodoi_exe = importlib.import_module("traodoi_exe")

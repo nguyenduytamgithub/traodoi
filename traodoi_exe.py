@@ -171,7 +171,7 @@ _SOURCE_WAKE_COMMAND = re.compile(
 )
 
 
-def _is_hook_command(argv):
+def _command_name(argv):
     index = 0
     while index < len(argv):
         token = argv[index]
@@ -181,19 +181,45 @@ def _is_hook_command(argv):
         if token.startswith("--home="):
             index += 1
             continue
-        return token == "hook"
-    return False
+        return token
+    return None
+
+
+def _is_hook_command(argv):
+    return _command_name(argv) == "hook"
+
+
+def _stderr_delivery(payload):
+    if not payload:
+        return
+    written = sys.stderr.write(payload)
+    if written is not None and written != len(payload):
+        raise OSError("TraoDoi stderr delivery was incomplete")
+    sys.stderr.flush()
 
 
 def _run_traodoi(argv):
     launcher = Path(sys.argv[0]).resolve()
-    if launcher.suffix.casefold() != ".exe" or not _is_hook_command(argv):
+    if launcher.suffix.casefold() != ".exe":
+        return traodoi.main(argv)
+
+    command_name = _command_name(argv)
+    command_prefix = [str(launcher)]
+    if command_name in ("read", "join"):
+        return traodoi.main(
+            argv, output_writer=_stderr_delivery,
+            command_prefix=command_prefix,
+        )
+    if command_name != "hook":
         return traodoi.main(argv)
 
     captured = io.StringIO()
     try:
         with redirect_stderr(captured):
-            result = traodoi.main(argv)
+            result = traodoi.main(
+                argv, output_writer=_stderr_delivery,
+                command_prefix=command_prefix,
+            )
     except BaseException:
         sys.stderr.write(captured.getvalue())
         raise
