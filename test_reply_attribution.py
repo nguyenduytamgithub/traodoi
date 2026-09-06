@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -222,6 +223,18 @@ class ReplyCommandTests(TraoDoiCliTestCase):
         )
         self.assertEqual("", repeated.stdout)
 
+    def test_ack_leaves_an_operational_audit_event(self):
+        thread = self.new_thread("ack-audit")
+
+        self.run_cli(
+            "ack", thread, "--from", "codex", "--reply-through", "1",
+        )
+
+        audit = (self.home / "events.log").read_text(encoding="utf-8")
+        self.assertIn(
+            f"ACK  {thread} <- codex (im lang, khong tinh vong)", audit,
+        )
+
     def test_debate_debt_is_rendered_again_after_cursor_advanced(self):
         thread = self.new_thread("repeat-debate")
         self.join(thread)
@@ -310,6 +323,22 @@ class ReplyCommandTests(TraoDoiCliTestCase):
 
 
 class UnattributedPostGuardTests(TraoDoiCliTestCase):
+    def run_correction_command(self, error):
+        command = error.split("Chạy đúng lệnh sau:\n", 1)[1].splitlines()[0]
+        invocation = command if os.name == "nt" else shlex.split(command)
+        result = subprocess.run(
+            invocation,
+            cwd=self.script.parent,
+            env=self.env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        if result.returncode != 0:
+            self.fail(result.stdout + result.stderr)
+        self.assertIn("TRAODOI_POST_SAVED", result.stdout)
+        return result
+
     def test_missing_reply_through_rejects_text_before_append_with_exact_command(self):
         thread = self.new_thread()
         self.join(thread)
@@ -327,6 +356,11 @@ class UnattributedPostGuardTests(TraoDoiCliTestCase):
         self.assertIn("--reply-through 1", error)
         self.assertIn("--text", error)
         self.assertIn("Prepared answer", error)
+
+        self.run_correction_command(error)
+        event = self.events(thread)[-1]
+        self.assertEqual(1, event["reply_through"])
+        self.assertEqual("Prepared answer", event["text"])
 
     def test_missing_reply_through_rejects_file_before_append_with_exact_command(self):
         thread = self.new_thread("file-reply")
@@ -346,6 +380,31 @@ class UnattributedPostGuardTests(TraoDoiCliTestCase):
         self.assertIn("--reply-through 1", error)
         self.assertIn("--file", error)
         self.assertIn(str(reply_file), error)
+
+        self.run_correction_command(error)
+        event = self.events(thread)[-1]
+        self.assertEqual(1, event["reply_through"])
+        self.assertEqual("Long answer", event["text"])
+
+    def test_actionable_command_uses_the_exe_launcher_without_python(self):
+        launcher = self.home / "TraoDoi.exe"
+        args = argparse.Namespace(
+            command_prefix=None,
+            thread="reply-work",
+            sender="codex",
+            agree=False,
+            file=None,
+        )
+
+        with patch.object(sys, "argv", [str(launcher)]):
+            command = traodoi._actionable_post_command(args, 7, "Answer")
+
+        self.assertTrue(
+            command.startswith(subprocess.list2cmdline([str(launcher.resolve())])),
+            command,
+        )
+        self.assertNotIn(str(Path(sys.executable).resolve()), command)
+        self.assertIn("--reply-through 7", command)
 
     def test_missing_reply_through_without_delivered_cursor_requires_join(self):
         thread = self.new_thread("unread-reply")

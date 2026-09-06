@@ -701,6 +701,9 @@ def cmd_ack(args):
         "kind": "reply_ack", "from": args.sender, "at": at,
         "reply_through": through,
     })
+    _log_event(
+        f"ACK  {args.thread} <- {args.sender} (im lang, khong tinh vong)"
+    )
     set_presence(args.sender, "idle")
     print(
         f"TRAODOI_ACK_SAVED thread={args.thread} from={args.sender} "
