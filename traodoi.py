@@ -33,7 +33,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from traodoi_bridge import (InvalidStateError, QueueResult, RuntimePaths,
     acknowledge_project_focus, active_channel, bind_session, canonical_project,
-    channel_message_count, clear_project_window_owner, consume_project_focus,
+    channel_message_count, clear_project_window_owner,
+    consume_project_focus_requests,
     listener_status, project_window_lock, queue_codex_once,
     read_project_window_owner, remembered_project, request_project_focus,
     touch_app, wait_for_project_focus_ack, wait_for_unread,
@@ -2377,12 +2378,13 @@ def cmd_view(args):
             instance_id=state_ref["window_instance"], pid=os.getpid(),
             executable=state_ref["window_executable"],
         )
-        focus_request = consume_project_focus(
+        focus_requests = consume_project_focus_requests(
             bridge_paths, state_ref["project"],
             owner_instance=state_ref["window_instance"],
         )
-        if focus_request:
+        if focus_requests:
             bring_to_front()
+        for focus_request in focus_requests:
             acknowledge_project_focus(
                 bridge_paths, state_ref["project"],
                 owner_instance=state_ref["window_instance"],

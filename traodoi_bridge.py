@@ -33,15 +33,23 @@ class RuntimePaths:
         key = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
         return self.apps_dir / f"{key}.json"
 
-    def focus_file(self, project) -> Path:
+    def focus_requests_dir(self, project) -> Path:
         canonical = str(_project(project))
         key = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-        return self.home / "focus" / f"{key}.json"
+        return self.home / "focus" / key
 
-    def focus_ack_file(self, project) -> Path:
+    def focus_file(self, project, request_id) -> Path:
+        request_key = hashlib.sha256(str(request_id).encode("utf-8")).hexdigest()
+        return self.focus_requests_dir(project) / f"{request_key}.json"
+
+    def focus_acks_dir(self, project) -> Path:
         canonical = str(_project(project))
         key = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-        return self.home / "focus_ack" / f"{key}.json"
+        return self.home / "focus_ack" / key
+
+    def focus_ack_file(self, project, request_id) -> Path:
+        request_key = hashlib.sha256(str(request_id).encode("utf-8")).hexdigest()
+        return self.focus_acks_dir(project) / f"{request_key}.json"
 
     def window_owner_file(self, project) -> Path:
         canonical = str(_project(project))
@@ -298,26 +306,31 @@ def request_project_focus(paths, project, *, expected_owner_instance,
             or not _valid_identifier(expected_owner_instance)
             or not _valid_timestamp(request["requested_at"])):
         raise InvalidStateError("Invalid project focus request")
-    write_mapping_atomic(paths.focus_file(canonical), request)
+    write_mapping_atomic(
+        paths.focus_file(canonical, request["request_id"]), request,
+    )
     return request
 
 
-def consume_project_focus(paths, project, *, owner_instance):
+def consume_project_focus_requests(paths, project, *, owner_instance):
     canonical = _current_project(project)
-    path = paths.focus_file(canonical)
-    state = read_mapping(path)
-    if not state:
-        return None
-    if (set(state) != _FOCUS_REQUEST_FIELDS
-            or state.get("project") != canonical
-            or not _valid_identifier(state.get("request_id"))
-            or not _valid_identifier(state.get("expected_owner_instance"))
-            or not _valid_timestamp(state.get("requested_at"))):
-        raise InvalidStateError(f"Invalid project focus request: {path}")
-    if state["expected_owner_instance"] != owner_instance:
-        return None
-    path.unlink(missing_ok=True)
-    return state
+    requests = []
+    for path in sorted(paths.focus_requests_dir(canonical).glob("*.json")):
+        state = read_mapping(path)
+        if (not state
+                or set(state) != _FOCUS_REQUEST_FIELDS
+                or state.get("project") != canonical
+                or not _valid_identifier(state.get("request_id"))
+                or not _valid_identifier(state.get("expected_owner_instance"))
+                or not _valid_timestamp(state.get("requested_at"))
+                or path != paths.focus_file(canonical, state.get("request_id"))):
+            raise InvalidStateError(f"Invalid project focus request: {path}")
+        if state["expected_owner_instance"] != owner_instance:
+            continue
+        path.unlink(missing_ok=True)
+        requests.append(state)
+    requests.sort(key=lambda state: (state["requested_at"], state["request_id"]))
+    return requests
 
 
 def acknowledge_project_focus(paths, project, *, owner_instance, request_id,
@@ -332,14 +345,14 @@ def acknowledge_project_focus(paths, project, *, owner_instance, request_id,
     if (not _valid_identifier(request_id) or not _valid_identifier(owner_instance)
             or not _valid_timestamp(ack["acknowledged_at"])):
         raise InvalidStateError("Invalid project focus acknowledgement")
-    write_mapping_atomic(paths.focus_ack_file(canonical), ack)
+    write_mapping_atomic(paths.focus_ack_file(canonical, request_id), ack)
     return ack
 
 
 def consume_project_focus_ack(paths, project, *, expected_owner_instance,
                               request_id):
     canonical = _current_project(project)
-    path = paths.focus_ack_file(canonical)
+    path = paths.focus_ack_file(canonical, request_id)
     ack = read_mapping(path)
     if not ack:
         return False

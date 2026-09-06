@@ -133,13 +133,13 @@ class ProjectRuntimeTests(unittest.TestCase):
                 paths, project_a, expected_owner_instance="owner-a",
                 request_id="request-a", now=101,
             )
-            consumed = traodoi_bridge.consume_project_focus(
+            consumed = traodoi_bridge.consume_project_focus_requests(
                 paths, project_a, owner_instance="owner-a",
             )
-            self.assertEqual(request, consumed)
+            self.assertEqual([request], consumed)
             traodoi_bridge.acknowledge_project_focus(
                 paths, project_a, owner_instance="owner-a",
-                request_id=consumed["request_id"], now=102,
+                request_id=consumed[0]["request_id"], now=102,
             )
             self.assertFalse(traodoi_bridge.consume_project_focus_ack(
                 paths, project_a, expected_owner_instance="owner-a",
@@ -151,6 +151,51 @@ class ProjectRuntimeTests(unittest.TestCase):
             ))
             self.assertFalse(traodoi_bridge.consume_project_focus_ack(
                 paths, project_a, expected_owner_instance="owner-a",
+                request_id="request-a",
+            ))
+
+    def test_concurrent_focus_requests_keep_independent_acknowledgements(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            paths = RuntimePaths(root / "bus")
+            project = root / "project"; project.mkdir()
+
+            request_a = traodoi_bridge.request_project_focus(
+                paths, project, expected_owner_instance="owner-a",
+                request_id="request-a", now=101,
+            )
+            request_b = traodoi_bridge.request_project_focus(
+                paths, project, expected_owner_instance="owner-a",
+                request_id="request-b", now=102,
+            )
+
+            request_path_a = paths.focus_file(project, "request-a")
+            request_path_b = paths.focus_file(project, "request-b")
+            self.assertNotEqual(request_path_a, request_path_b)
+            self.assertTrue(request_path_a.is_file())
+            self.assertTrue(request_path_b.is_file())
+            self.assertEqual(
+                [request_a, request_b],
+                traodoi_bridge.consume_project_focus_requests(
+                    paths, project, owner_instance="owner-a",
+                ),
+            )
+
+            for request in (request_a, request_b):
+                traodoi_bridge.acknowledge_project_focus(
+                    paths, project, owner_instance="owner-a",
+                    request_id=request["request_id"], now=103,
+                )
+            self.assertTrue(traodoi_bridge.consume_project_focus_ack(
+                paths, project, expected_owner_instance="owner-a",
+                request_id="request-a",
+            ))
+            self.assertTrue(traodoi_bridge.consume_project_focus_ack(
+                paths, project, expected_owner_instance="owner-a",
+                request_id="request-b",
+            ))
+            self.assertFalse(traodoi_bridge.consume_project_focus_ack(
+                paths, project, expected_owner_instance="owner-a",
                 request_id="request-a",
             ))
 
