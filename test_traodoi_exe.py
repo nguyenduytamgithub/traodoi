@@ -638,6 +638,53 @@ class ExeInstallTransactionTests(unittest.TestCase):
         self.assertFalse(self.paths["app"].with_name("app.installing").exists())
         self.assertFalse(self.paths["app"].with_name("app.previous").exists())
 
+    def test_redirected_destination_fails_before_any_install_mutation(self):
+        original_claude = self.paths["claude"].read_bytes()
+        original_codex = self.paths["codex"].read_bytes()
+        redirected = self.root / "Packages" / "LocalCache" / "Local" / "TraoDoi"
+        probes = dict(
+            self.probes,
+            destination_probe=lambda _path: redirected,
+        )
+
+        with self.assertRaisesRegex(
+            self.installer.InstallError,
+            "chuyển hướng.*ngoài Codex",
+        ):
+            self.install(probes=probes)
+
+        self.assertEqual(original_claude, self.paths["claude"].read_bytes())
+        self.assertEqual(original_codex, self.paths["codex"].read_bytes())
+        self.assertFalse(self.paths["app"].exists())
+        self.assertFalse(self.shortcut.exists())
+        self.assertFalse((self.home / "backups").exists())
+
+    def test_final_runtime_manifest_is_verified_after_atomic_replacement(self):
+        real_verify = self.installer._verify_exe_runtime
+
+        def mismatched_final_manifest(runtime):
+            manifest = real_verify(runtime)
+            if Path(runtime) == self.paths["app"]:
+                return dict(manifest, build_id="unexpected-final-build")
+            return manifest
+
+        with patch.object(
+            self.installer,
+            "_verify_exe_runtime",
+            side_effect=mismatched_final_manifest,
+        ):
+            with self.assertRaisesRegex(
+                self.installer.InstallError,
+                "(?i)xác minh sau cài",
+            ):
+                self.install()
+
+    def test_success_receipt_marks_the_final_runtime_as_verified(self):
+        result = self.install()
+
+        self.assertTrue(result["verified"])
+        self.assertEqual("build-a", result["verified_build_id"])
+
     def test_cleanup_keeps_validated_path_lexical_under_windows_virtualization(self):
         app = self.paths["app"]
         staging = app.with_name("app.installing")
@@ -765,6 +812,7 @@ class ExeInstallTransactionTests(unittest.TestCase):
             return_value={
                 "app": self.paths["app"],
                 "build_id": "abc",
+                "verified_build_id": "abc",
                 "backup": self.home / "backups" / "one",
             },
         ) as install_exe:

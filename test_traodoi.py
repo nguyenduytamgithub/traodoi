@@ -1927,6 +1927,41 @@ class TraoDoiInstallerTests(unittest.TestCase):
             assert_clean(valid, tk_probe=lambda: True, codex_probe=common["codex_probe"],
                          shell_probe=common["shell_probe"], writable_probe=lambda _path: False)
 
+    def test_python_preflight_rejects_a_redirected_install_destination(self):
+        import install as installer
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            env = dict(
+                os.environ,
+                USERPROFILE=str(root / "Người dùng"),
+                LOCALAPPDATA=str(root / "Local"),
+                TRAODOI_HOME=str(root / "Home"),
+            )
+            paths = installer.layout(
+                Path(__file__).parent,
+                env,
+                root / "Desktop" / "TraoDoi.lnk",
+            )
+            redirected = root / "Packages" / "LocalCache" / "Local" / "TraoDoi"
+
+            with self.assertRaisesRegex(
+                installer.InstallError,
+                "chuyển hướng.*ngoài Codex",
+            ):
+                installer.preflight(
+                    paths,
+                    tk_probe=lambda: True,
+                    codex_probe=lambda: "codex.exe",
+                    shell_probe=lambda: "powershell.exe",
+                    writable_probe=lambda _path: True,
+                    destination_probe=lambda _path: redirected,
+                )
+
+            self.assertFalse(paths["app"].exists())
+            self.assertFalse(paths["shortcut"].exists())
+            self.assertFalse((paths["home"] / "backups").exists())
+
     def test_install_copies_runtime_to_fixed_path_and_refuses_self_copy(self):
         import install as installer
 

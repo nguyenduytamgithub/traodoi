@@ -7,6 +7,7 @@ from pathlib import Path, PureWindowsPath
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 
@@ -313,6 +314,71 @@ def _lexical_absolute(path):
     return Path(os.path.abspath(os.fspath(Path(path).expanduser())))
 
 
+def _final_path_from_handle(stream):
+    """Return the filesystem path actually backing an already-open file."""
+    if os.name != "nt":
+        return _lexical_absolute(stream.name)
+    import ctypes
+    import msvcrt
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    get_final_path = kernel32.GetFinalPathNameByHandleW
+    get_final_path.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p,
+                               ctypes.c_uint32, ctypes.c_uint32]
+    get_final_path.restype = ctypes.c_uint32
+    handle = msvcrt.get_osfhandle(stream.fileno())
+    size = get_final_path(handle, None, 0, 0)
+    if not size:
+        raise OSError(ctypes.get_last_error(), "GetFinalPathNameByHandleW failed")
+    buffer = ctypes.create_unicode_buffer(size + 1)
+    written = get_final_path(handle, buffer, len(buffer), 0)
+    if not written or written >= len(buffer):
+        raise OSError(ctypes.get_last_error(), "GetFinalPathNameByHandleW failed")
+    value = buffer.value
+    if value.startswith("\\\\?\\UNC\\"):
+        value = "\\\\" + value[8:]
+    elif value.startswith("\\\\?\\"):
+        value = value[4:]
+    return _lexical_absolute(value)
+
+
+def _probe_install_destination(destination):
+    """Create a disposable handle and return its real parent directory."""
+    destination = _lexical_absolute(destination)
+    existed = destination.exists()
+    destination.mkdir(parents=True, exist_ok=True)
+    probe = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=destination, prefix=".traodoi-path-probe-", delete=False,
+        ) as stream:
+            probe = Path(stream.name)
+            return _final_path_from_handle(stream).parent
+    finally:
+        if probe is not None:
+            probe.unlink(missing_ok=True)
+        if not existed:
+            try:
+                destination.rmdir()
+            except OSError:
+                pass
+
+
+def _require_unredirected_destination(destination, destination_probe):
+    intended = _lexical_absolute(destination)
+    try:
+        actual = _lexical_absolute(destination_probe(intended))
+    except (OSError, ValueError) as exc:
+        _fail(f"Không xác minh được đường dẫn cài đặt thật ({exc})",
+              "chạy TraoDoi-Setup.exe trực tiếp ngoài Codex")
+    if os.path.normcase(str(actual)) != os.path.normcase(str(intended)):
+        _fail(
+            f"Windows đang chuyển hướng thư mục cài đặt từ {intended} sang {actual}",
+            "đóng trình cài và chạy TraoDoi-Setup.exe trực tiếp ngoài Codex",
+        )
+    return actual
+
+
 def _runtime_locations(paths):
     root = _lexical_absolute(paths["local"] / "TraoDoi")
     app = _lexical_absolute(paths["app"])
@@ -467,10 +533,12 @@ def _valid_exe_runtime(runtime):
 
 
 def preflight_exe(payload, paths, *, executable_name="TraoDoi.exe",
-                  gui_executable_name="TraoDoi-GUI.exe",
-                  codex_probe=None, shell_probe=None, writable_probe=_writable):
+                   gui_executable_name="TraoDoi-GUI.exe",
+                   codex_probe=None, shell_probe=None, writable_probe=_writable,
+                   destination_probe=_probe_install_destination):
     payload = Path(payload).resolve()
     app, _staging, _previous = _runtime_locations(paths)
+    _require_unredirected_destination(app.parent, destination_probe)
     if payload == app:
         _fail("Setup đang chạy từ thư mục đã cài", "chạy lại tệp Setup tải về")
     manifest = _verify_exe_runtime(payload)
@@ -542,6 +610,16 @@ def _stage_exe_runtime(payload, paths, manifest, *, remove_runtime):
     return previous if moved_previous else None
 
 
+def _verify_installed_exe(app, expected_manifest):
+    actual = _verify_exe_runtime(app)
+    if actual != expected_manifest:
+        _fail(
+            "Xác minh sau cài thất bại: manifest tại đích không khớp Gói Setup",
+            "đóng TraoDoi, chạy lại Setup ngoài Codex và giữ nguyên thư mục để kiểm tra",
+        )
+    return actual
+
+
 def install_exe(payload, paths, *, executable_name="TraoDoi.exe",
                 gui_executable_name="TraoDoi-GUI.exe", step_hook=None,
                 shortcut_writer=None, printer=print, probes=None, remove_runtime=None):
@@ -571,6 +649,7 @@ def install_exe(payload, paths, *, executable_name="TraoDoi.exe",
         _stage_exe_runtime(
             checks["payload"], paths, checks["manifest"], remove_runtime=remove_runtime,
         )
+    verified_manifest = _verify_installed_exe(app, checks["manifest"])
 
     backup = backup_globals(paths, checks["raw"], printer)
     step = "claude"
@@ -611,6 +690,8 @@ def install_exe(payload, paths, *, executable_name="TraoDoi.exe",
         "cleanup_pending": cleanup_pending,
         "manifest": checks["manifest"],
         "same_build": same_build,
+        "verified": True,
+        "verified_build_id": verified_manifest["build_id"],
     }
 
 
@@ -723,7 +804,10 @@ def install(paths, *, python_exe=Path(sys.executable), probes=None, step_hook=No
 
 
 def preflight(paths, *, tk_probe=_tk_ok, codex_probe=None, shell_probe=None,
-              writable_probe=_writable, python_exe=Path(sys.executable)):
+              writable_probe=_writable, python_exe=Path(sys.executable),
+              destination_probe=_probe_install_destination):
+    app, _staging, _previous = _runtime_locations(paths)
+    _require_unredirected_destination(app.parent, destination_probe)
     raw = {}
     for key in ("claude", "codex", "shortcut"):
         raw[key] = _current_bytes(paths[key])

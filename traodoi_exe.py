@@ -197,7 +197,10 @@ def install_exe_cli(argv):
         _best_effort_print(f"[LỖI] {exc}", file=sys.stderr)
         return 1
     _best_effort_print(f"Đã cài TraoDoi tại: {result['app']}")
-    _best_effort_print(f"Build: {result['build_id']} | Backup: {result['backup']}")
+    _best_effort_print(
+        f"Đã xác minh sau cài: build {result['verified_build_id']} tại {result['app']}"
+    )
+    _best_effort_print(f"Backup: {result['backup']}")
     _best_effort_print("Hãy đóng và mở lại các phiên Claude đang chạy.")
     return 0
 
