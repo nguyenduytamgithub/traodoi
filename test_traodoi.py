@@ -1670,11 +1670,29 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             traodoi.filtered_thread_ids(self.home, "all"),
         )
         self.assertEqual(
-            {"chat": False, "discussion": False, "decide": True, "reopen": True},
+            {"chat": False, "discussion": False, "decide": True,
+             "close": False, "reopen": True},
             traodoi.work_item_controls(
                 traodoi.fold(traodoi._read_events("closed")),
                 pending_new=False,
             ),
+        )
+        self.assertEqual(
+            (True, False),
+            tuple(traodoi.work_item_controls(
+                traodoi.fold(traodoi._read_events("old-open")),
+            )[name] for name in ("close", "reopen")),
+        )
+        self.assertEqual(
+            (True, False),
+            tuple(traodoi.work_item_controls(
+                traodoi.fold(traodoi._read_events("waiting")),
+            )[name] for name in ("close", "reopen")),
+        )
+        self.assertEqual(
+            (False, False),
+            tuple(traodoi.work_item_controls(None)[name]
+                  for name in ("close", "reopen")),
         )
         self.assertTrue(traodoi.work_item_controls(
             traodoi.fold(traodoi._read_events("closed")),
@@ -1723,6 +1741,45 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         source = Path(traodoi.__file__).read_text(encoding="utf-8")
         self.assertIn("CHỈ XEM", source)
         self.assertIn("QUAY VỀ VIỆC ĐANG MỞ", source)
+
+    def test_view_wires_separate_close_and_reopen_callbacks(self):
+        tree = ast.parse(self.script.read_text(encoding="utf-8"))
+        view = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
+                    and node.name == "cmd_view")
+        nested = {
+            node.name: node for node in view.body if isinstance(node, ast.FunctionDef)
+        }
+        close_source = ast.unparse(nested["close_item"])
+        reopen_source = ast.unparse(nested["reopen_item"])
+        self.assertIn("cmd_close", close_source)
+        self.assertNotIn("cmd_reopen", close_source)
+        self.assertIn("cmd_reopen", reopen_source)
+
+        button_commands = {}
+        for call in ast.walk(view):
+            if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                    and call.func.attr == "Button"):
+                continue
+            keywords = {item.arg: item.value for item in call.keywords}
+            text_node = keywords.get("text")
+            command_node = keywords.get("command")
+            if (isinstance(text_node, ast.Constant)
+                    and isinstance(command_node, ast.Name)):
+                button_commands[text_node.value] = command_node.id
+        self.assertEqual("close_item", button_commands["ĐÓNG VIỆC"])
+        self.assertEqual("reopen_item", button_commands["MỞ LẠI"])
+
+    def test_needs_user_changes_only_the_reopen_button_label(self):
+        closed = {
+            "id": "closed", "status": "closed",
+            "reports": [{"status": "needs_user"}],
+        }
+        done = {
+            "id": "closed", "status": "closed",
+            "reports": [{"status": "done"}],
+        }
+        self.assertEqual("MỞ LẠI · CẦN BẠN", traodoi.reopen_button_label(closed))
+        self.assertEqual("MỞ LẠI", traodoi.reopen_button_label(done))
 
     def test_only_user_can_allow_debate_or_extend_rounds(self):
         self.direct_thread(

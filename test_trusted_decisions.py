@@ -358,7 +358,7 @@ class TrustedDecisionTests(unittest.TestCase):
         self.decision('codex')
         prompt = Mock(return_value=False)
         callback = self.ui_function(
-            'change_item_lifecycle',
+            'close_item',
             state_ref={'current': 'work', 'project': str(self.home),
                        'ids': ['work'], 'sig': None},
             msg_var=Mock(), filter_mode=Mock(),

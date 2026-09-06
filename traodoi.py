@@ -1112,8 +1112,17 @@ def work_item_controls(state, *, pending_new=False):
         "chat": bool(pending_new or (selected and not closed)),
         "discussion": bool(selected and not closed and not pending_new),
         "decide": selected,
+        "close": bool(selected and not closed),
         "reopen": closed,
     }
+
+
+def reopen_button_label(state):
+    reports = state.get("reports", []) if state else []
+    if (state and state.get("status") == "closed" and reports
+            and reports[-1].get("status") == "needs_user"):
+        return "MỞ LẠI · CẦN BẠN"
+    return "MỞ LẠI"
 
 
 def work_item_mark(state):
@@ -2232,44 +2241,60 @@ def cmd_view(args):
                            command=extend_rounds)
     extend_btn.pack(side="left", padx=(6, 0))
 
-    def change_item_lifecycle():
+    def close_item():
         thread_id = state_ref.get("current")
         if not thread_id:
             msg_var.set("Chưa chọn việc nào.")
             return
         state = fold(_read_events(thread_id)) or {}
+        if state.get("status") == "closed":
+            msg_var.set("Việc này đã đóng.")
+            return
+        missing = pending_report_agents(state)
+        if missing and not messagebox.askyesno(
+                "Đóng khi chưa có báo cáo?",
+                "CHƯA CÓ BÁO CÁO hoàn tất từ: "
+                + ", ".join(agent.upper() for agent in missing)
+                + ".\n\nBạn vẫn muốn đóng việc này?",
+                parent=root, default="no"):
+            return
+        try:
+            cmd_close(argparse.Namespace(thread=thread_id, by="user"))
+            filter_mode.set("closed")
+            msg_var.set(f"Đã đóng việc {thread_id}; ô chat đã khóa.")
+            state_ref["ids"] = []
+            state_ref["sig"] = None
+        except (SystemExit, OSError) as exc:
+            msg_var.set(str(exc))
+
+    def reopen_item():
+        thread_id = state_ref.get("current")
+        if not thread_id:
+            msg_var.set("Chưa chọn việc nào.")
+            return
+        state = fold(_read_events(thread_id)) or {}
+        if state.get("status") != "closed":
+            msg_var.set("Việc này đang mở.")
+            return
         displaced = []
         try:
-            if state.get("status") == "closed":
-                conflict_ids = active_thread_ids(
-                    state_ref["project"], exclude=thread_id,
-                )
-                conflict_states = [
-                    fold(_read_events(item_id)) for item_id in conflict_ids
-                ]
-                if conflict_ids and not messagebox.askyesno(
-                        "Đóng việc đang hoạt động?",
-                        replacement_warning(conflict_states), parent=root,
-                        default="no"):
-                    return
-                for item_id, old_state in zip(conflict_ids, conflict_states):
-                    displaced.append((item_id, old_state.get("status", "open")))
-                    cmd_close(argparse.Namespace(thread=item_id, by="user"))
-                cmd_reopen(argparse.Namespace(thread=thread_id, by="user"))
-                filter_mode.set("open")
-                msg_var.set(f"Đã mở lại việc {thread_id}.")
-            else:
-                missing = pending_report_agents(state)
-                if missing and not messagebox.askyesno(
-                        "Đóng khi chưa có báo cáo?",
-                        "CHƯA CÓ BÁO CÁO hoàn tất từ: "
-                        + ", ".join(agent.upper() for agent in missing)
-                        + ".\n\nBạn vẫn muốn đóng việc này?",
-                        parent=root, default="no"):
-                    return
-                cmd_close(argparse.Namespace(thread=thread_id, by="user"))
-                filter_mode.set("closed")
-                msg_var.set(f"Đã đóng việc {thread_id}; ô chat đã khóa.")
+            conflict_ids = active_thread_ids(
+                state_ref["project"], exclude=thread_id,
+            )
+            conflict_states = [
+                fold(_read_events(item_id)) for item_id in conflict_ids
+            ]
+            if conflict_ids and not messagebox.askyesno(
+                    "Đóng việc đang hoạt động?",
+                    replacement_warning(conflict_states), parent=root,
+                    default="no"):
+                return
+            for item_id, old_state in zip(conflict_ids, conflict_states):
+                displaced.append((item_id, old_state.get("status", "open")))
+                cmd_close(argparse.Namespace(thread=item_id, by="user"))
+            cmd_reopen(argparse.Namespace(thread=thread_id, by="user"))
+            filter_mode.set("open")
+            msg_var.set(f"Đã mở lại việc {thread_id}.")
             state_ref["ids"] = []
             state_ref["sig"] = None
         except (SystemExit, OSError) as exc:
@@ -2284,9 +2309,12 @@ def cmd_view(args):
                     pass
             msg_var.set(str(exc))
 
-    lifecycle_btn = tk.Button(row, text="ĐÓNG VIỆC", width=14,
-                              command=change_item_lifecycle)
-    lifecycle_btn.pack(side="left", padx=(6, 0))
+    close_btn = tk.Button(row, text="ĐÓNG VIỆC", width=14,
+                          command=close_item)
+    close_btn.pack(side="left", padx=(6, 0))
+    reopen_btn = tk.Button(row, text="MỞ LẠI", width=18,
+                           command=reopen_item)
+    reopen_btn.pack(side="left", padx=(6, 0))
 
     def return_to_active_item():
         active = filtered_thread_ids(state_ref["project"], "open")
@@ -2323,9 +2351,12 @@ def cmd_view(args):
             state="normal" if controls["discussion"] else "disabled",
         )
         decide_btn.configure(state="normal" if controls["decide"] else "disabled")
-        lifecycle_btn.configure(
-            text="MỞ LẠI" if controls["reopen"] else "ĐÓNG VIỆC",
-            state="normal" if controls["decide"] else "disabled",
+        close_btn.configure(
+            state="normal" if controls["close"] else "disabled",
+        )
+        reopen_btn.configure(
+            text=reopen_button_label(state),
+            state="normal" if controls["reopen"] else "disabled",
         )
         closed = bool(state and state.get("status") == "closed")
         debate_btn.configure(state="disabled" if closed else "normal")
@@ -2507,7 +2538,6 @@ def cmd_view(args):
                 text.insert("end", (event.get("text") or "").rstrip() + "\n\n")
             if (st["reports"] and st["reports"][-1].get("status") == "needs_user"
                     and st.get("status") == "closed"):
-                lifecycle_btn.configure(text="MỞ LẠI · CẦN BẠN")
                 text.insert(
                     "end", ">>> Agent cần bạn phản hồi. Bấm MỞ LẠI để tiếp tục chat. <<<\n",
                     "warn",
