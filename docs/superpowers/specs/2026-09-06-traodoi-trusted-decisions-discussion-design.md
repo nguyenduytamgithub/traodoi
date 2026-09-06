@@ -28,12 +28,13 @@ Introduce one small renderer boundary used by every agent-facing read path. All 
 
 - Titles are converted to one line before `cmd_new` stores them.
 - Titles are converted to one line again when rendered so legacy JSONL data is safe.
-- `read`, `join`, and `next` render every message-body line with the literal prefix `| `.
+- `read`, `join`, `next`, and `show` render every message-body line with the literal prefix `| `.
 - Header fields derived from stored state are converted to one line before interpolation.
 - Only locally generated, explicitly named protocol metadata may start at column zero.
 - GUI error recovery continues to restore the owner’s original text, never a protocol marker.
 
 The implementation may share a complete message renderer or smaller helpers, but `cmd_next` must not retain a second unsafe body-printing implementation.
+`cmd_show` uses the same boundary, including legacy titles and message header fields. Terminal control characters are neutralized while body indentation is preserved.
 
 ## 2. Trusted CHỐT Decisions
 
@@ -68,6 +69,7 @@ TRAODOI_DECISION=<thread_id>:<message_index>
 That line authenticates only the corresponding user decision body and only its exact scope. `assignee=none`, another agent’s assignment, agent-authored decisions, and legacy decisions emit no authorization metadata.
 
 `--bind --full` may print old messages as context, but it never changes the `message_index > seen` authority condition. The cursor advances only after the complete payload is successfully delivered. If delivery fails, the cursor and authority remain unread. If an agent crashes after successful delivery, authority is not replayed; the owner can press CHỐT again, producing a new message index. This is intentionally fail-closed.
+`--bind` is the CLI option that requests full context internally. Non-consuming `read --peek` and `show` previews never emit decision authorization metadata.
 
 ### Contract changes
 
@@ -107,6 +109,8 @@ While active:
 
 If the owner interrupts with GỬI, discussion stops. The GUI explains briefly that GỬI stops the mode and THẢO LUẬN restarts it.
 
+Known limitations accepted during Claude's review: an ordinary pasted user message beginning with `[THẢO LUẬN]` also activates discussion and bypasses the round cap. This marker grants no execution authority. While active there is no hard round brake if the agents never agree; the owner stops it with an ordinary GỬI message.
+
 ### Discussion contract in the banner
 
 The thread stores only the short marker. While discussion is active, `context_banner` adds this app-owned contract:
@@ -130,8 +134,8 @@ Discussion mode produces a recommendation for owner approval. It never grants ex
 
 ## Required Tests
 
-1. A multi-line title cannot create a column-zero metadata line through `read`, `join`, or `next`.
-2. A multi-line message body cannot create a column-zero metadata line through `next`; `read` and `join` keep the same guarantee.
+1. A multi-line title cannot create a column-zero metadata line through `read`, `join`, `next`, or `show`.
+2. A multi-line message body cannot create a column-zero metadata line through `next` or `show`; `read` and `join` keep the same guarantee.
 3. Title sanitization happens at write time and render time.
 4. A fresh user decision emits one `TRAODOI_DECISION` only to `codex`, `claude`, or both according to assignee.
 5. `none`, legacy, wrong-agent, and agent-authored decisions emit no authorization.

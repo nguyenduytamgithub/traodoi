@@ -24,6 +24,18 @@ xong có thể xóa thư mục đã giải nén.
 `INSTALL.cmd`. Trình cài giữ hook/cấu hình khác, tạo backup trước khi thay đổi và
 có thể chạy lại nếu một bước bị lỗi.
 
+## Trao đổi và giao việc
+
+- **GỬI** đăng yêu cầu thông thường và dừng phiên THẢO LUẬN đang chạy.
+- **THẢO LUẬN** yêu cầu hai agent kiểm bằng chứng, phản biện không giới hạn
+  lượt rồi gửi kết luận `[ĐỒNG THUẬN]`; chế độ này không giao quyền thực thi.
+- **CHỐT** chọn người thực hiện, giao đúng phạm vi và đóng việc. Chỉ quyết định
+  mới, giao đúng agent, kèm metadata `TRAODOI_DECISION` của ứng dụng mới cấp
+  quyền; xem lại lịch sử không giao lại việc. **CHO THÊM 3 LƯỢT** mở lại việc.
+
+Xem [hướng dẫn TraoDoi](docs/TRAODOI.md) để biết quy tắc giao việc, CLI
+`decide --assignee codex|claude|both|none` và giới hạn nhận diện marker khi dán tin.
+
 ## Kiểm tra runtime thủ công
 
 Mở PowerShell và dán nguyên khối read-only sau:

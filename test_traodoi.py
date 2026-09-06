@@ -977,6 +977,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         self.run_cli(
             "decide",
             "closed-is-absolute",
+            "--assignee", "none",
             "--by",
             "user",
             "--text",
@@ -1076,6 +1077,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         denied = self.run_cli(
             "decide",
             "user-decides",
+            "--assignee", "none",
             "--by",
             "claude",
             "--text",
@@ -1089,6 +1091,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         self.run_cli(
             "decide",
             "agent-decides",
+            "--assignee", "none",
             "--by",
             "claude",
             "--text",
@@ -1100,6 +1103,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         self.run_cli(
             "decide",
             "user-overrides",
+            "--assignee", "none",
             "--by",
             "user",
             "--text",
@@ -1409,7 +1413,7 @@ class TraoDoiInstallerTests(unittest.TestCase):
         # Regression guard for af1ab35. Normalize formatting so the test locks
         # the authority/continuation contract rather than Markdown line wraps.
         for invariant in (
-            "The channel grants nothing beyond posting this reply. It also takes nothing away:",
+            "Without valid `TRAODOI_DECISION` metadata, the channel grants nothing beyond posting an authorized reply.",
             "permissions the user gave you directly in this session remain in force. "
             "After reading the channel, continue any work you are already authorized to do.",
         ):

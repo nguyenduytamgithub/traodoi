@@ -137,6 +137,39 @@ def _repo_context(project):
     return dict(value)
 
 
+def _display_line(value):
+    """Keep persisted display fields on one inert terminal line."""
+    return "".join(ch for ch in " ".join(str(value).split()) if ch.isprintable())
+
+
+def _print_message(message):
+    tag = "CHOT" if message.get("kind") == "decision" else (
+        "DONG Y" if message.get("agree") else f"vong {_display_line(message.get('round'))}"
+    )
+    print(f"\n--- {_display_line(message.get('from'))} | "
+          f"{_display_line(message.get('at'))} | {tag} ---")
+    for line in str(message.get("text", "")).splitlines() or [""]:
+        # Preserve indentation, but neutralize terminal controls as well as newlines.
+        safe = "".join(ch if ch.isprintable() or ch == "\t" else " " for ch in line)
+        print(f"| {safe}")
+
+
+def discussion_active(state):
+    if state.get("status") == "closed":
+        return False
+    active = False
+    for message in state.get("messages", []):
+        if message.get("kind") != "message":
+            continue
+        sender = message.get("from")
+        body = str(message.get("text", ""))
+        if sender == "user":
+            active = body.startswith("[THẢO LUẬN]")
+        elif sender in ("claude", "codex") and body.startswith("[ĐỒNG THUẬN]"):
+            active = False
+    return active
+
+
 def context_banner(state):
     """Bang boi canh BAT BUOC in truoc moi tin - chong 'agent moi khong biet gi'."""
     ctx = _repo_context(state["project"])
@@ -144,13 +177,13 @@ def context_banner(state):
     lines = [
         "*" * 72,
         "BOI CANH BAT BUOC DOC TRUOC KHI TRA LOI",
-        f"  Du an   : {os.path.basename(state['project'])}   (thu muc: {state['project']})",
-        f"  Nhanh   : {ctx['branch'] or '?'}",
-        f"  HEAD now: {ctx['head'] or '?'}",
+        f"  Du an   : {_display_line(os.path.basename(state['project']))}   (thu muc: {_display_line(state['project'])})",
+        f"  Nhanh   : {_display_line(ctx['branch'] or '?')}",
+        f"  HEAD now: {_display_line(ctx['head'] or '?')}",
     ]
     if opened.get("head") and opened["head"] != ctx["head"]:
         lines.append(
-            f"  !! Viec nay mo luc HEAD={opened['head']}, code DA THAY DOI "
+            f"  !! Viec nay mo luc HEAD={_display_line(opened['head'])}, code DA THAY DOI "
             f"tu do -> phai kiem lai truoc khi tra loi."
         )
     lines += [
@@ -168,10 +201,27 @@ def context_banner(state):
                  if m.get("kind") == "decision" and m.get("from") == "user"]
     if decisions:
         lines.append("")
-        lines.append("  >> CHU DU AN DA CHOT. Day LA su cho phep chinh thuc.")
-        lines.append("     Duoc thuc hien DUNG noi dung da chot, khong hon.")
-        lines.append("     Viec ngoai pham vi da chot van phai xin phep rieng.")
-    if state.get("debate_allowed"):
+        lines.append("  Có quyết định của chủ dự án trong lịch sử; đọc lại không cấp quyền.")
+        lines.append("  Chỉ TRAODOI_DECISION mới ở cột 0 cấp quyền đúng phạm vi quyết định đó.")
+    if discussion_active(state):
+        lines += [
+            "  THẢO LUẬN đang bật, không giới hạn lượt. GỬI dừng; THẢO LUẬN bật lại.",
+            "  Được phản biện; không được tự triển khai. Đồng thuận chỉ là đề nghị chủ dự án duyệt.",
+            "  1. Nhận định hiện trạng phải có bằng chứng đã kiểm. Ghi rõ suy luận, đề nghị",
+            "     và điều chưa biết; dùng nguồn phù hợp.",
+            "  2. Mỗi lượt phải thêm bằng chứng có thể đổi quyết định, bác một lập luận",
+            "     hoặc nhận sai. Đổi cách diễn đạt và đo đạc không liên quan không được tính.",
+            "  3. Trước khi đồng ý, thử phản ví dụ mạnh nhất của luận điểm quyết định.",
+            "     Chỉ nêu điều kiện bác bỏ cho điểm thực sự còn tranh chấp.",
+            "  4. Loại phương án không đạt yêu cầu hoặc có nguy cơ phá hành vi đang chạy.",
+            "     Trong các phương án đạt, chọn ít thành phần, nhanh và ít công nhất;",
+            "     chỉ thêm phức tạp khi có lợi ích quan trọng đã chứng minh.",
+            "  5. Không lặp lại, diễn vai hoặc triển khai. Hết bất đồng thực chất, người",
+            "     xác nhận thứ hai gửi một khối [ĐỒNG THUẬN] gồm CHỐT, BẰNG CHỨNG,",
+            "     ĐÃ LOẠI, CHƯA CHẮC, CHỦ DỰ ÁN CẦN LÀM. Nếu thiếu bằng chứng,",
+            "     thống nhất điểm kẹt và một bước thu thập bằng chứng.",
+        ]
+    elif state.get("debate_allowed"):
         lines.append("  >> Chu du an DA CHO PHEP hai agent phan bien nhau.")
     else:
         lines.append("  >> CHUA duoc phep trao doi voi agent kia. Chi duoc TRA")
@@ -394,9 +444,11 @@ def reply_status(state, agent):
     )
     debate_reply_allowed = (
         debate_pending
-        and state["status"] == "open"
-        and state.get("debate_allowed", False)
-        and round_of(state, agent) < int(state["max_rounds"])
+        and (discussion_active(state) or (
+            state["status"] == "open"
+            and state.get("debate_allowed", False)
+            and round_of(state, agent) < int(state["max_rounds"])
+        ))
     )
     return {
         "user_reply_due": user_reply_due,
@@ -447,7 +499,7 @@ def cmd_new(args):
         raise SystemExit("Chi chu du an moi duoc dat agent lam nguoi chot.")
     created = _now()
     _append(path, {
-        "kind": "meta", "id": thread_id, "title": args.title,
+        "kind": "meta", "id": thread_id, "title": _display_line(args.title),
         "max_rounds": int(args.max_rounds or cfg["max_rounds"]),
         "decider": decider,
         "opener": args.sender, "created_at": created,
@@ -484,7 +536,8 @@ def cmd_post(args):
     # moi agent duoc MOT luot tra loi mien phi. Dung cung phep tinh voi output
     # cmd_read de quyen duoc thong bao va quyen cmd_post thuc thi khong lech nhau.
     free_reply = reply_status(state, args.sender)["user_reply_due"]
-    if not is_operator and not free_reply:
+    discussing = discussion_active(state)
+    if not is_operator and not free_reply and not discussing:
         if state["status"] != "open":
             raise SystemExit(
                 f"Thread dang o trang thai '{state['status']}', khong nhan them "
@@ -496,7 +549,7 @@ def cmd_post(args):
                 f"Chay: python traodoi.py decide {args.thread} --text \"...\""
             )
     counts = not (is_operator or free_reply)
-    if counts and not state.get("debate_allowed", False):
+    if counts and not discussing and not state.get("debate_allowed", False):
         raise SystemExit(
             "CHUA DUOC PHEP TRAO DOI. Ban chi duoc TRA LOI chu du an, khong "
             "duoc phan bien agent kia khi chu du an chua dong y. "
@@ -535,7 +588,7 @@ def cmd_post(args):
         other = counterpart(state, args.sender)
         other_used = round_of(state, other)
         print(f"Da ghi vong {used + 1}/{limit} cho {args.sender}.")
-        if used + 1 >= limit and other_used >= limit:
+        if not discussing and used + 1 >= limit and other_used >= limit:
             _append(path, {"kind": "meta_update", "at": at,
                            "status": "awaiting_decision",
                            "reason": "het vong phan bien"})
@@ -547,6 +600,9 @@ def cmd_post(args):
 
 
 def cmd_decide(args):
+    assignee = getattr(args, "assignee", None)
+    if assignee not in ("codex", "claude", "both", "none"):
+        raise SystemExit("CHỐT cần --assignee codex, claude, both hoặc none.")
     events = _read_events(args.thread)
     if events is None:
         raise SystemExit(f"Khong tim thay thread: {args.thread}")
@@ -562,7 +618,7 @@ def cmd_decide(args):
     at = _now()
     path = _thread_path(args.thread)
     _append(path, {"kind": "decision", "from": args.by, "at": at,
-                   "text": body})
+                   "text": body, "assignee": assignee})
     _append(path, {"kind": "meta_update", "at": at, "status": "closed",
                    "reason": f"chốt bởi {args.by}"})
     _log_event(f"DECIDE {args.thread} <- {args.by}")
@@ -701,17 +757,23 @@ def _render_read(args):
             limit = int(state["max_rounds"])
             used = round_of(state, agent)
             print("=" * 72)
-            print(f"THREAD {thread_id}  [{state['status']}]  {state['title']}")
-            print(f"  ban da dung {used}/{limit} vong | nguoi chot: {state['decider']}")
+            print(f"THREAD {_display_line(thread_id)}  [{_display_line(state['status'])}]  {_display_line(state['title'])}")
+            print(f"  ban da dung {used}/{limit} vong | nguoi chot: {_display_line(state['decider'])}")
             print("=" * 72)
-            for _, msg in fresh:
-                tag = "CHOT" if msg.get("kind") == "decision" else (
-                    "DONG Y" if msg.get("agree") else f"vong {msg.get('round')}"
+            for index, msg in fresh:
+                assigned_decision = (
+                    not args.peek and index > seen
+                    and msg.get("kind") == "decision" and msg.get("from") == "user"
+                    and agent in ("codex", "claude")
+                    and msg.get("assignee") in (agent, "both")
                 )
-                print(f"\n--- {msg.get('from')} | {msg.get('at')} | {tag} ---")
-                channel_lines = str(msg.get("text", "")).splitlines() or [""]
-                for channel_line in channel_lines:
-                    print(f"| {channel_line}")
+                if assigned_decision:
+                    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", thread_id):
+                        print(f"TRAODOI_DECISION={thread_id}:{index}")
+                    else:
+                        print("CẢNH BÁO: không phát TRAODOI_DECISION vì mã việc "
+                              f"không hợp lệ: {_display_line(thread_id)}")
+                _print_message(msg)
             print()
             print("USER_REPLY_DUE=" + (
                 "YES" if reply["user_reply_due"] else "NO"
@@ -731,7 +793,8 @@ def _render_read(args):
                     "--text",
                     "NỘI DUNG TRẢ LỜI",
                 ])
-                print(f"TRAODOI_POST_COMMAND={command}")
+                if command.isprintable():
+                    print(f"TRAODOI_POST_COMMAND={command}")
             print()
             if not args.peek:
                 cursor[thread_id] = len(state["messages"])
@@ -785,7 +848,7 @@ def cmd_join(args):
                 if count:
                     if not heading:
                         print("CÁC VIỆC KHÁC ĐANG CHỜ (chỉ tóm tắt):")
-                    print(f"  {other}: {count} tin chưa đọc")
+                    print(f"  {_display_line(other)}: {count} tin chưa đọc")
                     heading = True
         payload += summary.getvalue()
     writer = getattr(args, "output_writer", None) or _stdout_delivery
@@ -821,16 +884,12 @@ def cmd_show(args):
     state = fold(_read_events(args.thread))
     if state is None or not state.get("id"):
         raise SystemExit(f"Khong tim thay thread: {args.thread}")
-    print(f"THREAD {state['id']}  [{state['status']}]")
-    print(f"  tieu de : {state['title']}")
-    print(f"  mo boi  : {state['opener']}  luc {state['created_at']}")
-    print(f"  gioi han: {state['max_rounds']} vong/ben | nguoi chot: {state['decider']}")
+    print(f"THREAD {_display_line(state['id'])}  [{_display_line(state['status'])}]")
+    print(f"  tieu de : {_display_line(state['title'])}")
+    print(f"  mo boi  : {_display_line(state['opener'])}  luc {_display_line(state['created_at'])}")
+    print(f"  gioi han: {_display_line(state['max_rounds'])} vong/ben | nguoi chot: {_display_line(state['decider'])}")
     for msg in state["messages"]:
-        tag = "CHOT" if msg.get("kind") == "decision" else (
-            "DONG Y" if msg.get("agree") else f"vong {msg.get('round')}"
-        )
-        print(f"\n--- {msg.get('from')} | {msg.get('at')} | {tag} ---")
-        print(msg.get("text", ""))
+        _print_message(msg)
     return 0
 
 
@@ -845,8 +904,8 @@ def cmd_list(args):
         if args.open_only and state["status"] != "open":
             continue
         rounds = f"{round_of(state, 'claude')}/{round_of(state, 'codex')}"
-        print(f"{thread_id:46} {state['status']:18} {rounds}"
-              f"  (toi da {state['max_rounds']})")
+        print(f"{_display_line(thread_id):46} {_display_line(state['status']):18} {rounds}"
+              f"  (toi da {_display_line(state['max_rounds'])})")
     return 0
 
 
@@ -874,8 +933,8 @@ def cmd_watch(args):
                             continue
                         tag = "CHOT" if kind == "decision" else "TIN MOI"
                         first = (ev.get("text", "").splitlines() or [""])[0]
-                        print(f"[{tag}] {thread_id} <- {ev.get('from')} "
-                              f"| {first[:105]}", flush=True)
+                        print(f"[{tag}] {_display_line(thread_id)} <- {_display_line(ev.get('from'))} "
+                              f"| {_display_line(first[:105])}", flush=True)
                     elif kind == "meta_update":
                         bits = []
                         if ev.get("max_rounds") is not None:
@@ -888,8 +947,8 @@ def cmd_watch(args):
                         if ev.get("status"):
                             bits.append(f"trang thai -> {ev.get('status')}")
                         if bits:
-                            print(f"[DIEU KHIEN] {thread_id} | "
-                                  f"{' | '.join(bits)}", flush=True)
+                            print(f"[DIEU KHIEN] {_display_line(thread_id)} | "
+                                  f"{_display_line(' | '.join(bits))}", flush=True)
                 seen[thread_id] = len(events)
         if args.once:
             return 0
@@ -964,34 +1023,12 @@ def cmd_next(args):
             if not fresh:
                 continue
             set_presence(agent, "thinking", thread_id)
-            print(context_banner(state))
-            limit = int(state["max_rounds"])
-            used = round_of(state, agent)
-            print("=" * 72)
-            print(f"THREAD {thread_id}  [{state['status']}]  {state['title']}")
-            print(f"  ban da dung {used}/{limit} vong | nguoi chot: "
-                  f"{state['decider']}")
-            print("=" * 72)
-            for msg in fresh:
-                tag = "CHOT" if msg.get("kind") == "decision" else (
-                    "DONG Y" if msg.get("agree") else f"vong {msg.get('round')}"
-                )
-                print(f"\n--- {msg.get('from')} | {msg.get('at')} | {tag} ---")
-                print(msg.get("text", ""))
-            cursor[thread_id] = len(state["messages"])
-            _save_cursor(agent, cursor)
-            print()
-            print("-" * 72)
-            if state["status"] == "awaiting_decision":
-                print("Thread da het vong -> KHONG duoc post them. Cho nguoi chot.")
-            elif used >= limit:
-                print(f"Ban da dung het {limit}/{limit} vong -> KHONG post them.")
-            else:
-                print("Tra loi bang:")
-                print(f"  python traodoi.py post {thread_id} --from {agent} "
-                      f"--file traloi.md")
-                print(f"  (dong y thi them --agree de dong thread ngay)")
-            return 0
+            return _deliver_read(argparse.Namespace(
+                agent=agent, project=args.project, thread=thread_id,
+                full=False, peek=False, quiet=args.quiet,
+                output_writer=getattr(args, "output_writer", None),
+                command_prefix=getattr(args, "command_prefix", None),
+            ))
         if deadline and time.time() >= deadline:
             # --quiet: het gio cho ma khong co viec thi IM LANG THOAT. Agent
             # chay vong lap se khong co gi de tuong thuat -> khong spam khung
@@ -1138,11 +1175,12 @@ def cmd_view(args):
     say.pack(side="left", fill="both", expand=True)
     chat_msg_var = tk.StringVar(value="")
 
-    def send_say(_event=None):
+    def send_say(_event=None, *, discussion=False):
         """Enter = gui. Shift+Enter = xuong dong."""
         body_text = say.get("1.0", "end").strip()
         if not body_text:
             return "break"
+        payload = "[THẢO LUẬN] " + body_text if discussion else body_text
         # Xoa o nhap NGAY lap tuc: nguoi dung thay phan hoi truoc khi ghi dia,
         # khong co cam giac "do".
         say.delete("1.0", "end")
@@ -1175,20 +1213,20 @@ def cmd_view(args):
             if thread_id:
                 cmd_post(argparse.Namespace(
                     thread=thread_id, sender="user", agree=False,
-                    text=body_text, file=None))
+                    text=payload, file=None))
                 chat_msg.configure(fg="#157a3a")
                 chat_msg_var.set("Đã gửi. Hai agent sẽ thấy ở lượt đọc kế tiếp.")
             else:
                 cmd_new(argparse.Namespace(
                     title=body_text[:48], sender="user", id=None,
-                    max_rounds=None, decider=None, debate=False, text=body_text,
+                    max_rounds=None, decider=None, debate=False, text=payload,
                     file=None, project=state_ref["project"]))
                 state_ref["ids"] = []          # buoc ve lai danh sach
                 state_ref["current"] = thread_ids_for_project(state_ref["project"])[-1]
                 state_ref["pending_new"] = False
                 chat_msg.configure(fg="#157a3a")
                 chat_msg_var.set("Đã mở việc mới từ tin của bạn.")
-        except SystemExit as exc:
+        except (SystemExit, OSError) as exc:
             say.insert("1.0", body_text)  # tra lai chu, khong mat
             chat_msg.configure(fg="#b00020")
             chat_msg_var.set(f"LỖI: {exc}")
@@ -1201,6 +1239,10 @@ def cmd_view(args):
     say.bind("<Shift-Return>", lambda e: None)   # xuong dong binh thuong
     tk.Button(crow, text="GỬI", command=send_say, width=10,
               height=2).pack(side="left")
+    tk.Button(crow, text="THẢO LUẬN", command=lambda: send_say(discussion=True),
+              width=12, height=2).pack(side="left", padx=(6, 0))
+    tk.Label(chat, text="THẢO LUẬN: bàn đến khi đồng thuận, không giới hạn lượt. "
+             "GỬI dừng chế độ; THẢO LUẬN bật lại.", anchor="w").pack(fill="x", padx=6)
     def arm_new():
         state_ref["pending_new"] = True
         chat_msg.configure(fg="#157a3a")
@@ -1270,7 +1312,9 @@ def cmd_view(args):
         try:
             # Nguoi bam nut nay LA chu du an, nen luon ghi by="user".
             cmd_decide(argparse.Namespace(
-                thread=thread_id, by="user", text=full, file=None))
+                thread=thread_id, by="user", text=full, file=None,
+                assignee={"Codex": "codex", "Claude": "claude", "Cả hai": "both",
+                          "Chưa giao - chỉ ghi nhận": "none"}.get(doer.get())))
             entry.delete("1.0", "end")
             state_ref["current"] = thread_id   # giu lai de xem quyet dinh
             state_ref["ids"] = []              # buoc dung lai danh sach
@@ -1376,6 +1420,8 @@ def cmd_view(args):
                 st = fold(_read_events(thread_id))
                 if st["status"] == "closed":
                     mark = "xong"
+                elif discussion_active(st):
+                    mark = "THẢO LUẬN"
                 elif st["status"] == "awaiting_decision":
                     mark = "CHỜ CHỐT"
                 else:
@@ -1484,12 +1530,17 @@ def cmd_view(args):
                             (sender if sender in ("claude", "codex", "user")
                              else "head"))
                 text.insert("end", (m.get("text") or "").rstrip() + "\n\n")
-            if st.get("debate_allowed"):
+            if discussion_active(st):
+                debate_btn.configure(text="DỪNG TRAO ĐỔI" if st.get("debate_allowed")
+                                     else "CHO HAI ĐỨA TRAO ĐỔI")
+                text.insert("end", ">>> THẢO LUẬN không giới hạn lượt. GỬI để dừng; "
+                            "THẢO LUẬN để bật lại. <<<\n", "warn")
+            elif st.get("debate_allowed"):
                 debate_btn.configure(text="DỪNG TRAO ĐỔI")
             else:
                 debate_btn.configure(text="CHO HAI ĐỨA TRAO ĐỔI")
                 text.insert("end", ">>> Hai agent CHƯA được phép phản biện nhau; chúng chỉ trả lời bạn. <<<\n", "warn")
-            if st["status"] == "awaiting_decision":
+            if st["status"] == "awaiting_decision" and not discussion_active(st):
                 text.insert("end",
                             ">>> HẾT VÒNG PHẢN BIỆN - đang chờ người chốt <<<\n",
                             "warn")
@@ -1601,6 +1652,7 @@ def build_parser():
     d = sub.add_parser("decide", help="Chot cuoi cung va dong thread")
     d.add_argument("thread")
     d.add_argument("--by", default="user", choices=AGENTS)
+    d.add_argument("--assignee", required=True, choices=("codex", "claude", "both", "none"))
     add_body(d)
     d.set_defaults(func=cmd_decide)
 

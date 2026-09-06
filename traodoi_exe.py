@@ -244,13 +244,14 @@ def _is_hook_command(argv):
     return _command_name(argv) == "hook"
 
 
-def _stderr_delivery(payload):
+def _stderr_delivery(payload, *, stream=None):
     if not payload:
         return
-    written = sys.stderr.write(payload)
+    stream = sys.stderr if stream is None else stream
+    written = stream.write(payload)
     if written is not None and written != len(payload):
         raise OSError("TraoDoi stderr delivery was incomplete")
-    sys.stderr.flush()
+    stream.flush()
 
 
 def _run_traodoi(argv):
@@ -260,7 +261,7 @@ def _run_traodoi(argv):
 
     command_name = _command_name(argv)
     command_prefix = [str(launcher)]
-    if command_name in ("read", "join"):
+    if command_name in ("read", "join", "next"):
         return traodoi.main(
             argv, output_writer=_stderr_delivery,
             command_prefix=command_prefix,
@@ -269,10 +270,11 @@ def _run_traodoi(argv):
         return traodoi.main(argv)
 
     captured = io.StringIO()
+    delivery_stream = sys.stderr
     try:
         with redirect_stderr(captured):
             result = traodoi.main(
-                argv, output_writer=_stderr_delivery,
+                argv, output_writer=lambda payload: _stderr_delivery(payload, stream=delivery_stream),
                 command_prefix=command_prefix,
             )
     except BaseException:
