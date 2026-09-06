@@ -442,7 +442,7 @@ installed runtime manifest verifies
 installed TraoDoi.exe exists
 installed TraoDoi-GUI.exe exists
 desktop shortcut target ends with TraoDoi-GUI.exe
-shortcut arguments are empty
+shortcut arguments equal --home <isolated TraoDoiHome> view
 ```
 
 Expected: installation succeeds with no console/Windows Terminal window and without changing the CLI/GUI subsystem split.
