@@ -18,7 +18,9 @@ Dung nhanh:
 """
 
 import argparse
+from contextlib import redirect_stdout
 import hashlib
+import io
 import json
 import os
 import re
@@ -656,70 +658,100 @@ def cmd_migrate(args):
     print(message)
 
 
-def cmd_read(args):
-    """In cac tin NHAN chua doc cua mot agent, roi danh dau da doc."""
+def _stdout_delivery(payload):
+    """Write one complete delivery to stdout and surface short/failed writes."""
+    if not payload:
+        return
+    written = sys.stdout.write(payload)
+    if written is not None and written != len(payload):
+        raise OSError("TraoDoi stdout delivery was incomplete")
+    sys.stdout.flush()
+
+
+def _reply_command_prefix(args):
+    prefix = getattr(args, "command_prefix", None)
+    if prefix is None:
+        prefix = [sys.executable, os.path.abspath(__file__)]
+    return [str(part) for part in prefix]
+
+
+def _render_read(args):
+    """Render unread content without committing its cursor."""
     agent = args.agent
     cursor = _load_cursor(agent)
     found = 0
     project = canonical_project(args.project)
     thread_ids = ([args.thread] if getattr(args, "thread", None)
                   else thread_ids_for_project(project))
-    for thread_id in thread_ids:
-        state = fold(_read_events(thread_id))
-        if state.get("project") != project:
-            continue
-        seen = int(cursor.get(thread_id, 0))
-        fresh = [(i, m) for i, m in enumerate(state["messages"], start=1)
-                 if getattr(args, "full", False)
-                 or (i > seen and m.get("from") != agent)]
-        reply = reply_status(state, agent)
-        if not fresh and not reply["user_reply_due"]:
-            continue
-        found += max(1, len(fresh))
-        print(context_banner(state))
-        limit = int(state["max_rounds"])
-        used = round_of(state, agent)
-        print("=" * 72)
-        print(f"THREAD {thread_id}  [{state['status']}]  {state['title']}")
-        print(f"  ban da dung {used}/{limit} vong | nguoi chot: {state['decider']}")
-        print("=" * 72)
-        for _, msg in fresh:
-            tag = "CHOT" if msg.get("kind") == "decision" else (
-                "DONG Y" if msg.get("agree") else f"vong {msg.get('round')}"
-            )
-            print(f"\n--- {msg.get('from')} | {msg.get('at')} | {tag} ---")
-            channel_lines = str(msg.get("text", "")).splitlines() or [""]
-            for channel_line in channel_lines:
-                print(f"| {channel_line}")
-        print()
-        print("USER_REPLY_DUE=" + (
-            "YES" if reply["user_reply_due"] else "NO"
-        ))
-        print("DEBATE_REPLY_ALLOWED=" + (
-            "YES" if reply["debate_reply_allowed"] else "NO"
-        ))
-        if reply["user_reply_due"] or reply["debate_reply_allowed"]:
-            command = subprocess.list2cmdline([
-                sys.executable,
-                os.path.abspath(__file__),
-                "--home",
-                BUS,
-                "post",
-                thread_id,
-                "--from",
-                agent,
-                "--text",
-                "NỘI DUNG TRẢ LỜI",
-            ])
-            print(f"TRAODOI_POST_COMMAND={command}")
-        print()
-        if not args.peek:
-            cursor[thread_id] = len(state["messages"])
+    output = io.StringIO()
+    with redirect_stdout(output):
+        for thread_id in thread_ids:
+            state = fold(_read_events(thread_id))
+            if state.get("project") != project:
+                continue
+            seen = int(cursor.get(thread_id, 0))
+            fresh = [(i, m) for i, m in enumerate(state["messages"], start=1)
+                     if getattr(args, "full", False)
+                     or (i > seen and m.get("from") != agent)]
+            reply = reply_status(state, agent)
+            if not fresh and not reply["user_reply_due"]:
+                continue
+            found += max(1, len(fresh))
+            print(context_banner(state))
+            limit = int(state["max_rounds"])
+            used = round_of(state, agent)
+            print("=" * 72)
+            print(f"THREAD {thread_id}  [{state['status']}]  {state['title']}")
+            print(f"  ban da dung {used}/{limit} vong | nguoi chot: {state['decider']}")
+            print("=" * 72)
+            for _, msg in fresh:
+                tag = "CHOT" if msg.get("kind") == "decision" else (
+                    "DONG Y" if msg.get("agree") else f"vong {msg.get('round')}"
+                )
+                print(f"\n--- {msg.get('from')} | {msg.get('at')} | {tag} ---")
+                channel_lines = str(msg.get("text", "")).splitlines() or [""]
+                for channel_line in channel_lines:
+                    print(f"| {channel_line}")
+            print()
+            print("USER_REPLY_DUE=" + (
+                "YES" if reply["user_reply_due"] else "NO"
+            ))
+            print("DEBATE_REPLY_ALLOWED=" + (
+                "YES" if reply["debate_reply_allowed"] else "NO"
+            ))
+            if reply["user_reply_due"] or reply["debate_reply_allowed"]:
+                command = subprocess.list2cmdline([
+                    *_reply_command_prefix(args),
+                    "--home",
+                    BUS,
+                    "post",
+                    thread_id,
+                    "--from",
+                    agent,
+                    "--text",
+                    "NỘI DUNG TRẢ LỜI",
+                ])
+                print(f"TRAODOI_POST_COMMAND={command}")
+            print()
+            if not args.peek:
+                cursor[thread_id] = len(state["messages"])
+        if not found and not getattr(args, "quiet", False):
+            print(legacy_notice() or f"Khong co tin moi cho '{agent}'.")
+    return output.getvalue(), agent, cursor
+
+
+def _deliver_read(args):
+    payload, agent, cursor = _render_read(args)
+    writer = getattr(args, "output_writer", None) or _stdout_delivery
+    writer(payload)
     if not args.peek:
         _save_cursor(agent, cursor)
-    if not found and not getattr(args, "quiet", False):
-        print(legacy_notice() or f"Khong co tin moi cho '{agent}'.")
     return 0
+
+
+def cmd_read(args):
+    """In cac tin NHAN chua doc cua mot agent, roi danh dau da doc."""
+    return _deliver_read(args)
 
 
 def cmd_join(args):
@@ -729,20 +761,37 @@ def cmd_join(args):
     except (InvalidStateError, OSError, json.JSONDecodeError):
         return 0
     if not thread_id: return 0
-    result = cmd_read(argparse.Namespace(agent=args.agent, project=args.project,
-        peek=False, quiet=True, thread=thread_id, full=args.bind))
+    read_args = argparse.Namespace(
+        agent=args.agent, project=args.project, peek=False, quiet=True,
+        thread=thread_id, full=args.bind,
+        command_prefix=getattr(args, "command_prefix", None),
+    )
+    payload, agent, cursor = _render_read(read_args)
     if args.bind:
-        cursor, heading = _load_cursor(args.agent), False
-        for other in thread_ids_for_project(args.project):
-            if other == thread_id: continue
-            state = fold(_read_events(other))
-            if state["status"] not in ("open", "awaiting_decision"): continue
-            seen = int(cursor.get(other, 0))
-            count = sum(i > seen and m.get("from") != args.agent for i, m in enumerate(state["messages"], 1))
-            if count:
-                if not heading: print("CÁC VIỆC KHÁC ĐANG CHỜ (chỉ tóm tắt):")
-                print(f"  {other}: {count} tin chưa đọc"); heading = True
-    return result
+        summary = io.StringIO()
+        with redirect_stdout(summary):
+            heading = False
+            for other in thread_ids_for_project(args.project):
+                if other == thread_id:
+                    continue
+                state = fold(_read_events(other))
+                if state["status"] not in ("open", "awaiting_decision"):
+                    continue
+                seen = int(cursor.get(other, 0))
+                count = sum(
+                    i > seen and message.get("from") != args.agent
+                    for i, message in enumerate(state["messages"], 1)
+                )
+                if count:
+                    if not heading:
+                        print("CÁC VIỆC KHÁC ĐANG CHỜ (chỉ tóm tắt):")
+                    print(f"  {other}: {count} tin chưa đọc")
+                    heading = True
+        payload += summary.getvalue()
+    writer = getattr(args, "output_writer", None) or _stdout_delivery
+    writer(payload)
+    _save_cursor(agent, cursor)
+    return 0
 def cmd_hook(args):
     try:
         payload = json.load(sys.stdin); event = payload.get("hook_event_name")
@@ -750,7 +799,11 @@ def cmd_hook(args):
         if not isinstance(project, str) or not isinstance(session, str): return 0
         paths = RuntimePaths(Path(BUS))
         if event == "SessionStart" and not args.listen:
-            return cmd_join(argparse.Namespace(agent="claude", project=project, session=session, bind=True))
+            return cmd_join(argparse.Namespace(
+                agent="claude", project=project, session=session, bind=True,
+                output_writer=getattr(args, "output_writer", None),
+                command_prefix=getattr(args, "command_prefix", None),
+            ))
         channel = (bind_session(paths, "claude", project, session) if event == "SessionStart"
                    else active_channel(paths, "claude", project, session))
         if not channel or event not in ("SessionStart", "Stop"): return 0
@@ -1624,9 +1677,11 @@ def build_parser():
     return p
 
 
-def main(argv=None):
+def main(argv=None, *, output_writer=None, command_prefix=None):
     args = build_parser().parse_args(argv)
     _set_bus(args.home)
+    args.output_writer = output_writer
+    args.command_prefix = command_prefix
     return args.func(args) or 0
 
 

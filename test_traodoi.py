@@ -696,6 +696,50 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             with self.subTest(expected=expected):
                 self.assertIn(expected, post_line)
 
+    def test_join_delivers_once_then_commits_cursor_and_uses_exe_post_prefix(self):
+        self.direct_thread("pty-delivery", self.home, text="tin can hien trong PTY")
+        self.app("pty-delivery", codex="codex-1")
+        delivered = []
+        launcher = Path(r"C:\Program Files\TraoDoi\TraoDoi.exe")
+
+        result = traodoi.main([
+            "--home", str(self.home), "join", "--as", "codex",
+            "--project", str(self.home), "--session", "codex-1",
+        ], output_writer=delivered.append, command_prefix=[str(launcher)])
+
+        self.assertEqual(0, result)
+        self.assertEqual(1, len(delivered))
+        self.assertIn("tin can hien trong PTY", delivered[0])
+        self.assertIn("USER_REPLY_DUE=YES", delivered[0])
+        post_line = next(
+            line for line in delivered[0].splitlines()
+            if line.startswith("TRAODOI_POST_COMMAND=")
+        )
+        self.assertIn(str(launcher), post_line)
+        self.assertNotIn("python.exe", post_line.lower())
+        cursor = json.loads((self.home / "cursors" / "codex.json").read_text(
+            encoding="utf-8"
+        ))
+        self.assertEqual(1, cursor["pty-delivery"])
+
+    def test_join_writer_failure_does_not_advance_cursor(self):
+        self.direct_thread("pty-delivery-fails", self.home, text="khong duoc nuot tin")
+        self.app("pty-delivery-fails", codex="codex-1")
+
+        def fail_delivery(_payload):
+            raise OSError("PTY output unavailable")
+
+        with self.assertRaisesRegex(OSError, "PTY output unavailable"):
+            traodoi.main([
+                "--home", str(self.home), "join", "--as", "codex",
+                "--project", str(self.home), "--session", "codex-1",
+            ], output_writer=fail_delivery)
+
+        cursor_path = self.home / "cursors" / "codex.json"
+        cursor = (json.loads(cursor_path.read_text(encoding="utf-8"))
+                  if cursor_path.exists() else {})
+        self.assertNotIn("pty-delivery-fails", cursor)
+
     def test_join_is_silent_after_reply_is_saved(self):
         self.new_thread("codex-reply-saved")
         self.app("codex-reply-saved", codex="codex-1")
