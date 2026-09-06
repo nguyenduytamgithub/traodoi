@@ -63,11 +63,11 @@ def layout(source=None, env=None, shortcut=None):
 
 
 def command_spec(executable, home, script=None):
-    prefix = () if script is None else (str(Path(script).resolve()),)
+    prefix = () if script is None else (str(_lexical_absolute(script)),)
     return CommandSpec(
-        executable=Path(executable).resolve(),
+        executable=_lexical_absolute(executable),
         prefix_args=prefix,
-        home=Path(home).resolve(),
+        home=_lexical_absolute(home),
     )
 
 
@@ -584,8 +584,8 @@ def _ps_literal(value):
 
 def _hidden_view_args(executable, home):
     command = (
-        f"& {_ps_literal(Path(executable).resolve())} "
-        f"--home {_ps_literal(Path(home).resolve())} view"
+        f"& {_ps_literal(_lexical_absolute(executable))} "
+        f"--home {_ps_literal(_lexical_absolute(home))} view"
     )
     return [
         "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",

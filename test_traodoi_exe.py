@@ -312,6 +312,26 @@ class ExeHookMigrationTests(unittest.TestCase):
                 self.assertNotIn(old_python, hooks)
             self.assertTrue(self.hooks_for(data, "Stop")[-1]["asyncRewake"])
 
+    def test_command_and_view_shortcut_keep_lexical_installed_paths(self):
+        import install as installer
+
+        exe = Path(r"C:\Users\Admin\AppData\Local\TraoDoi\app\TraoDoi.exe")
+        home = Path(r"C:\Users\Admin\.traodoi")
+        virtualized = Path(
+            r"C:\Users\Admin\AppData\Local\Packages\OpenAI.Codex_x"
+            r"\LocalCache\Local\TraoDoi\app\TraoDoi.exe"
+        )
+
+        with patch.object(Path, "resolve", return_value=virtualized):
+            command = installer.command_spec(exe, home)
+            shortcut_args = installer._hidden_view_args(exe, home)
+
+        self.assertEqual(exe, command.executable)
+        self.assertEqual(home, command.home)
+        self.assertIn(str(exe), shortcut_args[-1])
+        self.assertIn(str(home), shortcut_args[-1])
+        self.assertNotIn(str(virtualized), shortcut_args[-1])
+
     def test_hook_ownership_requires_exact_installed_shape(self):
         import install as installer
 
