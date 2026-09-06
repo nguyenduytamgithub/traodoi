@@ -5,6 +5,7 @@ import hashlib
 from importlib import metadata
 import io
 import json
+import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import platform
 import re
@@ -199,7 +200,7 @@ def _stderr_delivery(payload):
 
 
 def _run_traodoi(argv):
-    launcher = Path(sys.argv[0]).resolve()
+    launcher = Path(os.path.abspath(sys.argv[0]))
     if launcher.suffix.casefold() != ".exe":
         return traodoi.main(argv)
 

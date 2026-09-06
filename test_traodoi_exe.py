@@ -58,13 +58,17 @@ class EntrypointTests(unittest.TestCase):
 
         output = stderr.getvalue()
         self.assertEqual(2, result)
-        self.assertIn(f'[TRAODOI_WAKE] Run: "{launcher.resolve()}" --home ', output)
+        self.assertIn(f'[TRAODOI_WAKE] Run: "{launcher}" --home ', output)
         self.assertNotIn("python.exe", output)
         self.assertNotIn("traodoi.py", output)
 
     def test_compiled_join_uses_stderr_delivery_and_exe_reply_prefix(self):
         traodoi_exe = importlib.import_module("traodoi_exe")
         launcher = Path(r"C:\Program Files\TraoDoi\TraoDoi.exe")
+        virtualized = Path(
+            r"C:\Users\Admin\AppData\Local\Packages\OpenAI.Codex_x"
+            r"\LocalCache\Local\TraoDoi\app\TraoDoi.exe"
+        )
         captured = io.StringIO()
         observed = {}
 
@@ -76,14 +80,16 @@ class EntrypointTests(unittest.TestCase):
 
         argv = ["--home", "X", "join", "--as", "codex",
                 "--project", "P", "--session", "S"]
-        with patch.object(sys, "argv", [str(launcher)]), patch(
+        with patch.object(sys, "argv", [str(launcher)]), patch.object(
+            Path, "resolve", return_value=virtualized,
+        ), patch(
             "traodoi.main", side_effect=source_main,
         ), redirect_stderr(captured):
             result = traodoi_exe.main(argv)
 
         self.assertEqual(0, result)
         self.assertEqual(argv, observed["argv"])
-        self.assertEqual([str(launcher.resolve())], observed["command_prefix"])
+        self.assertEqual([str(launcher)], observed["command_prefix"])
         self.assertEqual("PTY payload\n", captured.getvalue())
 
     def test_exe_install_success_does_not_require_a_console_stream(self):
