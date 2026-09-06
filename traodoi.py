@@ -334,10 +334,14 @@ def attention_for(agent, project, *, now=None):
         reply = reply_status(state, agent)
         required = reply["reply_through_required"]
         if reply["user_reply_due"] and required:
-            buckets["user_reply"].append(state["messages"][required - 1])
+            buckets["user_reply"].extend(
+                _reply_debt_messages(state, agent, required, "user")
+            )
             continue
         if reply["debate_reply_allowed"] and required:
-            buckets["debate_reply"].append(state["messages"][required - 1])
+            buckets["debate_reply"].extend(
+                _reply_debt_messages(state, agent, required, "debate")
+            )
             continue
         buckets["unread"].extend(
             message
@@ -567,6 +571,20 @@ def round_of(state, sender):
     )
 
 
+def _reply_through(state, agent):
+    acknowledgements = [state.get("reply_acks", {}).get(agent, 0)]
+    acknowledgements.extend(
+        message.get("reply_through", 0)
+        for message in state["messages"]
+        if message.get("kind") == "message"
+        and message.get("from") == agent
+        and isinstance(message.get("reply_through"), int)
+        and not isinstance(message.get("reply_through"), bool)
+        and message.get("reply_through") >= 0
+    )
+    return max(acknowledgements)
+
+
 def reply_status(state, agent):
     """Quyen tra loi hien tai, tinh tu toan bo lich su thay vi cursor doc."""
     indexed = [
@@ -582,17 +600,7 @@ def reply_status(state, agent):
     last_user = user_messages[-1] if user_messages else None
     last_self_index = self_messages[-1][0] if self_messages else 0
     last_other = other_messages[-1] if other_messages else None
-    acknowledgements = [
-        state.get("reply_acks", {}).get(agent, 0),
-        *(
-            message.get("reply_through", 0)
-            for _index, message in self_messages
-            if isinstance(message.get("reply_through"), int)
-            and not isinstance(message.get("reply_through"), bool)
-            and message.get("reply_through") >= 0
-        ),
-    ]
-    reply_through = max(acknowledgements)
+    reply_through = _reply_through(state, agent)
 
     user_reply_due = False
     if state["status"] != "closed" and last_user:
@@ -627,6 +635,35 @@ def reply_status(state, agent):
             else None
         ),
     }
+
+
+def _reply_debt_messages(state, agent, required, source):
+    indexed = [
+        (index, message)
+        for index, message in enumerate(state["messages"], start=1)
+        if message.get("kind") == "message"
+    ]
+    required_message = state["messages"][required - 1]
+    if required_message.get("reply_protocol") == 2:
+        acknowledged = _reply_through(state, agent)
+    else:
+        acknowledged = max(
+            (
+                index for index, message in indexed
+                if message.get("from") == agent
+                or (source == "debate" and message.get("from") == "user")
+            ),
+            default=0,
+        )
+    return [
+        message
+        for index, message in indexed
+        if acknowledged < index <= required
+        and (
+            message.get("from") == "user" if source == "user"
+            else message.get("from") not in ("user", agent)
+        )
+    ]
 
 
 def actionable_for(state, agent, seen):
@@ -1780,7 +1817,9 @@ def cmd_view(args):
                                   pid=os.getpid())
         except InvalidStateError as exc:
             status_var.set(f"LỖI: {exc}")
-            nudge_var.set(str(exc)); nudge.pack(fill="x", padx=8, pady=(0, 4), after=top)
+            nudge_var.set(str(exc))
+            nudge.configure(bg="#b00020")
+            nudge.pack(fill="x", padx=8, pady=(0, 4), after=top)
             root.after(max(1000, int(args.interval) * 1000), safe_refresh)
             return
         baselines = {}

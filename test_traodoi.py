@@ -256,6 +256,11 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             ))
 
         create_thread("attention-user", projects["attention-user"], debate=False)
+        for text in ("Bo sung thu nhat", "Bo sung thu hai"):
+            traodoi.cmd_post(argparse.Namespace(
+                thread="attention-user", sender="user", agree=False,
+                text=text, file=None,
+            ))
 
         for thread_id in ("attention-debate", "attention-unread"):
             project = projects[thread_id]
@@ -268,17 +273,28 @@ class TraoDoiGovernanceTests(unittest.TestCase):
                 thread=thread_id, sender="codex", agree=False,
                 reply_through=1, text="Codex den sau snapshot cua Claude", file=None,
             ))
+        traodoi.cmd_post(argparse.Namespace(
+            thread="attention-debate", sender="codex", agree=False,
+            reply_through=1, text="Codex bo sung them mot tin", file=None,
+        ))
 
         traodoi._save_cursor("claude", {"attention-unread": 2})
 
-        self.assertEqual(
-            "user_reply",
-            traodoi.attention_for("claude", projects["attention-user"])["kind"],
+        user_attention = traodoi.attention_for(
+            "claude", projects["attention-user"],
         )
-        self.assertEqual(
-            "debate_reply",
-            traodoi.attention_for("claude", projects["attention-debate"])["kind"],
+        self.assertEqual("user_reply", user_attention["kind"])
+        self.assertEqual(3, user_attention["count"])
+        user_nudge = traodoi.semantic_nudge(
+            "claude", projects["attention-user"],
+            now=datetime.now(timezone.utc) + timedelta(seconds=61),
         )
+        self.assertIn("3 tin", user_nudge["text"])
+        debate_attention = traodoi.attention_for(
+            "claude", projects["attention-debate"],
+        )
+        self.assertEqual("debate_reply", debate_attention["kind"])
+        self.assertEqual(2, debate_attention["count"])
         unread = traodoi.attention_for("claude", projects["attention-unread"])
         self.assertEqual("unread", unread["kind"])
         self.assertEqual(1, unread["count"])
@@ -479,6 +495,16 @@ class TraoDoiGovernanceTests(unittest.TestCase):
 
         self.assertIn("semantic_nudge", view_source)
         self.assertNotIn("pending_for(agent", view_source)
+
+    def test_view_state_error_resets_nudge_background_to_red(self):
+        tree = ast.parse(self.script.read_text(encoding="utf-8"))
+        functions = {
+            node.name: node for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+        }
+        view_source = ast.unparse(functions["cmd_view"])
+
+        self.assertIn("nudge.configure(bg='#b00020')", view_source)
 
     def test_watch_and_gui_route_through_project_filter(self):
         tree = ast.parse(self.script.read_text(encoding="utf-8"))
