@@ -19,6 +19,10 @@ MANIFEST_NAME = "runtime-manifest.json"
 MANIFEST_SCHEMA = 1
 PRODUCT = "TraoDoi"
 SOURCE_SUFFIXES = {".py", ".pyc"}
+MB_ICONERROR = 0x00000010
+MB_SETFOREGROUND = 0x00010000
+MB_TOPMOST = 0x00040000
+INSTALL_DIALOG_TITLE = "Cài đặt TraoDoi"
 
 
 class RuntimeVerificationError(RuntimeError):
@@ -148,6 +152,37 @@ def _invalid_internal_command(message):
     return 1
 
 
+def _user32_dialog_functions():
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    is_window = user32.IsWindow
+    is_window.argtypes = [wintypes.HWND]
+    is_window.restype = wintypes.BOOL
+    message_box = user32.MessageBoxW
+    message_box.argtypes = [
+        wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.UINT,
+    ]
+    message_box.restype = ctypes.c_int
+    return is_window, message_box
+
+
+def _show_install_error_dialog(message, parent_hwnd, *, is_window=None, message_box=None):
+    try:
+        hwnd = int(parent_hwnd, 10)
+        if not hwnd:
+            return False
+        if is_window is None or message_box is None:
+            is_window, message_box = _user32_dialog_functions()
+        if not is_window(hwnd):
+            return False
+        flags = MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST
+        return bool(message_box(hwnd, message, INSTALL_DIALOG_TITLE, flags))
+    except (AttributeError, OSError, TypeError, ValueError):
+        return False
+
+
 def install_exe_cli(argv):
     import install
 
@@ -164,6 +199,23 @@ def install_exe_cli(argv):
     _best_effort_print(f"Đã cài TraoDoi tại: {result['app']}")
     _best_effort_print(f"Build: {result['build_id']} | Backup: {result['backup']}")
     _best_effort_print("Hãy đóng và mở lại các phiên Claude đang chạy.")
+    return 0
+
+
+def install_exe_ui(argv):
+    import install
+
+    if len(argv) != 2:
+        return 2
+    payload = Path(argv[0]).resolve()
+    parent_hwnd = argv[1]
+    try:
+        install.install_exe(
+            payload, install.layout(source=payload), printer=_best_effort_print,
+        )
+    except install.InstallError as exc:
+        shown = _show_install_error_dialog(str(exc), parent_hwnd)
+        return 1 if shown else 2
     return 0
 
 
@@ -246,6 +298,8 @@ def main(argv=None):
         return 0
     if argv[:1] == ["--exe-install"]:
         return install_exe_cli(argv[1:])
+    if argv[:1] == ["--exe-install-ui"]:
+        return install_exe_ui(argv[1:])
     return _run_traodoi(argv)
 
 

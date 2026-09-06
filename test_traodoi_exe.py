@@ -764,6 +764,105 @@ class ExeInstallTransactionTests(unittest.TestCase):
         with patch.object(installer, "install_exe", side_effect=installer.InstallError("bad")):
             self.assertEqual(1, self.traodoi_exe.main(["--exe-install", str(self.payload)]))
 
+    def test_ui_install_command_shows_exact_dynamic_unicode_error(self):
+        import install as installer
+
+        self.assertTrue(hasattr(self.traodoi_exe, "_show_install_error_dialog"))
+        message = (
+            "Đích cấu hình vừa thay đổi: C:\\Dữ liệu\\AGENTS.md. "
+            "Cách xử lý: giữ sửa đổi mới."
+        )
+        with patch.object(
+            installer, "install_exe", side_effect=installer.InstallError(message),
+        ), patch.object(
+            self.traodoi_exe, "_show_install_error_dialog", return_value=True,
+        ) as show_error:
+            result = self.traodoi_exe.main(
+                ["--exe-install-ui", str(self.payload), "4660"],
+            )
+
+        self.assertEqual(1, result)
+        show_error.assert_called_once_with(message, "4660")
+
+    def test_ui_install_command_requests_nsis_fallback_when_dialog_fails(self):
+        import install as installer
+
+        self.assertTrue(hasattr(self.traodoi_exe, "_show_install_error_dialog"))
+        with patch.object(
+            installer, "install_exe", side_effect=installer.InstallError("lỗi động"),
+        ), patch.object(
+            self.traodoi_exe, "_show_install_error_dialog", return_value=False,
+        ) as show_error:
+            result = self.traodoi_exe.main(
+                ["--exe-install-ui", str(self.payload), "4660"],
+            )
+
+        self.assertEqual(2, result)
+        show_error.assert_called_once_with("lỗi động", "4660")
+
+    def test_silent_install_command_never_calls_ui_presenter(self):
+        import install as installer
+
+        with patch.object(
+            installer, "install_exe", side_effect=installer.InstallError("không có Codex"),
+        ), patch.object(
+            self.traodoi_exe, "_show_install_error_dialog", create=True,
+        ) as show_error:
+            result = self.traodoi_exe.main(["--exe-install", str(self.payload)])
+
+        self.assertEqual(1, result)
+        show_error.assert_not_called()
+
+    def test_install_error_dialog_uses_owner_wide_text_and_attention_flags(self):
+        self.assertTrue(hasattr(self.traodoi_exe, "_show_install_error_dialog"))
+        calls = []
+
+        def is_window(hwnd):
+            calls.append(("is_window", hwnd))
+            return 1
+
+        def message_box(hwnd, message, title, flags):
+            calls.append(("message_box", hwnd, message, title, flags))
+            return 1
+
+        shown = self.traodoi_exe._show_install_error_dialog(
+            "Không tìm thấy Codex — thử lại.", "4660",
+            is_window=is_window, message_box=message_box,
+        )
+
+        self.assertTrue(shown)
+        self.assertEqual(("is_window", 4660), calls[0])
+        _, hwnd, message, title, flags = calls[1]
+        self.assertEqual(4660, hwnd)
+        self.assertEqual("Không tìm thấy Codex — thử lại.", message)
+        self.assertEqual("Cài đặt TraoDoi", title)
+        self.assertEqual(
+            self.traodoi_exe.MB_ICONERROR
+            | self.traodoi_exe.MB_SETFOREGROUND
+            | self.traodoi_exe.MB_TOPMOST,
+            flags,
+        )
+
+    def test_install_error_dialog_rejects_invalid_hwnd_api_failure_and_zero_result(self):
+        self.assertTrue(hasattr(self.traodoi_exe, "_show_install_error_dialog"))
+        cases = (
+            ("not-a-hwnd", lambda _hwnd: 1, lambda *_args: 1),
+            ("4660", lambda _hwnd: 0, lambda *_args: 1),
+            ("4660", lambda _hwnd: 1, lambda *_args: 0),
+            (
+                "4660",
+                lambda _hwnd: 1,
+                lambda *_args: (_ for _ in ()).throw(OSError("api")),
+            ),
+        )
+        for hwnd, is_window, message_box in cases:
+            with self.subTest(hwnd=hwnd, message_box=message_box):
+                self.assertFalse(
+                    self.traodoi_exe._show_install_error_dialog(
+                        "Lỗi", hwnd, is_window=is_window, message_box=message_box,
+                    ),
+                )
+
 
 class BuildContractTests(unittest.TestCase):
     def setUp(self):
