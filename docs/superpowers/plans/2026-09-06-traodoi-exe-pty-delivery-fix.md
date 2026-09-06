@@ -4,7 +4,7 @@
 
 **Goal:** Make the packaged `TraoDoi.exe` deliver `join/read` output reliably under the Codex PTY, acknowledge messages only after delivery, and emit a runnable EXE-native post command.
 
-**Architecture:** Stage the complete `cmd_read` output in memory and inject a synchronous writer plus command prefix through `main`/`cmd_join`. Source execution keeps stdout; the packaged wrapper sends `read/join` payloads through flushed stderr and supplies its own launcher path. Cursor persistence occurs only after the writer succeeds.
+**Architecture:** Stage the complete `cmd_read` output in memory and inject a synchronous writer plus command prefix through `main`/`cmd_join`. Source execution keeps stdout; the packaged wrapper sends `read/join` payloads through flushed stderr and supplies its own launcher path. Cursor persistence occurs only after the writer succeeds. Real-EXE acceptance falsified `attach`: the final package uses console mode `force` so the parent shell waits, while the installed GUI shortcut runs through hidden PowerShell so Tk remains visible without a separate console window.
 
 **Tech Stack:** Python 3.14 standard library, `unittest`, Nuitka 4.2.1 standalone, NSIS 3.12, Windows PTY acceptance through the Codex command runner.
 
@@ -196,7 +196,7 @@ def _run_traodoi(argv):
     # Preserve the existing hook rewrite and all other command behavior.
 ```
 
-Do not catch writer exceptions and do not change the Nuitka console mode in this task.
+Do not catch writer exceptions. Real-EXE acceptance must use console mode `force`; update the GUI shortcut in the same task so it launches through hidden PowerShell instead of flashing a direct console.
 
 - [ ] **Step 4: Run wrapper and integration-contract tests and verify GREEN**
 
@@ -282,7 +282,7 @@ Inspect the test cursor only after visible delivery. Remove only the validated t
 
 - [ ] **Step 5: Verify GUI launch has no console flash**
 
-Launch the built EXE with `view` on the isolated home using `Start-Process -WindowStyle Hidden` only for non-interactive setup helpers; the actual GUI must be visible. Confirm the TraoDoi window opens and no persistent console window appears. Close only the PID launched for this isolated acceptance.
+Launch `view` through the same hidden-PowerShell command generated for the installed shortcut. The actual Tk GUI must be visible. Confirm no persistent console window appears, then close only the PIDs launched for this isolated acceptance.
 
 ### Task 4: Install, verify integrations, and obtain review
 

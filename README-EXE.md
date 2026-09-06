@@ -24,8 +24,12 @@ Build hoàn chỉnh truyền đường dẫn NSIS 3.12 nếu nó không có tron
 ```
 
 Lệnh Nuitka do `build_exe.py` sinh luôn dùng `--mode=standalone`, plugin
-`tk-inter`, `--windows-console-mode=attach`, Zig, `no_docstrings`, báo cáo XML
+`tk-inter`, `--windows-console-mode=force`, Zig, `no_docstrings`, báo cáo XML
 ngoài runtime và không dùng onefile hay PyInstaller.
+
+Chế độ `force` làm shell chờ CLI thật sự kết thúc nên `join/read` không mất
+output dưới PTY. Shortcut GUI không chạy EXE trực tiếp: nó dùng PowerShell ẩn
+làm console cha, để cửa sổ Tk vẫn hiện mà không tạo console riêng trên desktop.
 
 ## Hồ sơ toolchain đã dùng
 

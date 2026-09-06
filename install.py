@@ -538,8 +538,8 @@ def install_exe(payload, paths, *, executable_name="TraoDoi.exe", step_hook=None
             _fail("Shortcut vừa thay đổi sau preflight", "giữ shortcut mới và chạy lại Setup")
         executable = app / executable_name
         shortcut_writer(
-            paths["shortcut"], executable,
-            ["--home", str(paths["home"]), "view"], app,
+            paths["shortcut"], Path(checks["powershell"]).resolve(),
+            _hidden_view_args(executable, paths["home"]), app,
             powershell=checks["powershell"],
         )
     except Exception as exc:
@@ -575,6 +575,17 @@ def _pythonw(python_exe):
 
 def _ps_literal(value):
     return "'" + str(value).replace("'", "''") + "'"
+
+
+def _hidden_view_args(executable, home):
+    command = (
+        f"& {_ps_literal(Path(executable).resolve())} "
+        f"--home {_ps_literal(Path(home).resolve())} view"
+    )
+    return [
+        "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
+        "-Command", command,
+    ]
 
 
 def _run_powershell(command, powershell="powershell.exe"):

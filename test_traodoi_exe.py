@@ -562,8 +562,15 @@ class ExeInstallTransactionTests(unittest.TestCase):
         self.assertIn(str(self.paths["app"] / "TraoDoi.exe"), codex)
         self.assertNotIn("traodoi.py", codex.casefold())
         shortcut = json.loads(self.shortcut.read_text(encoding="utf-8"))
-        self.assertEqual(str(self.paths["app"] / "TraoDoi.exe"), shortcut["target"])
-        self.assertEqual(["--home", str(self.home), "view"], shortcut["args"])
+        self.assertEqual(str(Path("powershell.exe").resolve()), shortcut["target"])
+        self.assertEqual(
+            ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command"],
+            shortcut["args"][:-1],
+        )
+        hidden_command = shortcut["args"][-1]
+        self.assertIn(str(self.paths["app"] / "TraoDoi.exe"), hidden_command)
+        self.assertIn(str(self.home), hidden_command)
+        self.assertIn(" view", hidden_command)
 
     def test_fresh_install_copies_exact_manifest_and_integrates_exe(self):
         result = self.install()
@@ -766,7 +773,7 @@ class BuildContractTests(unittest.TestCase):
                 "-m", "nuitka",
                 "--mode=standalone",
                 "--enable-plugin=tk-inter",
-                "--windows-console-mode=attach",
+                "--windows-console-mode=force",
                 "--zig",
                 "--python-flag=no_docstrings",
                 "--output-filename=TraoDoi.exe",

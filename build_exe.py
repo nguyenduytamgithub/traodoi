@@ -40,7 +40,7 @@ def nuitka_command(interpreter, entrypoint, output_dir, report_path, *, version=
         "-m", "nuitka",
         "--mode=standalone",
         "--enable-plugin=tk-inter",
-        "--windows-console-mode=attach",
+        "--windows-console-mode=force",
         "--zig",
         "--python-flag=no_docstrings",
         "--output-filename=TraoDoi.exe",

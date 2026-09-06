@@ -16,7 +16,7 @@ Bản EXE hiện tại có ba lỗi liên quan nhưng độc lập:
 ## Yêu cầu
 
 - Giữ một `TraoDoi.exe` cho cả GUI và CLI.
-- Không đổi mù sang `--windows-console-mode=force`; mở GUI không được nháy cửa sổ console.
+- Mọi đổi console mode phải qua acceptance EXE thật; mở GUI từ shortcut không được để lại cửa sổ console.
 - `join` và `read` phải giao output dưới PTY thật.
 - Cursor chỉ được tiến sau khi toàn bộ payload đã được writer ghi và flush thành công.
 - Writer lỗi thì lệnh phải thất bại và cursor giữ nguyên.
@@ -28,13 +28,17 @@ Bản EXE hiện tại có ba lỗi liên quan nhưng độc lập:
 
 ### A. Một EXE, writer được tiêm vào luồng đọc — chọn
 
-`cmd_read` dựng trọn payload trước. Hàm gọi cung cấp writer; cursor chỉ được lưu sau khi writer trả về thành công. Bản Python dùng stdout và flush. Wrapper EXE cung cấp writer cho `join/read` qua stderr — kênh đã được đo trực tiếp dưới PTY bằng output lỗi argparse và đang được hook wake sử dụng — đồng thời cung cấp prefix lệnh `[TraoDoi.exe]` để dựng post command.
+`cmd_read` dựng trọn payload trước. Hàm gọi cung cấp writer; cursor chỉ được lưu sau khi writer trả về thành công. Bản Python dùng stdout và flush. Wrapper EXE cung cấp writer cho `join/read` qua stderr và prefix lệnh `[TraoDoi.exe]` để dựng post command.
 
-Ưu điểm: thay đổi nhỏ, giữ một artifact, không làm GUI nháy console, kiểm thử được lỗi writer và bất biến cursor. Nhược điểm: wrapper EXE có trách nhiệm riêng cho kênh CLI.
+Acceptance EXE thật cho thấy writer/flush chưa đủ: executable dùng PE GUI/`attach` làm PowerShell trả quyền điều khiển trước khi `join` kịp xuất, nên byte vẫn mất dù `sys.stderr.write()` báo thành công. Vì vậy runtime dùng `--windows-console-mode=force` để shell chờ CLI; shortcut GUI chạy qua một PowerShell ẩn làm console cha. Tk vẫn hiện bình thường, còn console không xuất hiện riêng trên desktop.
 
-### B. Đổi Nuitka sang `--windows-console-mode=force` — loại
+Ưu điểm: giữ một runtime EXE, CLI có quan hệ chờ/exit code đúng và GUI qua shortcut không có console riêng. Nhược điểm: shortcut phụ thuộc PowerShell, vốn đã là dependency được preflight của installer.
+
+### B. Đổi Nuitka sang `--windows-console-mode=force` và chạy GUI trực tiếp — loại
 
 CLI sẽ có console chắc chắn hơn nhưng mở GUI có thể nháy cửa sổ đen. Đây là hồi quy trực tiếp với trải nghiệm người dùng.
+
+Biến thể được chọn là `force` cho runtime nhưng không chạy GUI trực tiếp: shortcut tạo PowerShell ẩn trước rồi gọi EXE, nên CLI và GUI có đường khởi chạy phù hợp riêng mà không nhân đôi runtime.
 
 ### C. Tách `TraoDoi.exe` và `TraoDoiCLI.exe` — để dành
 
