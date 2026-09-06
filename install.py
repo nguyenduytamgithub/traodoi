@@ -433,14 +433,17 @@ def _valid_exe_runtime(runtime):
 
 
 def preflight_exe(payload, paths, *, executable_name="TraoDoi.exe",
+                  gui_executable_name="TraoDoi-GUI.exe",
                   codex_probe=None, shell_probe=None, writable_probe=_writable):
     payload = Path(payload).resolve()
     app, _staging, _previous = _runtime_locations(paths)
     if payload == app:
         _fail("Setup đang chạy từ thư mục đã cài", "chạy lại tệp Setup tải về")
     manifest = _verify_exe_runtime(payload)
-    if executable_name not in manifest["files"] or not (payload / executable_name).is_file():
-        _fail(f"Runtime thiếu {executable_name}", "dùng lại Gói Setup nguyên vẹn")
+    for required_executable in (executable_name, gui_executable_name):
+        if (required_executable not in manifest["files"]
+                or not (payload / required_executable).is_file()):
+            _fail(f"Runtime thiếu {required_executable}", "dùng lại Gói Setup nguyên vẹn")
 
     raw = {key: _current_bytes(paths[key]) for key in ("claude", "codex", "shortcut")}
     command = command_spec(app / executable_name, paths["home"])
@@ -505,10 +508,17 @@ def _stage_exe_runtime(payload, paths, manifest, *, remove_runtime):
     return previous if moved_previous else None
 
 
-def install_exe(payload, paths, *, executable_name="TraoDoi.exe", step_hook=None,
+def install_exe(payload, paths, *, executable_name="TraoDoi.exe",
+                gui_executable_name="TraoDoi-GUI.exe", step_hook=None,
                 shortcut_writer=None, printer=print, probes=None, remove_runtime=None):
     probes = {} if probes is None else probes
-    checks = preflight_exe(payload, paths, executable_name=executable_name, **probes)
+    checks = preflight_exe(
+        payload,
+        paths,
+        executable_name=executable_name,
+        gui_executable_name=gui_executable_name,
+        **probes,
+    )
     app, _staging, previous = _runtime_locations(paths)
     remove_runtime = _remove_runtime_dir if remove_runtime is None else remove_runtime
     current = _valid_exe_runtime(app) if app.is_dir() else None
@@ -541,10 +551,9 @@ def install_exe(payload, paths, *, executable_name="TraoDoi.exe", step_hook=None
             step_hook(step, paths["shortcut"])
         if _current_bytes(paths["shortcut"]) != checks["raw"]["shortcut"]:
             _fail("Shortcut vừa thay đổi sau preflight", "giữ shortcut mới và chạy lại Setup")
-        executable = app / executable_name
         shortcut_writer(
-            paths["shortcut"], Path(checks["powershell"]).resolve(),
-            _hidden_view_args(executable, paths["home"]), app,
+            paths["shortcut"], app / gui_executable_name,
+            ["--home", str(paths["home"]), "view"], app,
             powershell=checks["powershell"],
         )
     except Exception as exc:
@@ -582,17 +591,6 @@ def _ps_literal(value):
     return "'" + str(value).replace("'", "''") + "'"
 
 
-def _hidden_view_args(executable, home):
-    command = (
-        f"& {_ps_literal(_lexical_absolute(executable))} "
-        f"--home {_ps_literal(_lexical_absolute(home))} view"
-    )
-    return [
-        "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
-        "-Command", command,
-    ]
-
-
 def _run_powershell(command, powershell="powershell.exe"):
     encoded = base64.b64encode(command.encode("utf-16le")).decode("ascii")
     try:
@@ -623,17 +621,17 @@ def _shell_link_command(path):
 
 
 def create_command_shortcut(path, executable, args, working_directory, *, powershell="powershell.exe"):
-    path = Path(path).resolve()
+    path = _lexical_absolute(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     staged = path.with_name(path.stem + ".installing.lnk")
-    executable = Path(executable).resolve()
+    executable = _lexical_absolute(executable)
     arguments = subprocess.list2cmdline([str(arg) for arg in args])
     staged.unlink(missing_ok=True)
     staged.touch()
     command = (
         "$ErrorActionPreference='Stop';" + _shell_link_command(staged)
         + f"$l.Path={_ps_literal(executable)};$l.Arguments={_ps_literal(arguments)};"
-        + f"$l.WorkingDirectory={_ps_literal(working_directory)};$l.Save()"
+        + f"$l.WorkingDirectory={_ps_literal(_lexical_absolute(working_directory))};$l.Save()"
     )
     try:
         _run_powershell(command, powershell)

@@ -24,12 +24,16 @@ Build hoàn chỉnh truyền đường dẫn NSIS 3.12 nếu nó không có tron
 ```
 
 Lệnh Nuitka do `build_exe.py` sinh luôn dùng `--mode=standalone`, plugin
-`tk-inter`, `--windows-console-mode=force`, Zig, `no_docstrings`, báo cáo XML
-ngoài runtime và không dùng onefile hay PyInstaller.
+`tk-inter`, Zig, `no_docstrings`, báo cáo XML ngoài runtime và không dùng
+onefile hay PyInstaller. Build tạo hai launcher dùng chung support tree:
 
-Chế độ `force` làm shell chờ CLI thật sự kết thúc nên `join/read` không mất
-output dưới PTY. Shortcut GUI không chạy EXE trực tiếp: nó dùng PowerShell ẩn
-làm console cha, để cửa sổ Tk vẫn hiện mà không tạo console riêng trên desktop.
+- `TraoDoi.exe` dùng `--windows-console-mode=force` để shell chờ CLI thật sự
+  kết thúc, nên `join/read` không mất output dưới PTY.
+- `TraoDoi-GUI.exe` dùng `--windows-console-mode=disable`; shortcut desktop gọi
+  thẳng launcher này nên Windows Terminal không tạo tab console đen.
+
+Build chỉ ghép launcher GUI vào runtime chính khi tên và hash của mọi support
+file ở hai bản trùng tuyệt đối. Manifest cuối cùng bao phủ cả hai executable.
 
 ## Hồ sơ toolchain đã dùng
 
@@ -67,8 +71,9 @@ báo unsigned không được báo cáo như một phát hiện malware; kết q
 
 - Runtime tách khỏi source: `--help`, verify, tạo thread, bind, post đều trả `0`;
   hook wake trả đúng `2` và lệnh wake gọi thẳng `TraoDoi.exe`.
-- GUI chạy detached chỉ tạo cửa sổ Tk `Trao đổi - Claude / Codex`, không thấy cửa
-  sổ console riêng, và đóng sạch với mã `0`.
+- CLI có PE subsystem `WINDOWS_CUI`, GUI có `WINDOWS_GUI`. Shortcut chỉ tạo cửa
+  sổ Tk `Trao đổi - Claude / Codex`, không gọi PowerShell và không tạo tab
+  console riêng.
 - Hook đang chờ vẫn hoàn tất sau khi thư mục runtime bị đổi tên; không mất late
   import. Dòng wake giữ đường dẫn lúc tiến trình bắt đầu, phù hợp update thật khi
   runtime mới được promote lại vào đường dẫn `app` chuẩn.

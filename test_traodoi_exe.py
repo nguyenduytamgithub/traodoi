@@ -1,5 +1,6 @@
 import hashlib
 import importlib
+import inspect
 import io
 import json
 import base64
@@ -318,7 +319,7 @@ class ExeHookMigrationTests(unittest.TestCase):
                 self.assertNotIn(old_python, hooks)
             self.assertTrue(self.hooks_for(data, "Stop")[-1]["asyncRewake"])
 
-    def test_command_and_view_shortcut_keep_lexical_installed_paths(self):
+    def test_command_keeps_lexical_installed_paths(self):
         import install as installer
 
         exe = Path(r"C:\Users\Admin\AppData\Local\TraoDoi\app\TraoDoi.exe")
@@ -330,13 +331,9 @@ class ExeHookMigrationTests(unittest.TestCase):
 
         with patch.object(Path, "resolve", return_value=virtualized):
             command = installer.command_spec(exe, home)
-            shortcut_args = installer._hidden_view_args(exe, home)
 
         self.assertEqual(exe, command.executable)
         self.assertEqual(home, command.home)
-        self.assertIn(str(exe), shortcut_args[-1])
-        self.assertIn(str(home), shortcut_args[-1])
-        self.assertNotIn(str(virtualized), shortcut_args[-1])
 
     def test_hook_ownership_requires_exact_installed_shape(self):
         import install as installer
@@ -530,6 +527,7 @@ class ExeInstallTransactionTests(unittest.TestCase):
             shutil.rmtree(self.payload)
         (self.payload / "bin").mkdir(parents=True)
         (self.payload / "TraoDoi.exe").write_bytes(("exe-" + build_id).encode())
+        (self.payload / "TraoDoi-GUI.exe").write_bytes(("gui-" + build_id).encode())
         (self.payload / "bin" / "support.dll").write_bytes(("dll-" + build_id).encode())
         manifest = self.traodoi_exe.create_runtime_manifest(
             self.payload,
@@ -588,15 +586,27 @@ class ExeInstallTransactionTests(unittest.TestCase):
         self.assertIn(str(self.paths["app"] / "TraoDoi.exe"), codex)
         self.assertNotIn("traodoi.py", codex.casefold())
         shortcut = json.loads(self.shortcut.read_text(encoding="utf-8"))
-        self.assertEqual(str(Path("powershell.exe").resolve()), shortcut["target"])
         self.assertEqual(
-            ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command"],
-            shortcut["args"][:-1],
+            str(self.paths["app"] / "TraoDoi-GUI.exe"), shortcut["target"],
         )
-        hidden_command = shortcut["args"][-1]
-        self.assertIn(str(self.paths["app"] / "TraoDoi.exe"), hidden_command)
-        self.assertIn(str(self.home), hidden_command)
-        self.assertIn(" view", hidden_command)
+        self.assertEqual(["--home", str(self.home), "view"], shortcut["args"])
+
+    def test_payload_missing_gui_launcher_fails_before_install_mutation(self):
+        original_claude = self.paths["claude"].read_bytes()
+        original_codex = self.paths["codex"].read_bytes()
+        (self.payload / "TraoDoi-GUI.exe").unlink()
+        manifest = self.traodoi_exe.create_runtime_manifest(
+            self.payload, version="1.0.0", build_id="missing-gui",
+        )
+        self.traodoi_exe.write_runtime_manifest(self.payload, manifest)
+
+        with self.assertRaisesRegex(self.installer.InstallError, "TraoDoi-GUI.exe"):
+            self.install()
+
+        self.assertEqual(original_claude, self.paths["claude"].read_bytes())
+        self.assertEqual(original_codex, self.paths["codex"].read_bytes())
+        self.assertFalse(self.paths["app"].exists())
+        self.assertFalse((self.home / "backups").exists())
 
     def test_fresh_install_copies_exact_manifest_and_integrates_exe(self):
         result = self.install()
@@ -830,6 +840,64 @@ class BuildContractTests(unittest.TestCase):
         joined = " ".join(command).casefold()
         self.assertNotIn("onefile", joined)
         self.assertNotIn("pyinstaller", joined)
+
+    def test_nuitka_command_supports_no_console_gui_launcher(self):
+        parameters = inspect.signature(self.build_exe.nuitka_command).parameters
+        self.assertIn("output_filename", parameters)
+        self.assertIn("console_mode", parameters)
+        output = self.root / "build" / "gui"
+        report = output / "compilation-report.xml"
+
+        command = self.build_exe.nuitka_command(
+            self.root / "python.exe",
+            ROOT / "traodoi_exe.py",
+            output,
+            report,
+            output_filename="TraoDoi-GUI.exe",
+            console_mode="disable",
+        )
+
+        self.assertIn("--windows-console-mode=disable", command)
+        self.assertIn("--output-filename=TraoDoi-GUI.exe", command)
+        self.assertNotIn("--windows-console-mode=force", command)
+
+    def test_checked_gui_merge_copies_only_launcher_when_support_matches(self):
+        self.assertTrue(
+            hasattr(self.build_exe, "_merge_gui_runtime"),
+            "build_exe._merge_gui_runtime is required",
+        )
+        cli = self.root / "cli"
+        gui = self.root / "gui"
+        (cli / "bin").mkdir(parents=True)
+        (gui / "bin").mkdir(parents=True)
+        (cli / "TraoDoi.exe").write_bytes(b"cli")
+        (gui / "TraoDoi-GUI.exe").write_bytes(b"gui")
+        (cli / "bin" / "support.dll").write_bytes(b"same")
+        (gui / "bin" / "support.dll").write_bytes(b"same")
+
+        self.build_exe._merge_gui_runtime(cli, gui)
+
+        self.assertEqual(b"gui", (cli / "TraoDoi-GUI.exe").read_bytes())
+        self.assertEqual(b"same", (cli / "bin" / "support.dll").read_bytes())
+
+    def test_checked_gui_merge_rejects_mismatched_support(self):
+        self.assertTrue(
+            hasattr(self.build_exe, "_merge_gui_runtime"),
+            "build_exe._merge_gui_runtime is required",
+        )
+        cli = self.root / "cli-mismatch"
+        gui = self.root / "gui-mismatch"
+        (cli / "bin").mkdir(parents=True)
+        (gui / "bin").mkdir(parents=True)
+        (cli / "TraoDoi.exe").write_bytes(b"cli")
+        (gui / "TraoDoi-GUI.exe").write_bytes(b"gui")
+        (cli / "bin" / "support.dll").write_bytes(b"cli-support")
+        (gui / "bin" / "support.dll").write_bytes(b"gui-support")
+
+        with self.assertRaisesRegex(
+            self.build_exe.ArtifactPolicyError, "support.*không khớp",
+        ):
+            self.build_exe._merge_gui_runtime(cli, gui)
 
     def test_nsis_command_forces_utf8_source_decoding(self):
         makensis = self.root / "toolchain" / "makensis.exe"

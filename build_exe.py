@@ -18,6 +18,8 @@ BUILD_ROOT = ROOT / "build" / "exe"
 DIST_ROOT = ROOT / "dist" / "exe"
 RUNTIME_DIR = BUILD_ROOT / "TraoDoi.dist"
 REPORT_PATH = BUILD_ROOT / "compilation-report.xml"
+GUI_BUILD_ROOT = BUILD_ROOT / "gui"
+GUI_REPORT_PATH = GUI_BUILD_ROOT / "compilation-report.xml"
 SETUP_PATH = DIST_ROOT / "TraoDoi-Setup.exe"
 
 
@@ -32,7 +34,8 @@ def _windows_version(version):
     return ".".join((parts + ["0"] * 4)[:4])
 
 
-def nuitka_command(interpreter, entrypoint, output_dir, report_path, *, version=VERSION):
+def nuitka_command(interpreter, entrypoint, output_dir, report_path, *, version=VERSION,
+                   output_filename="TraoDoi.exe", console_mode="force"):
     output_dir = Path(output_dir).resolve()
     report_path = Path(report_path).resolve()
     return [
@@ -40,10 +43,10 @@ def nuitka_command(interpreter, entrypoint, output_dir, report_path, *, version=
         "-m", "nuitka",
         "--mode=standalone",
         "--enable-plugin=tk-inter",
-        "--windows-console-mode=force",
+        f"--windows-console-mode={console_mode}",
         "--zig",
         "--python-flag=no_docstrings",
-        "--output-filename=TraoDoi.exe",
+        f"--output-filename={output_filename}",
         f"--output-dir={output_dir}",
         f"--report={report_path}",
         "--product-name=TraoDoi",
@@ -130,19 +133,47 @@ def _run(command):
     subprocess.run([str(part) for part in command], check=True)
 
 
-def _standalone_output(build_root):
+def _standalone_output(build_root, output_filename="TraoDoi.exe"):
+    expected = Path(build_root) / f"{Path(output_filename).stem}.dist"
     candidates = (
-        Path(build_root) / "TraoDoi.dist",
+        expected,
         Path(build_root) / "traodoi_exe.dist",
     )
-    found = [path for path in candidates if path.is_dir()]
+    found = [path for path in dict.fromkeys(candidates) if path.is_dir()]
     if len(found) != 1:
         raise ArtifactPolicyError(f"Không xác định được runtime Nuitka: {found}")
-    if found[0] != candidates[0]:
-        if candidates[0].exists():
-            raise ArtifactPolicyError(f"Đích runtime đã tồn tại: {candidates[0]}")
-        found[0].replace(candidates[0])
-    return candidates[0]
+    if found[0] != expected:
+        if expected.exists():
+            raise ArtifactPolicyError(f"Đích runtime đã tồn tại: {expected}")
+        found[0].replace(expected)
+    return expected
+
+
+def _merge_gui_runtime(cli_runtime, gui_runtime):
+    cli_runtime = Path(cli_runtime)
+    gui_runtime = Path(gui_runtime)
+    cli_launcher = cli_runtime / "TraoDoi.exe"
+    gui_launcher = gui_runtime / "TraoDoi-GUI.exe"
+    if not cli_launcher.is_file() or not gui_launcher.is_file():
+        raise ArtifactPolicyError("Runtime CLI hoặc GUI thiếu launcher")
+
+    ignored = {traodoi_exe.MANIFEST_NAME, "TraoDoi.exe", "TraoDoi-GUI.exe"}
+
+    def support_files(runtime):
+        return {
+            path.relative_to(runtime).as_posix(): path
+            for path in runtime.rglob("*")
+            if path.is_file() and path.name not in ignored
+        }
+
+    cli_support = support_files(cli_runtime)
+    gui_support = support_files(gui_runtime)
+    if set(cli_support) != set(gui_support):
+        raise ArtifactPolicyError("Cây support CLI/GUI không khớp tên file")
+    for name in cli_support:
+        if _sha256(cli_support[name]) != _sha256(gui_support[name]):
+            raise ArtifactPolicyError(f"Cây support CLI/GUI không khớp hash: {name}")
+    shutil.copy2(gui_launcher, cli_runtime / gui_launcher.name)
 
 
 def build_runtime(interpreter=sys.executable):
@@ -150,6 +181,17 @@ def build_runtime(interpreter=sys.executable):
     command = nuitka_command(interpreter, ROOT / "traodoi_exe.py", BUILD_ROOT, REPORT_PATH)
     _run(command)
     runtime = _standalone_output(BUILD_ROOT)
+    gui_command = nuitka_command(
+        interpreter,
+        ROOT / "traodoi_exe.py",
+        GUI_BUILD_ROOT,
+        GUI_REPORT_PATH,
+        output_filename="TraoDoi-GUI.exe",
+        console_mode="disable",
+    )
+    _run(gui_command)
+    gui_runtime = _standalone_output(GUI_BUILD_ROOT, "TraoDoi-GUI.exe")
+    _merge_gui_runtime(runtime, gui_runtime)
     build_id = _runtime_build_id(runtime)
     manifest = traodoi_exe.create_runtime_manifest(
         runtime, version=VERSION, build_id=build_id,
