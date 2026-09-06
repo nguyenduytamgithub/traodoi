@@ -179,7 +179,7 @@ def _show_install_error_dialog(message, parent_hwnd, *, is_window=None, message_
             return False
         flags = MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST
         return bool(message_box(hwnd, message, INSTALL_DIALOG_TITLE, flags))
-    except (AttributeError, OSError, TypeError, ValueError):
+    except Exception:
         return False
 
 
@@ -207,15 +207,17 @@ def install_exe_ui(argv):
 
     if len(argv) != 2:
         return 2
-    payload = Path(argv[0]).resolve()
     parent_hwnd = argv[1]
     try:
+        payload = Path(argv[0]).resolve()
         install.install_exe(
             payload, install.layout(source=payload), printer=_best_effort_print,
         )
     except install.InstallError as exc:
         shown = _show_install_error_dialog(str(exc), parent_hwnd)
         return 1 if shown else 2
+    except Exception:
+        return 2
     return 0
 
 

@@ -800,6 +800,37 @@ class ExeInstallTransactionTests(unittest.TestCase):
         self.assertEqual(2, result)
         show_error.assert_called_once_with("lỗi động", "4660")
 
+    def test_ui_install_command_routes_unexpected_exception_to_nsis_fallback(self):
+        import install as installer
+
+        with patch.object(
+            installer, "install_exe", side_effect=OSError("ổ đĩa không ghi được"),
+        ), patch.object(
+            self.traodoi_exe, "_show_install_error_dialog",
+        ) as show_error:
+            try:
+                result = self.traodoi_exe.main(
+                    ["--exe-install-ui", str(self.payload), "4660"],
+                )
+            except OSError as exc:
+                self.fail(f"unexpected installer exception escaped UI boundary: {exc}")
+
+        self.assertEqual(2, result)
+        show_error.assert_not_called()
+
+    def test_ui_install_command_routes_payload_resolution_error_to_nsis_fallback(self):
+        with patch.object(
+            Path, "resolve", side_effect=OSError("không đọc được payload"),
+        ):
+            try:
+                result = self.traodoi_exe.main(
+                    ["--exe-install-ui", str(self.payload), "4660"],
+                )
+            except OSError as exc:
+                self.fail(f"payload resolution escaped UI boundary: {exc}")
+
+        self.assertEqual(2, result)
+
     def test_silent_install_command_never_calls_ui_presenter(self):
         import install as installer
 
@@ -862,6 +893,21 @@ class ExeInstallTransactionTests(unittest.TestCase):
                         "Lỗi", hwnd, is_window=is_window, message_box=message_box,
                     ),
                 )
+
+    def test_install_error_dialog_treats_unexpected_presenter_error_as_not_shown(self):
+        def broken_message_box(*_args):
+            raise RuntimeError("presenter failed")
+
+        try:
+            shown = self.traodoi_exe._show_install_error_dialog(
+                "Lỗi", "4660",
+                is_window=lambda _hwnd: 1,
+                message_box=broken_message_box,
+            )
+        except RuntimeError as exc:
+            self.fail(f"presenter exception escaped dialog boundary: {exc}")
+
+        self.assertFalse(shown)
 
 
 class BuildContractTests(unittest.TestCase):
