@@ -196,6 +196,12 @@ def context_banner(state):
         "  DUNG:  Đã kiểm tra, không tìm thấy bằng chứng churn.",
         "  SAI :  Da kiem tra, khong tim thay bang chung churn.",
         "  Chi duoc bo dau o: ten file, ten ham, cau lenh, log, SHA, so lieu.",
+        "",
+        "  NGHĨA VỤ TRẢ LỜI:",
+        "  Chỉ dùng TRAODOI_POST_COMMAND hoặc TRAODOI_ACK_COMMAND do lệnh đọc sinh ra.",
+        "  Giữ nguyên mốc --reply-through đã đóng băng trong generated command.",
+        "  Nếu cần trả lời hữu hình, thay đúng placeholder rồi chạy POST một lần.",
+        "  Nếu không cần trả lời hữu hình, chạy ACK một lần và không báo cáo việc mình im lặng.",
     ]
     decisions = [m for m in state.get("messages", [])
                  if m.get("kind") == "decision" and m.get("from") == "user"]
@@ -384,6 +390,7 @@ def fold(events):
         "context": {},
         "debate_allowed": False,
         "messages": [],
+        "reply_acks": {"claude": 0, "codex": 0},
     }
     for ev in events or []:
         kind = ev.get("kind")
@@ -398,6 +405,14 @@ def fold(events):
                     state[key] = ev[key]
         elif kind in ("message", "decision"):
             state["messages"].append(ev)
+        elif kind == "reply_ack" and ev.get("from") in ("claude", "codex"):
+            through = ev.get("reply_through")
+            if (isinstance(through, int) and not isinstance(through, bool)
+                    and through >= 0):
+                sender = ev["from"]
+                state["reply_acks"][sender] = max(
+                    state["reply_acks"][sender], through,
+                )
     return state
 
 
@@ -419,29 +434,47 @@ def round_of(state, sender):
 
 def reply_status(state, agent):
     """Quyen tra loi hien tai, tinh tu toan bo lich su thay vi cursor doc."""
-    messages = [
-        message for message in state["messages"]
+    indexed = [
+        (index, message)
+        for index, message in enumerate(state["messages"], start=1)
         if message.get("kind") == "message"
     ]
-    last_user = max(
-        (index for index, message in enumerate(messages)
-         if message.get("from") == "user"),
-        default=-1,
-    )
-    last_self = max(
-        (index for index, message in enumerate(messages)
-         if message.get("from") == agent),
-        default=-1,
-    )
-    last_other = max(
-        (index for index, message in enumerate(messages)
-         if message.get("from") not in ("user", agent)),
-        default=-1,
-    )
-    user_reply_due = state["status"] != "closed" and last_user > last_self
-    debate_pending = (
-        not user_reply_due and last_other > max(last_user, last_self)
-    )
+    user_messages = [item for item in indexed if item[1].get("from") == "user"]
+    self_messages = [item for item in indexed if item[1].get("from") == agent]
+    other_messages = [
+        item for item in indexed if item[1].get("from") not in ("user", agent)
+    ]
+    last_user = user_messages[-1] if user_messages else None
+    last_self_index = self_messages[-1][0] if self_messages else 0
+    last_other = other_messages[-1] if other_messages else None
+    acknowledgements = [
+        state.get("reply_acks", {}).get(agent, 0),
+        *(
+            message.get("reply_through", 0)
+            for _index, message in self_messages
+            if isinstance(message.get("reply_through"), int)
+            and not isinstance(message.get("reply_through"), bool)
+            and message.get("reply_through") >= 0
+        ),
+    ]
+    reply_through = max(acknowledgements)
+
+    user_reply_due = False
+    if state["status"] != "closed" and last_user:
+        user_index, user_message = last_user
+        if user_message.get("reply_protocol") == 2:
+            user_reply_due = user_index > reply_through
+        else:
+            user_reply_due = user_index > last_self_index
+
+    debate_pending = False
+    if not user_reply_due and last_other:
+        other_index, other_message = last_other
+        if other_message.get("reply_protocol") == 2:
+            debate_pending = other_index > reply_through
+        else:
+            last_user_index = last_user[0] if last_user else 0
+            debate_pending = other_index > max(last_user_index, last_self_index)
     debate_reply_allowed = (
         debate_pending
         and (discussion_active(state) or (
@@ -453,6 +486,11 @@ def reply_status(state, agent):
     return {
         "user_reply_due": user_reply_due,
         "debate_reply_allowed": debate_reply_allowed,
+        "reply_through_required": (
+            last_user[0] if user_reply_due
+            else last_other[0] if debate_pending
+            else None
+        ),
     }
 
 
@@ -508,7 +546,7 @@ def cmd_new(args):
     })
     _append(path, {
         "kind": "message", "from": args.sender, "at": created,
-        "round": 1, "agree": False, "text": body,
+        "round": 1, "agree": False, "text": body, "reply_protocol": 2,
     })
     _log_event(f"NEW  {thread_id}  <- {args.sender}: {args.title}")
     print(f"Đã tạo thread: {thread_id}")
@@ -535,7 +573,8 @@ def cmd_post(args):
     # Mot VONG chi tinh khi hai agent cai nhau. Sau MOI lan chu du an noi,
     # moi agent duoc MOT luot tra loi mien phi. Dung cung phep tinh voi output
     # cmd_read de quyen duoc thong bao va quyen cmd_post thuc thi khong lech nhau.
-    free_reply = reply_status(state, args.sender)["user_reply_due"]
+    reply = reply_status(state, args.sender)
+    free_reply = reply["user_reply_due"]
     discussing = discussion_active(state)
     if not is_operator and not free_reply and not discussing:
         if state["status"] != "open":
@@ -558,13 +597,46 @@ def cmd_post(args):
             + " --by user. Trong luc cho: IM LANG, cu nghe."
         )
 
+    reply_through = getattr(args, "reply_through", None)
+    required = reply["reply_through_required"]
+    requires_v2_attribution = (
+        not is_operator and required is not None
+        and state["messages"][required - 1].get("reply_protocol") == 2
+    )
+    if requires_v2_attribution and reply_through is None:
+        cursor = _load_cursor(args.sender)
+        try:
+            delivered_through = int(cursor.get(args.thread, 0))
+        except (TypeError, ValueError):
+            delivered_through = 0
+        if delivered_through >= required:
+            correction = _actionable_post_command(args, delivered_through, body)
+            if correction:
+                raise SystemExit(
+                    "Bài của agent chưa gắn snapshot đã đọc nên chưa được ghi. "
+                    "Chạy đúng lệnh sau:\n" + correction
+                )
+        raise SystemExit(
+            "Bài của agent chưa gắn snapshot đã đọc nên chưa được ghi. "
+            "Hãy chạy join đúng một lần rồi dùng TRAODOI_POST_COMMAND được sinh ra."
+        )
+    if reply_through is not None and (
+            isinstance(reply_through, bool) or not isinstance(reply_through, int)
+            or reply_through < 0 or reply_through > len(state["messages"])):
+        raise SystemExit(
+            f"--reply-through phải nằm trong khoảng 0..{len(state['messages'])}."
+        )
+
     at = _now()
-    _append(_thread_path(args.thread), {
+    record = {
         "kind": "message", "from": args.sender, "at": at,
         "round": used + 1 if counts else used, "agree": bool(args.agree),
         "text": body, "head": _repo_context(state["project"])["head"],
-        "counts_round": counts,
-    })
+        "counts_round": counts, "reply_protocol": 2,
+    }
+    if not is_operator and reply_through is not None:
+        record["reply_through"] = reply_through
+    _append(_thread_path(args.thread), record)
     set_presence(args.sender, "idle")
     path = _thread_path(args.thread)
     if args.agree and (is_operator or args.sender == state["decider"]):
@@ -596,6 +668,44 @@ def cmd_post(args):
             print(f"HẾT {limit} VÒNG CẢ HAI BÊN -> chờ '{state['decider']}' chốt.")
             print(f"Chay: python traodoi.py decide {args.thread} --text \"...\"")
     print(f"TRAODOI_POST_SAVED thread={args.thread} from={args.sender} at={at}")
+    return 0
+
+
+def cmd_ack(args):
+    _ensure_dirs()
+    events = _read_events(args.thread)
+    if events is None:
+        raise SystemExit(f"Không tìm thấy thread: {args.thread}")
+    state = fold(events)
+    if state["status"] == "closed":
+        raise SystemExit("Thread đã đóng; không còn nghĩa vụ để xác nhận.")
+    through = args.reply_through
+    if (isinstance(through, bool) or not isinstance(through, int)
+            or through < 0 or through > len(state["messages"])):
+        raise SystemExit(
+            f"--reply-through phải nằm trong khoảng 0..{len(state['messages'])}."
+        )
+    reply = reply_status(state, args.sender)
+    if not (reply["user_reply_due"] or reply["debate_reply_allowed"]):
+        raise SystemExit(
+            "Không có nghĩa vụ trả lời được phép để xác nhận im lặng."
+        )
+    required = reply["reply_through_required"]
+    if required is not None and through < required:
+        raise SystemExit(
+            f"Snapshot --reply-through {through} chưa bao gồm tin cần xử lý "
+            f"ở chỉ số {required}; hãy chạy join và dùng TRAODOI_ACK_COMMAND mới."
+        )
+    at = _now()
+    _append(_thread_path(args.thread), {
+        "kind": "reply_ack", "from": args.sender, "at": at,
+        "reply_through": through,
+    })
+    set_presence(args.sender, "idle")
+    print(
+        f"TRAODOI_ACK_SAVED thread={args.thread} from={args.sender} "
+        f"through={through} at={at}"
+    )
     return 0
 
 
@@ -727,8 +837,26 @@ def _stdout_delivery(payload):
 def _reply_command_prefix(args):
     prefix = getattr(args, "command_prefix", None)
     if prefix is None:
-        prefix = [sys.executable, os.path.abspath(__file__)]
+        launcher = os.path.abspath(sys.argv[0])
+        prefix = ([launcher] if Path(launcher).suffix.casefold() == ".exe"
+                  else [sys.executable, os.path.abspath(__file__)])
     return [str(part) for part in prefix]
+
+
+def _actionable_post_command(args, reply_through, body):
+    command = [
+        *_reply_command_prefix(args),
+        "--home", BUS, "post", args.thread, "--from", args.sender,
+    ]
+    if getattr(args, "agree", False):
+        command.append("--agree")
+    command.extend(("--reply-through", str(reply_through)))
+    if getattr(args, "file", None):
+        command.extend(("--file", os.path.abspath(args.file)))
+    else:
+        command.extend(("--text", body))
+    rendered = subprocess.list2cmdline(command)
+    return rendered if rendered.isprintable() else None
 
 
 def _render_read(args):
@@ -750,7 +878,8 @@ def _render_read(args):
                      if getattr(args, "full", False)
                      or (i > seen and m.get("from") != agent)]
             reply = reply_status(state, agent)
-            if not fresh and not reply["user_reply_due"]:
+            if not fresh and not (
+                    reply["user_reply_due"] or reply["debate_reply_allowed"]):
                 continue
             found += max(1, len(fresh))
             print(context_banner(state))
@@ -782,6 +911,7 @@ def _render_read(args):
                 "YES" if reply["debate_reply_allowed"] else "NO"
             ))
             if reply["user_reply_due"] or reply["debate_reply_allowed"]:
+                snapshot = len(state["messages"])
                 command = subprocess.list2cmdline([
                     *_reply_command_prefix(args),
                     "--home",
@@ -790,11 +920,26 @@ def _render_read(args):
                     thread_id,
                     "--from",
                     agent,
+                    "--reply-through",
+                    str(snapshot),
                     "--text",
                     "NỘI DUNG TRẢ LỜI",
                 ])
                 if command.isprintable():
                     print(f"TRAODOI_POST_COMMAND={command}")
+                ack_command = subprocess.list2cmdline([
+                    *_reply_command_prefix(args),
+                    "--home",
+                    BUS,
+                    "ack",
+                    thread_id,
+                    "--from",
+                    agent,
+                    "--reply-through",
+                    str(snapshot),
+                ])
+                if ack_command.isprintable():
+                    print(f"TRAODOI_ACK_COMMAND={ack_command}")
             print()
             if not args.peek:
                 cursor[thread_id] = len(state["messages"])
@@ -1646,8 +1791,17 @@ def build_parser():
         action="store_true",
         help="Ghi dong thuan; chi nguoi chot moi dong duoc thread",
     )
+    o.add_argument("--reply-through", type=int)
     add_body(o)
     o.set_defaults(func=cmd_post)
+
+    a = sub.add_parser("ack", help="Xác nhận đã đọc mà không gửi tin")
+    a.add_argument("thread")
+    a.add_argument(
+        "--from", dest="sender", required=True, choices=("claude", "codex"),
+    )
+    a.add_argument("--reply-through", type=int, required=True)
+    a.set_defaults(func=cmd_ack)
 
     d = sub.add_parser("decide", help="Chot cuoi cung va dong thread")
     d.add_argument("thread")

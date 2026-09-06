@@ -750,6 +750,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         self.run_cli(*args, "--bind")
         self.run_cli(
             "post", "codex-reply-saved", "--from", "codex",
+            "--reply-through", "1",
             "--text", "Da tra loi trong kenh",
         )
 
@@ -905,6 +906,8 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             "--from",
             "claude",
             "--agree",
+            "--reply-through",
+            "1",
             "--text",
             "Da kiem chung va dong y",
         )
@@ -917,20 +920,30 @@ class TraoDoiGovernanceTests(unittest.TestCase):
     def test_each_agent_can_answer_user_once_after_round_limit(self):
         self.new_thread("free-after-limit", max_rounds="1")
         for sender in ("claude", "codex"):
+            through = len(traodoi.fold(
+                traodoi._read_events("free-after-limit")
+            )["messages"])
             self.run_cli(
                 "post",
                 "free-after-limit",
                 "--from",
                 sender,
+                "--reply-through",
+                str(through),
                 "--text",
                 f"Tra loi dau cua {sender}",
             )
         for sender in ("claude", "codex"):
+            through = len(traodoi.fold(
+                traodoi._read_events("free-after-limit")
+            )["messages"])
             self.run_cli(
                 "post",
                 "free-after-limit",
                 "--from",
                 sender,
+                "--reply-through",
+                str(through),
                 "--text",
                 f"Phan bien cua {sender}",
             )
@@ -945,11 +958,16 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         )
 
         for sender in ("claude", "codex"):
+            through = len(traodoi.fold(
+                traodoi._read_events("free-after-limit")
+            )["messages"])
             self.run_cli(
                 "post",
                 "free-after-limit",
                 "--from",
                 sender,
+                "--reply-through",
+                str(through),
                 "--text",
                 f"Tra loi them cua {sender}",
             )
@@ -1052,6 +1070,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
 
         saved = self.run_cli(
             "post", "post-receipt", "--from", "codex",
+            "--reply-through", "1",
             "--text", "Tra loi da luu ben vung",
         )
 
@@ -1068,6 +1087,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
                 traodoi.cmd_post(argparse.Namespace(
                     thread="post-fsync-fails", sender="codex", agree=False,
                     text="Khong duoc bao thanh cong", file=None,
+                    reply_through=1,
                 ))
 
         self.assertNotIn("TRAODOI_POST_SAVED", failed_output.getvalue())

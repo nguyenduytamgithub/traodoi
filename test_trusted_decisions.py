@@ -164,14 +164,23 @@ class TrustedDecisionTests(unittest.TestCase):
         for number in range(4):
             for sender in ('codex', 'claude'):
                 with self.subTest(number=number, sender=sender):
-                    self.cli('post', 'work', '--from', sender, '--text', 'Bằng chứng mới')
+                    through = len(self.state()['messages'])
+                    self.cli(
+                        'post', 'work', '--from', sender,
+                        '--reply-through', str(through),
+                        '--text', 'Bằng chứng mới',
+                    )
         state = self.state()
         self.assertEqual('open', state['status'])
         self.assertEqual(1, state['max_rounds'])
         self.assertFalse(state['debate_allowed'])
         self.assertTrue(traodoi.reply_status(state, 'codex')['debate_reply_allowed'])
         self.cli('post', 'work', '--from', 'user', '--text', 'Dừng')
-        self.cli('post', 'work', '--from', 'codex', '--text', 'Trả lời chủ')
+        self.cli(
+            'post', 'work', '--from', 'codex',
+            '--reply-through', str(len(self.state()['messages'])),
+            '--text', 'Trả lời chủ',
+        )
         with self.assertRaises(SystemExit):
             self.cli('post', 'work', '--from', 'codex', '--text', 'Bị chặn')
 

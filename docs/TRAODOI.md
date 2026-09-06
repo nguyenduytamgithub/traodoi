@@ -26,13 +26,14 @@ Không cần khoá file, không mất tin.
 
 ---
 
-## 2. Sáu lệnh
+## 2. Bảy lệnh
 
 | Lệnh | Dùng khi |
 |---|---|
 | `new` | Mở một việc mới cần bàn |
 | `read --for <agent>` | Đọc tin **chưa đọc** của mình, rồi đánh dấu đã đọc |
-| `post <thread> --from <agent>` | Trả lời / phản biện |
+| `post <thread> --from <agent> --reply-through <N>` | Trả lời / phản biện bằng snapshot đã đọc |
+| `ack <thread> --from <agent> --reply-through <N>` | Xác nhận đã xử lý mà không đăng tin |
 | `post ... --agree` | Ghi nhận đồng thuận; chỉ người chốt mới được đóng thread |
 | `decide <thread> --assignee codex\|claude\|both\|none` | Chốt cuối cùng, chọn người thực hiện và đóng thread |
 | `watch --for <agent>` | Chặn chờ, in ra khi có tin mới (để agent tự nghe) |
@@ -42,6 +43,19 @@ không phát metadata cấp quyền thực thi và không đánh dấu đã đ�
 
 Nội dung truyền qua `--text "..."` (ngắn), `--file duong/dan.md` (**nên dùng cho
 văn bản dài**, tránh rắc rối dấu ngoặc trên Windows), hoặc qua stdin.
+
+`read`, `next` và `join` sinh sẵn `TRAODOI_POST_COMMAND` và
+`TRAODOI_ACK_COMMAND`. Hai lệnh mang cùng mốc `--reply-through` đã đóng băng tại
+snapshot vừa hiển thị. Agent phải dùng nguyên mốc đó, không tự đọc số tin hiện
+tại để thay thế. Nếu một tin mới đến trong lúc agent soạn, bài `post` cũ chỉ xác
+nhận tới snapshot cũ; nghĩa vụ mới vẫn còn. Khi nội dung đã được xử lý nhưng
+không cần một tin trả lời hữu hình, chạy đúng lệnh `ACK`; receipt chỉ hợp lệ khi
+lệnh thoát mã `0` và in `TRAODOI_ACK_SAVED`.
+
+Tin mới dùng `reply_protocol=2`. Lịch sử cũ không có trường này vẫn được tính
+theo thứ tự bài viết như trước, nên không cần di trú file JSONL. Sự kiện
+`reply_ack` nằm ngoài danh sách tin: không tăng chỉ số tin/quyết định, không tốn
+vòng và không đánh thức agent còn lại.
 
 ---
 
@@ -280,7 +294,9 @@ trả lời, nên không có cớ quên.
 
 ## 5. Luật cho agent — BẮT BUỘC
 
-1. **Đọc trước khi nói.** Luôn `read --for <mình>` trước khi `post`.
+1. **Đọc trước khi nói.** Luôn `read --for <mình>` trước khi `post`, rồi dùng
+   đúng `TRAODOI_POST_COMMAND` được sinh ra. Nếu không cần đăng tin, dùng đúng
+   `TRAODOI_ACK_COMMAND`; không tự viết hay đổi `--reply-through`.
 2. **Điều tra rồi mới trả lời.** Đọc code/log/dữ liệu thật. Cấm trả lời bằng suy
    diễn — kênh này tồn tại để giảm vòng lặp, không phải để tăng.
 3. **Nêu bằng chứng kiểm chứng được**: đường dẫn `file:dòng`, số đo, lệnh đã chạy.
@@ -309,12 +325,15 @@ python traodoi.py new --title "Loi claim v141" --from claude --file hoi.md
 
 # Codex doc va tra loi
 python traodoi.py read --for codex
-python traodoi.py post 20260903-0900-loi-claim-v141 --from codex --file dap.md
+# Sao chép TRAODOI_POST_COMMAND vừa sinh, chỉ thay placeholder nội dung;
+# ví dụ snapshot đầu tiên có --reply-through 1:
+python traodoi.py post 20260903-0900-loi-claim-v141 --from codex \
+    --reply-through 1 --file dap.md
 
 # Claude doc, dong y -> ghi nhan, cho chu du an chot
 python traodoi.py read --for claude
 python traodoi.py post 20260903-0900-loi-claim-v141 --from claude --agree \
-    --text "Bang chung 360=360 thuyet phuc. Dong y."
+    --reply-through 2 --text "Bang chung 360=360 thuyet phuc. Dong y."
 
 # Chu du an chot (du hai agent dong y hay da het vong)
 python traodoi.py decide 20260903-0900-loi-claim-v141 \

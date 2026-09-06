@@ -213,7 +213,11 @@ class RuntimePathsTests(unittest.TestCase):
             self.assertEqual(["C:/Codex/codex.exe", "queue", "--thread", "codex-1"], calls[0][0][:4])
             wake = calls[0][0][-1]
             normalized = " ".join(wake.split())
-            for required in ("join once", "post once", "TRAODOI_POST_SAVED"):
+            for required in (
+                "join once", "post once", "TRAODOI_POST_SAVED",
+                "ack once", "TRAODOI_ACK_COMMAND", "TRAODOI_ACK_SAVED",
+                "--reply-through", "without a user-facing status",
+            ):
                 with self.subTest(required=required):
                     self.assertIn(required, normalized)
             # Regression guard for af1ab35: a wake must constrain authority from

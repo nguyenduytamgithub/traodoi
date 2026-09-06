@@ -33,6 +33,12 @@ có thể chạy lại nếu một bước bị lỗi.
   mới, giao đúng agent, kèm metadata `TRAODOI_DECISION` của ứng dụng mới cấp
   quyền; xem lại lịch sử không giao lại việc. **CHO THÊM 3 LƯỢT** mở lại việc.
 
+Mỗi lượt `read`, `next` hoặc `join` cần agent xử lý sẽ sinh sẵn
+`TRAODOI_POST_COMMAND` và `TRAODOI_ACK_COMMAND` cùng một mốc
+`--reply-through`. Agent dùng nguyên lệnh được sinh: `POST` khi cần trả lời,
+`ACK` khi đã xử lý nhưng không cần đăng tin. Nhờ vậy, một tin mới đến trong lúc
+agent đang soạn không bị một bài trả lời từ snapshot cũ vô tình đánh dấu xong.
+
 Xem [hướng dẫn TraoDoi](docs/TRAODOI.md) để biết quy tắc giao việc, CLI
 `decide --assignee codex|claude|both|none` và giới hạn nhận diện marker khi dán tin.
 
