@@ -2,6 +2,7 @@ import argparse
 import ast
 import base64
 from contextlib import redirect_stdout
+from datetime import datetime, timedelta, timezone
 import hashlib
 import io
 import json
@@ -239,6 +240,246 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         self.assertNotIn("b-one", joined.getvalue())
         self.assertNotIn("legacy", joined.getvalue())
 
+    def test_attention_distinguishes_user_debate_and_unread_only(self):
+        projects = {
+            name: self.home / name
+            for name in ("attention-user", "attention-debate", "attention-unread")
+        }
+        for project in projects.values():
+            project.mkdir()
+
+        def create_thread(thread_id, project, *, debate):
+            traodoi.cmd_new(argparse.Namespace(
+                title=thread_id, sender="user", id=thread_id,
+                max_rounds=None, decider=None, debate=debate,
+                text="Chu du an can tra loi", file=None, project=str(project),
+            ))
+
+        create_thread("attention-user", projects["attention-user"], debate=False)
+
+        for thread_id in ("attention-debate", "attention-unread"):
+            project = projects[thread_id]
+            create_thread(thread_id, project, debate=thread_id == "attention-debate")
+            traodoi.cmd_post(argparse.Namespace(
+                thread=thread_id, sender="claude", agree=False,
+                reply_through=1, text="Claude tra loi chu du an", file=None,
+            ))
+            traodoi.cmd_post(argparse.Namespace(
+                thread=thread_id, sender="codex", agree=False,
+                reply_through=1, text="Codex den sau snapshot cua Claude", file=None,
+            ))
+
+        traodoi._save_cursor("claude", {"attention-unread": 2})
+
+        self.assertEqual(
+            "user_reply",
+            traodoi.attention_for("claude", projects["attention-user"])["kind"],
+        )
+        self.assertEqual(
+            "debate_reply",
+            traodoi.attention_for("claude", projects["attention-debate"])["kind"],
+        )
+        unread = traodoi.attention_for("claude", projects["attention-unread"])
+        self.assertEqual("unread", unread["kind"])
+        self.assertEqual(1, unread["count"])
+
+    def test_thinking_lease_expires(self):
+        started = datetime(2026, 9, 6, 12, 0, tzinfo=timezone.utc)
+        info = {"state": "thinking", "at": started.isoformat()}
+
+        self.assertTrue(traodoi.presence_is_thinking(
+            info, now=started + timedelta(seconds=299),
+        ))
+        self.assertTrue(traodoi.presence_is_thinking(
+            info, now=started + timedelta(seconds=300),
+        ))
+        self.assertFalse(traodoi.presence_is_thinking(
+            info, now=started + timedelta(seconds=301),
+        ))
+        self.assertFalse(traodoi.presence_is_thinking(
+            {"state": "thinking", "at": "invalid"}, now=started,
+        ))
+
+    def test_attention_includes_fresh_assigned_decision_from_closed_thread(self):
+        project = self.home / "attention-decision"
+        project.mkdir()
+        self.direct_thread(
+            "attention-decision", project, text="Noi dung ban dau",
+        )
+        traodoi._save_cursor("claude", {"attention-decision": 1})
+        traodoi.cmd_decide(argparse.Namespace(
+            thread="attention-decision", by="user", assignee="claude",
+            text="Giao cho Claude", file=None,
+        ))
+
+        attention = traodoi.attention_for("claude", project)
+
+        self.assertEqual("unread", attention["kind"])
+        self.assertEqual(1, attention["count"])
+
+    def test_join_marks_only_actionable_delivery_as_thinking(self):
+        self.direct_thread("join-thinking", self.home, text="Can Claude tra loi")
+        self.app("join-thinking", claude="claude-1")
+
+        traodoi.cmd_join(argparse.Namespace(
+            agent="claude", project=str(self.home), session="claude-1", bind=True,
+        ))
+
+        self.assertEqual("thinking", traodoi.get_presence("claude")["state"])
+
+        traodoi.cmd_new(argparse.Namespace(
+            title="join-idle", sender="user", id="join-idle",
+            max_rounds=None, decider=None, debate=False,
+            text="Can hai agent tra loi", file=None, project=str(self.home),
+        ))
+        for sender in ("claude", "codex"):
+            traodoi.cmd_post(argparse.Namespace(
+                thread="join-idle", sender=sender, agree=False,
+                reply_through=1, text=f"{sender} da tra loi", file=None,
+            ))
+        self.app("join-idle", claude="claude-1")
+        traodoi.set_presence("claude", "thinking", "join-thinking")
+
+        traodoi.cmd_join(argparse.Namespace(
+            agent="claude", project=str(self.home), session="claude-1", bind=True,
+        ))
+
+        self.assertEqual("idle", traodoi.get_presence("claude")["state"])
+
+    def test_next_marks_assigned_decision_as_thinking(self):
+        other_project = self.home / "other-decision-project"
+        other_project.mkdir()
+        self.direct_thread("next-decision-other", other_project, text="Noi dung ban dau")
+        traodoi._save_cursor("codex", {"next-decision-other": 1})
+        traodoi.cmd_decide(argparse.Namespace(
+            thread="next-decision-other", by="user", assignee="claude",
+            text="Giao cho Claude", file=None,
+        ))
+
+        traodoi.cmd_next(argparse.Namespace(
+            agent="codex", project=str(other_project), interval=0,
+            timeout=1, quiet=True,
+        ))
+
+        self.assertEqual("idle", traodoi.get_presence("codex")["state"])
+
+        project = self.home / "decision-project"
+        project.mkdir()
+        self.direct_thread("next-decision", project, text="Noi dung ban dau")
+        traodoi._save_cursor("codex", {"next-decision": 1})
+        traodoi.cmd_decide(argparse.Namespace(
+            thread="next-decision", by="user", assignee="codex",
+            text="Lam theo quyet dinh", file=None,
+        ))
+
+        traodoi.cmd_next(argparse.Namespace(
+            agent="codex", project=str(project), interval=0,
+            timeout=1, quiet=True,
+        ))
+
+        self.assertEqual("thinking", traodoi.get_presence("codex")["state"])
+
+    def test_next_replays_actionable_reply_debt_after_cursor_read(self):
+        project = self.home / "next-reply-debt"
+        project.mkdir()
+        self.direct_thread(
+            "next-reply-debt", project, text="Can Claude tra loi",
+        )
+        traodoi._save_cursor("claude", {"next-reply-debt": 1})
+        delivered = []
+
+        traodoi.cmd_next(argparse.Namespace(
+            agent="claude", project=str(project), interval=0,
+            timeout=1, quiet=True, output_writer=delivered.append,
+            command_prefix=None,
+        ))
+
+        self.assertEqual("thinking", traodoi.get_presence("claude")["state"])
+        self.assertEqual(1, len(delivered))
+        self.assertIn("USER_REPLY_DUE=YES", delivered[0])
+
+    def test_semantic_nudge_text_and_thinking_lease(self):
+        project = self.home / "semantic-user"
+        project.mkdir()
+        self.direct_thread("semantic-user", project, text="Can Claude tra loi")
+        now = datetime.now(timezone.utc) + timedelta(seconds=61)
+        traodoi.set_presence("claude", "idle")
+
+        user_nudge = traodoi.semantic_nudge("claude", project, now=now)
+
+        self.assertEqual("urgent", user_nudge["severity"])
+        self.assertIn("CHƯA TRẢ LỜI BẠN", user_nudge["text"])
+
+        debate_project = self.home / "semantic-debate"
+        debate_project.mkdir()
+        traodoi.cmd_new(argparse.Namespace(
+            title="semantic-debate", sender="user", id="semantic-debate",
+            max_rounds=None, decider=None, debate=True,
+            text="Can hai agent tra loi", file=None, project=str(debate_project),
+        ))
+        for sender in ("claude", "codex"):
+            traodoi.cmd_post(argparse.Namespace(
+                thread="semantic-debate", sender=sender, agree=False,
+                reply_through=1, text=f"{sender} da tra loi", file=None,
+            ))
+        traodoi.set_presence("claude", "idle")
+
+        debate_nudge = traodoi.semantic_nudge("claude", debate_project, now=now)
+
+        self.assertEqual("warning", debate_nudge["severity"])
+        self.assertIn("CÒN TIN CẦN PHẢN BIỆN HOẶC ACK", debate_nudge["text"])
+
+        unread_project = self.home / "semantic-unread"
+        unread_project.mkdir()
+        traodoi.cmd_new(argparse.Namespace(
+            title="semantic-unread", sender="user", id="semantic-unread",
+            max_rounds=None, decider=None, debate=False,
+            text="Can hai agent tra loi", file=None, project=str(unread_project),
+        ))
+        for sender in ("claude", "codex"):
+            traodoi.cmd_post(argparse.Namespace(
+                thread="semantic-unread", sender=sender, agree=False,
+                reply_through=1, text=f"{sender} da tra loi", file=None,
+            ))
+        traodoi._save_cursor("claude", {"semantic-unread": 2})
+        traodoi.set_presence("claude", "idle")
+
+        unread_nudge = traodoi.semantic_nudge("claude", unread_project, now=now)
+
+        self.assertEqual("notice", unread_nudge["severity"])
+        self.assertIn("CÒN TIN CHƯA ĐỌC", unread_nudge["text"])
+
+        traodoi.set_presence("claude", "thinking", "semantic-user")
+        working = traodoi.semantic_nudge("claude", project, now=now)
+
+        self.assertEqual("working", working["severity"])
+        self.assertIn("ĐANG XỬ LÝ", working["text"])
+        self.assertNotIn("QUÁ 5 PHÚT", working["text"])
+
+        started = now - timedelta(seconds=301)
+        (self.home / "presence" / "claude.json").write_text(json.dumps({
+            "agent": "claude", "state": "thinking", "thread": "semantic-user",
+            "note": "", "at": started.isoformat(),
+        }), encoding="utf-8")
+
+        expired = traodoi.semantic_nudge("claude", project, now=now)
+
+        self.assertEqual("overdue", expired["severity"])
+        self.assertIn("ĐANG XỬ LÝ QUÁ 5 PHÚT", expired["text"])
+        with patch.object(traodoi, "_presence_age", return_value=301):
+            self.assertIn("ĐANG XỬ LÝ QUÁ 5 PHÚT", traodoi.presence_line())
+
+    def test_view_uses_semantic_nudges(self):
+        tree = ast.parse(self.script.read_text(encoding="utf-8"))
+        functions = {
+            node.name: node for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+        }
+        view_source = ast.unparse(functions["cmd_view"])
+
+        self.assertIn("semantic_nudge", view_source)
+        self.assertNotIn("pending_for(agent", view_source)
+
     def test_watch_and_gui_route_through_project_filter(self):
         tree = ast.parse(self.script.read_text(encoding="utf-8"))
         functions = {
@@ -347,13 +588,13 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             askdirectory=lambda **_kwargs: str(project))
         fake_tk.ttk = types.SimpleNamespace(Combobox=Widget)
 
-        def pending_for(_agent, _project):
+        def semantic_nudge(_agent, _project):
             if fail_refresh["now"]:
                 raise RuntimeError("refresh failure after startup")
-            return 0, 0
+            return None
 
         with patch.dict(sys.modules, {"tkinter": fake_tk}), \
-                patch.object(traodoi, "pending_for", side_effect=pending_for):
+                patch.object(traodoi, "semantic_nudge", side_effect=semantic_nudge):
             result = traodoi.cmd_view(argparse.Namespace(
                 interval=2, project=str(project)))
 

@@ -48,6 +48,9 @@ EVENTS = os.path.join(BUS, "events.log")
 
 AGENTS = ("claude", "codex", "user")
 DEFAULTS = {"max_rounds": 3, "decider": "user"}
+THINKING_LEASE_SECONDS = 300
+
+
 def _set_bus(home):
     global BUS, THREADS, CURSORS, PRESENCE, CONFIG_PATH, EVENTS
     BUS = os.path.abspath(os.path.expanduser(home))
@@ -93,6 +96,26 @@ def get_presence(agent):
         return data if isinstance(data, dict) else {}
     except (OSError, json.JSONDecodeError):
         return {}
+
+
+def _presence_age(info, now=None):
+    if info.get("state") != "thinking":
+        return None
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    else:
+        current = current.astimezone(timezone.utc)
+    try:
+        started = datetime.fromisoformat(info["at"]).astimezone(timezone.utc)
+    except (KeyError, TypeError, ValueError):
+        return None
+    return max(0, int((current - started).total_seconds()))
+
+
+def presence_is_thinking(info, *, now=None):
+    age = _presence_age(info, now)
+    return age is not None and age <= THINKING_LEASE_SECONDS
 
 
 _CTX_CACHE = {}
@@ -269,6 +292,119 @@ def pending_for(agent, project):
     return total, max(0, int(age))
 
 
+def _attention_age(messages, now=None):
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    else:
+        current = current.astimezone(timezone.utc)
+    timestamps = []
+    for message in messages:
+        try:
+            timestamps.append(
+                datetime.fromisoformat(message["at"]).astimezone(timezone.utc)
+            )
+        except (KeyError, TypeError, ValueError):
+            continue
+    if not timestamps:
+        return 0
+    return max(0, int((current - min(timestamps)).total_seconds()))
+
+
+def attention_for(agent, project, *, now=None):
+    """Classify why the GUI may need to draw an agent's attention."""
+    cursor = _load_cursor(agent)
+    buckets = {"user_reply": [], "debate_reply": [], "unread": []}
+    for thread_id in thread_ids_for_project(project):
+        state = fold(_read_events(thread_id))
+        try:
+            seen = int(cursor.get(thread_id, 0))
+        except (TypeError, ValueError):
+            seen = 0
+        if state["status"] not in ("open", "awaiting_decision"):
+            buckets["unread"].extend(
+                message
+                for index, message in enumerate(state["messages"], start=1)
+                if index > seen
+                and message.get("kind") == "decision"
+                and message.get("from") == "user"
+                and message.get("assignee") in (agent, "both")
+            )
+            continue
+        reply = reply_status(state, agent)
+        required = reply["reply_through_required"]
+        if reply["user_reply_due"] and required:
+            buckets["user_reply"].append(state["messages"][required - 1])
+            continue
+        if reply["debate_reply_allowed"] and required:
+            buckets["debate_reply"].append(state["messages"][required - 1])
+            continue
+        buckets["unread"].extend(
+            message
+            for index, message in enumerate(state["messages"], start=1)
+            if index > seen and message.get("from") != agent
+        )
+    for kind in ("user_reply", "debate_reply", "unread"):
+        messages = buckets[kind]
+        if messages:
+            return {
+                "kind": kind,
+                "count": len(messages),
+                "age": _attention_age(messages, now),
+            }
+    return {"kind": None, "count": 0, "age": 0}
+
+
+NUDGE_COLORS = {
+    "urgent": "#b00020",
+    "overdue": "#b00020",
+    "warning": "#8a5a00",
+    "notice": "#5f6b00",
+    "working": "#1a6fb5",
+}
+NUDGE_PRIORITY = {
+    "working": 0,
+    "notice": 1,
+    "warning": 2,
+    "overdue": 3,
+    "urgent": 4,
+}
+
+
+def semantic_nudge(agent, project, *, now=None):
+    attention = attention_for(agent, project, now=now)
+    if attention["kind"] is None or attention["age"] < 45:
+        return None
+    name = agent.upper()
+    count = attention["count"]
+    age = attention["age"]
+    presence = get_presence(agent)
+    thinking_age = _presence_age(presence, now)
+    if thinking_age is not None and thinking_age <= THINKING_LEASE_SECONDS:
+        return {
+            "severity": "working",
+            "text": f"{name} ĐANG XỬ LÝ ({count} tin, chờ {age}s).",
+        }
+    if thinking_age is not None:
+        return {
+            "severity": "overdue",
+            "text": (
+                f"{name} ĐANG XỬ LÝ QUÁ 5 PHÚT "
+                f"({count} tin, đã {thinking_age}s)."
+            ),
+        }
+    labels = {
+        "user_reply": ("urgent", "CHƯA TRẢ LỜI BẠN"),
+        "debate_reply": ("warning", "CÒN TIN CẦN PHẢN BIỆN HOẶC ACK"),
+        "unread": ("notice", "CÒN TIN CHƯA ĐỌC"),
+    }
+    severity, label = labels[attention["kind"]]
+    return {
+        "severity": severity,
+        "text": f"{name} {label} ({count} tin, chờ {age}s).",
+    }
+
+
 def presence_line():
     """Mot dong tom tat ai dang lam gi - dung cho o xem."""
     parts = []
@@ -276,15 +412,14 @@ def presence_line():
         info = get_presence(agent)
         state = str(info.get("state") or "idle")
         if state == "thinking":
-            age = ""
-            try:
-                delta = (datetime.now(timezone.utc)
-                         - datetime.fromisoformat(info["at"]).astimezone(
-                             timezone.utc)).total_seconds()
-                age = f" {int(delta)}s"
-            except (KeyError, TypeError, ValueError):
-                pass
-            parts.append(f"{agent.upper()} dang suy nghi...{age}")
+            age = _presence_age(info)
+            if age is not None and age > THINKING_LEASE_SECONDS:
+                parts.append(
+                    f"{agent.upper()} ĐANG XỬ LÝ QUÁ 5 PHÚT ({age}s)"
+                )
+            else:
+                suffix = f" {age}s" if age is not None else ""
+                parts.append(f"{agent.upper()} dang suy nghi...{suffix}")
         else:
             parts.append(f"{agent.upper()} ranh")
     return "   |   ".join(parts)
@@ -492,6 +627,19 @@ def reply_status(state, agent):
             else None
         ),
     }
+
+
+def actionable_for(state, agent, seen):
+    reply = reply_status(state, agent)
+    if reply["user_reply_due"] or reply["debate_reply_allowed"]:
+        return True
+    return any(
+        index > seen
+        and message.get("kind") == "decision"
+        and message.get("from") == "user"
+        and message.get("assignee") in (agent, "both")
+        for index, message in enumerate(state["messages"], start=1)
+    )
 
 
 def counterpart(state, sender):
@@ -867,6 +1015,7 @@ def _render_read(args):
     agent = args.agent
     cursor = _load_cursor(agent)
     found = 0
+    actionable_thread = None
     project = canonical_project(args.project)
     thread_ids = ([args.thread] if getattr(args, "thread", None)
                   else thread_ids_for_project(project))
@@ -884,6 +1033,8 @@ def _render_read(args):
             if not fresh and not (
                     reply["user_reply_due"] or reply["debate_reply_allowed"]):
                 continue
+            if actionable_thread is None and actionable_for(state, agent, seen):
+                actionable_thread = thread_id
             found += max(1, len(fresh))
             print(context_banner(state))
             limit = int(state["max_rounds"])
@@ -948,15 +1099,20 @@ def _render_read(args):
                 cursor[thread_id] = len(state["messages"])
         if not found and not getattr(args, "quiet", False):
             print(legacy_notice() or f"Khong co tin moi cho '{agent}'.")
-    return output.getvalue(), agent, cursor
+    return output.getvalue(), agent, cursor, actionable_thread
 
 
 def _deliver_read(args):
-    payload, agent, cursor = _render_read(args)
+    payload, agent, cursor, actionable_thread = _render_read(args)
     writer = getattr(args, "output_writer", None) or _stdout_delivery
     writer(payload)
     if not args.peek:
         _save_cursor(agent, cursor)
+    if getattr(args, "manage_presence", False):
+        if actionable_thread:
+            set_presence(agent, "thinking", actionable_thread)
+        else:
+            set_presence(agent, "idle")
     return 0
 
 
@@ -977,7 +1133,7 @@ def cmd_join(args):
         thread=thread_id, full=args.bind,
         command_prefix=getattr(args, "command_prefix", None),
     )
-    payload, agent, cursor = _render_read(read_args)
+    payload, agent, cursor, actionable_thread = _render_read(read_args)
     if args.bind:
         summary = io.StringIO()
         with redirect_stdout(summary):
@@ -1002,6 +1158,10 @@ def cmd_join(args):
     writer = getattr(args, "output_writer", None) or _stdout_delivery
     writer(payload)
     _save_cursor(agent, cursor)
+    if actionable_thread:
+        set_presence(agent, "thinking", actionable_thread)
+    else:
+        set_presence(agent, "idle")
     return 0
 def cmd_hook(args):
     try:
@@ -1159,6 +1319,7 @@ def cmd_next(args):
     set_presence(agent, "idle")
     while True:
         cursor = _load_cursor(agent)
+        actionable_thread = None
         for thread_id in thread_ids_for_project(args.project):
             state = fold(_read_events(thread_id))
             # KHONG duoc bo qua thread da dong: quyet dinh cua chu du an
@@ -1169,11 +1330,22 @@ def cmd_next(args):
             fresh = [m for i, m in enumerate(state["messages"], start=1)
                      if i > seen and m.get("from") != agent]
             if not fresh:
+                if (actionable_thread is None
+                        and actionable_for(state, agent, seen)):
+                    actionable_thread = thread_id
                 continue
-            set_presence(agent, "thinking", thread_id)
             return _deliver_read(argparse.Namespace(
                 agent=agent, project=args.project, thread=thread_id,
                 full=False, peek=False, quiet=args.quiet,
+                manage_presence=True,
+                output_writer=getattr(args, "output_writer", None),
+                command_prefix=getattr(args, "command_prefix", None),
+            ))
+        if actionable_thread:
+            return _deliver_read(argparse.Namespace(
+                agent=agent, project=args.project, thread=actionable_thread,
+                full=False, peek=False, quiet=args.quiet,
+                manage_presence=True,
                 output_writer=getattr(args, "output_writer", None),
                 command_prefix=getattr(args, "command_prefix", None),
             ))
@@ -1524,21 +1696,18 @@ def cmd_view(args):
         text.configure(state="disabled")
 
     def refresh():
-        # Bang do "can go tiep": co tin cho lau ma agent van ranh -> no khong
-        # lang nghe. Nguong 45 giay de khong nhay lien tuc luc no vua nhan viec.
         alerts = []
-        guidance = {
-            "claude": "Nếu Claude chưa được mở/resume, hãy gõ một câu trong ô Claude để nó bắt đầu nghe.",
-            "codex": "Mở task Codex đúng project và gửi “đọc TraoDoi” để task chạy join.",
-        }
         for agent in ("codex", "claude"):
-            count, age = pending_for(agent, state_ref["project"])
-            if count and age >= 45 and get_presence(agent).get(
-                    "state") != "thinking":
-                alerts.append(f"{agent.upper()} KHÔNG PHẢN HỒI ({count} tin, "
-                              f"chờ {age}s). {guidance[agent]}")
+            alert = semantic_nudge(agent, state_ref["project"])
+            if alert:
+                alerts.append(alert)
         if alerts:
-            nudge_var.set("   ".join(alerts))
+            nudge_var.set("   ".join(alert["text"] for alert in alerts))
+            severity = max(
+                (alert["severity"] for alert in alerts),
+                key=NUDGE_PRIORITY.__getitem__,
+            )
+            nudge.configure(bg=NUDGE_COLORS[severity])
             nudge.pack(fill="x", padx=8, pady=(0, 4), after=top)
         else:
             nudge_var.set("")
@@ -1696,8 +1865,11 @@ def cmd_view(args):
                 info = get_presence(agent)
                 if (info.get("state") == "thinking"
                         and info.get("thread") == thread_id):
-                    text.insert("end", f"\n... {agent} đang suy nghĩ ...\n",
-                                "warn")
+                    if presence_is_thinking(info):
+                        status = f"{agent} đang suy nghĩ"
+                    else:
+                        status = f"{agent} ĐANG XỬ LÝ QUÁ 5 PHÚT"
+                    text.insert("end", f"\n... {status} ...\n", "warn")
             text.configure(state="disabled")
             if at_bottom:
                 text.see("end")
