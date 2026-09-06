@@ -1073,7 +1073,7 @@ class NsisContractTests(unittest.TestCase):
             "RequestExecutionLevel user",
             "SetShellVarContext current",
             r"$PLUGINSDIR\TraoDoiRuntime",
-            "ExecWait",
+            "nsExec::Exec",
             r"$LOCALAPPDATA\TraoDoi",
         ):
             with self.subTest(required=required):
@@ -1093,16 +1093,58 @@ class NsisContractTests(unittest.TestCase):
             "NSIS otherwise decodes this UTF-8 script as ACP and corrupts Vietnamese UI text",
         )
 
-    def test_bootstrap_invokes_helper_and_propagates_nonzero_status(self):
+    def test_bootstrap_uses_hidden_nsexec_and_never_execwait_or_captured_text(self):
+        self.assertIn("nsExec::Exec", self.script)
+        for forbidden in ("ExecWait", "ExecToLog", "ExecToStack"):
+            with self.subTest(forbidden=forbidden):
+                self.assertNotIn(forbidden, self.script)
+        self.assertGreaterEqual(self.script.count("Pop $0"), 2)
+
+    def test_bootstrap_separates_interactive_and_silent_commands(self):
+        self.assertIn("IfSilent silent_install interactive_install", self.script)
         self.assertIn(
-            'ExecWait \'"$PLUGINSDIR\\TraoDoiRuntime\\TraoDoi.exe" '
-            '--exe-install "$PLUGINSDIR\\TraoDoiRuntime"\' $0',
+            'nsExec::Exec \'"$PLUGINSDIR\\TraoDoiRuntime\\TraoDoi.exe" '
+            '--exe-install-ui "$PLUGINSDIR\\TraoDoiRuntime" "$HWNDPARENT"\'',
             self.script,
         )
-        self.assertIn("StrCmp $0 0 install_ok", self.script)
-        self.assertIn("SetErrorLevel $0", self.script)
-        self.assertIn("Cài đặt TraoDoi thất bại", self.script)
-        self.assertEqual(3, self.script.count("IfSilent +2"))
+        self.assertIn(
+            'nsExec::Exec \'"$PLUGINSDIR\\TraoDoiRuntime\\TraoDoi.exe" '
+            '--exe-install "$PLUGINSDIR\\TraoDoiRuntime"\'',
+            self.script,
+        )
+        self.assertIn("silent_install:", self.script)
+        self.assertIn("interactive_install:", self.script)
+        silent = self.script.split("silent_install:", 1)[1].split(
+            "interactive_install:", 1,
+        )[0]
+        self.assertNotIn("--exe-install-ui", silent)
+        self.assertNotIn("MessageBox", silent)
+        self.assertIn('StrCmp $0 "error" silent_launch_failed', silent)
+        self.assertIn('StrCmp $0 "timeout" silent_launch_failed', silent)
+
+    def test_interactive_helper_error_has_no_second_dialog(self):
+        self.assertIn("interactive_install:", self.script)
+        interactive = self.script.split("interactive_install:", 1)[1]
+        self.assertIn('StrCmp $0 "1" install_error_shown', interactive)
+        self.assertIn("install_error_shown:", interactive)
+        self.assertIn("install_fallback:", interactive)
+        shown = interactive.split("install_error_shown:", 1)[1].split(
+            "install_fallback:", 1,
+        )[0]
+        self.assertNotIn("MessageBox", shown)
+        self.assertIn("SetErrorLevel 1", shown)
+        fallback = interactive.split("install_fallback:", 1)[1].split(
+            "install_ok:", 1,
+        )[0]
+        self.assertEqual(1, fallback.count("MessageBox"))
+
+    def test_bootstrap_embeds_prerequisite_in_utf8_source(self):
+        self.assertIn(
+            "Yêu cầu: Windows 10/11 64-bit; đã cài Claude và Codex "
+            "cho tài khoản hiện tại.",
+            self.script,
+        )
+        self.assertIn("DetailPrint", self.script)
 
     def test_bootstrap_does_not_download_or_edit_owned_configs(self):
         lowered = self.script.casefold()

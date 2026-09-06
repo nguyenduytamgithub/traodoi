@@ -22,19 +22,35 @@ Section
   SetOutPath "$PLUGINSDIR\TraoDoiRuntime"
   File /r "${RUNTIME_DIR}\*"
 
-  ClearErrors
-  ExecWait '"$PLUGINSDIR\TraoDoiRuntime\TraoDoi.exe" --exe-install "$PLUGINSDIR\TraoDoiRuntime"' $0
-  IfErrors launch_failed
-  StrCmp $0 0 install_ok
+  DetailPrint "Yêu cầu: Windows 10/11 64-bit; đã cài Claude và Codex cho tài khoản hiện tại."
+  IfSilent silent_install interactive_install
 
-  IfSilent +2
-  MessageBox MB_ICONSTOP|MB_OK "Cài đặt TraoDoi thất bại (mã $0). Hãy đọc hướng dẫn hiển thị trong cửa sổ này, sửa điều kiện lỗi rồi chạy lại Setup."
+silent_install:
+  nsExec::Exec '"$PLUGINSDIR\TraoDoiRuntime\TraoDoi.exe" --exe-install "$PLUGINSDIR\TraoDoiRuntime"'
+  Pop $0
+  StrCmp $0 "0" install_ok
+  StrCmp $0 "error" silent_launch_failed
+  StrCmp $0 "timeout" silent_launch_failed
   SetErrorLevel $0
   Quit
 
-launch_failed:
-  IfSilent +2
-  MessageBox MB_ICONSTOP|MB_OK "Không thể chạy bộ cài TraoDoi. Hãy giữ nguyên gói tải về, đóng các phiên đang dùng TraoDoi rồi chạy lại Setup."
+silent_launch_failed:
+  SetErrorLevel 1
+  Quit
+
+interactive_install:
+  nsExec::Exec '"$PLUGINSDIR\TraoDoiRuntime\TraoDoi.exe" --exe-install-ui "$PLUGINSDIR\TraoDoiRuntime" "$HWNDPARENT"'
+  Pop $0
+  StrCmp $0 "0" install_ok
+  StrCmp $0 "1" install_error_shown
+  Goto install_fallback
+
+install_error_shown:
+  SetErrorLevel 1
+  Quit
+
+install_fallback:
+  MessageBox MB_ICONSTOP|MB_OK "Không thể hiển thị chi tiết lỗi cài đặt TraoDoi. Hãy đóng các phiên đang dùng TraoDoi rồi chạy lại Setup."
   SetErrorLevel 1
   Quit
 
