@@ -119,7 +119,10 @@ class TrustedDecisionTests(unittest.TestCase):
     def test_rebind_full_never_revives_a_consumed_decision(self):
         self.decision()
         self.assertEqual(['TRAODOI_DECISION=work:2'], self.grants(self.reader('join')))
-        history = self.reader('join')
+        history = self.cli(
+            'join', '--as', 'codex', '--project', str(self.home),
+            '--session', 'codex-2', '--bind',
+        )
         self.assertIn('Chỉ sửa đúng phạm vi này', history)
         self.assertEqual([], self.grants(history))
         self.assertNotIn('Day LA su cho phep chinh thuc', history)

@@ -1072,7 +1072,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
     def test_join_prints_bound_history_once_but_repeats_user_debt(self):
         self.new_thread("auto-brief"); self.app("auto-brief", codex="codex-1")
         args = ("join", "--as", "claude", "--project", str(self.home), "--session", "claude-1")
-        first, second = self.run_cli(*args, "--bind"), self.run_cli(*args)
+        first, second = self.run_cli(*args, "--bind"), self.run_cli(*args, "--bind")
         self.assertIn("Chu du an mo viec", first.stdout)
         self.assertNotIn("Chu du an mo viec", second.stdout)
         self.assertIn("USER_REPLY_DUE=YES", second.stdout)

@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import hashlib, json, msvcrt, os, shutil, subprocess
 import tempfile
+import threading
 import time
 import uuid
 from collections.abc import Mapping
 from collections import namedtuple
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -68,6 +70,8 @@ _APP_FIELDS = {"pid", "heartbeat_at", "project", "channel",
                "claude_session", "codex_session"}
 _BINDINGS_FIELDS = {"version", "last_project", "projects"}
 _SESSION_FIELDS = {"claude_session", "codex_session"}
+_STATE_THREAD_LOCKS_GUARD = threading.Lock()
+_STATE_THREAD_LOCKS = {}
 def _project(path):
     return Path(os.path.normcase(str(Path(path).expanduser().resolve(strict=False))))
 def _current_project(path):
@@ -129,31 +133,58 @@ def _read_app(paths, project=None):
     return state
 def _app_live(state, now=None):
     return bool(state) and (time.time() if now is None else now) - state["heartbeat_at"] <= 30
+
+
+@contextmanager
+def _project_state_transaction(paths, project):
+    canonical = str(_project(project))
+    key = "app-state:" + canonical
+    with _STATE_THREAD_LOCKS_GUARD:
+        thread_lock = _STATE_THREAD_LOCKS.setdefault(key, threading.RLock())
+    with thread_lock:
+        holder = None
+        while holder is None:
+            holder = session_lock(paths, key)
+            if holder is None:
+                time.sleep(0.01)
+        try:
+            yield canonical
+        finally:
+            holder.close()
+
+
 def touch_app(paths, project, channel, *, pid=None, now=None):
     canonical = _current_project(project)
-    current = _read_app(paths, canonical)
-    bindings = _read_bindings(paths)
-    app_pid = os.getpid() if pid is None else pid
-    remembered = bindings["projects"].get(canonical, {})
-    state = {"pid": app_pid, "heartbeat_at": time.time() if now is None else now,
-             "project": canonical, "channel": channel,
-             "claude_session": current.get("claude_session", remembered.get("claude_session")),
-             "codex_session": current.get("codex_session", remembered.get("codex_session"))}
-    _remember_binding(paths, canonical, state["claude_session"], state["codex_session"])
-    write_mapping_atomic(paths.app_file(canonical), state)
+    with _project_state_transaction(paths, canonical):
+        current = _read_app(paths, canonical)
+        bindings = _read_bindings(paths)
+        app_pid = os.getpid() if pid is None else pid
+        remembered = bindings["projects"].get(canonical, {})
+        state = {"pid": app_pid, "heartbeat_at": time.time() if now is None else now,
+                 "project": canonical, "channel": channel,
+                 "claude_session": current.get("claude_session", remembered.get("claude_session")),
+                 "codex_session": current.get("codex_session", remembered.get("codex_session"))}
+        _remember_binding(paths, canonical, state["claude_session"], state["codex_session"])
+        write_mapping_atomic(paths.app_file(canonical), state)
     return state
-def bind_session(paths, agent, project, session, *, now=None):
+
+
+def bind_session(paths, agent, project, session, *, now=None, return_changed=False):
     if agent not in {"claude", "codex"} or not session:
-        return None
+        return (None, False) if return_changed else None
     canonical = str(_project(project))
-    state = _read_app(paths, canonical)
-    if not _app_live(state, now) or not state["channel"]:
-        return None
-    state["project"] = canonical
-    state[f"{agent}_session"] = session
-    _remember_binding(paths, canonical, state.get("claude_session"), state.get("codex_session"))
-    write_mapping_atomic(paths.app_file(canonical), state)
-    return state["channel"]
+    with _project_state_transaction(paths, canonical):
+        state = _read_app(paths, canonical)
+        if not _app_live(state, now) or not state["channel"]:
+            return (None, False) if return_changed else None
+        session_key = f"{agent}_session"
+        changed = state.get(session_key) != session
+        state["project"] = canonical
+        state[session_key] = session
+        _remember_binding(paths, canonical, state.get("claude_session"), state.get("codex_session"))
+        write_mapping_atomic(paths.app_file(canonical), state)
+        channel = state["channel"]
+    return (channel, changed) if return_changed else channel
 def active_channel(paths, agent, project, session, *, now=None):
     canonical = _current_project(project)
     state = _read_app(paths, canonical)

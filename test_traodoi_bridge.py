@@ -4,6 +4,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -49,6 +50,60 @@ class RuntimePathsTests(unittest.TestCase):
 
 
 class ProjectRuntimeTests(unittest.TestCase):
+    def test_heartbeat_cannot_overwrite_a_concurrent_session_rebind(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            paths = RuntimePaths(root / "bus")
+            project = root / "project"; project.mkdir()
+            traodoi_bridge.touch_app(paths, project, "thread", pid=1, now=100)
+            traodoi_bridge.bind_session(
+                paths, "claude", project, "claude-old", now=101,
+            )
+
+            heartbeat_read = threading.Event()
+            release_heartbeat = threading.Event()
+            bind_finished = threading.Event()
+            original_read_app = traodoi_bridge._read_app
+
+            def pause_heartbeat_read(runtime_paths, selected_project=None):
+                state = original_read_app(runtime_paths, selected_project)
+                if threading.current_thread().name == "heartbeat":
+                    heartbeat_read.set()
+                    self.assertTrue(release_heartbeat.wait(timeout=2))
+                return state
+
+            heartbeat = threading.Thread(
+                name="heartbeat",
+                target=traodoi_bridge.touch_app,
+                args=(paths, project, "thread"),
+                kwargs={"pid": 1, "now": 102},
+            )
+
+            def rebind():
+                traodoi_bridge.bind_session(
+                    paths, "claude", project, "claude-new", now=103,
+                )
+                bind_finished.set()
+
+            binder = threading.Thread(name="binder", target=rebind)
+            with patch("traodoi_bridge._read_app", side_effect=pause_heartbeat_read):
+                heartbeat.start()
+                self.assertTrue(heartbeat_read.wait(timeout=2))
+                binder.start()
+                bind_finished.wait(timeout=0.25)
+                release_heartbeat.set()
+                heartbeat.join(timeout=2)
+                binder.join(timeout=2)
+
+            self.assertFalse(heartbeat.is_alive())
+            self.assertFalse(binder.is_alive())
+            self.assertEqual(
+                "thread",
+                traodoi_bridge.active_channel(
+                    paths, "claude", project, "claude-new", now=104,
+                ),
+            )
+
     def test_projects_keep_independent_live_channels_and_sessions(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)

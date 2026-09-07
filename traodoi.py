@@ -1562,14 +1562,22 @@ def cmd_read(args):
 
 def cmd_join(args):
     try:
-        select = bind_session if args.bind else active_channel
-        thread_id = select(RuntimePaths(Path(BUS)), args.agent, args.project, args.session)
+        if args.bind:
+            thread_id, binding_changed = bind_session(
+                RuntimePaths(Path(BUS)), args.agent, args.project, args.session,
+                return_changed=True,
+            )
+        else:
+            thread_id = active_channel(
+                RuntimePaths(Path(BUS)), args.agent, args.project, args.session,
+            )
+            binding_changed = False
     except (InvalidStateError, OSError, json.JSONDecodeError):
         return 0
     if not thread_id: return 0
     read_args = argparse.Namespace(
         agent=args.agent, project=args.project, peek=False, quiet=True,
-        thread=thread_id, full=args.bind,
+        thread=thread_id, full=binding_changed,
         command_prefix=getattr(args, "command_prefix", None),
     )
     payload, agent, cursor, actionable_thread = _render_read(read_args)
