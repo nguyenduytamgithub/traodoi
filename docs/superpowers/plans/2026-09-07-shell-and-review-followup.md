@@ -72,9 +72,9 @@ Nuitka/NSIS with per-compile Zig caches.
 - [x] Update `install.py` managed contract, bridge wake instructions, README and
   docs: automatic counterpart policy authorized by owner; review-only metadata
   allows inspection and one report, never code changes. Reports remain one-way.
-- [ ] Run full unittest discovery, py_compile, diff check and internal review.
+- [x] Run full unittest discovery, py_compile, diff check and internal review.
   Commit source append-only with Co-Authored-By.
-- [ ] Build fresh runtime and Setup using existing toolchain/per-compile caches.
+- [x] Build fresh runtime and Setup using existing toolchain/per-compile caches.
   Run compiled POST/ACK/report acceptance in both shells and isolated Claude hook
   acceptance proving a completion report wakes the reviewer, one review is saved,
   and no wake/chat debt remains afterward. Verify both launchers and manifest.
