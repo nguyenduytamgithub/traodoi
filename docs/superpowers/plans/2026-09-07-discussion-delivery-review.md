@@ -70,7 +70,7 @@ This Setup is superseded. The cleanup-approved path mapping is
 candidate maps from `dist/discussion-cb82925/TraoDoi-Setup.exe` to
 `dist/discussion-cb82925/KHONG_CAI-TraoDoi-Setup.exe.disabled`.
 The [cleanup inventory](../../maintenance/2026-09-07-cleanup-10.md) separately
-records execution status of these renames and the blocked deletion. Original
+records the completed renames/deletion and preserves the earlier blocked snapshot. Original
 build paths and hashes remain provenance; use only the current decision-97 Setup.
 
 `python accept_discussion_exe.py C:\Users\Admin\Desktop\CODE\traodoi-thin-v1\build\discussion-verified\TraoDoi.dist\TraoDoi.exe`

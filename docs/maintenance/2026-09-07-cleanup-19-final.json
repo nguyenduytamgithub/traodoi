@@ -1,0 +1,97 @@
+{
+  "thread": "20260907-1247-gio-2-ua-tien-hanh-kiem-ke-xem-co-viec-n",
+  "decision": 19,
+  "checked_at": "2026-09-07T14:11:28.0672318+07:00",
+  "cleanup_status": "complete",
+  "documentation_review": "pending_claude",
+  "approved_paths": 22,
+  "absent_paths": 22,
+  "remaining_paths": [],
+  "inventory_logical_bytes": 2273816605,
+  "measured_free_space_change": null,
+  "setup_exe_count_all_dist_trees": 1,
+  "verified_artifacts": [
+    {
+      "path": "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\dist\\exe\\KHONG_CAI-TraoDoi-Setup.exe.disabled",
+      "sha256": "f52470a2bd91467afe90f2e322fd292aa6f545cd3092aa173a5e0c690c026f75",
+      "verified": true
+    },
+    {
+      "path": "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\dist\\discussion-cb82925\\KHONG_CAI-TraoDoi-Setup.exe.disabled",
+      "sha256": "9b9a334af7424d836955627cbbefc82e6c5fc61ef0cd11a0040b9c3028f14e59",
+      "verified": true
+    },
+    {
+      "path": "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\dist\\discussion-verified\\KHONG_CAI-TraoDoi-Setup.exe.disabled",
+      "sha256": "56d07b0a3feeef49a88b52a1a48f3cc0a683c86376f25319455a64de4bbf8b2a",
+      "verified": true
+    },
+    {
+      "sha256": "f36a8a27ff6e523e729896de834f64353af6b2276c2f564df9a462c4c712925c",
+      "path": "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\dist\\decision97-0e550e0\\TraoDoi-Setup.exe"
+    }
+  ],
+  "retained_directories": [
+    "build/decision97-0e550e0",
+    "dist/decision97-0e550e0",
+    "build/discussion-cb82925",
+    "build/discussion-verified",
+    "build/discussion-wraps-clean",
+    "build/discussion-wraps-debug",
+    "build/discussion-wraps-repro"
+  ],
+  "claude_disabled_file_hashes_match": 6,
+  "codex_disabled_files": 1033,
+  "old_cache_paths_absent": true,
+  "traodoi_home_present": true,
+  "runtime_checks": [
+    {
+      "path": "C:\\Users\\Admin\\AppData\\Local\\TraoDoi\\app",
+      "launcher": "TraoDoi.exe",
+      "exit_code": 0,
+      "build_id": "a1a29c3524e8bc9643897a43",
+      "files": 950
+    },
+    {
+      "path": "C:\\Users\\Admin\\AppData\\Local\\TraoDoi\\app",
+      "launcher": "TraoDoi-GUI.exe",
+      "exit_code": 0,
+      "build_id": "a1a29c3524e8bc9643897a43",
+      "files": 950
+    },
+    {
+      "path": "\\\\localhost\\C$\\Users\\Admin\\AppData\\Local\\TraoDoi\\app",
+      "launcher": "TraoDoi.exe",
+      "exit_code": 0,
+      "build_id": "a1a29c3524e8bc9643897a43",
+      "files": 950
+    },
+    {
+      "path": "\\\\localhost\\C$\\Users\\Admin\\AppData\\Local\\TraoDoi\\app",
+      "launcher": "TraoDoi-GUI.exe",
+      "exit_code": 0,
+      "build_id": "a1a29c3524e8bc9643897a43",
+      "files": 950
+    }
+  ],
+  "preserved_snapshots": [
+    {
+      "file": "2026-09-07-cleanup-10-before.json",
+      "git_blob": "149795c5a4b955b0e4556ca9b3a573f375798ad1",
+      "sha256": "9dbad8d44d8c64e3f164fe5b8e8b96e91f4118a49c25ca113270a1de857413d6",
+      "unchanged_from": "ceefd90"
+    },
+    {
+      "file": "2026-09-07-cleanup-10-after.json",
+      "git_blob": "f6cf2cc98edce9706038b1efeca284791e5a6539",
+      "sha256": "1c108c02717c8b79d03f2c0f7250c7f9d39b972fbbbcc2ff478caa014bec8d90",
+      "unchanged_from": "ceefd90"
+    },
+    {
+      "file": "2026-09-07-cleanup-10-claude-cache.json",
+      "git_blob": "03e207ca61b9340359f995dad71b3ed70ac96aa5",
+      "sha256": "d7f27ea05ad26dba3eb3ea543f31fb9e4d966fa1fc49180231c7b23635e768b0",
+      "unchanged_from": "ceefd90"
+    }
+  ]
+}

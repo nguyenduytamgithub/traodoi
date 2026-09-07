@@ -123,7 +123,9 @@ The cleanup approved by owner decision 10 in
 `20260907-1247-gio-2-ua-tien-hanh-kiem-ke-xem-co-viec-n` specifies these exact
 old-to-disabled names. These artifacts are historical evidence, not installation
 choices; the [cleanup inventory](../../maintenance/2026-09-07-cleanup-10.md)
-records execution and verification separately, including the blocked deletion.
+records final cleanup completion and verification, preserving the earlier blocked
+deletion snapshot as history. Decision 19's documentation review is separate from
+the completed decision-97 runtime review.
 
 | Original artifact path | Disabled artifact path |
 |---|---|
