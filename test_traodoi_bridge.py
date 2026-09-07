@@ -199,6 +199,63 @@ class ProjectRuntimeTests(unittest.TestCase):
                 request_id="request-a",
             ))
 
+    def test_focus_request_cleanup_keeps_fresh_other_owner_and_removes_stale(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            paths = RuntimePaths(root / "bus")
+            project = root / "project"; project.mkdir()
+
+            traodoi_bridge.request_project_focus(
+                paths, project, expected_owner_instance="old-owner",
+                request_id="stale-request", now=100,
+            )
+            traodoi_bridge.request_project_focus(
+                paths, project, expected_owner_instance="new-owner",
+                request_id="fresh-request", now=3699,
+            )
+
+            self.assertEqual([], traodoi_bridge.consume_project_focus_requests(
+                paths, project, owner_instance="current-owner", now=3701,
+            ))
+            self.assertFalse(paths.focus_file(
+                project, "stale-request",
+            ).exists())
+            self.assertTrue(paths.focus_file(
+                project, "fresh-request",
+            ).is_file())
+            self.assertEqual(
+                ["fresh-request"],
+                [request["request_id"] for request in
+                 traodoi_bridge.consume_project_focus_requests(
+                     paths, project, owner_instance="new-owner", now=3701,
+                 )],
+            )
+
+    def test_invalid_focus_files_do_not_block_valid_requests(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            paths = RuntimePaths(root / "bus")
+            project = root / "project"; project.mkdir()
+            requests_dir = paths.focus_requests_dir(project)
+            requests_dir.mkdir(parents=True)
+            malformed_path = requests_dir / (("0" * 64) + ".json")
+            invalid_schema_path = requests_dir / (("1" * 64) + ".json")
+            malformed_path.write_text("{not-json", encoding="utf-8")
+            write_mapping_atomic(invalid_schema_path, {"unexpected": True})
+            valid = traodoi_bridge.request_project_focus(
+                paths, project, expected_owner_instance="owner-a",
+                request_id="valid-request", now=101,
+            )
+
+            self.assertEqual(
+                [valid],
+                traodoi_bridge.consume_project_focus_requests(
+                    paths, project, owner_instance="owner-a",
+                ),
+            )
+            self.assertFalse(malformed_path.exists())
+            self.assertFalse(invalid_schema_path.exists())
+
     def test_project_window_owner_requires_exact_identity_to_clear(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)

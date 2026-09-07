@@ -236,6 +236,7 @@ _FOCUS_REQUEST_FIELDS = {
 _FOCUS_ACK_FIELDS = {
     "project", "request_id", "owner_instance", "acknowledged_at",
 }
+_FOCUS_REQUEST_STALE_SECONDS = 60 * 60
 
 
 def _valid_identifier(value):
@@ -312,11 +313,23 @@ def request_project_focus(paths, project, *, expected_owner_instance,
     return request
 
 
-def consume_project_focus_requests(paths, project, *, owner_instance):
+def _discard_focus_file(path):
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def consume_project_focus_requests(paths, project, *, owner_instance, now=None):
     canonical = _current_project(project)
+    current_time = time.time() if now is None else now
     requests = []
     for path in sorted(paths.focus_requests_dir(canonical).glob("*.json")):
-        state = read_mapping(path)
+        try:
+            state = read_mapping(path)
+        except (InvalidStateError, OSError, json.JSONDecodeError):
+            _discard_focus_file(path)
+            continue
         if (not state
                 or set(state) != _FOCUS_REQUEST_FIELDS
                 or state.get("project") != canonical
@@ -324,8 +337,11 @@ def consume_project_focus_requests(paths, project, *, owner_instance):
                 or not _valid_identifier(state.get("expected_owner_instance"))
                 or not _valid_timestamp(state.get("requested_at"))
                 or path != paths.focus_file(canonical, state.get("request_id"))):
-            raise InvalidStateError(f"Invalid project focus request: {path}")
+            _discard_focus_file(path)
+            continue
         if state["expected_owner_instance"] != owner_instance:
+            if current_time - state["requested_at"] > _FOCUS_REQUEST_STALE_SECONDS:
+                _discard_focus_file(path)
             continue
         path.unlink(missing_ok=True)
         requests.append(state)
