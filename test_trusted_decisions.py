@@ -397,7 +397,8 @@ class TrustedDecisionTests(unittest.TestCase):
         out = []
         executable = r'C:\Program  Files\TraoDoi.exe'
         traodoi.main(['--home', str(self.home), 'read', '--for', 'codex',
-                      '--project', str(self.home)], output_writer=out.append,
+                      '--project', str(self.home), '--session', 'codex-1'],
+                     output_writer=out.append,
                      command_prefix=[executable])
         post = next(line.split('=', 1)[1] for line in out[0].splitlines()
                     if line.startswith('TRAODOI_POST_COMMAND='))

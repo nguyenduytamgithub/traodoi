@@ -1339,6 +1339,10 @@ class TraoDoiGovernanceTests(unittest.TestCase):
                     "TRAODOI_DECISION=",
                     "TRAODOI_REPORT_COMMAND=",
                     "TRAODOI_REVIEW_COMMAND=",
+                    "TRAODOI_REPLY_FILE=",
+                    "TRAODOI_POST_COMMAND=",
+                    "TRAODOI_CONSENSUS_COMMAND=",
+                    "TRAODOI_ACK_COMMAND=",
                 ):
                     self.assertNotIn(forbidden, result.stdout)
                 self.assertFalse(

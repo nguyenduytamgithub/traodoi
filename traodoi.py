@@ -1514,7 +1514,7 @@ def _render_read(args):
             print("DEBATE_REPLY_ALLOWED=" + (
                 "YES" if reply["debate_reply_allowed"] else "NO"
             ))
-            if (not getattr(args, "advisory", False)
+            if (not args.peek and not getattr(args, "advisory", False)
                     and (reply["user_reply_due"] or reply["debate_reply_allowed"])):
                 snapshot = len(state["messages"])
                 body_file = _body_file(thread_id, agent, "post", snapshot)
