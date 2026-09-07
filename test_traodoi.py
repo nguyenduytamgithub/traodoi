@@ -1251,6 +1251,56 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         )
         self.assertIn("Chu du an mo viec", joined.stdout)
 
+    def test_user_prompt_submit_rebinds_stale_claude_session(self):
+        self.new_thread("prompt-rebind")
+        self.app("prompt-rebind", claude="claude-old")
+        payload = {
+            "hook_event_name": "UserPromptSubmit",
+            "cwd": str(self.home),
+            "session_id": "claude-new",
+        }
+
+        result = self.hook(payload)
+
+        self.assertEqual(0, result.returncode, result.stderr)
+        context = json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("Chu du an mo viec", context)
+        bindings = json.loads(
+            (self.home / "bindings.json").read_text(encoding="utf-8")
+        )
+        project = os.path.normcase(str(self.home.resolve()))
+        self.assertEqual(
+            "claude-new",
+            bindings["projects"][project]["claude_session"],
+        )
+
+    def test_delayed_old_stop_cannot_reclaim_new_claude_binding(self):
+        self.new_thread("stop-owner")
+        self.app("stop-owner", claude="claude-old")
+        current = {
+            "hook_event_name": "UserPromptSubmit",
+            "cwd": str(self.home),
+            "session_id": "claude-new",
+        }
+        self.hook(current)
+
+        delayed = self.hook({
+            "hook_event_name": "Stop",
+            "cwd": str(self.home),
+            "session_id": "claude-old",
+            "stop_hook_active": False,
+        }, "--timeout", "0")
+
+        self.assertEqual(0, delayed.returncode, delayed.stderr)
+        bindings = json.loads(
+            (self.home / "bindings.json").read_text(encoding="utf-8")
+        )
+        project = os.path.normcase(str(self.home.resolve()))
+        self.assertEqual(
+            "claude-new",
+            bindings["projects"][project]["claude_session"],
+        )
+
     def test_async_start_ignores_history_then_wakes_for_later_post(self):
         self.new_thread("listen"); self.app("listen")
         payload = json.dumps({"hook_event_name": "SessionStart", "cwd": str(self.home),
@@ -2052,6 +2102,15 @@ class TraoDoiInstallerTests(unittest.TestCase):
         self.assertIn(str(python_exe), text)
         self.assertIn(str(home), text)
         normalized = " ".join(text.split())
+        self.assertIn(
+            "On every direct user turn that is not a `[TRAODOI_WAKE]`, run this "
+            "once with the actual current working directory and `CODEX_THREAD_ID`:",
+            normalized,
+        )
+        self.assertIn(
+            "After a `[TRAODOI_WAKE]` message, run the same command without `--bind`.",
+            normalized,
+        )
         for required in (
             "A response shown only in the Codex UI is not delivered to TraoDoi",
             "USER_REPLY_DUE=YES",
@@ -2416,15 +2475,16 @@ class TraoDoiInstallerTests(unittest.TestCase):
             for path in (paths["app"] / "install-manifest.json", paths["claude"],
                          paths["codex"], paths["shortcut"]):
                 self.assertTrue(path.is_file(), path)
-            readme = (package / "README.md").read_text("utf-8")
-            diagnostic = readme.split("```powershell\n", 1)[1].split("\n```", 1)[0]
-            encoded = base64.b64encode(diagnostic.encode("utf-16le")).decode("ascii")
-            checked = subprocess.run(
-                ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
-                env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            manifest = json.loads(
+                (paths["app"] / "install-manifest.json").read_text("utf-8")
             )
-            self.assertEqual(0, checked.returncode, checked.stdout + checked.stderr)
-            self.assertIn("OK TraoDoi", checked.stdout)
+            mismatches = [
+                name
+                for name, expected in manifest["files"].items()
+                if hashlib.sha256((paths["app"] / name).read_bytes()).hexdigest()
+                != expected
+            ]
+            self.assertEqual([], mismatches)
 
             shutil.rmtree(package)
             elsewhere = root / "Thư mục khác"

@@ -1609,7 +1609,11 @@ def cmd_hook(args):
         if not isinstance(project, str) or not isinstance(session, str): return 0
         paths = RuntimePaths(Path(BUS))
         if event == "UserPromptSubmit":
-            channel = active_channel(paths, "claude", project, session)
+            # A direct prompt proves which Claude session the user is actively
+            # using. Refresh a stale persisted binding here so this same turn's
+            # Stop hook can arm the listener. Stop itself stays exact-owner-only
+            # below, preventing a delayed hook from an old session taking over.
+            channel = bind_session(paths, "claude", project, session)
             if not channel:
                 return 0
             read_args = argparse.Namespace(

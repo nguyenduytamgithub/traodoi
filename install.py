@@ -191,7 +191,7 @@ def _codex_block_command(command):
     command = _command_base(command)
     return f"""{CODEX_START}
 ## TraoDoi thin bridge
-On the first real turn, run this once with the actual current working directory and `CODEX_THREAD_ID`:
+On every direct user turn that is not a `[TRAODOI_WAKE]`, run this once with the actual current working directory and `CODEX_THREAD_ID`:
 `{command} join --as codex --project "<current cwd>" --session "<CODEX_THREAD_ID>" --bind`
 After a `[TRAODOI_WAKE]` message, run the same command without `--bind`.
 A response shown only in the Codex UI is not delivered to TraoDoi. The join output
