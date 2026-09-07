@@ -1,0 +1,83 @@
+{
+  "decision": 10,
+  "at": "2026-09-07T13:09:15.873726+07:00",
+  "status": "partial_needs_user",
+  "deletion": {
+    "status": "blocked_before_execution",
+    "reason": "automatic approval review: blocked by policy; no further reason provided",
+    "deleted_count": 0,
+    "remaining_count": 22,
+    "remaining_paths": [
+      "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\build.failed-no-cache-20260906-105449",
+      "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\build.failed-no-cache-46e9fec-20260906-225520",
+      "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\build.failed-no-zig-path-20260906-105538",
+      "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\build.failed-no-zig-path-46e9fec-20260906-225556",
+      "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\build.pre-ack-cleanup-efabb6c-20260907-085835",
+      "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\build.pre-head-3f64976-20260906-105257",
+      "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\build.pre-head-46e9fec-20260906-225433",
+      "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\build.pre-head-75371c3-20260906-112058",
+      "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\build.pre-head-aa5219a-20260906-183249",
+      "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\build.pre-head-bbb3d41-20260906-113434",
+      "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\build.pre-rebuild-1602bfe-20260907-005839",
+      "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\build.pre-review-fix-998c417-20260907-011435",
+      "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\build.pre-stale-fix-6dc9fc6-20260907-083001",
+      "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\dist.pre-ack-cleanup-efabb6c-20260907-085835",
+      "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\dist.pre-head-3f64976-20260906-105257",
+      "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\dist.pre-head-46e9fec-20260906-225433",
+      "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\dist.pre-head-75371c3-20260906-112058",
+      "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\dist.pre-head-aa5219a-20260906-183249",
+      "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\dist.pre-head-bbb3d41-20260906-113434",
+      "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\dist.pre-rebuild-1602bfe-20260907-005839",
+      "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\dist.pre-review-fix-998c417-20260907-011435",
+      "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\dist.pre-stale-fix-6dc9fc6-20260907-083001"
+    ],
+    "logical_bytes_not_removed": 2273816605
+  },
+  "renamed_setups": [
+    {
+      "path": "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\dist\\exe\\KHONG_CAI-TraoDoi-Setup.exe.disabled",
+      "sha256": "f52470a2bd91467afe90f2e322fd292aa6f545cd3092aa173a5e0c690c026f75",
+      "verified": true
+    },
+    {
+      "path": "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\dist\\discussion-cb82925\\KHONG_CAI-TraoDoi-Setup.exe.disabled",
+      "sha256": "9b9a334af7424d836955627cbbefc82e6c5fc61ef0cd11a0040b9c3028f14e59",
+      "verified": true
+    },
+    {
+      "path": "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\dist\\discussion-verified\\KHONG_CAI-TraoDoi-Setup.exe.disabled",
+      "sha256": "56d07b0a3feeef49a88b52a1a48f3cc0a683c86376f25319455a64de4bbf8b2a",
+      "verified": true
+    }
+  ],
+  "current_setup": {
+    "sha256": "f36a8a27ff6e523e729896de834f64353af6b2276c2f564df9a462c4c712925c",
+    "path": "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\dist\\decision97-0e550e0\\TraoDoi-Setup.exe"
+  },
+  "setup_exe_count_all_dist_trees": 10,
+  "setup_exe_count_current_dist": 1,
+  "retained_directories": [
+    "build/decision97-0e550e0",
+    "dist/decision97-0e550e0",
+    "build/discussion-cb82925",
+    "build/discussion-verified",
+    "build/discussion-wraps-clean",
+    "build/discussion-wraps-debug",
+    "build/discussion-wraps-repro"
+  ],
+  "installed_runtimes": [
+    {
+      "path": "C:\\Users\\Admin\\AppData\\Local\\TraoDoi\\app",
+      "build_id": "a1a29c3524e8bc9643897a43",
+      "files": 950,
+      "both_launchers_exit": 0
+    },
+    {
+      "path": "\\\\localhost\\C$\\Users\\Admin\\AppData\\Local\\TraoDoi\\app",
+      "build_id": "a1a29c3524e8bc9643897a43",
+      "files": 950,
+      "both_launchers_exit": 0
+    }
+  ],
+  "claude_cache": "renamed; all six file hashes match; separate evidence JSON"
+}

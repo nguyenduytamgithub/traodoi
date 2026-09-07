@@ -1,0 +1,167 @@
+{
+  "thread": "20260907-1247-gio-2-ua-tien-hanh-kiem-ke-xem-co-viec-n",
+  "decision": 10,
+  "phase": "preflight",
+  "at": "2026-09-07T13:03:59.8978643+07:00",
+  "root": "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1",
+  "delete_count": 22,
+  "delete_bytes": 2273816605,
+  "directories": [
+    {
+      "path": "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\build.failed-no-cache-20260906-105449",
+      "files": 2,
+      "bytes": 517430,
+      "reparse_points": 0
+    },
+    {
+      "path": "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\build.failed-no-cache-46e9fec-20260906-225520",
+      "files": 2,
+      "bytes": 518389,
+      "reparse_points": 0
+    },
+    {
+      "path": "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\build.failed-no-zig-path-20260906-105538",
+      "files": 25,
+      "bytes": 20946254,
+      "reparse_points": 0
+    },
+    {
+      "path": "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\build.failed-no-zig-path-46e9fec-20260906-225556",
+      "files": 25,
+      "bytes": 22989812,
+      "reparse_points": 0
+    },
+    {
+      "path": "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\build.pre-ack-cleanup-efabb6c-20260907-085835",
+      "files": 1988,
+      "bytes": 169518458,
+      "reparse_points": 0
+    },
+    {
+      "path": "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\build.pre-head-3f64976-20260906-105257",
+      "files": 7680,
+      "bytes": 343040315,
+      "reparse_points": 0
+    },
+    {
+      "path": "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\build.pre-head-46e9fec-20260906-225433",
+      "files": 1986,
+      "bytes": 157675521,
+      "reparse_points": 0
+    },
+    {
+      "path": "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\build.pre-head-75371c3-20260906-112058",
+      "files": 1986,
+      "bytes": 154972651,
+      "reparse_points": 0
+    },
+    {
+      "path": "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\build.pre-head-aa5219a-20260906-183249",
+      "files": 7944,
+      "bytes": 626173852,
+      "reparse_points": 0
+    },
+    {
+      "path": "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\build.pre-head-bbb3d41-20260906-113434",
+      "files": 1986,
+      "bytes": 155990107,
+      "reparse_points": 0
+    },
+    {
+      "path": "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\build.pre-rebuild-1602bfe-20260907-005839",
+      "files": 2935,
+      "bytes": 198375339,
+      "reparse_points": 0
+    },
+    {
+      "path": "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\build.pre-review-fix-998c417-20260907-011435",
+      "files": 1988,
+      "bytes": 169097326,
+      "reparse_points": 0
+    },
+    {
+      "path": "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\build.pre-stale-fix-6dc9fc6-20260907-083001",
+      "files": 1988,
+      "bytes": 169381420,
+      "reparse_points": 0
+    },
+    {
+      "path": "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\dist.pre-ack-cleanup-efabb6c-20260907-085835",
+      "files": 1,
+      "bytes": 10773867,
+      "reparse_points": 0
+    },
+    {
+      "path": "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\dist.pre-head-3f64976-20260906-105257",
+      "files": 2,
+      "bytes": 8712362,
+      "reparse_points": 0
+    },
+    {
+      "path": "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\dist.pre-head-46e9fec-20260906-225433",
+      "files": 1,
+      "bytes": 8729638,
+      "reparse_points": 0
+    },
+    {
+      "path": "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\dist.pre-head-75371c3-20260906-112058",
+      "files": 1,
+      "bytes": 8682233,
+      "reparse_points": 0
+    },
+    {
+      "path": "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\dist.pre-head-aa5219a-20260906-183249",
+      "files": 1,
+      "bytes": 8700395,
+      "reparse_points": 0
+    },
+    {
+      "path": "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\dist.pre-head-bbb3d41-20260906-113434",
+      "files": 1,
+      "bytes": 8714718,
+      "reparse_points": 0
+    },
+    {
+      "path": "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\dist.pre-rebuild-1602bfe-20260907-005839",
+      "files": 1,
+      "bytes": 8776545,
+      "reparse_points": 0
+    },
+    {
+      "path": "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\dist.pre-review-fix-998c417-20260907-011435",
+      "files": 1,
+      "bytes": 10759902,
+      "reparse_points": 0
+    },
+    {
+      "path": "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\dist.pre-stale-fix-6dc9fc6-20260907-083001",
+      "files": 1,
+      "bytes": 10770071,
+      "reparse_points": 0
+    }
+  ],
+  "setups": [
+    {
+      "source": "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\dist\\exe\\TraoDoi-Setup.exe",
+      "destination": "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\dist\\exe\\KHONG_CAI-TraoDoi-Setup.exe.disabled",
+      "bytes": 10787781,
+      "sha256": "f52470a2bd91467afe90f2e322fd292aa6f545cd3092aa173a5e0c690c026f75"
+    },
+    {
+      "source": "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\dist\\discussion-cb82925\\TraoDoi-Setup.exe",
+      "destination": "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\dist\\discussion-cb82925\\KHONG_CAI-TraoDoi-Setup.exe.disabled",
+      "bytes": 10814798,
+      "sha256": "9b9a334af7424d836955627cbbefc82e6c5fc61ef0cd11a0040b9c3028f14e59"
+    },
+    {
+      "source": "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\dist\\discussion-verified\\TraoDoi-Setup.exe",
+      "destination": "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\dist\\discussion-verified\\KHONG_CAI-TraoDoi-Setup.exe.disabled",
+      "bytes": 10818603,
+      "sha256": "56d07b0a3feeef49a88b52a1a48f3cc0a683c86376f25319455a64de4bbf8b2a"
+    }
+  ],
+  "current_setup": {
+    "sha256": "f36a8a27ff6e523e729896de834f64353af6b2276c2f564df9a462c4c712925c",
+    "path": "C:\\Users\\Admin\\Desktop\\CODE\\traodoi-thin-v1\\dist\\decision97-0e550e0\\TraoDoi-Setup.exe"
+  }
+}

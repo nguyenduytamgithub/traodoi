@@ -1,5 +1,18 @@
 # Decision 97 — shell transport and automatic counterpart review
 
+## Current status — updated 2026-09-07
+
+Claude's actual decision-97 report is present with `report_type=review` and
+`status=done`; there is no remaining review blocker. The installed runtime is
+build `a1a29c3524e8bc9643897a43`, verified through both the ordinary install path
+and its physical path, with all **950 files** matching. The source/build checks
+below remain the original handoff evidence; statements about no installation or
+pending review describe that earlier handoff, not the current state.
+
+Current Setup: [dist/decision97-0e550e0/TraoDoi-Setup.exe](../../../dist/decision97-0e550e0/TraoDoi-Setup.exe).
+Its SHA-256 remains
+`f36a8a27ff6e523e729896de834f64353af6b2276c2f564df9a462c4c712925c`.
+
 ## Scope and source
 
 Owner decision 97 in `20260906-review-semantic-alerts-5db661c` authorizes the
@@ -80,7 +93,7 @@ hook exits 0 without wake, offer or chat debt. Close/reopen and a superseding
 decision reject the old generated command in both shells. Every fixture uses
 a temporary home and a real harness PID, without starting or changing live apps.
 
-## Claude review focus
+## Original Claude review focus (review now done)
 
 - Inspect the shared predicate and its three enforcement surfaces, especially
   both-assigned decisions, any previous reviewer report, and close/reopen.
@@ -94,18 +107,49 @@ a temporary home and a real harness PID, without starting or changing live apps.
 - Confirm the consensus validator changed only its errors and that metadata
   grants no new code authority to the reviewer.
 
-## Deployment boundary
+## Original deployment boundary (historical)
 
-This work does not install either Setup, modify global hooks or clear LocalCache.
+The original build/acceptance work did not install either Setup, modify global
+hooks or clear LocalCache.
 The prior Setup with hash prefix `56d07b0a` is superseded and must not be installed
-for decision 97. The existing installed runtime remains unchanged. Isolated hook
-acceptance proves the new candidate's routing, not live Claude delivery through
-the older installed runtime. Claude review remains pending until actually done;
-the decision-97 completion report is the handoff, not proof of that review.
+for decision 97. At handoff, the installed runtime was unchanged and Claude review
+was pending. Isolated hook acceptance established candidate routing only. Later
+installed-runtime verification and Claude's actual review establish the current
+status above; the execution report alone never established either result.
+
+## Superseded Setup provenance
+
+The cleanup approved by owner decision 10 in
+`20260907-1247-gio-2-ua-tien-hanh-kiem-ke-xem-co-viec-n` specifies these exact
+old-to-disabled names. These artifacts are historical evidence, not installation
+choices; the [cleanup inventory](../../maintenance/2026-09-07-cleanup-10.md)
+records execution and verification separately, including the blocked deletion.
+
+| Original artifact path | Disabled artifact path |
+|---|---|
+| `dist/exe/TraoDoi-Setup.exe` | `dist/exe/KHONG_CAI-TraoDoi-Setup.exe.disabled` |
+| `dist/discussion-cb82925/TraoDoi-Setup.exe` | `dist/discussion-cb82925/KHONG_CAI-TraoDoi-Setup.exe.disabled` |
+| `dist/discussion-verified/TraoDoi-Setup.exe` | `dist/discussion-verified/KHONG_CAI-TraoDoi-Setup.exe.disabled` |
+
+The decision-97 Setup and current `build/` subtrees/evidence are retained. For an
+upgrade, close TraoDoi and agent sessions using it, run the current Setup outside
+the container, reopen, and verify the installed runtime. Do not blindly delete
+`app.previous`: `install.py` lines 677–680 preserve ambiguous installation state.
+The installer currently does not prevent downgrades.
 
 ## Handoff receipt
 
 The generated decision-97 completion report was executed once and returned exit
 0 with `TRAODOI_REPORT_SAVED thread=20260906-review-semantic-alerts-5db661c`
 `from=codex decision=97 status=done at=2026-09-07T11:59:10+07:00`.
-This confirms the execution report was stored; Claude review remains pending.
+This confirms the execution report was stored. Claude review was pending at that
+timestamp and has since been completed as described above.
+
+## Legacy report gaps (documentation only)
+
+Decision 320 in `20260905-1636-bay-gio-quay-lai-viec-nang-cap-app-traod` was already
+implemented in `154c54f` / `aa5219a`; decision 24 in
+`20260906-review-reply-attribution-154c54f` was already implemented in `5db661c` /
+`398f34b`. Their missing historical completion reports are documentation gaps,
+not outstanding implementation work. This note grants no retroactive authority
+and does not create or submit replacement reports.

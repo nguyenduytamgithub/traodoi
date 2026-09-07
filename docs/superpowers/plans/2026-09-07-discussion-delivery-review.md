@@ -1,8 +1,20 @@
 # Discussion delivery review handoff
 
+## Current status — updated 2026-09-07
+
+This is the historical decision-90 handoff. The current release is decision 97,
+build `a1a29c3524e8bc9643897a43`: installed-runtime verification passed through
+both the ordinary and physical paths for all **950 files**. Claude's actual
+decision-97 report has `report_type=review`, `status=done`, with no remaining
+review blocker. See the [decision-97 handoff and current status](2026-09-07-decision97-review-handoff.md).
+The original evidence below is retained; it does not claim a separate decision-90
+review receipt or describe the current installation as pending.
+
+## Original authorization and handoff
+
 Owner authorization: TraoDoi decision 90 in
 `20260906-review-semantic-alerts-5db661c`, assigned to Codex. Codex implements;
-Claude reviews. Installation and LocalCache cleanup remain deferred.
+Claude reviews. Installation and LocalCache cleanup were deferred at this handoff.
 
 ## Source and behavior
 
@@ -47,10 +59,19 @@ Verified runtime: `build/discussion-verified/TraoDoi.dist`, build ID
 returned exit 0 for `--exe-verify-runtime`. Build and NSIS packaging returned exit 0;
 log: `discussion-build-verified.local.log`.
 
-Artifact: `dist/discussion-verified/TraoDoi-Setup.exe`, **10,818,603 bytes**.
+Original artifact: `dist/discussion-verified/TraoDoi-Setup.exe`, **10,818,603 bytes**.
 SHA-256: `56d07b0a3feeef49a88b52a1a48f3cc0a683c86376f25319455a64de4bbf8b2a`.
 CLI SHA-256: `8664cb194b6e6f2aa52fbedf24d71f3257c1651b8c294e3d8515c692e80492e4`.
 GUI SHA-256: `9baa99b1ebc00e8483eb8fe71c9fb7648eed6c87d1d954cd41ba9fc7becd52cb`.
+
+This Setup is superseded. The cleanup-approved path mapping is
+`dist/discussion-verified/TraoDoi-Setup.exe` →
+`dist/discussion-verified/KHONG_CAI-TraoDoi-Setup.exe.disabled`; the rejected
+candidate maps from `dist/discussion-cb82925/TraoDoi-Setup.exe` to
+`dist/discussion-cb82925/KHONG_CAI-TraoDoi-Setup.exe.disabled`.
+The [cleanup inventory](../../maintenance/2026-09-07-cleanup-10.md) separately
+records execution status of these renames and the blocked deletion. Original
+build paths and hashes remain provenance; use only the current decision-97 Setup.
 
 `python accept_discussion_exe.py C:\Users\Admin\Desktop\CODE\traodoi-thin-v1\build\discussion-verified\TraoDoi.dist\TraoDoi.exe`
 returned exit 0. Log: `discussion-exe-verified.local.log`. Actual compiled processes
@@ -82,7 +103,7 @@ Three build tests cover environment isolation, compiler failure and both launche
 checks including startup failure. The internal reviewer rechecked these changes
 and all 11 build contract tests passed. This remains separate from Claude review.
 
-## Claude review focus
+## Original Claude review focus
 
 1. Own-watermark comparison occurs inside the same lock as append, for both POST
    and ACK; ordinary lifecycle writers cannot race it. Inspect all `_append` sites.
@@ -103,5 +124,8 @@ is normalized; arbitrary junction/hardlink aliases are not a distributed lock.
 There is no automatic retry service or new supervisor. Source and build evidence
 do not establish that the installed runtime has changed.
 
-The decision report is a one-way handoff and does not wake Claude automatically.
-Claude's requested review remains pending until Claude actually reviews this diff.
+At this handoff the decision report was one-way and did not wake Claude
+automatically; the requested review was pending. Decision 97 subsequently added
+automatic counterpart review and has an actual Claude review result. Current
+review and installation status is recorded above; this historical report is not
+used to infer a missing review receipt or revive execution authority.

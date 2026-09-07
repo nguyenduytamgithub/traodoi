@@ -1,0 +1,38 @@
+{
+  "source": "C:\\Users\\Admin\\AppData\\Local\\Packages\\Claude_pzs8sxrjxfjjc\\LocalCache\\Local\\TraoDoi",
+  "destination": "C:\\Users\\Admin\\AppData\\Local\\Packages\\Claude_pzs8sxrjxfjjc\\LocalCache\\Local\\TraoDoi.disabled-20260907",
+  "files": [
+    {
+      "relative": ".bindings.json.lock",
+      "sha256": "6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d",
+      "bytes": 1
+    },
+    {
+      "relative": "app\\install-manifest.json",
+      "sha256": "f54acfa1cecefacbcbb2dc419aeceb66159cc358155f65c0528e88b3be84eaff",
+      "bytes": 405
+    },
+    {
+      "relative": "app\\install.py",
+      "sha256": "932ebbc9192748c59d71264f2b167b72b1e45339941174895291308554daea83",
+      "bytes": 19195
+    },
+    {
+      "relative": "app\\traodoi_bridge.py",
+      "sha256": "613ec7595682bae6be16ec2094407b55aab85ad83a21a07e2a7f1dd4a0697f0e",
+      "bytes": 12615
+    },
+    {
+      "relative": "app\\traodoi.py",
+      "sha256": "98c6028dde534446695fc4efcfc174677d3d16b2fe43d0c53a25558cb644438d",
+      "bytes": 69657
+    },
+    {
+      "relative": "app\\__pycache__\\traodoi_bridge.cpython-314.pyc",
+      "sha256": "570bbe4b716a2fa1e821fb8e334659c21e4a86e0ddba5a707838111b0654d118",
+      "bytes": 22523
+    }
+  ],
+  "status": "renamed_hashes_match",
+  "at": "2026-09-07T13:07:06.1703236+07:00"
+}

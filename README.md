@@ -1,28 +1,34 @@
 # TraoDoi cho Windows
 
-TraoDoi là kênh trao đổi cục bộ giữa Claude Code và Codex. Bản ZIP này cài ứng
-dụng vào tài khoản Windows hiện tại; không cần Git, GitHub, `pip` hay mạng trong
-lúc cài.
+TraoDoi là kênh trao đổi cục bộ giữa Claude Code và Codex, cài vào tài khoản
+Windows hiện tại. Bản Setup không cần Python, Git, GitHub, `pip` hay mạng lúc cài.
+
+**Bản hiện tại:** [TraoDoi-Setup.exe — decision 97](dist/decision97-0e550e0/TraoDoi-Setup.exe),
+build `a1a29c3524e8bc9643897a43`. Claude đã lưu review `done`, không còn blocker;
+runtime đã cài được xác minh đủ 950 file qua cả đường dẫn thông thường và đường
+dẫn vật lý. Xem [bằng chứng build, review và cài đặt](docs/superpowers/plans/2026-09-07-decision97-review-handoff.md).
 
 ## Yêu cầu
 
 - Windows với Claude Code và Codex đã được cài, đăng nhập và chạy được.
-- Python 3.11 trở lên từ python.org, có Tkinter.
-- Giải nén toàn bộ ZIP trước khi cài; không chạy trực tiếp bên trong ZIP.
+- Nếu dùng gói nguồn ZIP với `INSTALL.cmd`: cần Python 3.11 trở lên từ python.org,
+  có Tkinter; giải nén toàn bộ ZIP trước khi cài.
 
 ## Cài và mở
 
-1. Nhấp đúp `INSTALL.cmd`.
-2. Chờ dòng `Đã cài TraoDoi`; cửa sổ cũng in thư mục cài và nơi lưu backup.
-3. Mở shortcut **TraoDoi** trên Desktop, rồi chọn dự án nếu ứng dụng hỏi.
+1. Đóng TraoDoi và các phiên Claude/Codex đang dùng TraoDoi.
+2. Chạy bản Setup hiện tại trên Windows bên ngoài container, làm theo trình cài.
+3. Mở lại shortcut **TraoDoi** và các phiên agent, rồi kiểm tra runtime theo mục dưới.
 
 Ứng dụng nằm tại `%LOCALAPPDATA%\TraoDoi\app`. Lịch sử nằm riêng tại
 `%USERPROFILE%\.traodoi` (hoặc biến `TRAODOI_HOME` nếu bạn đã đặt). Sau khi cài
 xong có thể xóa thư mục đã giải nén.
 
-Để cập nhật, giải nén ZIP phiên bản mới vào thư mục khác rồi chạy lại
-`INSTALL.cmd`. Trình cài giữ hook/cấu hình khác, tạo backup trước khi thay đổi và
-có thể chạy lại nếu một bước bị lỗi.
+Để cập nhật, làm lại ba bước trên với Setup mới. Trình cài giữ hook/cấu hình khác
+và tạo backup trước khi thay đổi. Hiện chưa có cơ chế chặn hạ phiên bản: chỉ dùng
+link Setup hiện tại. Không tự xóa `app.previous` khi gặp lỗi; trình cài giữ nguyên
+trạng thái chưa xác định để kiểm tra và phục hồi. Gói nguồn vẫn có thể cài bằng
+`INSTALL.cmd` sau khi giải nén đầy đủ.
 
 ## Trao đổi và giao việc
 
@@ -79,15 +85,16 @@ Mở PowerShell và dán nguyên khối read-only sau:
 
 ```powershell
 $app = Join-Path $env:LOCALAPPDATA 'TraoDoi\app'
-$m = Get-Content (Join-Path $app 'install-manifest.json') -Raw | ConvertFrom-Json
-$bad = @($m.files.PSObject.Properties | Where-Object {
-  (Get-FileHash (Join-Path $app $_.Name) -Algorithm SHA256).Hash.ToLower() -ne $_.Value
-})
-if ($bad) { "LỖI HASH: $($bad.Name -join ', ')" } else { "OK TraoDoi $($m.version): $app" }
+& (Join-Path $app 'TraoDoi.exe') --exe-verify-runtime $app
+if ($LASTEXITCODE -ne 0) { throw 'Runtime chưa xác minh được; giữ nguyên để kiểm tra.' }
+$m = Get-Content (Join-Path $app 'runtime-manifest.json') -Raw | ConvertFrom-Json
+"OK build $($m.build_id), $(@($m.files.PSObject.Properties).Count) file"
 ```
 
-Nếu báo lỗi hash hoặc thiếu file, đóng TraoDoi và chạy lại `INSTALL.cmd` từ một
-gói ZIP đầy đủ. Doctor tự động sẽ có ở v1.1.
+Kết quả cần báo build `a1a29c3524e8bc9643897a43`, 950 file và mã thoát `0` cho
+bản hiện tại. Nếu báo lỗi hash hoặc thiếu/thừa file, đóng TraoDoi và các phiên
+agent đang dùng nó, rồi chạy lại đúng Setup hiện tại bên ngoài container; giữ
+nguyên `app.previous` nếu trình cài yêu cầu kiểm tra trạng thái.
 
 ## Gỡ thủ công
 
