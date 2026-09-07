@@ -76,6 +76,22 @@ def _set_bus(home):
     BUS = os.path.abspath(os.path.expanduser(home))
     THREADS, CURSORS, PRESENCE = (os.path.join(BUS, n) for n in ("threads", "cursors", "presence"))
     CONFIG_PATH, EVENTS = os.path.join(BUS, "config.json"), os.path.join(BUS, "events.log")
+
+
+def _scheduled_session_marker(paths, project, session):
+    identity = canonical_project(project) + "\0" + session
+    key = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+    return paths.home / "scheduled_sessions" / (key + ".marker")
+
+
+def _remember_scheduled_session(paths, project, session):
+    marker = _scheduled_session_marker(paths, project, session)
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.touch(exist_ok=True)
+
+
+def _is_scheduled_session(paths, project, session):
+    return _scheduled_session_marker(paths, project, session).is_file()
 # ---------------------------------------------------------------- ha tang
 
 
@@ -1638,8 +1654,12 @@ def cmd_hook(args):
         paths = RuntimePaths(Path(BUS))
         if event == "UserPromptSubmit":
             prompt = payload.get("prompt")
-            if (not isinstance(prompt, str) or not prompt.strip()
-                    or prompt.lstrip().startswith("<scheduled-task ")):
+            if not isinstance(prompt, str) or not prompt.strip():
+                return 0
+            if prompt.lstrip().startswith("<scheduled-task "):
+                _remember_scheduled_session(paths, project, session)
+                return 0
+            if _is_scheduled_session(paths, project, session):
                 return 0
             # A direct prompt proves which Claude session the user is actively
             # using. Refresh a stale persisted binding here so this same turn's

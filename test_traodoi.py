@@ -1324,6 +1324,40 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         )
         self.assertIn("Chu du an mo viec", hello_join.stdout)
 
+    def test_followup_prompt_in_scheduled_session_cannot_take_binding(self):
+        self.new_thread("prompt-scheduled-followup")
+        self.app("prompt-scheduled-followup", claude="claude-hello")
+        scheduled = {
+            "hook_event_name": "UserPromptSubmit",
+            "cwd": str(self.home),
+            "session_id": "claude-routine",
+            "prompt": (
+                "<scheduled-task name=\"traodoi-truc-dem\" "
+                "file=\"C:\\Users\\Admin\\.claude\\scheduled-tasks\\"
+                "traodoi-truc-dem\\SKILL.md\">\nAutomated run"
+            ),
+        }
+
+        first = self.hook(scheduled)
+        followup = self.hook({
+            "hook_event_name": "UserPromptSubmit",
+            "cwd": str(self.home),
+            "session_id": "claude-routine",
+            "prompt": "xoa routine nay vinh vien",
+        })
+
+        self.assertEqual(0, first.returncode, first.stderr)
+        self.assertEqual(0, followup.returncode, followup.stderr)
+        self.assertEqual("", followup.stdout)
+        bindings = json.loads(
+            (self.home / "bindings.json").read_text(encoding="utf-8")
+        )
+        project = os.path.normcase(str(self.home.resolve()))
+        self.assertEqual(
+            "claude-hello",
+            bindings["projects"][project]["claude_session"],
+        )
+
     def test_raw_agent_read_without_owner_proof_is_safe_preview(self):
         self.new_thread("read-preview")
         self.app("read-preview", claude="claude-hello")
