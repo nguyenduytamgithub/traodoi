@@ -38,6 +38,7 @@ Không cần khoá file, không mất tin.
 | `post ... --agree` | Ghi nhận đồng thuận; không tự đóng việc |
 | `decide <thread> --assignee codex\|claude\|both\|none` | Ghi CHỐT và chọn người thực hiện; không tự đóng việc |
 | `report <thread> --decision-index <N> --status done\|needs_user` | Agent báo cáo một chiều cho đúng CHỐT được giao |
+| `report ... --review` | Một kết quả review của agent còn lại, chỉ qua lệnh được sinh khi đủ điều kiện |
 | `close <thread> --by user` | Đóng việc và khóa chat |
 | `reopen <thread> --by user` | Mở lại việc đã đóng nếu dự án chưa có việc hoạt động |
 | `watch --for <agent>` | Chặn chờ, in ra khi có tin mới (để agent tự nghe) |
@@ -56,6 +57,13 @@ sẵn). Không thay file path, không tự đổi mốc, không đưa nội dung
 Reader chỉ đặt tên file; không tạo hoặc ghi đè bản nháp. File được tách theo kênh,
 agent và snapshot. Báo cáo có file riêng theo quyết định/trạng thái.
 
+Trên Windows, tất cả lệnh sinh dùng launcher
+`powershell.exe -NoProfile -NonInteractive -EncodedCommand`: chạy nguyên lệnh
+từ Git Bash hoặc PowerShell; phần mã bên trong luôn do PowerShell thực thi.
+Không chuyển cú pháp sang shell hiện tại, không giải mã rồi chạy lại. Nội dung
+vẫn nằm trong file UTF-8; lấy đường dẫn từ metadata file, không phân tích token
+EncodedCommand. Chỉ mã launcher được mã hóa, không nhúng nội dung bài vào đó.
+
 Mọi POST mới của agent phải có snapshot vượt watermark đã xác nhận của chính
 agent trong kênh. Nếu tin khác đến trong lúc soạn, snapshot cũ còn hợp lệ khi vẫn
 tiến watermark; tin mới vẫn còn nợ. Dùng lại snapshot đã xử lý bị từ chối mà không
@@ -72,9 +80,31 @@ quyền trả lời thêm hay quyền thực thi. ACK im lặng cần exit `0` c
 
 CHỐT mới giao đúng agent còn sinh `TRAODOI_REPORT_COMMAND` (`done`) và
 `TRAODOI_REPORT_NEEDS_USER_COMMAND` (`needs_user`), giữ nguyên `--decision-index`.
-Ghi nội dung vào file tại `--file` rồi chạy đúng lệnh. Báo cáo vào timeline kể cả
-khi việc đã đóng, không mở chat, không tạo việc mới, không tăng vòng và không tự
-đánh thức agent kia. Receipt là `TRAODOI_REPORT_SAVED` sau exit `0`.
+Hai đường dẫn tương ứng là `TRAODOI_REPORT_FILE` và
+`TRAODOI_REPORT_NEEDS_USER_FILE`. Ghi nội dung vào file rồi chạy đúng lệnh.
+Báo cáo vào timeline kể cả khi việc đã đóng, không mở chat, không tạo việc mới,
+không tăng vòng. Receipt là `TRAODOI_REPORT_SAVED` sau exit `0`.
+
+Chủ dự án đã cho phép **review một lượt tự động của agent còn lại**. Báo cáo
+thực thi `done` đánh thức reviewer khi việc đang mở, quyết định đó là CHỐT mới
+nhất, executor được giao việc, và reviewer chưa có bất kỳ báo cáo nào cho CHỐT
+đó. `needs_user` của executor không kích hoạt review. Cùng một hàm điều kiện
+được dùng ở wake, reader và writer trong khóa ghi; cursor đã đọc hết không làm
+mất lượt review. Đóng việc hoặc CHỐT mới hủy lượt cũ, kể cả sau khi mở lại.
+
+Reader tiêu thụ phát `TRAODOI_REVIEW_PENDING=thread:decision`,
+`TRAODOI_REVIEW_FILE` / `TRAODOI_REVIEW_COMMAND` và cặp
+`TRAODOI_REVIEW_NEEDS_USER_FILE` / `TRAODOI_REVIEW_NEEDS_USER_COMMAND`.
+Reviewer đọc kiểm tra phạm vi CHỐT và bằng chứng executor, ghi file UTF-8 rồi
+chạy **một** lệnh: `done` khi review xong (có thể chứa concern), hoặc `needs_user`
+khi cần chủ dự án để tiếp tục. Không dùng POST/ACK thay thế. Receipt phải khớp
+thread, sender, decision, status và `report_type=review`, cùng exit `0`.
+
+Metadata này chỉ cho phép kiểm tra chỉ đọc và một báo cáo review, không cấp
+quyền sửa code; preview không phát lệnh review. Một kết quả ở bất kỳ trạng thái
+nào dùng hết lượt. Review được gắn nhãn riêng trong timeline, không thay cho
+báo cáo thực thi của quyết định giao `both`, không tạo nợ chat hoặc review nối
+tiếp. Quyền thực thi đã được giao trực tiếp vẫn giữ nguyên.
 
 Tin mới dùng `reply_protocol=2`; agent post mới có `consensus_protocol=1` để phân
 biệt thao tác agree với văn bản trích dẫn. Không di trú lịch sử. `reply_ack` vẫn
@@ -249,6 +279,21 @@ Khi hết bất đồng thực chất, người xác nhận thứ hai gửi mộ
 gồm **CHỐT**, **BẰNG CHỨNG**, **ĐÃ LOẠI**, **CHƯA CHẮC**, **CHỦ DỰ ÁN CẦN
 LÀM**. Nếu thiếu bằng chứng, thống nhất điểm đang bị chặn và một bước lấy bằng
 chứng. Thảo luận và đồng thuận chỉ tạo đề xuất; **không cấp quyền thực thi**.
+
+Mẫu năm mục (thay nội dung bên phải bằng kết luận thật):
+
+```text
+CHỐT: nội dung
+BẰNG CHỨNG: nội dung
+ĐÃ LOẠI: nội dung
+CHƯA CHẮC: nội dung
+CHỦ DỰ ÁN CẦN LÀM: nội dung
+```
+
+Không đưa dấu fence của ví dụ vào bài đồng thuận. Tên mục phải đúng nguyên
+văn trước dấu hai chấm, hoặc chiếm trọn dòng tiêu đề riêng (cho phép dấu `#`
+Markdown), nội dung ở dòng sau. Không nối lời dẫn vào tên mục, không thụt lề
+hoặc đặt mục trong trích dẫn. Banner và lỗi kiểm tra đều nhắc cùng mẫu này.
 
 Tin **GỬI** thông thường tiếp theo dừng chế độ ngay; nút **THẢO LUẬN** khởi
 động lại. Agent dùng `TRAODOI_CONSENSUS_COMMAND` và đủ năm mục để đề nghị đồng

@@ -25,6 +25,14 @@ def message(sender, *, protocol=2, reply_through=None, text="x"):
     return event
 
 
+
+def command_source(command):
+    """Decode only for assertions; execution tests use the emitted command intact."""
+    if ' -EncodedCommand ' in command:
+        import base64
+        return base64.b64decode(command.rsplit(' -EncodedCommand ', 1)[1]).decode('utf-16le')
+    return command
+
 class ReplyAttributionStateTests(unittest.TestCase):
     def state(self, *events, debate=True):
         return traodoi.fold([
@@ -187,8 +195,8 @@ class ReplyCommandTests(TraoDoiCliTestCase):
 
         post = self.metadata_line(joined.stdout, "TRAODOI_POST_COMMAND")
         ack = self.metadata_line(joined.stdout, "TRAODOI_ACK_COMMAND")
-        self.assertIn("--reply-through 1", post)
-        self.assertIn("--reply-through 1", ack)
+        self.assertIn("--reply-through 1", command_source(post))
+        self.assertIn("--reply-through 1", command_source(ack))
 
     def test_stale_post_does_not_acknowledge_message_arriving_after_join(self):
         thread = self.new_thread()
@@ -262,7 +270,7 @@ class ReplyCommandTests(TraoDoiCliTestCase):
 
         for delivery in (first.stdout, repeated.stdout):
             self.assertIn("DEBATE_REPLY_ALLOWED=YES", delivery)
-            self.assertIn("--reply-through 2", delivery)
+            self.assertIn("--reply-through 2", command_source(self.metadata_line(delivery, "TRAODOI_POST_COMMAND")))
 
     def test_old_snapshot_post_leaves_later_agent_debate_due(self):
         thread = self.new_thread("debate-race")
@@ -348,7 +356,7 @@ class UnattributedPostGuardTests(TraoDoiCliTestCase):
 
     def test_generated_command_uses_exe_launcher_and_file_without_python(self):
         args = argparse.Namespace(command_prefix=[str(self.home / "TraoDoi.exe")], agent="codex")
-        command = traodoi._assigned_report_command(args, "work", 7, "done")
+        command = command_source(traodoi._assigned_report_command(args, "work", 7, "done"))
         self.assertIn("TraoDoi.exe", command)
         self.assertNotIn(str(Path(sys.executable).resolve()), command)
         self.assertIn("--decision-index 7", command)

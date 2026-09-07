@@ -18,6 +18,7 @@ Dung nhanh:
 """
 
 import argparse
+import base64
 from contextlib import contextmanager, redirect_stdout
 from functools import wraps
 import hashlib
@@ -33,6 +34,7 @@ import time
 import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
+from traodoi_review import review_pending
 from traodoi_bridge import (InvalidStateError, QueueResult, RuntimePaths,
     acknowledge_project_focus, active_channel, bind_session, canonical_project,
     channel_message_count, cleanup_project_focus_acks,
@@ -58,6 +60,13 @@ DEFAULTS = {"max_rounds": 3, "decider": "user"}
 THREAD_WRITE_TIMEOUT = 5.0
 CONSENSUS_SECTIONS = (
     "CHỐT", "BẰNG CHỨNG", "ĐÃ LOẠI", "CHƯA CHẮC", "CHỦ DỰ ÁN CẦN LÀM",
+)
+CONSENSUS_FORMAT = (
+    "Mẫu đồng thuận (thay nội dung từng mục):\n"
+    + "\n".join(name + ": nội dung" for name in CONSENSUS_SECTIONS)
+    + "\nDùng đúng tên mục trước dấu hai chấm; hoặc tên mục chiếm trọn dòng "
+      "tiêu đề riêng (có thể có # Markdown), nội dung ở dòng sau. "
+      "Không nối lời dẫn vào tên mục; không thụt lề, không trích dẫn, không fence."
 )
 THINKING_LEASE_SECONDS = 300
 
@@ -190,8 +199,9 @@ def _print_message(message):
 
 def _print_report(report):
     label = "CẦN BẠN" if report.get("status") == "needs_user" else "HOÀN TẤT"
+    role = "REVIEW" if report.get("report_type") == "review" else "BÁO CÁO"
     print(f"\n--- {_display_line(report.get('from'))} | "
-          f"{_display_line(report.get('at'))} | BÁO CÁO: {label} "
+          f"{_display_line(report.get('at'))} | {role}: {label} "
           f"(CHỐT #{_display_line(report.get('decision_index'))}) ---")
     for line in str(report.get("text", "")).splitlines() or [""]:
         safe = "".join(ch if ch.isprintable() or ch == "\t" else " " for ch in line)
@@ -253,12 +263,15 @@ def context_banner(state):
         "  Chi duoc bo dau o: ten file, ten ham, cau lenh, log, SHA, so lieu.",
         "",
         "  NGHĨA VỤ TRẢ LỜI:",
+        "  Windows: launcher powershell.exe -NoProfile -NonInteractive -EncodedCommand "
+        "chạy PowerShell từ cả Git Bash và PowerShell; không tự đổi cú pháp hoặc giải mã để chạy lại.",
         "  Ghi nội dung UTF-8 vào TRAODOI_REPLY_FILE bằng công cụ ghi file, không nhúng vào shell.",
         "  Chạy nguyên TRAODOI_POST_COMMAND một lần; giữ mốc --reply-through đã đóng băng.",
         "  Nếu đồng thuận, dùng TRAODOI_CONSENSUS_COMMAND thay POST; có --agree sẵn.",
         "  Khối đồng thuận cần đủ nội dung 5 mục: CHỐT, BẰNG CHỨNG, ĐÃ LOẠI,",
         "  CHƯA CHẮC, CHỦ DỰ ÁN CẦN LÀM. Không tự thêm cờ hay đổi mốc.",
-        "  TRAODOI_REPORT_COMMAND dùng file ở --file và giữ nguyên --decision-index.",
+        *CONSENSUS_FORMAT.splitlines(),
+        "  Báo cáo: ghi TRAODOI_REPORT_FILE hoặc TRAODOI_REPORT_NEEDS_USER_FILE; chạy lệnh tương ứng nguyên vẹn.",
         "  Nếu không cần trả lời hữu hình, chạy TRAODOI_ACK_COMMAND một lần",
         "  và không báo cáo việc mình im lặng.",
         "  Chỉ coi đã lưu khi exit code 0 và có đúng receipt TRAODOI_POST_SAVED/ACK_SAVED/REPORT_SAVED.",
@@ -353,7 +366,7 @@ def _attention_age(messages, now=None):
 def attention_for(agent, project, *, now=None):
     """Classify why the GUI may need to draw an agent's attention."""
     cursor = _load_cursor(agent)
-    buckets = {"user_reply": [], "debate_reply": [], "unread": []}
+    buckets = {"user_reply": [], "debate_reply": [], "review": [], "unread": []}
     for thread_id in thread_ids_for_project(project):
         state = fold(_read_events(thread_id))
         try:
@@ -371,6 +384,9 @@ def attention_for(agent, project, *, now=None):
             )
             continue
         reply = reply_status(state, agent)
+        pending = review_pending(state["events"], agent)
+        if pending:
+            buckets["review"].append(pending["report"])
         required = reply["reply_through_required"]
         if reply["user_reply_due"] and required:
             buckets["user_reply"].extend(
@@ -387,7 +403,7 @@ def attention_for(agent, project, *, now=None):
             for index, message in enumerate(state["messages"], start=1)
             if index > seen and message.get("from") != agent
         )
-    for kind in ("user_reply", "debate_reply", "unread"):
+    for kind in ("user_reply", "debate_reply", "review", "unread"):
         messages = buckets[kind]
         if messages:
             return {
@@ -439,6 +455,7 @@ def semantic_nudge(agent, project, *, now=None):
     labels = {
         "user_reply": ("urgent", "CHƯA TRẢ LỜI BẠN"),
         "debate_reply": ("warning", "CÒN TIN CẦN PHẢN BIỆN HOẶC ACK"),
+        "review": ("warning", "CHƯA CÓ KẾT QUẢ REVIEW"),
         "unread": ("notice", "CÒN TIN CHƯA ĐỌC"),
     }
     severity, label = labels[attention["kind"]]
@@ -556,7 +573,9 @@ def save_config(**kwargs):
 
 def fold(events):
     """Gap danh sach su kien thanh trang thai hien tai cua thread."""
+    events = list(events or ())
     state = {
+        "events": events,
         "id": "",
         "title": "",
         "status": "open",
@@ -719,6 +738,8 @@ def _reply_debt_messages(state, agent, required, source):
 
 
 def actionable_for(state, agent, seen):
+    if review_pending(state.get("events", ()), agent):
+        return True
     reply = reply_status(state, agent)
     if reply["user_reply_due"] or reply["debate_reply_allowed"]:
         return True
@@ -793,13 +814,13 @@ def _validate_consensus(body):
         if heading:
             current = heading[1]
             if current in sections:
-                raise SystemExit("Khối đồng thuận có mục trùng: " + current)
+                raise SystemExit("Khối đồng thuận có mục trùng: " + current + "\n" + CONSENSUS_FORMAT)
             sections[current] = heading[2] or ""
         elif current and stripped:
             sections[current] += "\n" + stripped
     missing = [name for name in CONSENSUS_SECTIONS if not sections.get(name, "").strip()]
     if missing:
-        raise SystemExit("Khối đồng thuận thiếu mục hoặc nội dung: " + ", ".join(missing))
+        raise SystemExit("Khối đồng thuận thiếu mục hoặc nội dung: " + ", ".join(missing) + "\n" + CONSENSUS_FORMAT)
 
 
 def _text_from_args(args):
@@ -1026,6 +1047,11 @@ def cmd_report(args):
     if args.status not in ("done", "needs_user"):
         raise SystemExit("--status phải là done hoặc needs_user.")
     decision_index = args.decision_index
+    is_review = getattr(args, "review", False)
+    if is_review:
+        pending = review_pending(state["events"], args.sender)
+        if pending is None or pending["decision_index"] != decision_index:
+            raise SystemExit("Lượt review đã hết hoặc không thuộc agent/quyết định này; chạy join.")
     if (isinstance(decision_index, bool) or not isinstance(decision_index, int)
             or decision_index < 1 or decision_index > len(state["messages"])):
         raise SystemExit(
@@ -1033,7 +1059,7 @@ def cmd_report(args):
         )
     decision = state["messages"][decision_index - 1]
     assigned = decision.get("assignee")
-    if (decision.get("kind") != "decision" or decision.get("from") != "user"
+    if not is_review and (decision.get("kind") != "decision" or decision.get("from") != "user"
             or assigned not in (args.sender, "both")):
         raise SystemExit(
             "Báo cáo bị từ chối: quyết định không tồn tại hoặc không giao cho agent này."
@@ -1042,6 +1068,7 @@ def cmd_report(args):
         report.get("from") == args.sender
         and report.get("decision_index") == decision_index
         and report.get("status") == args.status
+        and report.get("report_type", "execution") == ("review" if is_review else "execution")
         for report in state["reports"]
     )
     if duplicate:
@@ -1052,6 +1079,7 @@ def cmd_report(args):
     at = _now()
     _append(_thread_path(args.thread), {
         "kind": "report", "from": args.sender, "at": at,
+        "report_type": "review" if is_review else "execution",
         "decision_index": decision_index, "status": args.status,
         "text": body,
     })
@@ -1063,6 +1091,7 @@ def cmd_report(args):
     print(
         f"TRAODOI_REPORT_SAVED thread={args.thread} from={args.sender} "
         f"decision={decision_index} status={args.status} at={at}"
+        + (" report_type=review" if is_review else "")
     )
     return 0
 
@@ -1235,6 +1264,9 @@ def work_item_mark(state):
             "CẦN BẠN" if reports[-1].get("status") == "needs_user"
             else "BÁO CÁO"
         )
+        if reports[-1].get("report_type") == "review":
+            report_label = ("REVIEW CẦN BẠN" if reports[-1].get("status") == "needs_user"
+                            else "REVIEW")
         return f"{base} • {report_label}"
     return base
 
@@ -1259,6 +1291,7 @@ def pending_report_agents(state):
         for report in state.get("reports", [])
         if report.get("decision_index") == decision_index
         and report.get("status") == "done"
+        and report.get("report_type", "execution") == "execution"
     }
     return [agent for agent in required if agent not in done]
 
@@ -1371,7 +1404,11 @@ def _shell_command(parts):
             if re.fullmatch(r"[A-Za-z0-9_./:\\-]+", part):
                 return part
             return "'" + part.replace("'", "''") + "'"
-        return "& " + " ".join(literal(part) for part in parts)
+        script = ("$ErrorActionPreference = 'Stop'; "
+                  "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
+                  "& " + " ".join(literal(part) for part in parts) + "; exit $LASTEXITCODE")
+        encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
+        return "powershell.exe -NoProfile -NonInteractive -EncodedCommand " + encoded
     return shlex.join(parts)
 
 
@@ -1382,12 +1419,13 @@ def _body_file(thread_id, agent, purpose, position, status=""):
     return str(Path(BUS).absolute() / f"reply-{key}.txt")
 
 
-def _assigned_report_command(args, thread_id, decision_index, status):
+def _assigned_report_command(args, thread_id, decision_index, status, *, review=False):
     return _shell_command([
         *_reply_command_prefix(args),
         "--home", BUS, "report", thread_id, "--from", args.agent,
         "--decision-index", str(decision_index), "--status", status,
-        "--file", _body_file(thread_id, args.agent, "report", decision_index, status),
+        "--file", _body_file(thread_id, args.agent, "review" if review else "report", decision_index, status),
+        *(["--review"] if review else []),
     ])
 
 
@@ -1411,8 +1449,9 @@ def _render_read(args):
                      if getattr(args, "full", False)
                      or (i > seen and m.get("from") != agent)]
             reply = reply_status(state, agent)
+            pending = review_pending(state["events"], agent)
             if not fresh and not (
-                    reply["user_reply_due"] or reply["debate_reply_allowed"]):
+                    reply["user_reply_due"] or reply["debate_reply_allowed"] or pending):
                 continue
             if actionable_thread is None and actionable_for(state, agent, seen):
                 actionable_thread = thread_id
@@ -1440,8 +1479,10 @@ def _render_read(args):
                             args, thread_id, index, "needs_user",
                         )
                         if report_command:
+                            print("TRAODOI_REPORT_FILE=" + _body_file(thread_id, agent, "report", index, "done"))
                             print(f"TRAODOI_REPORT_COMMAND={report_command}")
                         if needs_user_command:
+                            print("TRAODOI_REPORT_NEEDS_USER_FILE=" + _body_file(thread_id, agent, "report", index, "needs_user"))
                             print(
                                 "TRAODOI_REPORT_NEEDS_USER_COMMAND="
                                 + needs_user_command
@@ -1451,6 +1492,21 @@ def _render_read(args):
                         print("CẢNH BÁO: không phát TRAODOI_DECISION vì mã việc "
                               f"không hợp lệ: {_display_line(thread_id)}")
                 _print_message(msg)
+            if pending:
+                print("REVIEW MỘT LƯỢT: chỉ đọc/đánh giá và ghi một report review; "
+                      "không cấp quyền sửa code, không POST hoặc ACK thay kết quả review.")
+                _print_message(pending["decision"])
+                _print_report(pending["report"])
+                if (not args.peek and not getattr(args, "advisory", False)
+                        and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", thread_id)):
+                    index = pending["decision_index"]
+                    print(f"TRAODOI_REVIEW_PENDING={thread_id}:{index}")
+                    for status, suffix in (("done", ""), ("needs_user", "_NEEDS_USER")):
+                        command = _assigned_report_command(args, thread_id, index, status, review=True)
+                        if command:
+                            print(f"TRAODOI_REVIEW{suffix}_FILE=" + _body_file(
+                                thread_id, agent, "review", index, status))
+                            print(f"TRAODOI_REVIEW{suffix}_COMMAND={command}")
             print()
             print("USER_REPLY_DUE=" + (
                 "YES" if reply["user_reply_due"] else "NO"
@@ -2615,14 +2671,16 @@ def cmd_view(args):
             if st["reports"]:
                 report_label = ("CẦN BẠN" if st["reports"][-1].get("status") == "needs_user"
                                 else "HOÀN TẤT")
-                text.insert("end", f"  |  báo cáo: {report_label}")
+                role = "review" if st["reports"][-1].get("report_type") == "review" else "báo cáo"
+                text.insert("end", f"  |  {role}: {report_label}")
             text.insert("end", "\n\n")
             for event in st["timeline"]:
                 sender = str(event.get("from") or "?")
                 if event.get("kind") == "report":
                     report_label = ("CẦN BẠN" if event.get("status") == "needs_user"
                                     else "HOÀN TẤT")
-                    tag = f"BÁO CÁO {report_label} · CHỐT #{event.get('decision_index')}"
+                    role = "REVIEW" if event.get("report_type") == "review" else "BÁO CÁO"
+                    tag = f"{role} {report_label} · CHỐT #{event.get('decision_index')}"
                 else:
                     tag = "CHỐT" if event.get("kind") == "decision" else (
                         "ĐỒNG Ý" if event.get("agree") else f"vòng {event.get('round')}")
@@ -2788,6 +2846,7 @@ def build_parser():
     )
     rp.add_argument("--decision-index", type=int, required=True)
     rp.add_argument("--status", required=True, choices=("done", "needs_user"))
+    rp.add_argument("--review", action="store_true", help="Một kết quả review của agent còn lại")
     add_body(rp)
     rp.set_defaults(func=cmd_report)
 

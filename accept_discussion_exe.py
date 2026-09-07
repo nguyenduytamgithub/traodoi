@@ -71,7 +71,8 @@ def main():
         reply_file = Path(metadata(first, "TRAODOI_REPLY_FILE"))
         reply_file.write_text(body, encoding="utf-8-sig")
         normal = metadata(first, "TRAODOI_POST_COMMAND")
-        assert str(exe) in normal and "--text" not in normal
+        inner = base64.b64decode(normal.rsplit(" ", 1)[1]).decode("utf-16le")
+        assert str(exe) in inner and "--text" not in inner
         posted = generated(normal)
         assert "TRAODOI_POST_SAVED" in posted
         assert events()[-1]["text"] == body
@@ -105,9 +106,7 @@ def main():
         decision = read()
         assert "TRAODOI_DECISION=acceptance:" in decision
         report_command = metadata(decision, "TRAODOI_REPORT_COMMAND")
-        # Report uses a generated file too. Its path is single-quoted for this home.
-        suffix = report_command.split(" --file ", 1)[1]
-        report_file = Path(suffix[1:-1].replace("''", "'"))
+        report_file = Path(metadata(decision, "TRAODOI_REPORT_FILE"))
         report_file.write_text("Đã kiểm $ ` &", encoding="utf-8")
         assert "TRAODOI_REPORT_SAVED" in generated(report_command)
         assert "TRAODOI_DECISION=" not in read()

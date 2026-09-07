@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import traodoi
 import traodoi_bridge
-from test_reply_attribution import TraoDoiCliTestCase
+from test_reply_attribution import TraoDoiCliTestCase, command_source
 
 
 CONSENSUS = """Giải thích trước khối.
@@ -236,9 +236,9 @@ traodoi.main(['ack', sys.argv[3], '--from', 'codex', '--reply-through', '1'])
         thread = self.begin_discussion()
         joined = self.join(thread).stdout
         reply_file = Path(self.metadata(joined, "TRAODOI_REPLY_FILE"))
-        normal = self.metadata(joined, "TRAODOI_POST_COMMAND")
-        agree = self.metadata(joined, "TRAODOI_CONSENSUS_COMMAND")
-        ack = self.metadata(joined, "TRAODOI_ACK_COMMAND")
+        normal = command_source(self.metadata(joined, "TRAODOI_POST_COMMAND"))
+        agree = command_source(self.metadata(joined, "TRAODOI_CONSENSUS_COMMAND"))
+        ack = command_source(self.metadata(joined, "TRAODOI_ACK_COMMAND"))
         self.assertTrue(reply_file.is_absolute())
         self.assertFalse(reply_file.exists())
         for command in (normal, agree, ack):

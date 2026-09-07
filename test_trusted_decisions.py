@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import traodoi
+from test_reply_attribution import command_source
 import traodoi_exe
 
 
@@ -149,8 +150,10 @@ class TrustedDecisionTests(unittest.TestCase):
 
         self.assertIn('TRAODOI_REPORT_COMMAND=', output)
         self.assertIn('TRAODOI_REPORT_NEEDS_USER_COMMAND=', output)
-        self.assertIn(' report work --from codex --decision-index 2 --status done ', output)
-        self.assertIn(' report work --from codex --decision-index 2 --status needs_user ', output)
+        commands = {line.split('=', 1)[0]: command_source(line.split('=', 1)[1])
+                    for line in output.splitlines() if line.startswith('TRAODOI_REPORT') and '_COMMAND=' in line}
+        self.assertIn(' report work --from codex --decision-index 2 --status done ', commands['TRAODOI_REPORT_COMMAND'])
+        self.assertIn(' report work --from codex --decision-index 2 --status needs_user ', commands['TRAODOI_REPORT_NEEDS_USER_COMMAND'])
         self.assertNotIn('TRAODOI_REPORT_COMMAND=', self.reader('read'))
         traodoi._save_cursor('codex', {'work': 1})
         self.assertNotIn(
@@ -388,7 +391,9 @@ class TrustedDecisionTests(unittest.TestCase):
         traodoi.main(['--home', str(self.home), 'read', '--for', 'codex',
                       '--project', str(self.home)], output_writer=out.append,
                      command_prefix=[executable])
-        self.assertIn(executable, out[0])
+        post = next(line.split('=', 1)[1] for line in out[0].splitlines()
+                    if line.startswith('TRAODOI_POST_COMMAND='))
+        self.assertIn(executable, command_source(post))
 
     def test_discussion_gui_empty_unselected_closed_preserve_send_behavior(self):
         for mode in ('empty', 'unselected', 'closed'):
