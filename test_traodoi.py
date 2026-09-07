@@ -340,16 +340,14 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         with redirect_stdout(read):
             traodoi.cmd_read(argparse.Namespace(
                 agent="codex", project=str(project_a), thread=None,
-                peek=False, quiet=False, full=False,
+                peek=True, quiet=False, full=False,
             ))
         self.assertIn("message-a-one", read.getvalue())
         self.assertIn("message-a-two", read.getvalue())
         self.assertNotIn("message-b", read.getvalue())
         self.assertNotIn("message-legacy", read.getvalue())
-        cursor = json.loads((self.home / "cursors" / "codex.json").read_text(
-            encoding="utf-8"
-        ))
-        self.assertEqual({"a-one", "a-two"}, set(cursor))
+        self.assertFalse((self.home / "cursors" / "codex.json").exists())
+        traodoi._save_cursor("codex", {"a-one": 1, "a-two": 1})
 
         traodoi.cmd_post(argparse.Namespace(
             thread="a-two", sender="user", agree=False,
@@ -1325,6 +1323,45 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             "--session", "claude-hello",
         )
         self.assertIn("Chu du an mo viec", hello_join.stdout)
+
+    def test_raw_agent_read_without_owner_proof_is_safe_preview(self):
+        self.new_thread("read-preview")
+        self.app("read-preview", claude="claude-hello")
+
+        for extra in ((), ("--session", "claude-routine")):
+            with self.subTest(extra=extra):
+                result = self.run_cli(
+                    "read", "--for", "claude", "--project", str(self.home),
+                    *extra,
+                )
+                self.assertIn("Chu du an mo viec", result.stdout)
+                for forbidden in (
+                    "TRAODOI_DECISION=",
+                    "TRAODOI_REPORT_COMMAND=",
+                    "TRAODOI_REVIEW_COMMAND=",
+                ):
+                    self.assertNotIn(forbidden, result.stdout)
+                self.assertFalse(
+                    (self.home / "cursors" / "claude.json").exists()
+                )
+
+    def test_agent_read_with_exact_session_consumes_only_bound_channel(self):
+        self.new_thread("read-owner")
+        self.app("read-owner", claude="claude-hello")
+        self.new_thread("read-other")
+
+        result = self.run_cli(
+            "read", "--for", "claude", "--project", str(self.home),
+            "--session", "claude-hello",
+        )
+
+        self.assertIn("THREAD read-owner", result.stdout)
+        self.assertNotIn("THREAD read-other", result.stdout)
+        self.assertIn("TRAODOI_POST_COMMAND=", result.stdout)
+        cursor = json.loads(
+            (self.home / "cursors" / "claude.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual({"read-owner": 1}, cursor)
 
     def test_delayed_old_stop_cannot_reclaim_new_claude_binding(self):
         self.new_thread("stop-owner")

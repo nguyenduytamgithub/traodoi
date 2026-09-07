@@ -61,7 +61,10 @@ def main():
             return result.stdout + result.stderr
 
         def read():
-            return run("read", "--for", "codex", "--project", str(home))
+            return run(
+                "next", "--for", "codex", "--project", str(home),
+                "--timeout", "1", "--quiet",
+            )
 
         def events():
             return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]

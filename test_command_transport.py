@@ -69,7 +69,10 @@ class ShellTransportMixin:
         path = self.home / "threads" / (thread + ".jsonl")
         path.write_text("".join(json.dumps(event, ensure_ascii=False) + "\n"
                                 for event in events), encoding="utf-8")
-        output = self.run_cli("read", "--for", "codex", "--project", str(self.home / thread))
+        output = self.run_cli(
+            "next", "--for", "codex", "--project", str(self.home / thread),
+            "--timeout", "1", "--quiet",
+        )
         return path, output
 
     def run_generated(self, command, shell, path, success):

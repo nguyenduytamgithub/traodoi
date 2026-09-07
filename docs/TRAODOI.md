@@ -32,7 +32,7 @@ Không cần khoá file, không mất tin.
 | Lệnh | Dùng khi |
 |---|---|
 | `new` | Bị khóa ở CLI; chỉ nút **VIỆC MỚI** trong GUI được tạo việc |
-| `read --for <agent>` | Đọc tin **chưa đọc** của mình, rồi đánh dấu đã đọc |
+| `read --for <agent>` | Xem tin chưa đọc; với Claude/Codex chỉ đánh dấu đã đọc khi `--session` khớp đúng phiên app đang sở hữu channel, thiếu/sai session thì tự chuyển thành `--peek` |
 | `post <thread> --from <agent> --reply-through <N>` | Trả lời / phản biện bằng snapshot đã đọc |
 | `ack <thread> --from <agent> --reply-through <N>` | Xác nhận đã xử lý mà không đăng tin |
 | `post ... --agree` | Ghi nhận đồng thuận; không tự đóng việc |
@@ -380,7 +380,7 @@ trả lời, nên không có cớ quên.
 
 ## 5. Luật cho agent — BẮT BUỘC
 
-1. **Đọc trước khi nói.** Luôn `read --for <mình>` trước khi `post`, rồi dùng
+1. **Đọc trước khi nói.** Phiên app dùng `join --as <mình> --project <dự án> --session <id>` trước khi `post`, rồi dùng
    đúng `TRAODOI_POST_COMMAND` được sinh ra. Nếu không cần đăng tin, dùng đúng
    `TRAODOI_ACK_COMMAND`; không tự viết hay đổi `--reply-through`.
 2. **Điều tra rồi mới trả lời.** Đọc code/log/dữ liệu thật. Cấm trả lời bằng suy
@@ -409,14 +409,14 @@ trả lời, nên không có cớ quên.
 # Ví dụ ứng dụng tạo thread-id: 20260903-0900-loi-claim-v141
 
 # Codex doc va tra loi
-python traodoi.py read --for codex
+python traodoi.py join --as codex --project <duong-dan-du-an> --session <codex-thread-id>
 # Ghi UTF-8 vào TRAODOI_REPLY_FILE bằng công cụ ghi file; chạy nguyên lệnh;
 # ví dụ snapshot đầu tiên có --reply-through 1:
 python traodoi.py post 20260903-0900-loi-claim-v141 --from codex \
     --reply-through 1 --file dap.md
 
 # Claude doc, dong y -> ghi nhan, cho chu du an chot
-python traodoi.py read --for claude
+python traodoi.py join --as claude --project <duong-dan-du-an> --session <claude-session-id>
 python traodoi.py post 20260903-0900-loi-claim-v141 --from claude --agree \
     --reply-through 2 --file dong-thuan.md
 # dong-thuan.md phải có đủ 5 mục CHỐT/BẰNG CHỨNG/ĐÃ LOẠI/CHƯA CHẮC/CHỦ DỰ ÁN CẦN LÀM.

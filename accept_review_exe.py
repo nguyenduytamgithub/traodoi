@@ -21,7 +21,10 @@ class ReviewAcceptance(unittest.TestCase):
     records = ShellTransportMixin.records
 
     def read(self, project, agent="claude"):
-        return self.run_cli("read", "--for", agent, "--project", str(project))
+        return self.run_cli(
+            "read", "--for", agent, "--project", str(project),
+            "--session", project.name + "-" + agent,
+        )
 
     def hook(self, project, thread, expected):
         # A real, still-running owner PID; no GUI or live application is touched.

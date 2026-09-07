@@ -65,6 +65,8 @@ class TrustedDecisionTests(unittest.TestCase):
                     '--session', agent + '-1', '--bind')
         else:
             args = (route, '--for', agent, '--project', str(self.home))
+            if route == 'read':
+                args += ('--session', agent + '-1')
             if route == 'next':
                 args += ('--timeout', '1')
         return self.cli(*args, writer=writer)
@@ -382,6 +384,9 @@ class TrustedDecisionTests(unittest.TestCase):
         self.cli('decide', 'legacy.thread', '--by', 'user', '--assignee', 'codex',
                  '--text', 'Giao việc cũ')
         traodoi._save_cursor('codex', {'work': 1, 'legacy.thread': 1})
+        traodoi.touch_app(
+            traodoi.RuntimePaths(self.home), self.home, 'legacy.thread', pid=123,
+        )
 
         output = self.reader('read')
 

@@ -37,7 +37,10 @@ class ReviewFollowupTests(unittest.TestCase):
         return out.getvalue()
 
     def read(self, agent='claude', *extra):
-        return self.cli('read', '--for', agent, '--project', str(self.home), *extra)
+        return self.cli(
+            'read', '--for', agent, '--project', str(self.home),
+            '--session', agent + '-session', *extra,
+        )
 
     def report(self, agent='codex', index=1, status='done', review=False):
         return self.cli('report', 'work', '--from', agent, '--decision-index', str(index),

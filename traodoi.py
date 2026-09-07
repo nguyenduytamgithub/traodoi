@@ -1556,8 +1556,28 @@ def _deliver_read(args):
 
 
 def cmd_read(args):
-    """In cac tin NHAN chua doc cua mot agent, roi danh dau da doc."""
-    return _deliver_read(args)
+    """Read agent messages; consume only for the exact live app session."""
+    read_args = argparse.Namespace(**vars(args))
+    if read_args.agent in ("claude", "codex") and not read_args.peek:
+        thread_id = None
+        session = getattr(read_args, "session", None)
+        if session:
+            try:
+                thread_id = active_channel(
+                    RuntimePaths(Path(BUS)), read_args.agent,
+                    read_args.project, session,
+                )
+            except (InvalidStateError, OSError, json.JSONDecodeError):
+                pass
+        if thread_id:
+            # A live session owns one channel. It must not consume unrelated
+            # project work items merely because they share the same agent.
+            read_args.thread = thread_id
+        else:
+            # Read-only fallback keeps diagnostics useful while preventing a
+            # stale routine or hand-written command from taking read authority.
+            read_args.peek = True
+    return _deliver_read(read_args)
 
 
 def cmd_join(args):
@@ -2878,11 +2898,17 @@ def build_parser():
     ro.add_argument("--by", required=True, choices=AGENTS)
     ro.set_defaults(func=cmd_reopen)
 
-    r = sub.add_parser("read", help="Doc tin chua doc cua mot agent")
+    r = sub.add_parser(
+        "read", help="Xem tin chưa đọc; cần đúng session để đánh dấu đã đọc",
+    )
     r.add_argument("--project", required=True)
     r.add_argument("--for", dest="agent", required=True, choices=AGENTS)
     r.add_argument("--peek", action="store_true",
-                   help="Xem ma khong danh dau da doc")
+                   help="Xem mà không đánh dấu đã đọc")
+    r.add_argument(
+        "--session",
+        help="Phiên app đang sở hữu; thiếu/sai thì agent chỉ xem trước",
+    )
     r.set_defaults(func=cmd_read)
 
     j = sub.add_parser("join", help="Doc tin cua dung phien dang duoc app noi")
