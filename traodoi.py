@@ -1617,6 +1617,10 @@ def cmd_hook(args):
         if not isinstance(project, str) or not isinstance(session, str): return 0
         paths = RuntimePaths(Path(BUS))
         if event == "UserPromptSubmit":
+            prompt = payload.get("prompt")
+            if (not isinstance(prompt, str) or not prompt.strip()
+                    or prompt.lstrip().startswith("<scheduled-task ")):
+                return 0
             # A direct prompt proves which Claude session the user is actively
             # using. Refresh a stale persisted binding here so this same turn's
             # Stop hook can arm the listener. Stop itself stays exact-owner-only
@@ -1645,13 +1649,8 @@ def cmd_hook(args):
                 }, ensure_ascii=False))
             return 0
         if event == "SessionStart" and not args.listen:
-            return cmd_join(argparse.Namespace(
-                agent="claude", project=project, session=session, bind=True,
-                output_writer=getattr(args, "output_writer", None),
-                command_prefix=getattr(args, "command_prefix", None),
-            ))
-        channel = (bind_session(paths, "claude", project, session) if event == "SessionStart"
-                   else active_channel(paths, "claude", project, session))
+            return 0
+        channel = active_channel(paths, "claude", project, session)
         if not channel or event not in ("SessionStart", "Stop"): return 0
         active_stop = event == "Stop" and payload.get("stop_hook_active")
         baseline = channel_message_count(paths, channel) if event == "SessionStart" or active_stop else 0

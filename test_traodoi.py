@@ -1205,15 +1205,27 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         cursor = json.loads((self.home / "cursors/claude.json").read_text(encoding="utf-8"))
         self.assertNotIn("other-open", cursor)
 
-    def test_session_start_hook_auto_briefs_claude(self):
-        self.new_thread("hook-brief"); self.app("hook-brief")
-        payload = {"hook_event_name": "SessionStart", "cwd": str(self.home), "session_id": "hook"}
+    def test_session_start_cannot_replace_interactive_binding(self):
+        self.new_thread("hook-brief")
+        self.app("hook-brief", claude="claude-hello")
+        payload = {
+            "hook_event_name": "SessionStart",
+            "cwd": str(self.home),
+            "session_id": "claude-routine",
+        }
+
         result = self.hook(payload)
-        self.assertEqual(0, result.returncode); self.assertIn("Chu du an mo viec", result.stdout)
-        self.run_cli("post", "hook-brief", "--from", "user", "--text", "wake")
-        payload.update(hook_event_name="Stop", stop_hook_active=False)
-        stopped = self.hook(payload)
-        self.assertEqual(2, stopped.returncode); self.assertIn("join --as claude", stopped.stderr)
+
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("", result.stdout)
+        bindings = json.loads(
+            (self.home / "bindings.json").read_text(encoding="utf-8")
+        )
+        project = os.path.normcase(str(self.home.resolve()))
+        self.assertEqual(
+            "claude-hello",
+            bindings["projects"][project]["claude_session"],
+        )
 
     def test_user_prompt_submit_injects_advisory_without_consuming_or_granting(self):
         self.new_thread("prompt-context")
@@ -1222,6 +1234,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             "hook_event_name": "UserPromptSubmit",
             "cwd": str(self.home),
             "session_id": "claude-prompt",
+            "prompt": "hello",
         }
 
         result = self.hook(payload)
@@ -1258,6 +1271,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             "hook_event_name": "UserPromptSubmit",
             "cwd": str(self.home),
             "session_id": "claude-new",
+            "prompt": "hello",
         }
 
         result = self.hook(payload)
@@ -1274,6 +1288,44 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             bindings["projects"][project]["claude_session"],
         )
 
+    def test_scheduled_prompt_cannot_take_binding_or_consume_claude_cursor(self):
+        self.new_thread("prompt-scheduled")
+        self.app("prompt-scheduled", claude="claude-hello")
+        payload = {
+            "hook_event_name": "UserPromptSubmit",
+            "cwd": str(self.home),
+            "session_id": "claude-routine",
+            "prompt": (
+                "  <scheduled-task name=\"traodoi-truc-dem\" "
+                "file=\"C:\\Users\\Admin\\.claude\\scheduled-tasks\\"
+                "traodoi-truc-dem\\SKILL.md\">\nAutomated run"
+            ),
+        }
+
+        result = self.hook(payload)
+        scheduled_join = self.run_cli(
+            "join", "--as", "claude", "--project", str(self.home),
+            "--session", "claude-routine",
+        )
+
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("", result.stdout)
+        self.assertEqual("", scheduled_join.stdout)
+        self.assertFalse((self.home / "cursors" / "claude.json").exists())
+        bindings = json.loads(
+            (self.home / "bindings.json").read_text(encoding="utf-8")
+        )
+        project = os.path.normcase(str(self.home.resolve()))
+        self.assertEqual(
+            "claude-hello",
+            bindings["projects"][project]["claude_session"],
+        )
+        hello_join = self.run_cli(
+            "join", "--as", "claude", "--project", str(self.home),
+            "--session", "claude-hello",
+        )
+        self.assertIn("Chu du an mo viec", hello_join.stdout)
+
     def test_delayed_old_stop_cannot_reclaim_new_claude_binding(self):
         self.new_thread("stop-owner")
         self.app("stop-owner", claude="claude-old")
@@ -1281,6 +1333,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             "hook_event_name": "UserPromptSubmit",
             "cwd": str(self.home),
             "session_id": "claude-new",
+            "prompt": "hello",
         }
         self.hook(current)
 
@@ -1303,6 +1356,13 @@ class TraoDoiGovernanceTests(unittest.TestCase):
 
     def test_async_start_ignores_history_then_wakes_for_later_post(self):
         self.new_thread("listen"); self.app("listen")
+        prompted = self.hook({
+            "hook_event_name": "UserPromptSubmit",
+            "cwd": str(self.home),
+            "session_id": "claude-listen",
+            "prompt": "hello",
+        })
+        self.assertEqual(0, prompted.returncode, prompted.stderr)
         payload = json.dumps({"hook_event_name": "SessionStart", "cwd": str(self.home),
                               "session_id": "claude-listen"})
         command = [sys.executable, str(self.script), "--home", str(self.home),
