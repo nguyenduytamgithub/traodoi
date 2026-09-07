@@ -1225,6 +1225,54 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             bindings["projects"][project]["claude_session"],
         )
 
+    def test_exact_bound_session_start_arms_listener_without_manual_flag(self):
+        self.new_thread("session-start-listen")
+        self.app("session-start-listen", claude="claude-main")
+        payload = json.dumps({
+            "hook_event_name": "SessionStart",
+            "cwd": str(self.home),
+            "session_id": "claude-main",
+        })
+        command = [
+            sys.executable, str(self.script), "--home", str(self.home),
+            "hook", "--timeout", "2",
+        ]
+        listener = subprocess.Popen(
+            command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE, text=True, encoding="utf-8",
+            env=self.env, cwd=self.script.parent,
+        )
+
+        def cleanup_listener():
+            if listener.poll() is None:
+                listener.kill()
+                listener.wait(timeout=3)
+            listener.stderr.close()
+
+        self.addCleanup(cleanup_listener)
+        listener.stdin.write(payload)
+        listener.stdin.close()
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            probe = session_lock(RuntimePaths(self.home), "claude-main")
+            if probe is None:
+                break
+            probe.close()
+            if listener.poll() is not None:
+                self.fail("exact bound SessionStart exited without arming")
+            time.sleep(.01)
+        else:
+            self.fail("exact bound SessionStart did not acquire its listener lock")
+
+        self.run_cli(
+            "post", "session-start-listen", "--from", "user",
+            "--text", "wake after restart",
+        )
+        listener.wait(timeout=3)
+        error = listener.stderr.read()
+        self.assertEqual(2, listener.returncode, error)
+        self.assertIn("join --as claude", error)
+
     def test_user_prompt_submit_injects_advisory_without_consuming_or_granting(self):
         self.new_thread("prompt-context")
         self.app("prompt-context", claude="claude-prompt")

@@ -1688,8 +1688,9 @@ def cmd_hook(args):
                     }
                 }, ensure_ascii=False))
             return 0
-        if event == "SessionStart" and not args.listen:
-            return 0
+        # SessionStart never changes ownership. A resumed interactive session
+        # may re-arm only when it already matches the persisted binding below;
+        # scheduled and stale sessions therefore remain unable to take over.
         channel = active_channel(paths, "claude", project, session)
         if not channel or event not in ("SessionStart", "Stop"): return 0
         active_stop = event == "Stop" and payload.get("stop_hook_active")
