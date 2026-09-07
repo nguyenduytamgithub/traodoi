@@ -25,7 +25,7 @@ Nuitka/NSIS packaging already configured in this worktree.
   failure. Simulate output loss after append and verify a second write is refused.
 - [x] Run `python -m unittest test_discussion_delivery -q` and record RED.
 - [x] In `traodoi.py`, add a context manager using `session_lock(RuntimePaths(BUS),
-  'thread-write:' + thread_id)`, a five-second monotonic deadline, and a `finally`
+  'thread-write:' + normalized_absolute_thread_path)`, a five-second monotonic deadline, and a `finally`
   closing the handle. Wrap existing thread mutators through one decorator. Clear
   that thread's read cache after acquiring the lock. Guard supplied agent snapshots
   with `reply_through <= _reply_through(state, args.sender)` before append.
@@ -61,11 +61,12 @@ Nuitka/NSIS packaging already configured in this worktree.
 
 ## 4. Verify and review
 
-- [ ] Run `python -m unittest discover -p 'test_*.py'`, syntax compilation,
+- [x] Run `python -m unittest discover -p 'test_*.py'`, syntax compilation,
   `git diff --check`, and inspect the diff for scope and authority preservation.
-- [ ] Commit the tested source/design with Co-Authored-By; preserve append-only
+- [x] Commit the tested source/design with Co-Authored-By; preserve append-only
   history and existing build backups. Build to fresh runtime and artifact roots
   using existing toolchain. Verify the EXE manifest and isolated-home behavior.
-- [ ] Prepare a review handoff including base/head, test evidence, artifact ID,
-  limitations, and precise verification commands for Claude. Report via the
-  generated decision-90 command only; do not install or modify live LocalCache.
+- [x] Prepare a review handoff including base/head, test evidence, artifact ID,
+  limitations, and precise verification commands for Claude. See the companion
+  `2026-09-07-discussion-delivery-review.md`. Delivery uses only the generated
+  decision-90 report command; installation and live LocalCache changes are deferred.
