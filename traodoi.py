@@ -1688,6 +1688,10 @@ def cmd_hook(args):
                     }
                 }, ensure_ascii=False))
             return 0
+        # The short synchronous SessionStart hook must not block task startup.
+        # Its separately installed --listen peer owns the long async wait below.
+        if event == "SessionStart" and not args.listen:
+            return 0
         # SessionStart never changes ownership. A resumed interactive session
         # may re-arm only when it already matches the persisted binding below;
         # scheduled and stale sessions therefore remain unable to take over.

@@ -335,10 +335,7 @@ class ExeHookMigrationTests(unittest.TestCase):
             self.assertEqual("dark", data["theme"])
             self.assertEqual(original["custom"], data["custom"])
             self.assertEqual(original["hooks"]["Other"], data["hooks"]["Other"])
-            for event, timeout in (
-                ("SessionStart", 10), ("Stop", 32400),
-                ("UserPromptSubmit", 10),
-            ):
+            for event, timeout in (("Stop", 32400), ("UserPromptSubmit", 10)):
                 hooks = self.hooks_for(data, event)
                 owned = [hook for hook in hooks if installer.owned_claude_hook(hook)]
                 self.assertEqual(1, len(owned))
@@ -347,6 +344,23 @@ class ExeHookMigrationTests(unittest.TestCase):
                 self.assertEqual(timeout, owned[0]["timeout"])
                 self.assertIn(unrelated, hooks)
                 self.assertNotIn(old_python, hooks)
+            session_hooks = self.hooks_for(data, "SessionStart")
+            session_owned = [
+                hook for hook in session_hooks if installer.owned_claude_hook(hook)
+            ]
+            self.assertEqual(2, len(session_owned))
+            fast = next(hook for hook in session_owned if "--listen" not in hook["args"])
+            listener = next(hook for hook in session_owned if "--listen" in hook["args"])
+            self.assertEqual(["--home", str(home.resolve()), "hook"], fast["args"])
+            self.assertEqual(10, fast["timeout"])
+            self.assertEqual(
+                ["--home", str(home.resolve()), "hook", "--listen"],
+                listener["args"],
+            )
+            self.assertEqual(32400, listener["timeout"])
+            self.assertTrue(listener["asyncRewake"])
+            self.assertIn(unrelated, session_hooks)
+            self.assertNotIn(old_python, session_hooks)
             self.assertTrue(self.hooks_for(data, "Stop")[-1]["asyncRewake"])
 
     def test_command_keeps_lexical_installed_paths(self):
@@ -617,9 +631,10 @@ class ExeInstallTransactionTests(unittest.TestCase):
         for event in ("SessionStart", "Stop", "UserPromptSubmit"):
             hooks = [hook for group in claude["hooks"][event] for hook in group["hooks"]]
             owned = [hook for hook in hooks if self.installer.owned_claude_hook(hook)]
-            self.assertEqual(1, len(owned))
-            self.assertEqual(str(self.paths["app"] / "TraoDoi.exe"), owned[0]["command"])
-            self.assertNotIn("traodoi.py", json.dumps(owned[0]).casefold())
+            self.assertEqual(2 if event == "SessionStart" else 1, len(owned))
+            for hook in owned:
+                self.assertEqual(str(self.paths["app"] / "TraoDoi.exe"), hook["command"])
+                self.assertNotIn("traodoi.py", json.dumps(hook).casefold())
             self.assertIn(self.unrelated, hooks)
         codex = self.paths["codex"].read_text(encoding="utf-8")
         self.assertEqual(1, codex.count(self.installer.CODEX_START))

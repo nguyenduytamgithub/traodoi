@@ -1225,53 +1225,20 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             bindings["projects"][project]["claude_session"],
         )
 
-    def test_exact_bound_session_start_arms_listener_without_manual_flag(self):
+    def test_exact_bound_session_start_without_listener_flag_returns_quickly(self):
         self.new_thread("session-start-listen")
         self.app("session-start-listen", claude="claude-main")
-        payload = json.dumps({
+        payload = {
             "hook_event_name": "SessionStart",
             "cwd": str(self.home),
             "session_id": "claude-main",
-        })
-        command = [
-            sys.executable, str(self.script), "--home", str(self.home),
-            "hook", "--timeout", "2",
-        ]
-        listener = subprocess.Popen(
-            command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE, text=True, encoding="utf-8",
-            env=self.env, cwd=self.script.parent,
-        )
+        }
 
-        def cleanup_listener():
-            if listener.poll() is None:
-                listener.kill()
-                listener.wait(timeout=3)
-            listener.stderr.close()
+        started = time.monotonic()
+        result = self.hook(payload, "--timeout", "2")
 
-        self.addCleanup(cleanup_listener)
-        listener.stdin.write(payload)
-        listener.stdin.close()
-        deadline = time.monotonic() + 2
-        while time.monotonic() < deadline:
-            probe = session_lock(RuntimePaths(self.home), "claude-main")
-            if probe is None:
-                break
-            probe.close()
-            if listener.poll() is not None:
-                self.fail("exact bound SessionStart exited without arming")
-            time.sleep(.01)
-        else:
-            self.fail("exact bound SessionStart did not acquire its listener lock")
-
-        self.run_cli(
-            "post", "session-start-listen", "--from", "user",
-            "--text", "wake after restart",
-        )
-        listener.wait(timeout=3)
-        error = listener.stderr.read()
-        self.assertEqual(2, listener.returncode, error)
-        self.assertIn("join --as claude", error)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertLess(time.monotonic() - started, 1)
 
     def test_user_prompt_submit_injects_advisory_without_consuming_or_granting(self):
         self.new_thread("prompt-context")
@@ -2244,9 +2211,7 @@ class TraoDoiInstallerTests(unittest.TestCase):
         self.assertEqual("dark", data["theme"])
         self.assertEqual({"keep": True}, data["custom"])
         self.assertEqual(original["hooks"]["Other"], data["hooks"]["Other"])
-        for event, timeout in (
-            ("SessionStart", 10), ("Stop", 32400), ("UserPromptSubmit", 10),
-        ):
+        for event, timeout in (("Stop", 32400), ("UserPromptSubmit", 10)):
             hooks = [hook for group in data["hooks"][event] for hook in group["hooks"]]
             owned = [hook for hook in hooks if installer.owned_claude_hook(hook)]
             self.assertEqual(1, len(owned))
@@ -2254,6 +2219,27 @@ class TraoDoiInstallerTests(unittest.TestCase):
             self.assertEqual([str(script), "--home", str(home), "hook"], owned[0]["args"])
             self.assertEqual(timeout, owned[0]["timeout"])
             self.assertIn(unrelated, hooks)
+
+        session_hooks = [
+            hook for group in data["hooks"]["SessionStart"]
+            for hook in group["hooks"]
+        ]
+        session_owned = [
+            hook for hook in session_hooks if installer.owned_claude_hook(hook)
+        ]
+        self.assertEqual(2, len(session_owned))
+        fast = next(hook for hook in session_owned if "--listen" not in hook["args"])
+        listener = next(hook for hook in session_owned if "--listen" in hook["args"])
+        self.assertEqual([str(script), "--home", str(home), "hook"], fast["args"])
+        self.assertEqual(10, fast["timeout"])
+        self.assertNotIn("asyncRewake", fast)
+        self.assertEqual(
+            [str(script), "--home", str(home), "hook", "--listen"],
+            listener["args"],
+        )
+        self.assertEqual(32400, listener["timeout"])
+        self.assertTrue(listener["asyncRewake"])
+        self.assertIn(unrelated, session_hooks)
         self.assertTrue(data["hooks"]["Stop"][-1]["hooks"][0]["asyncRewake"])
         self.assertIn("SessionStart", json.loads(installer.merge_claude(None, python_exe, script, home))["hooks"])
 
@@ -2529,7 +2515,8 @@ class TraoDoiInstallerTests(unittest.TestCase):
             claude = json.loads(paths["claude"].read_text("utf-8"))
             for event in ("SessionStart", "Stop", "UserPromptSubmit"):
                 hooks = [hook for group in claude["hooks"][event] for hook in group["hooks"]]
-                self.assertEqual(1, sum(installer.owned_claude_hook(hook) for hook in hooks))
+                expected = 2 if event == "SessionStart" else 1
+                self.assertEqual(expected, sum(installer.owned_claude_hook(hook) for hook in hooks))
             self.assertIn(unrelated, claude["hooks"]["Stop"][0]["hooks"])
             codex = paths["codex"].read_text("utf-8")
             self.assertEqual(1, codex.count(installer.CODEX_START))

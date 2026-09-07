@@ -98,26 +98,36 @@ def owned_claude_hook(hook):
         return False
     executable_name = PureWindowsPath(executable).name.casefold()
     if _installed_app_file(executable, "TraoDoi.exe"):
-        return len(args) == 3 and args[0] == "--home" and _absolute_windows_path(args[1]) and args[2] == "hook"
+        return (
+            len(args) in (3, 4)
+            and args[0] == "--home"
+            and _absolute_windows_path(args[1])
+            and args[2] == "hook"
+            and args[3:] in ([], ["--listen"])
+        )
     return (
         executable_name.startswith("python")
         and executable_name.endswith(".exe")
-        and len(args) == 4
+        and len(args) in (4, 5)
         and _installed_app_file(args[0], "traodoi.py")
         and args[1] == "--home"
         and _absolute_windows_path(args[2])
         and args[3] == "hook"
+        and args[4:] in ([], ["--listen"])
     )
 
 
-def _claude_hook_command(command, *, stop=False):
+def _claude_hook_command(command, *, stop=False, listen=False):
     hook = {
         "type": "command",
         "command": str(command.executable),
-        "args": [*command.prefix_args, "--home", str(command.home), "hook"],
-        "timeout": 32400 if stop else 10,
+        "args": [
+            *command.prefix_args, "--home", str(command.home), "hook",
+            *(["--listen"] if listen else []),
+        ],
+        "timeout": 32400 if stop or listen else 10,
     }
-    if stop:
+    if stop or listen:
         hook["asyncRewake"] = True
     return hook
 
@@ -159,7 +169,10 @@ def merge_claude_command(raw, command, *, remove=False):
                 clone["hooks"] = kept
                 clean.append(clone)
         if not remove:
-            clean.append({"hooks": [_claude_hook_command(command, stop=event == "Stop")]})
+            installed = [_claude_hook_command(command, stop=event == "Stop")]
+            if event == "SessionStart":
+                installed.append(_claude_hook_command(command, listen=True))
+            clean.append({"hooks": installed})
         if clean:
             hooks[event] = clean
         else:
