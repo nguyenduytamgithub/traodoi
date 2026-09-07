@@ -258,7 +258,10 @@ class ProjectRuntimeTests(unittest.TestCase):
             self.assertFalse(malformed_path.exists())
             self.assertFalse(invalid_schema_path.exists())
             self.assertEqual(2, len(events))
-            self.assertTrue(all("invalid_request" in event for event in events))
+            self.assertTrue(all(
+                "FOCUS_CLEANUP kind=invalid_request" in event
+                for event in events
+            ))
 
     def test_focus_ack_cleanup_preserves_fresh_and_discards_stale_or_invalid(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -291,7 +294,10 @@ class ProjectRuntimeTests(unittest.TestCase):
             self.assertFalse(malformed_path.exists())
             self.assertFalse(invalid_schema_path.exists())
             self.assertEqual(2, len(events))
-            self.assertTrue(all("invalid_ack" in event for event in events))
+            self.assertTrue(all(
+                "FOCUS_CLEANUP kind=invalid_ack" in event
+                for event in events
+            ))
             self.assertTrue(traodoi_bridge.consume_project_focus_ack(
                 paths, project, expected_owner_instance="owner-a",
                 request_id="fresh-ack",
