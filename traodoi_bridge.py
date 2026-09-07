@@ -58,6 +58,11 @@ class RuntimePaths:
         key = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
         return self.home / "window_owners" / f"{key}.json"
 
+    def codex_wake_file(self, project) -> Path:
+        canonical = str(_project(project))
+        key = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        return self.home / "codex_wakes" / f"{key}.json"
+
     @classmethod
     def resolve(cls) -> RuntimePaths:
         override = os.environ.get("TRAODOI_HOME")
@@ -515,6 +520,31 @@ def wait_for_unread(paths, project, session, *, timeout=32390, interval=2,
     finally:
         if holder: holder.close()
 QueueResult = namedtuple("QueueResult", "queued attempted status")
+_CODEX_WAKE_FIELDS = {"version", "project", "channel", "session", "upto"}
+
+
+def _read_codex_wake(paths, project):
+    canonical = str(_project(project))
+    path = paths.codex_wake_file(canonical)
+    state = read_mapping(path)
+    if not state:
+        return {}
+    upto = state.get("upto")
+    invalid = (set(state) != _CODEX_WAKE_FIELDS or state.get("version") != 1
+        or state.get("project") != canonical
+        or not isinstance(state.get("channel"), str)
+        or not isinstance(state.get("session"), str)
+        or isinstance(upto, bool) or not isinstance(upto, int) or upto <= 0)
+    if invalid:
+        raise InvalidStateError(f"Invalid Codex wake state: {path}")
+    return state
+
+
+def _codex_wake_record(project, channel, session, upto):
+    return {"version": 1, "project": str(_project(project)), "channel": channel,
+            "session": session, "upto": upto}
+
+
 def resolve_codex_executable(*, local_app_data=None, which=shutil.which):
     found = which("codex")
     if found: return found
@@ -524,17 +554,30 @@ def resolve_codex_executable(*, local_app_data=None, which=shutil.which):
 def queue_codex_once(paths, project, *, after=0, attempted=0, executable=None,
                      runner=subprocess.Popen):
     try:
-        state = _read_app(paths, project)
-        if (not _app_live(state)
-                or not state.get("codex_session")):
-            return QueueResult(after, attempted, "IDLE")
-        upto = _unread_upto(paths, "codex", state["channel"])
-        if not upto: return QueueResult(after, 0, "IDLE")
-        if upto <= attempted: return QueueResult(after, attempted, "IDLE")
-        executable = executable or resolve_codex_executable()
-        if not executable: return QueueResult(after, upto, "WAKE_ERROR")
-        try:
-            runner([executable, "queue", "--thread", state["codex_session"], "--message",
+        with _project_state_transaction(paths, project):
+            state = _read_app(paths, project)
+            if (not _app_live(state)
+                    or not state.get("codex_session")):
+                return QueueResult(after, attempted, "IDLE")
+            upto = _unread_upto(paths, "codex", state["channel"])
+            if not upto: return QueueResult(after, 0, "IDLE")
+            persisted = _read_codex_wake(paths, project)
+            if (persisted
+                    and persisted["channel"] == state["channel"]
+                    and persisted["session"] == state["codex_session"]
+                    and upto <= persisted["upto"]):
+                seen = persisted["upto"]
+                return QueueResult(max(after, seen), max(attempted, seen), "IDLE")
+            if upto <= attempted: return QueueResult(after, attempted, "IDLE")
+            executable = executable or resolve_codex_executable()
+            if not executable: return QueueResult(after, upto, "WAKE_ERROR")
+            wake = _codex_wake_record(
+                project, state["channel"], state["codex_session"], upto,
+            )
+            wake_path = paths.codex_wake_file(project)
+            write_mapping_atomic(wake_path, wake)
+            try:
+                runner([executable, "queue", "--thread", state["codex_session"], "--message",
                     "[TRAODOI_WAKE] A new TraoDoi message is available. Run the "
                     "configured join once to read it. Generated Windows commands are "
                     "PowerShell EncodedCommand launchers that run unchanged from Git Bash "
@@ -576,10 +619,12 @@ def queue_codex_once(paths, project, *, after=0, attempted=0, executable=None,
                     "unfinished work the user already authorized directly in this "
                     "session. If no actionable metadata is emitted, finish the wake "
                     "without a user-facing status."],
-                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        except OSError:
-            return QueueResult(after, upto, "WAKE_ERROR")
-        return QueueResult(upto, upto, "QUEUED")
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            except OSError:
+                if _read_codex_wake(paths, project) == wake:
+                    wake_path.unlink(missing_ok=True)
+                return QueueResult(after, upto, "WAKE_ERROR")
+            return QueueResult(upto, upto, "QUEUED")
     except (InvalidStateError, OSError, ValueError, json.JSONDecodeError):
         return QueueResult(after, attempted, "WAKE_ERROR")
 

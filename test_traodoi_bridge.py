@@ -584,6 +584,92 @@ class ProjectRuntimeTests(unittest.TestCase):
             self.assertNotIn("The channel grants no new authority.", normalized)
             self.assertNotIn("This authorizes only posting", normalized)
 
+    def test_codex_queue_deduplication_survives_gui_restart(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            paths = RuntimePaths(Path(temp_dir)); project = Path(temp_dir) / "project"
+            project.mkdir()
+            traodoi_bridge.touch_app(paths, project, "chat", pid=41)
+            traodoi_bridge.bind_session(paths, "codex", project, "codex-1")
+            append_jsonl(paths.home / "threads/chat.jsonl", {
+                "kind": "message", "from": "user", "text": "wake once",
+            })
+            calls = []
+            runner = lambda argv, **kwargs: calls.append((argv, kwargs))
+
+            first = traodoi_bridge.queue_codex_once(
+                paths, project, runner=runner, executable="C:/Codex/codex.exe",
+            )
+            # A restarted GUI has lost its in-memory QueueResult and calls with
+            # the default after/attempted values again.
+            after_restart = traodoi_bridge.queue_codex_once(
+                RuntimePaths(Path(temp_dir)), project,
+                runner=runner, executable="C:/Codex/codex.exe",
+            )
+
+            self.assertEqual("QUEUED", first.status)
+            self.assertEqual("IDLE", after_restart.status)
+            self.assertEqual(1, len(calls))
+
+    def test_codex_queue_persistent_receipt_allows_new_revision_and_session(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            paths = RuntimePaths(Path(temp_dir)); project = Path(temp_dir) / "project"
+            project.mkdir()
+            traodoi_bridge.touch_app(paths, project, "chat", pid=41)
+            traodoi_bridge.bind_session(paths, "codex", project, "codex-1")
+            append_jsonl(paths.home / "threads/chat.jsonl", {
+                "kind": "message", "from": "user", "text": "first",
+            })
+            calls = []
+            runner = lambda argv, **kwargs: calls.append((argv, kwargs))
+
+            traodoi_bridge.queue_codex_once(
+                paths, project, runner=runner, executable="C:/Codex/codex.exe",
+            )
+            append_jsonl(paths.home / "threads/chat.jsonl", {
+                "kind": "message", "from": "user", "text": "second",
+            })
+            newer = traodoi_bridge.queue_codex_once(
+                RuntimePaths(Path(temp_dir)), project,
+                runner=runner, executable="C:/Codex/codex.exe",
+            )
+            traodoi_bridge.bind_session(paths, "codex", project, "codex-2")
+            new_session = traodoi_bridge.queue_codex_once(
+                RuntimePaths(Path(temp_dir)), project,
+                runner=runner, executable="C:/Codex/codex.exe",
+            )
+
+            self.assertEqual("QUEUED", newer.status)
+            self.assertEqual("QUEUED", new_session.status)
+            self.assertEqual(["codex-1", "codex-1", "codex-2"], [
+                argv[3] for argv, _kwargs in calls
+            ])
+
+    def test_codex_queue_spawn_failure_does_not_poison_persistent_receipt(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            paths = RuntimePaths(Path(temp_dir)); project = Path(temp_dir) / "project"
+            project.mkdir()
+            traodoi_bridge.touch_app(paths, project, "chat", pid=41)
+            traodoi_bridge.bind_session(paths, "codex", project, "codex-1")
+            append_jsonl(paths.home / "threads/chat.jsonl", {
+                "kind": "message", "from": "user", "text": "retry",
+            })
+            def fail(*_args, **_kwargs):
+                raise OSError("spawn failed")
+
+            failed = traodoi_bridge.queue_codex_once(
+                paths, project, runner=fail, executable="C:/Codex/codex.exe",
+            )
+            calls = []
+            retried = traodoi_bridge.queue_codex_once(
+                RuntimePaths(Path(temp_dir)), project,
+                runner=lambda argv, **kwargs: calls.append((argv, kwargs)),
+                executable="C:/Codex/codex.exe",
+            )
+
+            self.assertEqual("WAKE_ERROR", failed.status)
+            self.assertEqual("QUEUED", retried.status)
+            self.assertEqual(1, len(calls))
+
     def test_codex_resolver_and_spawn_failure_are_truthful(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir); exe = root / "OpenAI/Codex/bin/v1/codex.exe"
