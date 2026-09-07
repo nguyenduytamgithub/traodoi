@@ -13,6 +13,7 @@ py -3.14 -m venv "$env:TEMP\traodoi-exe-toolchain\py314"
 & "$env:TEMP\traodoi-exe-toolchain\py314\Scripts\python.exe" -m pip install --disable-pip-version-check -r .\requirements-build.txt
 $env:NUITKA_CACHE_DIR = "$env:TEMP\traodoi-exe-toolchain\nuitka-cache"
 $env:PIP_CACHE_DIR = "$env:TEMP\traodoi-exe-toolchain\pip-cache"
+$env:PATH = "$env:TEMP\traodoi-exe-toolchain\py314\Lib\site-packages\ziglang;" + $env:PATH
 & "$env:TEMP\traodoi-exe-toolchain\py314\Scripts\python.exe" .\build_exe.py --runtime-only
 ```
 
@@ -34,6 +35,13 @@ onefile hay PyInstaller. Build tạo hai launcher dùng chung support tree:
 
 Build chỉ ghép launcher GUI vào runtime chính khi tên và hash của mọi support
 file ở hai bản trùng tuyệt đối. Manifest cuối cùng bao phủ cả hai executable.
+
+Mỗi lần gọi Nuitka dùng hai cache Zig mới dưới `BUILD_ROOT/zig-cache-*`, kể cả
+CLI và GUI của cùng một build. Đã tái hiện Zig 0.16 lấy nhầm object cũ cho C23
+`#embed` khi dữ liệu nhúng đổi: manifest vẫn hợp lệ nhưng EXE crash lúc khởi động.
+Cache riêng được giữ cùng hồ sơ build; cache dùng chung không bị xóa. Sau khi
+ghi manifest, build chạy `--exe-verify-runtime` bằng cả hai launcher thật và chỉ
+cho phép tạo Setup khi chúng đều trả `0`.
 
 ## Hồ sơ toolchain đã dùng
 

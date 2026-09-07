@@ -2,11 +2,13 @@
 
 import argparse
 import hashlib
+import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 import traodoi_exe
 
@@ -128,9 +130,21 @@ def _runtime_build_id(runtime_dir):
     return digest.hexdigest()[:24]
 
 
-def _run(command):
+def _run(command, *, env=None):
     print(subprocess.list2cmdline([str(part) for part in command]))
-    subprocess.run([str(part) for part in command], check=True)
+    subprocess.run([str(part) for part in command], check=True, env=env)
+
+
+def _run_nuitka(command):
+    # Zig 0.16 can reuse an object whose C23 #embed input changed. Each compile
+    # needs both caches isolated, including CLI versus GUI and repeated builds.
+    # Keep caches with build evidence; never delete the user's shared caches.
+    BUILD_ROOT.mkdir(parents=True, exist_ok=True)
+    cache = Path(tempfile.mkdtemp(prefix="zig-cache-", dir=BUILD_ROOT)).resolve()
+    environment = dict(os.environ)
+    environment["ZIG_LOCAL_CACHE_DIR"] = str(cache / "local")
+    environment["ZIG_GLOBAL_CACHE_DIR"] = str(cache / "global")
+    _run(command, env=environment)
 
 
 def _standalone_output(build_root, output_filename="TraoDoi.exe"):
@@ -179,7 +193,7 @@ def _merge_gui_runtime(cli_runtime, gui_runtime):
 def build_runtime(interpreter=sys.executable):
     BUILD_ROOT.mkdir(parents=True, exist_ok=True)
     command = nuitka_command(interpreter, ROOT / "traodoi_exe.py", BUILD_ROOT, REPORT_PATH)
-    _run(command)
+    _run_nuitka(command)
     runtime = _standalone_output(BUILD_ROOT)
     gui_command = nuitka_command(
         interpreter,
@@ -189,7 +203,7 @@ def build_runtime(interpreter=sys.executable):
         output_filename="TraoDoi-GUI.exe",
         console_mode="disable",
     )
-    _run(gui_command)
+    _run_nuitka(gui_command)
     gui_runtime = _standalone_output(GUI_BUILD_ROOT, "TraoDoi-GUI.exe")
     _merge_gui_runtime(runtime, gui_runtime)
     build_id = _runtime_build_id(runtime)
@@ -198,6 +212,10 @@ def build_runtime(interpreter=sys.executable):
     )
     traodoi_exe.write_runtime_manifest(runtime, manifest)
     verify_runtime_tree(runtime)
+    # Hashes alone can certify a consistently broken binary. Start both launchers
+    # before declaring a runtime ready for Setup packaging.
+    for launcher in ("TraoDoi.exe", "TraoDoi-GUI.exe"):
+        _run([runtime / launcher, "--exe-verify-runtime", runtime])
     print(f"Runtime: {runtime}")
     print(f"Build ID: {build_id}")
     return runtime

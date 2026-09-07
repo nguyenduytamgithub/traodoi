@@ -999,6 +999,51 @@ class ExeInstallTransactionTests(unittest.TestCase):
 
 
 class BuildContractTests(unittest.TestCase):
+    def test_nuitka_calls_isolate_both_zig_caches_and_preserve_parent_environment(self):
+        import os
+        with tempfile.TemporaryDirectory() as root, patch.object(
+            self.build_exe, "BUILD_ROOT", Path(root)
+        ), patch.dict(os.environ, {
+            "ZIG_LOCAL_CACHE_DIR": "old-local", "ZIG_GLOBAL_CACHE_DIR": "old-global",
+            "TRAODOI_BUILD_SENTINEL": "preserved",
+        }), patch.object(self.build_exe, "_run") as run:
+            self.build_exe._run_nuitka(["python", "-m", "nuitka", "cli.py"])
+            self.build_exe._run_nuitka(["python", "-m", "nuitka", "gui.py"])
+            environments = [call.kwargs["env"] for call in run.call_args_list]
+            caches = []
+            for environment in environments:
+                self.assertEqual("preserved", environment["TRAODOI_BUILD_SENTINEL"])
+                for name in ("ZIG_LOCAL_CACHE_DIR", "ZIG_GLOBAL_CACHE_DIR"):
+                    cache = Path(environment[name])
+                    self.assertTrue(cache.is_relative_to(Path(root)))
+                    caches.append(cache)
+            self.assertEqual(4, len(set(caches)))
+            self.assertEqual("old-local", os.environ["ZIG_LOCAL_CACHE_DIR"])
+            self.assertEqual("old-global", os.environ["ZIG_GLOBAL_CACHE_DIR"])
+
+    def test_nuitka_compile_failure_propagates(self):
+        with patch.object(self.build_exe, "BUILD_ROOT", self.root), patch.object(
+            self.build_exe, "_run", side_effect=subprocess.CalledProcessError(3, "nuitka")
+        ):
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.build_exe._run_nuitka(["python", "-m", "nuitka"])
+
+    def test_runtime_requires_both_compiled_launchers_to_start(self):
+        runtime = self.write_runtime(files={"TraoDoi.exe": b"cli", "TraoDoi-GUI.exe": b"gui"})
+        with patch.object(self.build_exe, "BUILD_ROOT", self.root), patch.object(
+            self.build_exe, "_run_nuitka"
+        ), patch.object(self.build_exe, "_standalone_output", return_value=runtime), patch.object(
+            self.build_exe, "_merge_gui_runtime"
+        ), patch.object(self.build_exe, "_run") as run:
+            self.assertEqual(runtime, self.build_exe.build_runtime())
+            self.assertEqual([
+                [runtime / "TraoDoi.exe", "--exe-verify-runtime", runtime],
+                [runtime / "TraoDoi-GUI.exe", "--exe-verify-runtime", runtime],
+            ], [call.args[0] for call in run.call_args_list])
+            run.side_effect = [None, subprocess.CalledProcessError(3, "GUI")]
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.build_exe.build_runtime()
+
     def setUp(self):
         self.build_exe = importlib.import_module("build_exe")
         self.traodoi_exe = importlib.import_module("traodoi_exe")

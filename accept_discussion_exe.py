@@ -49,7 +49,8 @@ def main():
             result = subprocess.run([str(exe), "--home", str(home), *args], env=env,
                                     capture_output=True, text=True, encoding="utf-8", timeout=20)
             assert (result.returncode == 0) == success, result.stdout + result.stderr
-            return result.stdout
+            # The compiled reader deliberately delivers protocol output on stderr.
+            return result.stdout + result.stderr
 
         def generated(command, success=True):
             encoded = base64.b64encode(command.encode("utf-16le")).decode("ascii")
@@ -57,7 +58,7 @@ def main():
                                      "-EncodedCommand", encoded], env=env,
                                     capture_output=True, text=True, encoding="utf-8", timeout=20)
             assert (result.returncode == 0) == success, result.stdout + result.stderr
-            return result.stdout
+            return result.stdout + result.stderr
 
         def read():
             return run("read", "--for", "codex", "--project", str(home))
