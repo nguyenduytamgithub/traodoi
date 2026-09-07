@@ -246,15 +246,56 @@ class ProjectRuntimeTests(unittest.TestCase):
                 paths, project, expected_owner_instance="owner-a",
                 request_id="valid-request", now=101,
             )
+            events = []
 
             self.assertEqual(
                 [valid],
                 traodoi_bridge.consume_project_focus_requests(
                     paths, project, owner_instance="owner-a",
+                    event_logger=events.append,
                 ),
             )
             self.assertFalse(malformed_path.exists())
             self.assertFalse(invalid_schema_path.exists())
+            self.assertEqual(2, len(events))
+            self.assertTrue(all("invalid_request" in event for event in events))
+
+    def test_focus_ack_cleanup_preserves_fresh_and_discards_stale_or_invalid(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            paths = RuntimePaths(root / "bus")
+            project = root / "project"; project.mkdir()
+
+            traodoi_bridge.acknowledge_project_focus(
+                paths, project, owner_instance="owner-a",
+                request_id="stale-ack", now=100,
+            )
+            traodoi_bridge.acknowledge_project_focus(
+                paths, project, owner_instance="owner-a",
+                request_id="fresh-ack", now=3699,
+            )
+            acks_dir = paths.focus_acks_dir(project)
+            malformed_path = acks_dir / (("0" * 64) + ".json")
+            invalid_schema_path = acks_dir / (("1" * 64) + ".json")
+            malformed_path.write_text("{not-json", encoding="utf-8")
+            write_mapping_atomic(invalid_schema_path, {"unexpected": True})
+            events = []
+
+            removed = traodoi_bridge.cleanup_project_focus_acks(
+                paths, project, now=3701, event_logger=events.append,
+            )
+
+            self.assertEqual(3, removed)
+            self.assertFalse(paths.focus_ack_file(project, "stale-ack").exists())
+            self.assertTrue(paths.focus_ack_file(project, "fresh-ack").is_file())
+            self.assertFalse(malformed_path.exists())
+            self.assertFalse(invalid_schema_path.exists())
+            self.assertEqual(2, len(events))
+            self.assertTrue(all("invalid_ack" in event for event in events))
+            self.assertTrue(traodoi_bridge.consume_project_focus_ack(
+                paths, project, expected_owner_instance="owner-a",
+                request_id="fresh-ack",
+            ))
 
     def test_project_window_owner_requires_exact_identity_to_clear(self):
         with tempfile.TemporaryDirectory() as temp_dir:

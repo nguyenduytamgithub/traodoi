@@ -313,22 +313,42 @@ def request_project_focus(paths, project, *, expected_owner_instance,
     return request
 
 
-def _discard_focus_file(path):
+def _focus_cleanup_event(event_logger, kind, path, reason):
+    if event_logger is None:
+        return
     try:
-        path.unlink(missing_ok=True)
-    except OSError:
+        event_logger(
+            f"FOCUS_CLEANUP kind={kind} file={path.name} reason={reason}",
+        )
+    except Exception:
         pass
 
 
-def consume_project_focus_requests(paths, project, *, owner_instance, now=None):
+def _discard_focus_file(path, *, event_logger=None, kind=None, reason=None):
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return False
+    if kind is not None:
+        _focus_cleanup_event(event_logger, kind, path, reason)
+    return True
+
+
+def consume_project_focus_requests(paths, project, *, owner_instance, now=None,
+                                   event_logger=None):
     canonical = _current_project(project)
     current_time = time.time() if now is None else now
     requests = []
     for path in sorted(paths.focus_requests_dir(canonical).glob("*.json")):
         try:
             state = read_mapping(path)
-        except (InvalidStateError, OSError, json.JSONDecodeError):
-            _discard_focus_file(path)
+        except (InvalidStateError, OSError, json.JSONDecodeError) as exc:
+            _discard_focus_file(
+                path, event_logger=event_logger, kind="invalid_request",
+                reason=type(exc).__name__,
+            )
             continue
         if (not state
                 or set(state) != _FOCUS_REQUEST_FIELDS
@@ -337,7 +357,10 @@ def consume_project_focus_requests(paths, project, *, owner_instance, now=None):
                 or not _valid_identifier(state.get("expected_owner_instance"))
                 or not _valid_timestamp(state.get("requested_at"))
                 or path != paths.focus_file(canonical, state.get("request_id"))):
-            _discard_focus_file(path)
+            _discard_focus_file(
+                path, event_logger=event_logger, kind="invalid_request",
+                reason="schema_or_path",
+            )
             continue
         if state["expected_owner_instance"] != owner_instance:
             if current_time - state["requested_at"] > _FOCUS_REQUEST_STALE_SECONDS:
@@ -347,6 +370,36 @@ def consume_project_focus_requests(paths, project, *, owner_instance, now=None):
         requests.append(state)
     requests.sort(key=lambda state: (state["requested_at"], state["request_id"]))
     return requests
+
+
+def cleanup_project_focus_acks(paths, project, *, now=None, event_logger=None):
+    canonical = _current_project(project)
+    current_time = time.time() if now is None else now
+    removed = 0
+    for path in sorted(paths.focus_acks_dir(canonical).glob("*.json")):
+        try:
+            ack = read_mapping(path)
+        except (InvalidStateError, OSError, json.JSONDecodeError) as exc:
+            removed += bool(_discard_focus_file(
+                path, event_logger=event_logger, kind="invalid_ack",
+                reason=type(exc).__name__,
+            ))
+            continue
+        if (not ack
+                or set(ack) != _FOCUS_ACK_FIELDS
+                or ack.get("project") != canonical
+                or not _valid_identifier(ack.get("request_id"))
+                or not _valid_identifier(ack.get("owner_instance"))
+                or not _valid_timestamp(ack.get("acknowledged_at"))
+                or path != paths.focus_ack_file(canonical, ack.get("request_id"))):
+            removed += bool(_discard_focus_file(
+                path, event_logger=event_logger, kind="invalid_ack",
+                reason="schema_or_path",
+            ))
+            continue
+        if current_time - ack["acknowledged_at"] > _FOCUS_REQUEST_STALE_SECONDS:
+            removed += bool(_discard_focus_file(path))
+    return removed
 
 
 def acknowledge_project_focus(paths, project, *, owner_instance, request_id,
