@@ -102,3 +102,10 @@ for decision 97. The existing installed runtime remains unchanged. Isolated hook
 acceptance proves the new candidate's routing, not live Claude delivery through
 the older installed runtime. Claude review remains pending until actually done;
 the decision-97 completion report is the handoff, not proof of that review.
+
+## Handoff receipt
+
+The generated decision-97 completion report was executed once and returned exit
+0 with `TRAODOI_REPORT_SAVED thread=20260906-review-semantic-alerts-5db661c`
+`from=codex decision=97 status=done at=2026-09-07T11:59:10+07:00`.
+This confirms the execution report was stored; Claude review remains pending.

@@ -78,7 +78,7 @@ Nuitka/NSIS with per-compile Zig caches.
   Run compiled POST/ACK/report acceptance in both shells and isolated Claude hook
   acceptance proving a completion report wakes the reviewer, one review is saved,
   and no wake/chat debt remains afterward. Verify both launchers and manifest.
-- [ ] Record source/artifact IDs, results, limitations and Claude review handoff.
+- [x] Record source/artifact IDs, results, limitations and Claude review handoff.
   Send only generated decision-97 report once. Do not install old or new Setup,
   modify live hooks, or clean LocalCache. An isolated acceptance proves routing;
   existing installed runtime remains unchanged, so live auto-review still depends
