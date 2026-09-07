@@ -36,14 +36,27 @@ có thể chạy lại nếu một bước bị lỗi.
 - Mỗi dự án có một cửa sổ và tối đa một việc hoạt động. Danh sách lọc theo
   **ĐANG MỞ / ĐÃ ĐÓNG / TẤT CẢ**; **MỞ LẠI** là hành động riêng.
 
-Mỗi lượt `read`, `next` hoặc `join` cần agent xử lý sẽ sinh sẵn
-`TRAODOI_POST_COMMAND` và `TRAODOI_ACK_COMMAND` cùng một mốc
-`--reply-through`. Agent dùng nguyên lệnh được sinh: `POST` khi cần trả lời,
-`ACK` khi đã xử lý nhưng không cần đăng tin. Nhờ vậy, một tin mới đến trong lúc
-agent đang soạn không bị một bài trả lời từ snapshot cũ vô tình đánh dấu xong.
-Quyết định được giao còn sinh lệnh báo cáo một chiều với `--decision-index`:
-`done` khi hoàn tất hoặc `needs_user` khi cần chủ dự án. Báo cáo vẫn vào đúng
-timeline nếu việc đã đóng và không tự mở lại chat.
+Mỗi lượt `read`, `next` hoặc `join` cần xử lý sẽ sinh `TRAODOI_REPLY_FILE`
+và ba lệnh cùng snapshot: `TRAODOI_POST_COMMAND`, `TRAODOI_CONSENSUS_COMMAND`,
+`TRAODOI_ACK_COMMAND`. Agent ghi nội dung UTF-8 bằng công cụ ghi file rồi chạy
+nguyên lệnh POST, hoặc lệnh đồng thuận có sẵn `--agree`; ACK dành cho lượt không
+cần đăng tin. Không nhúng văn bản trả lời vào cú pháp shell.
+
+Bài của agent phải có mốc vượt watermark đã xác nhận của chính agent trong kênh.
+Một tin mới đến lúc đang soạn vẫn còn nợ; bài từ snapshot cũ hợp lệ vẫn được giữ.
+Dùng lại mốc đã xử lý bị từ chối, không tự nâng mốc hoặc tự gửi lại. Các lệnh ghi
+cùng kênh dùng chung khóa đọc–kiểm–ghi, chờ tối đa 5 giây rồi báo bận nếu chưa lấy
+được khóa. `TRAODOI_POST_SAVED` xác nhận ghi; `TRAODOI_POST_STATE` mô tả snapshot,
+nợ còn lại và trạng thái thảo luận, không cấp quyền hành động mới.
+
+Đồng thuận cần thao tác có cấu trúc và đủ năm mục có nội dung: CHỐT, BẰNG CHỨNG,
+ĐÃ LOẠI, CHƯA CHẮC, CHỦ DỰ ÁN CẦN LÀM. Trích nhãn trong bài thường không kết thúc
+thảo luận. Đồng thuận từ snapshot chưa bao phủ tin mới của chủ dự án hoặc agent kia
+không tắt phần thảo luận còn nợ. Lịch sử cũ vẫn giữ cách diễn giải ban đầu.
+
+Quyết định được giao còn sinh lệnh báo cáo một chiều với `--decision-index` và
+file nội dung riêng: `done` khi hoàn tất hoặc `needs_user` khi cần chủ dự án.
+Báo cáo vẫn vào timeline nếu việc đã đóng và không tự mở lại chat.
 
 Xem [hướng dẫn TraoDoi](docs/TRAODOI.md) để biết quy tắc giao việc, CLI
 `decide --assignee codex|claude|both|none` và giới hạn nhận diện marker khi dán tin.

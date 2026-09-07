@@ -409,7 +409,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             ))
         traodoi.cmd_post(argparse.Namespace(
             thread="attention-debate", sender="codex", agree=False,
-            reply_through=1, text="Codex bo sung them mot tin", file=None,
+            reply_through=3, text="Codex bo sung them mot tin", file=None,
         ))
 
         traodoi._save_cursor("claude", {"attention-unread": 2})
@@ -1098,7 +1098,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         )
         for expected in (
             str(self.script.resolve()), str(self.home.resolve()),
-            "codex-reply-debt", "--from codex", "--text",
+            "codex-reply-debt", "--from codex", "--file",
         ):
             with self.subTest(expected=expected):
                 self.assertIn(expected, post_line)
@@ -1344,7 +1344,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             "--reply-through",
             "1",
             "--text",
-            "Da kiem chung va dong y",
+            "CHỐT: Đồng ý\nBẰNG CHỨNG: Đã kiểm\nĐÃ LOẠI: A\nCHƯA CHẮC: B\nCHỦ DỰ ÁN CẦN LÀM: Duyệt",
         )
 
         self.assertIn("cho nguoi chot", result.stdout.lower())

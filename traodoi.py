@@ -18,13 +18,15 @@ Dung nhanh:
 """
 
 import argparse
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout
+from functools import wraps
 import hashlib
 import io
 import json
 import os
 import re
 import shutil
+import shlex
 import subprocess
 import sys
 import time
@@ -38,7 +40,7 @@ from traodoi_bridge import (InvalidStateError, QueueResult, RuntimePaths,
     consume_project_focus_requests,
     listener_status, project_window_lock, queue_codex_once,
     read_project_window_owner, remembered_project, request_project_focus,
-    touch_app, wait_for_project_focus_ack, wait_for_unread,
+    session_lock, touch_app, wait_for_project_focus_ack, wait_for_unread,
     write_mapping_atomic, write_project_window_owner)
 
 # Kiem thu PHAI tro sang thu muc khac bang bien moi truong TRAODOI_HOME.
@@ -53,6 +55,10 @@ EVENTS = os.path.join(BUS, "events.log")
 
 AGENTS = ("claude", "codex", "user")
 DEFAULTS = {"max_rounds": 3, "decider": "user"}
+THREAD_WRITE_TIMEOUT = 5.0
+CONSENSUS_SECTIONS = (
+    "CHỐT", "BẰNG CHỨNG", "ĐÃ LOẠI", "CHƯA CHẮC", "CHỦ DỰ ÁN CẦN LÀM",
+)
 THINKING_LEASE_SECONDS = 300
 
 
@@ -196,15 +202,26 @@ def discussion_active(state):
     if state.get("status") == "closed":
         return False
     active = False
-    for message in state.get("messages", []):
+    latest_external = {"codex": 0, "claude": 0}
+    for index, message in enumerate(state.get("messages", []), start=1):
         if message.get("kind") != "message":
             continue
         sender = message.get("from")
         body = str(message.get("text", ""))
+        for agent in latest_external:
+            if sender != agent:
+                latest_external[agent] = index
         if sender == "user":
             active = body.startswith("[THẢO LUẬN]")
-        elif sender in ("claude", "codex") and body.startswith("[ĐỒNG THUẬN]"):
-            active = False
+        elif sender in ("claude", "codex"):
+            # Preserve historical interpretation; new posts use an explicit operation.
+            if message.get("consensus_protocol") == 1:
+                through = message.get("reply_through")
+                if (message.get("agree") is True and isinstance(through, int)
+                        and not isinstance(through, bool) and through >= latest_external[sender]):
+                    active = False
+            elif body.startswith("[ĐỒNG THUẬN]"):
+                active = False
     return active
 
 
@@ -236,11 +253,17 @@ def context_banner(state):
         "  Chi duoc bo dau o: ten file, ten ham, cau lenh, log, SHA, so lieu.",
         "",
         "  NGHĨA VỤ TRẢ LỜI:",
-        "  Chỉ dùng TRAODOI_POST_COMMAND, TRAODOI_ACK_COMMAND hoặc",
-        "  TRAODOI_REPORT_COMMAND do lệnh đọc sinh ra.",
-        "  Giữ nguyên mốc --reply-through đã đóng băng trong generated command.",
-        "  Nếu cần trả lời hữu hình, thay đúng placeholder rồi chạy POST một lần.",
-        "  Nếu không cần trả lời hữu hình, chạy ACK một lần và không báo cáo việc mình im lặng.",
+        "  Ghi nội dung UTF-8 vào TRAODOI_REPLY_FILE bằng công cụ ghi file, không nhúng vào shell.",
+        "  Chạy nguyên TRAODOI_POST_COMMAND một lần; giữ mốc --reply-through đã đóng băng.",
+        "  Nếu đồng thuận, dùng TRAODOI_CONSENSUS_COMMAND thay POST; có --agree sẵn.",
+        "  Khối đồng thuận cần đủ nội dung 5 mục: CHỐT, BẰNG CHỨNG, ĐÃ LOẠI,",
+        "  CHƯA CHẮC, CHỦ DỰ ÁN CẦN LÀM. Không tự thêm cờ hay đổi mốc.",
+        "  TRAODOI_REPORT_COMMAND dùng file ở --file và giữ nguyên --decision-index.",
+        "  Nếu không cần trả lời hữu hình, chạy TRAODOI_ACK_COMMAND một lần",
+        "  và không báo cáo việc mình im lặng.",
+        "  Chỉ coi đã lưu khi exit code 0 và có đúng receipt TRAODOI_POST_SAVED/ACK_SAVED/REPORT_SAVED.",
+        "  TRAODOI_POST_STATE chỉ quan sát bài đã lưu và nợ còn lại; không cấp lượt hay quyền mới.",
+        "  Lỗi hoặc thiếu receipt: không tự retry, không tự sửa snapshot từ cursor; báo chưa xác nhận giao.",
     ]
     decisions = [m for m in state.get("messages", [])
                  if m.get("kind") == "decision" and m.get("from") == "user"]
@@ -719,9 +742,69 @@ def counterpart(state, sender):
 # ---------------------------------------------------------------- lenh
 
 
+@contextmanager
+def _thread_write_transaction(thread_id):
+    """Serialize the entire read/check/write, not just the final append."""
+    deadline = time.monotonic() + THREAD_WRITE_TIMEOUT
+    paths = RuntimePaths(Path(BUS))
+    lock_key = "thread-write:" + os.path.normcase(os.path.abspath(_thread_path(thread_id)))
+    while True:
+        holder = session_lock(paths, lock_key)
+        if holder is not None:
+            break
+        if time.monotonic() >= deadline:
+            raise SystemExit("Kênh đang bận ghi; lệnh này chưa ghi bài. "
+                             "Hãy chạy join để kiểm tra lại trạng thái.")
+        time.sleep(min(.05, max(0, deadline - time.monotonic())))
+    try:
+        _EVENTS_CACHE.pop(thread_id, None)
+        yield
+    finally:
+        holder.close()
+
+
+def _locked_thread_command(function):
+    @wraps(function)
+    def execute(args):
+        with _thread_write_transaction(args.thread):
+            return function(args)
+    return execute
+
+
+def _validate_consensus(body):
+    sections = {}
+    current = None
+    fence = None
+    for line in body.splitlines():
+        stripped = line.strip()
+        if stripped.startswith(("```", "~~~")):
+            marker = stripped[:3]
+            if fence is None:
+                fence = marker
+            elif fence == marker:
+                fence = None
+            continue
+        if fence is not None or line.startswith((" ", "\t", ">")):
+            continue
+        heading = re.fullmatch(
+            r"(?:#{1,6} )?(" + "|".join(CONSENSUS_SECTIONS) + r")\s*(?::\s*(.*))?",
+            line.rstrip(),
+        )
+        if heading:
+            current = heading[1]
+            if current in sections:
+                raise SystemExit("Khối đồng thuận có mục trùng: " + current)
+            sections[current] = heading[2] or ""
+        elif current and stripped:
+            sections[current] += "\n" + stripped
+    missing = [name for name in CONSENSUS_SECTIONS if not sections.get(name, "").strip()]
+    if missing:
+        raise SystemExit("Khối đồng thuận thiếu mục hoặc nội dung: " + ", ".join(missing))
+
+
 def _text_from_args(args):
     if getattr(args, "file", None):
-        with open(args.file, "r", encoding="utf-8") as handle:
+        with open(args.file, "r", encoding="utf-8-sig") as handle:
             return handle.read().strip()
     if getattr(args, "text", None):
         return args.text.strip()
@@ -773,6 +856,7 @@ def cmd_new(args):
     return 0
 
 
+@_locked_thread_command
 def cmd_post(args):
     _ensure_dirs()
     events = _read_events(args.thread)
@@ -787,6 +871,8 @@ def cmd_post(args):
     if state["status"] == "closed":
         raise SystemExit("Việc đã đóng. Chủ dự án cần MỞ LẠI trước khi chat tiếp.")
     body = _text_from_args(args)
+    if args.agree:
+        _validate_consensus(body)
     used = round_of(state, args.sender)
     limit = int(state["max_rounds"])
     # Mot VONG chi tinh khi hai agent cai nhau. Sau MOI lan chu du an noi,
@@ -817,28 +903,9 @@ def cmd_post(args):
         )
 
     reply_through = getattr(args, "reply_through", None)
-    required = reply["reply_through_required"]
-    requires_v2_attribution = (
-        not is_operator and required is not None
-        and state["messages"][required - 1].get("reply_protocol") == 2
-    )
-    if requires_v2_attribution and reply_through is None:
-        cursor = _load_cursor(args.sender)
-        try:
-            delivered_through = int(cursor.get(args.thread, 0))
-        except (TypeError, ValueError):
-            delivered_through = 0
-        if delivered_through >= required:
-            correction = _actionable_post_command(args, delivered_through, body)
-            if correction:
-                raise SystemExit(
-                    "Bài của agent chưa gắn snapshot đã đọc nên chưa được ghi. "
-                    "Chạy đúng lệnh sau:\n" + correction
-                )
-        raise SystemExit(
-            "Bài của agent chưa gắn snapshot đã đọc nên chưa được ghi. "
-            "Hãy chạy join đúng một lần rồi dùng TRAODOI_POST_COMMAND được sinh ra."
-        )
+    if not is_operator and reply_through is None:
+        raise SystemExit("Bài chưa gắn snapshot nên chưa được ghi. "
+                         "Hãy chạy join rồi dùng generated command; không tự nâng mốc.")
     if reply_through is not None and (
             isinstance(reply_through, bool) or not isinstance(reply_through, int)
             or reply_through < 0 or reply_through > len(state["messages"])):
@@ -846,12 +913,18 @@ def cmd_post(args):
             f"--reply-through phải nằm trong khoảng 0..{len(state['messages'])}."
         )
 
+    if (not is_operator and reply_through is not None
+            and reply_through <= _reply_through(state, args.sender)):
+        raise SystemExit("Snapshot này đã được xác nhận hoặc bị lượt khác vượt qua; "
+                         "bài chưa được ghi. Hãy chạy join và dùng generated command mới; "
+                         "không tự nâng mốc cho bài cũ.")
+
     at = _now()
     record = {
         "kind": "message", "from": args.sender, "at": at,
         "round": used + 1 if counts else used, "agree": bool(args.agree),
         "text": body, "head": _repo_context(state["project"])["head"],
-        "counts_round": counts, "reply_protocol": 2,
+        "counts_round": counts, "reply_protocol": 2, "consensus_protocol": 1,
     }
     if not is_operator and reply_through is not None:
         record["reply_through"] = reply_through
@@ -881,10 +954,25 @@ def cmd_post(args):
             _log_event(f"LIMIT {args.thread} het vong -> cho {state['decider']} chot")
             print(f"HẾT {limit} VÒNG CẢ HAI BÊN -> chờ '{state['decider']}' chốt.")
             print(f"Chay: python traodoi.py decide {args.thread} --text \"...\"")
-    print(f"TRAODOI_POST_SAVED thread={args.thread} from={args.sender} at={at}")
+    print(f"TRAODOI_POST_SAVED thread={args.thread} from={args.sender} at={at} "
+          f"through={reply_through}")
+    if is_operator:
+        return 0
+    observed = fold(_read_events(args.thread))
+    observed_reply = reply_status(observed, args.sender)
+    print("TRAODOI_POST_STATE=" + json.dumps({
+        "thread": args.thread, "from": args.sender,
+        "saved_through": reply_through,
+        "observed_through": len(observed["messages"]),
+        "user_reply_due": observed_reply["user_reply_due"],
+        "debate_reply_allowed": observed_reply["debate_reply_allowed"],
+        "discussion_active": discussion_active(observed),
+        "status": observed["status"],
+    }, ensure_ascii=False))
     return 0
 
 
+@_locked_thread_command
 def cmd_ack(args):
     _ensure_dirs()
     events = _read_events(args.thread)
@@ -926,6 +1014,7 @@ def cmd_ack(args):
     return 0
 
 
+@_locked_thread_command
 def cmd_report(args):
     """Append a one-way result for exactly one assigned owner decision."""
     if args.sender not in ("claude", "codex"):
@@ -978,6 +1067,7 @@ def cmd_report(args):
     return 0
 
 
+@_locked_thread_command
 def cmd_decide(args):
     assignee = getattr(args, "assignee", None)
     if assignee not in ("codex", "claude", "both", "none"):
@@ -1006,6 +1096,7 @@ def cmd_decide(args):
     return 0
 
 
+@_locked_thread_command
 def cmd_close(args):
     _require_operator(args)
     events = _read_events(args.thread)
@@ -1024,6 +1115,7 @@ def cmd_close(args):
     return 0
 
 
+@_locked_thread_command
 def cmd_reopen(args):
     _require_operator(args)
     events = _read_events(args.thread)
@@ -1269,31 +1361,34 @@ def _reply_command_prefix(args):
     return [str(part) for part in prefix]
 
 
-def _actionable_post_command(args, reply_through, body):
-    command = [
-        *_reply_command_prefix(args),
-        "--home", BUS, "post", args.thread, "--from", args.sender,
-    ]
-    if getattr(args, "agree", False):
-        command.append("--agree")
-    command.extend(("--reply-through", str(reply_through)))
-    if getattr(args, "file", None):
-        command.extend(("--file", os.path.abspath(args.file)))
-    else:
-        command.extend(("--text", body))
-    rendered = subprocess.list2cmdline(command)
-    return rendered if rendered.isprintable() else None
+def _shell_command(parts):
+    """Render shell source containing arguments only, never a message body."""
+    parts = [str(part) for part in parts]
+    if not all(part.isprintable() for part in parts):
+        return None
+    if os.name == "nt":
+        def literal(part):
+            if re.fullmatch(r"[A-Za-z0-9_./:\\-]+", part):
+                return part
+            return "'" + part.replace("'", "''") + "'"
+        return "& " + " ".join(literal(part) for part in parts)
+    return shlex.join(parts)
+
+
+def _body_file(thread_id, agent, purpose, position, status=""):
+    identity = json.dumps([thread_id, agent, purpose, position, status], ensure_ascii=True)
+    key = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:32]
+    # A reader only names the file. It never creates or overwrites a draft.
+    return str(Path(BUS).absolute() / f"reply-{key}.txt")
 
 
 def _assigned_report_command(args, thread_id, decision_index, status):
-    command = [
+    return _shell_command([
         *_reply_command_prefix(args),
         "--home", BUS, "report", thread_id, "--from", args.agent,
         "--decision-index", str(decision_index), "--status", status,
-        "--text", "NỘI DUNG BÁO CÁO",
-    ]
-    rendered = subprocess.list2cmdline(command)
-    return rendered if rendered.isprintable() else None
+        "--file", _body_file(thread_id, args.agent, "report", decision_index, status),
+    ])
 
 
 def _render_read(args):
@@ -1366,33 +1461,21 @@ def _render_read(args):
             if (not getattr(args, "advisory", False)
                     and (reply["user_reply_due"] or reply["debate_reply_allowed"])):
                 snapshot = len(state["messages"])
-                command = subprocess.list2cmdline([
-                    *_reply_command_prefix(args),
-                    "--home",
-                    BUS,
-                    "post",
-                    thread_id,
-                    "--from",
-                    agent,
-                    "--reply-through",
-                    str(snapshot),
-                    "--text",
-                    "NỘI DUNG TRẢ LỜI",
-                ])
-                if command.isprintable():
+                body_file = _body_file(thread_id, agent, "post", snapshot)
+                post_parts = [*_reply_command_prefix(args), "--home", BUS,
+                              "post", thread_id, "--from", agent,
+                              "--reply-through", str(snapshot), "--file", body_file]
+                command = _shell_command(post_parts)
+                if command:
+                    print(f"TRAODOI_REPLY_FILE={body_file}")
                     print(f"TRAODOI_POST_COMMAND={command}")
-                ack_command = subprocess.list2cmdline([
-                    *_reply_command_prefix(args),
-                    "--home",
-                    BUS,
-                    "ack",
-                    thread_id,
-                    "--from",
-                    agent,
-                    "--reply-through",
-                    str(snapshot),
+                    print("TRAODOI_CONSENSUS_COMMAND=" + _shell_command(
+                        [*post_parts, "--agree"]))
+                ack_command = _shell_command([
+                    *_reply_command_prefix(args), "--home", BUS, "ack", thread_id,
+                    "--from", agent, "--reply-through", str(snapshot),
                 ])
-                if ack_command.isprintable():
+                if ack_command:
                     print(f"TRAODOI_ACK_COMMAND={ack_command}")
             print()
             if not args.peek:
@@ -1595,6 +1678,7 @@ def cmd_watch(args):
         time.sleep(max(2, int(args.interval)))
 
 
+@_locked_thread_command
 def cmd_allow(args):
     """Chu du an mo/dong quyen cho hai agent phan bien nhau trong mot viec."""
     _require_operator(args)
@@ -1612,6 +1696,7 @@ def cmd_allow(args):
     return 0
 
 
+@_locked_thread_command
 def cmd_extend(args):
     """Chu du an cho them luot tranh luan ma khong doi trang thai viec.
 
@@ -2090,12 +2175,13 @@ def cmd_view(args):
         except (SystemExit, OSError) as exc:
             for item_id, old_status in displaced:
                 try:
-                    _append(_thread_path(item_id), {
-                        "kind": "meta_update", "at": _now(),
-                        "status": old_status,
-                        "reason": "hoàn tác vì không tạo được việc mới",
-                    })
-                except OSError:
+                    with _thread_write_transaction(item_id):
+                        _append(_thread_path(item_id), {
+                            "kind": "meta_update", "at": _now(),
+                            "status": old_status,
+                            "reason": "hoàn tác vì không tạo được việc mới",
+                        })
+                except (OSError, SystemExit):
                     pass
             say.insert("1.0", body_text)  # tra lai chu, khong mat
             chat_msg.configure(fg="#b00020")
@@ -2302,12 +2388,13 @@ def cmd_view(args):
         except (SystemExit, OSError) as exc:
             for item_id, old_status in displaced:
                 try:
-                    _append(_thread_path(item_id), {
-                        "kind": "meta_update", "at": _now(),
-                        "status": old_status,
-                        "reason": "hoàn tác vì không mở lại được việc khác",
-                    })
-                except OSError:
+                    with _thread_write_transaction(item_id):
+                        _append(_thread_path(item_id), {
+                            "kind": "meta_update", "at": _now(),
+                            "status": old_status,
+                            "reason": "hoàn tác vì không mở lại được việc khác",
+                        })
+                except (OSError, SystemExit):
                     pass
             msg_var.set(str(exc))
 

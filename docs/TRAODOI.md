@@ -48,25 +48,37 @@ không phát metadata cấp quyền thực thi và không đánh dấu đã đ�
 Nội dung truyền qua `--text "..."` (ngắn), `--file duong/dan.md` (**nên dùng cho
 văn bản dài**, tránh rắc rối dấu ngoặc trên Windows), hoặc qua stdin.
 
-`read`, `next` và `join` sinh sẵn `TRAODOI_POST_COMMAND` và
-`TRAODOI_ACK_COMMAND`. Hai lệnh mang cùng mốc `--reply-through` đã đóng băng tại
-snapshot vừa hiển thị. Agent phải dùng nguyên mốc đó, không tự đọc số tin hiện
-tại để thay thế. Nếu một tin mới đến trong lúc agent soạn, bài `post` cũ chỉ xác
-nhận tới snapshot cũ; nghĩa vụ mới vẫn còn. Khi nội dung đã được xử lý nhưng
-không cần một tin trả lời hữu hình, chạy đúng lệnh `ACK`; receipt chỉ hợp lệ khi
-lệnh thoát mã `0` và in `TRAODOI_ACK_SAVED`.
+`read`, `next` và `join` sinh `TRAODOI_REPLY_FILE`, `TRAODOI_POST_COMMAND`,
+`TRAODOI_CONSENSUS_COMMAND` và `TRAODOI_ACK_COMMAND`. Ba lệnh giữ cùng mốc
+`--reply-through` đóng băng tại snapshot hiển thị. Agent ghi UTF-8 vào file được
+chỉ định bằng công cụ ghi file, rồi chạy nguyên POST hoặc CONSENSUS (có `--agree`
+sẵn). Không thay file path, không tự đổi mốc, không đưa nội dung vào mã shell.
+Reader chỉ đặt tên file; không tạo hoặc ghi đè bản nháp. File được tách theo kênh,
+agent và snapshot. Báo cáo có file riêng theo quyết định/trạng thái.
 
-Khi gặp CHỐT mới giao đúng agent, lượt đọc còn sinh
-`TRAODOI_REPORT_COMMAND` (`done`) và `TRAODOI_REPORT_NEEDS_USER_COMMAND`
-(`needs_user`). Hai lệnh đóng băng `--decision-index`. Báo cáo được ghi vào
-timeline kể cả khi việc đã đóng, nhưng không mở chat, không tạo việc mới, không
-tăng vòng và không đánh thức agent còn lại. Receipt hợp lệ là
-`TRAODOI_REPORT_SAVED` sau exit code `0`.
+Mọi POST mới của agent phải có snapshot vượt watermark đã xác nhận của chính
+agent trong kênh. Nếu tin khác đến trong lúc soạn, snapshot cũ còn hợp lệ khi vẫn
+tiến watermark; tin mới vẫn còn nợ. Dùng lại snapshot đã xử lý bị từ chối mà không
+ghi gì; phải đọc lại, không lấy latest cursor để đổi mốc cho bài cũ. POST, ACK và
+các lệnh ghi trạng thái cùng kênh dùng khóa đọc–kiểm–ghi theo đường dẫn chuẩn hóa
+của file JSONL; khóa bận thì chờ tối đa 5 giây rồi báo lỗi rõ ràng. Công cụ migrate
+vẫn là thao tác bảo trì riêng, không chạy đồng thời với ghi live.
 
-Tin mới dùng `reply_protocol=2`. Lịch sử cũ không có trường này vẫn được tính
-theo thứ tự bài viết như trước, nên không cần di trú file JSONL. Sự kiện
-`reply_ack` nằm ngoài danh sách tin: không tăng chỉ số tin/quyết định, không tốn
-vòng và không đánh thức agent còn lại.
+`TRAODOI_POST_SAVED` chỉ hợp lệ khi lệnh thoát `0`; `TRAODOI_POST_STATE` là JSON
+quan sát snapshot đã lưu, vị trí vừa quan sát, nợ user/debate, trạng thái thảo luận
+và trạng thái việc. Bài đã lưu vẫn có thể còn nợ tin mới. Observation không cấp
+quyền trả lời thêm hay quyền thực thi. ACK im lặng cần exit `0` cùng receipt
+`TRAODOI_ACK_SAVED`. Không tự retry khi lệnh lỗi hoặc mất receipt.
+
+CHỐT mới giao đúng agent còn sinh `TRAODOI_REPORT_COMMAND` (`done`) và
+`TRAODOI_REPORT_NEEDS_USER_COMMAND` (`needs_user`), giữ nguyên `--decision-index`.
+Ghi nội dung vào file tại `--file` rồi chạy đúng lệnh. Báo cáo vào timeline kể cả
+khi việc đã đóng, không mở chat, không tạo việc mới, không tăng vòng và không tự
+đánh thức agent kia. Receipt là `TRAODOI_REPORT_SAVED` sau exit `0`.
+
+Tin mới dùng `reply_protocol=2`; agent post mới có `consensus_protocol=1` để phân
+biệt thao tác agree với văn bản trích dẫn. Không di trú lịch sử. `reply_ack` vẫn
+nằm ngoài chỉ số tin/quyết định, không tốn vòng, không đánh thức agent khác.
 
 ---
 
@@ -220,10 +232,11 @@ Gõ yêu cầu và bấm **THẢO LUẬN** cạnh **GỬI**. Nút ghi một tin 
 ô nhập được khôi phục nguyên văn yêu cầu, không kèm marker.
 
 Chế độ hoạt động khi **tin mới nhất của chủ dự án** bắt đầu bằng `[THẢO LUẬN]`
-và chưa có tin agent nào sau đó bắt đầu bằng `[ĐỒNG THUẬN]`. Hai agent được
+và chưa có đồng thuận có cấu trúc bao phủ mọi tin bên ngoài snapshot của người gửi.
+Với lịch sử cũ chưa có `consensus_protocol`, giữ quy tắc nhãn ở đầu bài như trước. Hai agent được
 phản biện không giới hạn lượt trong chế độ này, dù quyền tranh luận thủ công
 đang tắt hoặc đã hết vòng. Ứng dụng suy ra chế độ từ lịch sử; không thêm trường
-trạng thái bền vững, không sửa vĩnh viễn `debate_allowed` hay `max_rounds`.
+trạng thái thảo luận riêng, không sửa vĩnh viễn `debate_allowed` hay `max_rounds`.
 
 Mỗi lượt phải thêm bằng chứng có thể đổi kết luận, bác một lập luận hoặc nhận
 sai. Trước khi đồng ý, kiểm phản ví dụ mạnh nhất; tách rõ dữ kiện đã kiểm,
@@ -238,7 +251,11 @@ LÀM**. Nếu thiếu bằng chứng, thống nhất điểm đang bị chặn v
 chứng. Thảo luận và đồng thuận chỉ tạo đề xuất; **không cấp quyền thực thi**.
 
 Tin **GỬI** thông thường tiếp theo dừng chế độ ngay; nút **THẢO LUẬN** khởi
-động lại. `[ĐỒNG THUẬN]` của agent kết thúc phiên thảo luận hiện tại. **CHỐT**,
+động lại. Agent dùng `TRAODOI_CONSENSUS_COMMAND` và đủ năm mục để đề nghị đồng
+thuận. Với bài mới, nhãn trong văn bản thường không tắt thảo luận. Lời dẫn trước
+khối được phép; mục bị thiếu, trống, chỉ nằm trong trích dẫn hoặc code fence bị
+từ chối. Đồng thuận ở snapshot cũ không tắt thảo luận khi còn tin mới của chủ dự
+án hoặc agent kia chưa được snapshot đó bao phủ. **CHỐT**,
 **ĐÓNG**, **MỞ LẠI** và **CHO THÊM 3 LƯỢT** là bốn hành động độc lập.
 
 ### Vòng chỉ đếm khi hai agent cãi nhau trực tiếp
@@ -348,7 +365,7 @@ trả lời, nên không có cớ quên.
 
 # Codex doc va tra loi
 python traodoi.py read --for codex
-# Sao chép TRAODOI_POST_COMMAND vừa sinh, chỉ thay placeholder nội dung;
+# Ghi UTF-8 vào TRAODOI_REPLY_FILE bằng công cụ ghi file; chạy nguyên lệnh;
 # ví dụ snapshot đầu tiên có --reply-through 1:
 python traodoi.py post 20260903-0900-loi-claim-v141 --from codex \
     --reply-through 1 --file dap.md
@@ -356,7 +373,8 @@ python traodoi.py post 20260903-0900-loi-claim-v141 --from codex \
 # Claude doc, dong y -> ghi nhan, cho chu du an chot
 python traodoi.py read --for claude
 python traodoi.py post 20260903-0900-loi-claim-v141 --from claude --agree \
-    --reply-through 2 --text "Bang chung 360=360 thuyet phuc. Dong y."
+    --reply-through 2 --file dong-thuan.md
+# dong-thuan.md phải có đủ 5 mục CHỐT/BẰNG CHỨNG/ĐÃ LOẠI/CHƯA CHẮC/CHỦ DỰ ÁN CẦN LÀM.
 
 # Chu du an chot (du hai agent dong y hay da het vong)
 python traodoi.py decide 20260903-0900-loi-claim-v141 \

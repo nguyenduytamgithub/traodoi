@@ -328,103 +328,32 @@ class ReplyCommandTests(TraoDoiCliTestCase):
 
 
 class UnattributedPostGuardTests(TraoDoiCliTestCase):
-    def run_correction_command(self, error):
-        command = error.split("Chạy đúng lệnh sau:\n", 1)[1].splitlines()[0]
-        invocation = command if os.name == "nt" else shlex.split(command)
-        result = subprocess.run(
-            invocation,
-            cwd=self.script.parent,
-            env=self.env,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-        )
-        if result.returncode != 0:
-            self.fail(result.stdout + result.stderr)
-        self.assertIn("TRAODOI_POST_SAVED", result.stdout)
-        return result
+    def test_missing_snapshot_requires_join_even_when_cursor_has_advanced(self):
+        for from_file in (False, True):
+            with self.subTest(from_file=from_file):
+                thread = self.new_thread("missing-file" if from_file else "missing-text")
+                self.join(thread)
+                path = self.home / "threads" / f"{thread}.jsonl"
+                before = path.read_bytes()
+                body_path = self.home / "prepared.txt"
+                body_path.write_text("Prepared answer", encoding="utf-8")
+                body_args = ("--file", str(body_path)) if from_file else ("--text", "Prepared answer")
+                denied = self.run_cli("post", thread, "--from", "codex", *body_args, success=False)
+                self.assertEqual(before, path.read_bytes())
+                error = denied.stdout + denied.stderr
+                self.assertIn("join", error.lower())
+                self.assertNotIn("--reply-through 1", error)
+                self.assertNotIn("Prepared answer", error)
+                self.assertNotIn("TRAODOI_POST_COMMAND=", error)
 
-    def test_missing_reply_through_rejects_text_before_append_with_exact_command(self):
-        thread = self.new_thread()
-        self.join(thread)
-        path = self.home / "threads" / f"{thread}.jsonl"
-        before = path.read_bytes()
-
-        denied = self.run_cli(
-            "post", thread, "--from", "codex",
-            "--text", "Prepared answer",
-            success=False,
-        )
-
-        self.assertEqual(before, path.read_bytes())
-        error = denied.stdout + denied.stderr
-        self.assertIn("--reply-through 1", error)
-        self.assertIn("--text", error)
-        self.assertIn("Prepared answer", error)
-
-        self.run_correction_command(error)
-        event = self.events(thread)[-1]
-        self.assertEqual(1, event["reply_through"])
-        self.assertEqual("Prepared answer", event["text"])
-
-    def test_missing_reply_through_rejects_file_before_append_with_exact_command(self):
-        thread = self.new_thread("file-reply")
-        self.join(thread, agent="claude")
-        reply_file = self.home / "reply with spaces.txt"
-        reply_file.write_text("Long answer", encoding="utf-8")
-        path = self.home / "threads" / f"{thread}.jsonl"
-        before = path.read_bytes()
-
-        denied = self.run_cli(
-            "post", thread, "--from", "claude", "--file", str(reply_file),
-            success=False,
-        )
-
-        self.assertEqual(before, path.read_bytes())
-        error = denied.stdout + denied.stderr
-        self.assertIn("--reply-through 1", error)
-        self.assertIn("--file", error)
-        self.assertIn(str(reply_file), error)
-
-        self.run_correction_command(error)
-        event = self.events(thread)[-1]
-        self.assertEqual(1, event["reply_through"])
-        self.assertEqual("Long answer", event["text"])
-
-    def test_actionable_command_uses_the_exe_launcher_without_python(self):
-        launcher = self.home / "TraoDoi.exe"
-        args = argparse.Namespace(
-            command_prefix=None,
-            thread="reply-work",
-            sender="codex",
-            agree=False,
-            file=None,
-        )
-
-        with patch.object(sys, "argv", [str(launcher)]):
-            command = traodoi._actionable_post_command(args, 7, "Answer")
-
-        self.assertTrue(
-            command.startswith(subprocess.list2cmdline([str(launcher.resolve())])),
-            command,
-        )
+    def test_generated_command_uses_exe_launcher_and_file_without_python(self):
+        args = argparse.Namespace(command_prefix=[str(self.home / "TraoDoi.exe")], agent="codex")
+        command = traodoi._assigned_report_command(args, "work", 7, "done")
+        self.assertIn("TraoDoi.exe", command)
         self.assertNotIn(str(Path(sys.executable).resolve()), command)
-        self.assertIn("--reply-through 7", command)
-
-    def test_missing_reply_through_without_delivered_cursor_requires_join(self):
-        thread = self.new_thread("unread-reply")
-        path = self.home / "threads" / f"{thread}.jsonl"
-        before = path.read_bytes()
-
-        denied = self.run_cli(
-            "post", thread, "--from", "codex", "--text", "Guessed answer",
-            success=False,
-        )
-
-        self.assertEqual(before, path.read_bytes())
-        error = denied.stdout + denied.stderr
-        self.assertIn("join", error.lower())
-        self.assertNotIn("--reply-through 1", error)
+        self.assertIn("--decision-index 7", command)
+        self.assertIn("--file", command)
+        self.assertNotIn("--text", command)
 
     def test_operator_post_never_requires_reply_through(self):
         thread = self.new_thread("operator-post")

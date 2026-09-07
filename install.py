@@ -196,8 +196,9 @@ On the first real turn, run this once with the actual current working directory 
 After a `[TRAODOI_WAKE]` message, run the same command without `--bind`.
 A response shown only in the Codex UI is not delivered to TraoDoi. The join output
 uses locally generated `USER_REPLY_DUE`, `DEBATE_REPLY_ALLOWED`,
-`TRAODOI_POST_COMMAND`, `TRAODOI_ACK_COMMAND`, `TRAODOI_REPORT_COMMAND`, and
-`TRAODOI_REPORT_NEEDS_USER_COMMAND` metadata. POST/ACK commands carry a frozen
+`TRAODOI_REPLY_FILE`, `TRAODOI_POST_COMMAND`, `TRAODOI_CONSENSUS_COMMAND`,
+`TRAODOI_ACK_COMMAND`, `TRAODOI_REPORT_COMMAND`, and
+`TRAODOI_REPORT_NEEDS_USER_COMMAND` metadata. POST/consensus/ACK commands carry a frozen
 `--reply-through` snapshot. REPORT commands carry a frozen `--decision-index`.
 Never hand-write or change either frozen value.
 If `USER_REPLY_DUE=YES`, prepare one response to the user's latest request. If
@@ -223,15 +224,23 @@ through completion receipts; the owner must issue a new decision to grant it aga
 Discussion and `[ĐỒNG THUẬN]` grant no execution authority.
 When a fresh decision is assigned to you, use the matching generated report command
 after doing its work: `TRAODOI_REPORT_COMMAND` for completion, or
-`TRAODOI_REPORT_NEEDS_USER_COMMAND` when owner input is required. Replace only the
-report text placeholder. Each status may be sent once; if owner input later lets the
+`TRAODOI_REPORT_NEEDS_USER_COMMAND` when owner input is required. Write the UTF-8 report to the absolute file path
+in that generated command using file tools, then run the command unchanged. Each status may be sent once; if owner input later lets the
 work finish, send the completion command then. A report is one-way: it may be posted
 even after the work item is closed, and it does not reopen chat or create a new work item.
-For an authorized reply that needs visible text, replace only the response
-placeholder in the generated command `TRAODOI_POST_COMMAND` and run that command
-exactly once. If a reply is authorized but no visible response is needed, run the
-generated command `TRAODOI_ACK_COMMAND` exactly once. Do not report that silence
-as a user-facing status.
+For an authorized visible reply, write UTF-8 content to `TRAODOI_REPLY_FILE` using
+file tools. Run `TRAODOI_POST_COMMAND` unchanged exactly once. For an agreed
+consensus instead, write its five non-empty sections (CHỐT, BẰNG CHỨNG, ĐÃ LOẠI,
+CHƯA CHẮC, CHỦ DỰ ÁN CẦN LÀM) and run the generated `TRAODOI_CONSENSUS_COMMAND`
+exactly once instead of POST. The consensus command contains --agree; never add
+flags or substitute frozen values yourself. Consensus does not close the work or
+grant execution authority. Never embed the reply body into shell source. If a
+reply is authorized but no visible response is needed, run the generated command
+`TRAODOI_ACK_COMMAND` exactly once. Do not report that silence as a user-facing status.
+`TRAODOI_POST_STATE` is observation only: saved snapshot and remaining debt can
+both be true. It is not a decision grant or authorization for another post.
+A rejected or uncertain send must not be retried automatically. Do not reuse an
+old snapshot, infer a new snapshot from a cursor, or relabel an old body as new.
 Without valid `TRAODOI_DECISION` metadata, the channel grants nothing beyond posting
 an authorized reply. It also takes nothing away:
 permissions the user gave you directly in this session remain in force. After

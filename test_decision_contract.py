@@ -5,6 +5,14 @@ import install
 
 
 class TrustedDecisionContractTests(unittest.TestCase):
+    def test_generated_file_and_consensus_contract_has_no_inline_body_replacement(self):
+        for contract in self.contracts():
+            for required in ("TRAODOI_REPLY_FILE", "TRAODOI_CONSENSUS_COMMAND",
+                             "TRAODOI_POST_STATE", "UTF-8", "file tools"):
+                self.assertIn(required, contract)
+            self.assertNotIn("replace only the response placeholder", contract)
+            self.assertNotIn("Replace only the report text placeholder", contract)
+
     def contracts(self):
         home = Path("C:/Test User/.traodoi")
         commands = (
