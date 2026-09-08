@@ -10,6 +10,7 @@ from contextlib import redirect_stdout, redirect_stderr
 from unittest.mock import Mock, patch
 
 import traodoi
+from test_access_support import inject_test_access
 import traodoi_bridge as bridge
 
 
@@ -19,6 +20,7 @@ class ReviewFollowupTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.home = Path(self.temp.name)
         traodoi._set_bus(self.home)
+        inject_test_access(self)
         traodoi._ensure_dirs()
         self.path = Path(traodoi._thread_path('work'))
         traodoi._append(self.path, {'kind': 'meta', 'id': 'work', 'title': 'Review',
@@ -138,7 +140,7 @@ class ReviewFollowupTests(unittest.TestCase):
 
     def test_concurrent_review_results_save_exactly_one(self):
         self.report()
-        command = [sys.executable, str(Path(traodoi.__file__).resolve()), '--home', str(self.home),
+        command = [sys.executable, str(Path(__file__).with_name("test_access_support.py").resolve()), '--home', str(self.home),
                    'report', 'work', '--from', 'claude', '--decision-index', '1',
                    '--review', '--text', 'Concurrent review']
         children = [subprocess.Popen(command + ['--status', status], stdout=subprocess.PIPE,

@@ -501,7 +501,7 @@ def wait_for_project_focus_ack(paths, project, *, expected_owner_instance,
             return False
         sleeper(interval)
 def wait_for_unread(paths, project, session, *, timeout=32390, interval=2,
-                    after=0, exclusive=False, channel=None):
+                    after=0, exclusive=False, channel=None, eligible=None):
     holder = session_lock(paths, session) if exclusive else None
     if exclusive and holder is None:
         return False
@@ -512,7 +512,8 @@ def wait_for_unread(paths, project, session, *, timeout=32390, interval=2,
             if not current: return False
             if channel and current != channel: channel, after = current, 0
             if (_pending_review(paths, "claude", current)
-                    or _unread_upto(paths, "claude", current) > after):
+                    or _unread_upto(paths, "claude", current) > after) and (
+                        eligible is None or eligible("claude", current)):
                 return True
             if time.monotonic() >= deadline:
                 return False
@@ -552,7 +553,7 @@ def resolve_codex_executable(*, local_app_data=None, which=shutil.which):
     candidates = [path for path in base.glob("*/codex.exe") if path.is_file()]
     return str(max(candidates, key=lambda path: path.stat().st_mtime)) if candidates else None
 def queue_codex_once(paths, project, *, after=0, attempted=0, executable=None,
-                     runner=subprocess.Popen):
+                     runner=subprocess.Popen, eligible=None):
     try:
         with _project_state_transaction(paths, project):
             state = _read_app(paths, project)
@@ -560,7 +561,8 @@ def queue_codex_once(paths, project, *, after=0, attempted=0, executable=None,
                     or not state.get("codex_session")):
                 return QueueResult(after, attempted, "IDLE")
             upto = _unread_upto(paths, "codex", state["channel"])
-            if not upto: return QueueResult(after, 0, "IDLE")
+            if not upto or eligible is not None and not eligible("codex", state["channel"]):
+                return QueueResult(after, 0, "IDLE")
             persisted = _read_codex_wake(paths, project)
             if (persisted
                     and persisted["channel"] == state["channel"]

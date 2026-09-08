@@ -28,12 +28,14 @@ import os
 import re
 import shutil
 import shlex
+import stat
 import subprocess
 import sys
 import time
 import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
+from traodoi_access import AccessController, AccessDenied, AccessEvidenceError, ThreadScope
 from traodoi_review import review_pending
 from traodoi_bridge import (InvalidStateError, QueueResult, RuntimePaths,
     acknowledge_project_focus, active_channel, bind_session, canonical_project,
@@ -69,6 +71,57 @@ CONSENSUS_FORMAT = (
       "Không nối lời dẫn vào tên mục; không thụt lề, không trích dẫn, không fence."
 )
 THINKING_LEASE_SECONDS = 300
+_ACCESS_CONTROLLER = None
+
+
+def configure_access(controller):
+    """Explicit runtime/test injection; no HOME-based exemption or default allow."""
+    global _ACCESS_CONTROLLER
+    previous, _ACCESS_CONTROLLER = _ACCESS_CONTROLLER, controller
+    return previous
+
+
+def _access_controller():
+    global _ACCESS_CONTROLLER
+    if _ACCESS_CONTROLLER is None:
+        try:
+            from traodoi_runtime import get_runtime
+            _ACCESS_CONTROLLER = get_runtime().controller
+        except Exception as error:
+            # Historical reads and exact retained reports remain available even
+            # when runtime initialization cannot establish a current entitlement.
+            def unavailable(_callback, failure=error):
+                raise AccessDenied("Access state is unavailable") from failure
+            return AccessController(unavailable)
+    return _ACCESS_CONTROLLER
+
+
+def _access_scope(thread_id, state):
+    path = Path(_thread_path(thread_id))
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+            or getattr(info, 'st_file_attributes', 0) & 0x400):
+        raise AccessEvidenceError("History is redirected or has multiple links")
+    identity = (info.st_dev, info.st_ino, getattr(info, 'st_birthtime_ns', 0))
+    return ThreadScope(os.path.normcase(str(Path(BUS).resolve())), state['project'], thread_id,
+                       hashlib.sha256(repr(identity).encode('ascii')).hexdigest())
+
+
+def _access_append(thread_id, events, record):
+    """Confirm the exact event before publishing any associated command."""
+    expected = list(events) + [record]
+    _append(_thread_path(thread_id), record)
+    _EVENTS_CACHE.pop(thread_id, None)
+    actual = _read_events(thread_id)
+    if actual != expected:
+        raise AccessEvidenceError("Access event append could not be confirmed")
+    events[:] = actual
+
+
+def _access_failure(error):
+    from traodoi_brand import EXPIRED_MESSAGE, STATE_UNAVAILABLE_MESSAGE
+    return SystemExit(STATE_UNAVAILABLE_MESSAGE if isinstance(error, AccessEvidenceError)
+                      or getattr(error, 'unavailable', False) else EXPIRED_MESSAGE)
 
 
 def _set_bus(home):
@@ -683,6 +736,7 @@ def reply_status(state, agent):
     self_messages = [item for item in indexed if item[1].get("from") == agent]
     other_messages = [
         item for item in indexed if item[1].get("from") not in ("user", agent)
+        and item[1].get("license_drain") is not True
     ]
     last_user = user_messages[-1] if user_messages else None
     last_self_index = self_messages[-1][0] if self_messages else 0
@@ -768,6 +822,45 @@ def actionable_for(state, agent, seen):
     )
 
 
+def licensed_actionable(agent, thread_id, *, seen=None, project=None):
+    """Observe wake eligibility without issuing grants or changing read cursors."""
+    try:
+        with _thread_write_transaction(thread_id):
+            events = _read_events(thread_id)
+            state = fold(events)
+            if not state or project is not None and state.get('project') != canonical_project(project):
+                return False
+            if seen is None:
+                seen = int(_load_cursor(agent).get(thread_id, 0))
+            if not actionable_for(state, agent, seen):
+                return False
+            controller = _access_controller()
+            try:
+                controller.new_work(lambda _snapshot: None)
+                return True
+            except AccessDenied:
+                pass
+            scope = _access_scope(thread_id, state)
+            discard = lambda _event: None  # All offers below are read-only.
+            reply = reply_status(state, agent)
+            if ((reply['user_reply_due'] or reply['debate_reply_allowed'])
+                    and controller.reply_offer(events, scope, agent,
+                        reply['reply_through_required'], len(state['messages']), discard,
+                        allow_issue=False) is not None):
+                return True
+            pending = review_pending(events, agent)
+            if (pending and controller.assignment_offer(events, scope, pending['executor'],
+                    pending['decision_index'], discard, allow_issue=False) is not None):
+                return True
+            return any(index > seen and message.get('kind') == 'decision'
+                and message.get('from') == 'user' and message.get('assignee') in (agent, 'both')
+                and controller.assignment_offer(events, scope, agent, index, discard,
+                    allow_issue=False) is not None
+                for index, message in enumerate(state['messages'], 1))
+    except (AccessDenied, OSError, ValueError, TypeError):
+        return False
+
+
 def counterpart(state, sender):
     others = {m.get("from") for m in state["messages"]
               if m.get("kind") == "message"} - {sender, "user"}
@@ -804,7 +897,10 @@ def _locked_thread_command(function):
     @wraps(function)
     def execute(args):
         with _thread_write_transaction(args.thread):
-            return function(args)
+            try:
+                return function(args)
+            except AccessDenied as error:
+                raise _access_failure(error) from error
     return execute
 
 
@@ -856,6 +952,17 @@ def _require_operator(args):
 
 
 def cmd_new(args):
+    # Determine one lock target before the machine gate; no event is created yet.
+    new_args = argparse.Namespace(**vars(args))
+    new_args.id = args.id or (datetime.now().strftime("%Y%m%d-%H%M") + "-" + _slug(args.title))
+    with _thread_write_transaction(new_args.id):
+        try:
+            return _access_controller().new_work(lambda _snapshot: _cmd_new_authorized(new_args))
+        except AccessDenied as error:
+            raise _access_failure(error) from error
+
+
+def _cmd_new_authorized(args):
     if not getattr(args, "from_gui", False):
         raise SystemExit("Chỉ chủ dự án được tạo việc bằng nút VIỆC MỚI trong GUI.")
     _ensure_dirs()
@@ -965,7 +1072,16 @@ def cmd_post(args):
     }
     if not is_operator and reply_through is not None:
         record["reply_through"] = reply_through
-    _append(_thread_path(args.thread), record)
+    append = lambda event: _access_append(args.thread, events, event)
+    controller = _access_controller()
+    if is_operator:
+        controller.new_work(lambda _snapshot: append(record))
+    else:
+        source = reply['reply_through_required']
+        if source is not None and source > reply_through:
+            source = None  # Active legacy POST may preserve an older snapshot.
+        controller.record_reply(events, _access_scope(args.thread, state), args.sender,
+                                source, reply_through, record, append)
     set_presence(args.sender, "idle")
     path = _thread_path(args.thread)
     if args.agree:
@@ -1036,10 +1152,12 @@ def cmd_ack(args):
             f"ở chỉ số {required}; hãy chạy join và dùng TRAODOI_ACK_COMMAND mới."
         )
     at = _now()
-    _append(_thread_path(args.thread), {
+    record = {
         "kind": "reply_ack", "from": args.sender, "at": at,
         "reply_through": through,
-    })
+    }
+    _access_controller().record_reply(events, _access_scope(args.thread, state), args.sender,
+        required, through, record, lambda event: _access_append(args.thread, events, event))
     _log_event(
         f"ACK  {args.thread} <- {args.sender} (im lang, khong tinh vong)"
     )
@@ -1093,12 +1211,15 @@ def cmd_report(args):
         )
     body = _text_from_args(args)
     at = _now()
-    _append(_thread_path(args.thread), {
+    record = {
         "kind": "report", "from": args.sender, "at": at,
         "report_type": "review" if is_review else "execution",
         "decision_index": decision_index, "status": args.status,
         "text": body,
-    })
+    }
+    proof_agent = pending['executor'] if is_review else args.sender
+    _access_controller().record_report(events, _access_scope(args.thread, state), proof_agent,
+        decision_index, record, lambda event: _access_append(args.thread, events, event))
     set_presence(args.sender, "idle")
     _log_event(
         f"REPORT {args.thread} <- {args.sender} decision={decision_index} "
@@ -1131,8 +1252,9 @@ def cmd_decide(args):
     body = _text_from_args(args)
     at = _now()
     path = _thread_path(args.thread)
-    _append(path, {"kind": "decision", "from": args.by, "at": at,
-                   "text": body, "assignee": assignee})
+    _access_controller().new_decision(events, _access_scope(args.thread, state),
+        {"kind": "decision", "from": args.by, "at": at, "text": body, "assignee": assignee},
+        lambda event: _access_append(args.thread, events, event))
     if state["status"] == "awaiting_decision":
         _append(path, {"kind": "meta_update", "at": at, "status": "open",
                        "reason": f"đã chốt bởi {args.by}, tiếp tục trao đổi"})
@@ -1173,10 +1295,10 @@ def cmd_reopen(args):
     active = active_thread_ids(state["project"], exclude=args.thread)
     if active:
         raise SystemExit(f"Dự án đang mở việc '{active[0]}'; hãy đóng việc đó trước.")
-    _append(_thread_path(args.thread), {
+    _access_controller().new_work(lambda _snapshot: _access_append(args.thread, events, {
         "kind": "meta_update", "at": _now(), "status": "open",
         "reason": "mở lại bởi chủ dự án",
-    })
+    }))
     _log_event(f"REOPEN {args.thread} <- user")
     print(f"Đã mở lại việc {args.thread}.")
     return 0
@@ -1445,6 +1567,43 @@ def _assigned_report_command(args, thread_id, decision_index, status, *, review=
     ])
 
 
+def _licensed_read_state(args, thread_id):
+    """Freeze any command grant under history -> machine lock, before output."""
+    with _thread_write_transaction(thread_id):
+        state = fold(_read_events(thread_id))
+        reply = reply_status(state, args.agent)
+        pending = review_pending(state['events'], args.agent)
+        decisions, grant = set(), None
+        if state['project'] != canonical_project(args.project):
+            return state, dict(reply, user_reply_due=False, debate_reply_allowed=False), None, decisions, grant
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*', thread_id):
+            # Preserve the existing visible warning for unsafe legacy command ids.
+            decisions = {index for index, event in enumerate(state['messages'], 1)
+                         if event.get('kind') == 'decision' and event.get('from') == 'user'
+                         and event.get('assignee') in (args.agent, 'both')}
+            return state, dict(reply, user_reply_due=False, debate_reply_allowed=False), None, decisions, grant
+        scope = _access_scope(thread_id, state)
+        events = state['events']
+        append = lambda event: _access_append(thread_id, events, event)
+        controller = _access_controller()
+        issue = not args.peek and not getattr(args, 'advisory', False)
+        for index, event in enumerate(state['messages'], 1):
+            if (event.get('kind') == 'decision' and event.get('from') == 'user'
+                    and event.get('assignee') in (args.agent, 'both')):
+                proof = controller.assignment_offer(events, scope, args.agent, index, append, allow_issue=issue)
+                if proof is not None:
+                    decisions.add(index)
+        if pending and controller.assignment_offer(events, scope, pending['executor'],
+                pending['decision_index'], append, allow_issue=issue) is None:
+            pending = None
+        if reply['user_reply_due'] or reply['debate_reply_allowed']:
+            grant = controller.reply_offer(events, scope, args.agent, reply['reply_through_required'],
+                                            len(state['messages']), append, allow_issue=issue)
+            if grant is None:
+                reply = dict(reply, user_reply_due=False, debate_reply_allowed=False)
+        return state, reply, pending, decisions, grant
+
+
 def _render_read(args):
     """Render unread content without committing its cursor."""
     agent = args.agent
@@ -1457,19 +1616,18 @@ def _render_read(args):
     output = io.StringIO()
     with redirect_stdout(output):
         for thread_id in thread_ids:
-            state = fold(_read_events(thread_id))
+            state, reply, pending, assigned_indices, reply_grant = _licensed_read_state(args, thread_id)
             if state.get("project") != project:
                 continue
             seen = int(cursor.get(thread_id, 0))
             fresh = [(i, m) for i, m in enumerate(state["messages"], start=1)
                      if getattr(args, "full", False)
                      or (i > seen and m.get("from") != agent)]
-            reply = reply_status(state, agent)
-            pending = review_pending(state["events"], agent)
             if not fresh and not (
                     reply["user_reply_due"] or reply["debate_reply_allowed"] or pending):
                 continue
-            if actionable_thread is None and actionable_for(state, agent, seen):
+            if actionable_thread is None and (reply['user_reply_due'] or reply['debate_reply_allowed']
+                    or pending or any(index > seen for index in assigned_indices)):
                 actionable_thread = thread_id
             found += max(1, len(fresh))
             print(context_banner(state))
@@ -1485,6 +1643,7 @@ def _render_read(args):
                     and msg.get("kind") == "decision" and msg.get("from") == "user"
                     and agent in ("codex", "claude")
                     and msg.get("assignee") in (agent, "both")
+                    and index in assigned_indices
                 )
                 if assigned_decision:
                     if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", thread_id):
@@ -1532,7 +1691,7 @@ def _render_read(args):
             ))
             if (not args.peek and not getattr(args, "advisory", False)
                     and (reply["user_reply_due"] or reply["debate_reply_allowed"])):
-                snapshot = len(state["messages"])
+                snapshot = reply_grant['snapshot']
                 body_file = _body_file(thread_id, agent, "post", snapshot)
                 post_parts = [*_reply_command_prefix(args), "--home", BUS,
                               "post", thread_id, "--from", agent,
@@ -1593,6 +1752,7 @@ def cmd_read(args):
             # Read-only fallback keeps diagnostics useful while preventing a
             # stale routine or hand-written command from taking read authority.
             read_args.peek = True
+            read_args.manage_presence = False
     return _deliver_read(read_args)
 
 
@@ -1700,7 +1860,8 @@ def cmd_hook(args):
         active_stop = event == "Stop" and payload.get("stop_hook_active")
         baseline = channel_message_count(paths, channel) if event == "SessionStart" or active_stop else 0
         if wait_for_unread(paths, project, session, timeout=args.timeout, after=baseline,
-                           exclusive=True, channel=channel):
+                           exclusive=True, channel=channel,
+                           eligible=lambda agent, tid: licensed_actionable(agent, tid, project=project)):
             print(f'[TRAODOI_WAKE] Run: "{sys.executable}" "{os.path.abspath(__file__)}" --home "{BUS}" join --as claude --project "{project}" --session "{session}"', file=sys.stderr)
             return 2
     except Exception: pass
@@ -1797,10 +1958,10 @@ def cmd_allow(args):
     events = _read_events(args.thread)
     if events is None:
         raise SystemExit(f"Khong tim thay thread: {args.thread}")
-    _append(_thread_path(args.thread), {
+    _access_controller().new_work(lambda _snapshot: _access_append(args.thread, events, {
         "kind": "meta_update", "at": _now(),
         "debate_allowed": bool(args.on),
-    })
+    }))
     _log_event(f"{'ALLOW' if args.on else 'DENY'} {args.thread} <- chu du an")
     print("Da CHO PHEP hai agent trao doi truc tiep."
           if args.on else
@@ -1822,11 +1983,11 @@ def cmd_extend(args):
     state = fold(events)
     add = max(1, int(args.rounds))
     new_limit = int(state["max_rounds"]) + add
-    _append(_thread_path(args.thread), {
+    _access_controller().new_work(lambda _snapshot: _access_append(args.thread, events, {
         "kind": "meta_update", "at": _now(),
         "max_rounds": new_limit,
         "reason": f"chu du an cho them {add} luot",
-    })
+    }))
     _log_event(f"EXTEND {args.thread} +{add} luot -> {new_limit}")
     print(f"Da nang gioi han len {new_limit} luot moi ben.")
     return 0
@@ -1843,9 +2004,19 @@ def cmd_next(args):
     deadline = time.time() + max(0, int(args.timeout)) if args.timeout else None
     set_presence(agent, "idle")
     while True:
+        session = getattr(args, 'session', None)
+        try:
+            channel = (active_channel(RuntimePaths(Path(BUS)), agent, args.project, session)
+                       if session else None)
+        except (InvalidStateError, OSError, json.JSONDecodeError):
+            channel = None
+        if not channel:
+            return cmd_read(argparse.Namespace(**(vars(args) | {
+                'peek': True, 'full': False, 'manage_presence': False,
+            })))
         cursor = _load_cursor(agent)
         actionable_thread = None
-        for thread_id in thread_ids_for_project(args.project):
+        for thread_id in (channel,):
             state = fold(_read_events(thread_id))
             # KHONG duoc bo qua thread da dong: quyet dinh cua chu du an
             # thuong duoc ghi khi thread vua dong (hai agent dong thuan xong).
@@ -1856,20 +2027,20 @@ def cmd_next(args):
                      if i > seen and m.get("from") != agent]
             if not fresh:
                 if (actionable_thread is None
-                        and actionable_for(state, agent, seen)):
+                        and licensed_actionable(agent, thread_id, seen=seen, project=args.project)):
                     actionable_thread = thread_id
                 continue
-            return _deliver_read(argparse.Namespace(
+            return cmd_read(argparse.Namespace(
                 agent=agent, project=args.project, thread=thread_id,
-                full=False, peek=False, quiet=args.quiet,
+                full=False, peek=False, quiet=args.quiet, session=session,
                 manage_presence=True,
                 output_writer=getattr(args, "output_writer", None),
                 command_prefix=getattr(args, "command_prefix", None),
             ))
         if actionable_thread:
-            return _deliver_read(argparse.Namespace(
+            return cmd_read(argparse.Namespace(
                 agent=agent, project=args.project, thread=actionable_thread,
-                full=False, peek=False, quiet=args.quiet,
+                full=False, peek=False, quiet=args.quiet, session=session,
                 manage_presence=True,
                 output_writer=getattr(args, "output_writer", None),
                 command_prefix=getattr(args, "command_prefix", None),
@@ -2066,9 +2237,13 @@ def cmd_view(args):
         from tkinter import filedialog, messagebox, ttk
     except ImportError:
         raise SystemExit("Không có tkinter trên máy này.")
+    from traodoi_brand import DISPLAY_NAME
+    from traodoi_gui_license import attach_license_ui
+    from traodoi_runtime import get_runtime
+    from install import VERSION
     bridge_paths = RuntimePaths(Path(BUS))
     root = tk.Tk()
-    root.title("Trao đổi - Claude / Codex")
+    root.title(DISPLAY_NAME)
     # Do kich thuoc THAT cua man hinh roi tru taskbar. Truoc day dat cung
     # 1280x920 nen tren man hinh thap thi khung duoi bi day xuong duoi
     # taskbar, chu du an khong thay nut nao.
@@ -2100,6 +2275,12 @@ def cmd_view(args):
 
     top = tk.Frame(root)
     top.pack(fill="x", padx=8, pady=6)
+    license_callbacks = {}
+    runtime_context = getattr(args, 'runtime_context', None)
+    license_session = attach_license_ui(
+        root, top, (lambda: runtime_context) if runtime_context is not None else get_runtime,
+        version=VERSION, on_change=lambda session:
+            license_callbacks.get('changed', lambda: None)())
     status_var = tk.StringVar(value="...")
     tk.Label(top, textvariable=status_var, font=("Segoe UI", 14, "bold"),
              anchor="w").pack(side="left")
@@ -2152,7 +2333,7 @@ def cmd_view(args):
             state_ref["window_lock"].close()
         root.destroy()
         raise SystemExit(f"Không mở được dự án: {exc}")
-    root.title(f"TraoDoi — {Path(project).name}")
+    root.title(f"{DISPLAY_NAME} — {Path(project).name}")
     tk.Button(top, text="MỞ DỰ ÁN KHÁC...", command=lambda: open_project()).pack(
         side="right", padx=8)
 
@@ -2220,6 +2401,10 @@ def cmd_view(args):
 
     def send_say(_event=None, *, discussion=False):
         """Enter = gui. Shift+Enter = xuong dong."""
+        license_session.refresh_status()
+        if not license_session.active:
+            chat_msg_var.set(license_session.message)
+            return "break"
         body_text = say.get("1.0", "end").strip()
         if not body_text:
             return "break"
@@ -2316,6 +2501,9 @@ def cmd_view(args):
     tk.Label(chat, text="THẢO LUẬN: bàn đến khi đồng thuận, không giới hạn lượt. "
              "GỬI dừng chế độ; THẢO LUẬN bật lại.", anchor="w").pack(fill="x", padx=6)
     def arm_new():
+        if not license_session.active:
+            chat_msg_var.set(license_session.message)
+            return
         state_ref["pending_new"] = True
         state_ref["sig"] = None
         say.configure(state="normal")
@@ -2335,8 +2523,8 @@ def cmd_view(args):
         else:
             arm_new()
 
-    tk.Button(crow, text="Việc mới", width=10, height=2,
-              command=toggle_new).pack(side="left", padx=(6, 0))
+    new_btn = tk.Button(crow, text="Việc mới", width=10, height=2, command=toggle_new)
+    new_btn.pack(side="left", padx=(6, 0))
     chat_msg = tk.Label(chat, textvariable=chat_msg_var, anchor="w",
                         fg="#157a3a", font=("Segoe UI", 12, "bold"))
     chat_msg.pack(fill="x", padx=6)
@@ -2374,6 +2562,10 @@ def cmd_view(args):
              fg="#b00020").pack(fill="x", padx=6)
 
     def do_decide():
+        license_session.refresh_status()
+        if not license_session.active:
+            msg_var.set(license_session.message)
+            return
         thread_id = state_ref["current"]
         if not thread_id:
             msg_var.set("Chưa chọn việc nào.")
@@ -2406,6 +2598,10 @@ def cmd_view(args):
     decide_btn.pack(side="left")
 
     def toggle_debate():
+        license_session.refresh_status()
+        if not license_session.active:
+            msg_var.set(license_session.message)
+            return
         thread_id = state_ref.get("current")
         if not thread_id:
             msg_var.set("Chưa chọn việc nào.")
@@ -2424,6 +2620,10 @@ def cmd_view(args):
     debate_btn.pack(side="left", padx=(6, 0))
 
     def extend_rounds():
+        license_session.refresh_status()
+        if not license_session.active:
+            msg_var.set(license_session.message)
+            return
         thread_id = state_ref.get("current")
         if not thread_id:
             msg_var.set("Chưa chọn việc nào.")
@@ -2468,6 +2668,10 @@ def cmd_view(args):
             msg_var.set(str(exc))
 
     def reopen_item():
+        license_session.refresh_status()
+        if not license_session.active:
+            msg_var.set(license_session.message)
+            return
         thread_id = state_ref.get("current")
         if not thread_id:
             msg_var.set("Chưa chọn việc nào.")
@@ -2546,6 +2750,10 @@ def cmd_view(args):
         controls = work_item_controls(
             state, pending_new=bool(state_ref.get("pending_new")),
         )
+        if not license_session.active:
+            for action in ('chat', 'discussion', 'decide', 'reopen'):
+                controls[action] = False
+        new_btn.configure(state='normal' if license_session.active else 'disabled')
         say.configure(state="normal" if controls["chat"] else "disabled")
         send_btn.configure(state="normal" if controls["chat"] else "disabled")
         discussion_btn.configure(
@@ -2560,8 +2768,8 @@ def cmd_view(args):
             state="normal" if controls["reopen"] else "disabled",
         )
         closed = bool(state and state.get("status") == "closed")
-        debate_btn.configure(state="disabled" if closed else "normal")
-        extend_btn.configure(state="disabled" if closed else "normal")
+        debate_btn.configure(state="disabled" if closed or not license_session.active else "normal")
+        extend_btn.configure(state="disabled" if closed or not license_session.active else "normal")
         active_elsewhere = bool(
             closed and active_thread_ids(
                 state_ref["project"], exclude=state.get("id"),
@@ -2571,6 +2779,9 @@ def cmd_view(args):
             back_active_btn.pack(side="left", padx=(6, 0))
         else:
             back_active_btn.pack_forget()
+
+    license_callbacks['changed'] = lambda: apply_item_controls(
+        fold(_read_events(state_ref['current'])) if state_ref.get('current') else None)
 
     def refresh():
         write_project_window_owner(
@@ -2682,7 +2893,9 @@ def cmd_view(args):
         if thread_id:
             prior = state_ref["queued"].get(thread_id, QueueResult(0, 0, "IDLE"))
             queued = queue_codex_once(bridge_paths, state_ref["project"], after=prior.queued,
-                                      attempted=prior.attempted)
+                                      attempted=prior.attempted,
+                                      eligible=lambda agent, tid: licensed_actionable(
+                                          agent, tid, project=state_ref["project"]))
             if (queued.status, prior.status, queued.attempted) == \
                     ("IDLE", "WAKE_ERROR", prior.attempted): queued = prior
             state_ref["queued"][thread_id] = queued
@@ -2808,6 +3021,7 @@ def cmd_view(args):
             root.after(max(1000, int(args.interval) * 1000), safe_refresh)
 
     def close_view():
+        license_session.close()
         try:
             touch_app(bridge_paths, state_ref["project"],
                       state_ref["current"] or "", pid=os.getpid(), now=0)
@@ -2824,8 +3038,11 @@ def cmd_view(args):
         root.destroy()
 
     root.protocol("WM_DELETE_WINDOW", close_view)
-    safe_refresh()
-    root.mainloop()
+    try:
+        safe_refresh()
+        root.mainloop()
+    finally:
+        license_session.close()
     return 0
 
 
@@ -2979,6 +3196,7 @@ def build_parser():
     nx = sub.add_parser("next", help="CHAN cho toi khi co viec, in ra roi thoat")
     nx.add_argument("--project", required=True)
     nx.add_argument("--for", dest="agent", required=True, choices=AGENTS)
+    nx.add_argument("--session", help="Phiên app đang sở hữu; thiếu/sai thì chỉ xem trước")
     nx.add_argument("--interval", type=int, default=3)
     nx.add_argument("--timeout", type=int, default=0,
                     help="0 = chờ mãi mãi")
@@ -3002,9 +3220,13 @@ def build_parser():
     return p
 
 
-def main(argv=None, *, output_writer=None, command_prefix=None):
+def main(argv=None, *, output_writer=None, command_prefix=None, access_controller=None):
     args = build_parser().parse_args(argv)
     _set_bus(args.home)
+    if access_controller is not None:
+        configure_access(access_controller)
+    else:
+        _access_controller()
     args.output_writer = output_writer
     args.command_prefix = command_prefix
     return args.func(args) or 0

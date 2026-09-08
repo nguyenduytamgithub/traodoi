@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import patch
 
 import traodoi
+from test_access_support import inject_test_access
 import traodoi_bridge
 
 
@@ -129,10 +130,11 @@ class TraoDoiCliTestCase(unittest.TestCase):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp_dir.cleanup)
         self.home = Path(self.temp_dir.name)
-        self.script = Path(__file__).with_name("traodoi.py")
+        self.script = Path(__file__).with_name("test_access_support.py")
         self.env = os.environ.copy()
         self.env["TRAODOI_HOME"] = str(self.home)
         traodoi._set_bus(self.home)
+        inject_test_access(self)
 
     def run_cli(self, *args, success=True):
         result = subprocess.run(

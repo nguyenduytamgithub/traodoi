@@ -69,9 +69,13 @@ class ShellTransportMixin:
         path = self.home / "threads" / (thread + ".jsonl")
         path.write_text("".join(json.dumps(event, ensure_ascii=False) + "\n"
                                 for event in events), encoding="utf-8")
+        from traodoi_bridge import RuntimePaths, touch_app, bind_session
+        paths = RuntimePaths(self.home)
+        touch_app(paths, self.home / thread, thread)
+        bind_session(paths, 'codex', self.home / thread, 'transport-fixture')
         output = self.run_cli(
             "next", "--for", "codex", "--project", str(self.home / thread),
-            "--timeout", "1", "--quiet",
+            "--timeout", "1", "--quiet", "--session", "transport-fixture",
         )
         return path, output
 
@@ -180,7 +184,7 @@ class ShellTransportMixin:
 
 @unittest.skipUnless(os.name == "nt" and GIT_BASH.is_file(), "Windows and Git Bash required")
 class SourceCommandTransportTests(ShellTransportMixin, unittest.TestCase):
-    command_prefix = [sys.executable, str(Path(__file__).with_name("traodoi.py").resolve())]
+    command_prefix = [sys.executable, str(Path(__file__).with_name("test_access_support.py").resolve())]
 
 
 if __name__ == "__main__":

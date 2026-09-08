@@ -18,6 +18,7 @@ import unittest
 from unittest.mock import patch
 
 import traodoi
+from test_access_support import inject_test_access
 from test_reply_attribution import command_source
 from traodoi_bridge import InvalidStateError, RuntimePaths, session_lock
 
@@ -27,10 +28,11 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp_dir.cleanup)
         self.home = Path(self.temp_dir.name)
-        self.script = Path(__file__).with_name("traodoi.py")
+        self.script = Path(__file__).with_name("test_access_support.py")
         self.env = os.environ.copy()
         self.env["TRAODOI_HOME"] = str(self.home)
         traodoi._set_bus(self.home)
+        inject_test_access(self)
 
     def run_cli(self, *args, success=True):
         result = subprocess.run(
@@ -519,10 +521,14 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             thread="next-decision", by="user", assignee="codex",
             text="Lam theo quyet dinh", file=None,
         ))
+        from traodoi_bridge import touch_app, bind_session
+        paths = RuntimePaths(self.home)
+        touch_app(paths, project, "next-decision")
+        bind_session(paths, "codex", project, "next-owned")
 
         traodoi.cmd_next(argparse.Namespace(
             agent="codex", project=str(project), interval=0,
-            timeout=1, quiet=True,
+            timeout=1, quiet=True, session="next-owned",
         ))
 
         self.assertEqual("thinking", traodoi.get_presence("codex")["state"])
@@ -534,11 +540,15 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             "next-reply-debt", project, text="Can Claude tra loi",
         )
         traodoi._save_cursor("claude", {"next-reply-debt": 1})
+        from traodoi_bridge import touch_app, bind_session
+        paths = RuntimePaths(self.home)
+        touch_app(paths, project, "next-reply-debt")
+        bind_session(paths, "claude", project, "next-owned")
         delivered = []
 
         traodoi.cmd_next(argparse.Namespace(
             agent="claude", project=str(project), interval=0,
-            timeout=1, quiet=True, output_writer=delivered.append,
+            timeout=1, quiet=True, output_writer=delivered.append, session="next-owned",
             command_prefix=None,
         ))
 
@@ -615,7 +625,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             self.assertIn("ĐANG XỬ LÝ QUÁ 5 PHÚT", traodoi.presence_line())
 
     def test_view_uses_semantic_nudges(self):
-        tree = ast.parse(self.script.read_text(encoding="utf-8"))
+        tree = ast.parse(Path(traodoi.__file__).read_text(encoding="utf-8"))
         functions = {
             node.name: node for node in tree.body
             if isinstance(node, ast.FunctionDef)
@@ -626,7 +636,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         self.assertNotIn("pending_for(agent", view_source)
 
     def test_view_state_error_resets_nudge_background_to_red(self):
-        tree = ast.parse(self.script.read_text(encoding="utf-8"))
+        tree = ast.parse(Path(traodoi.__file__).read_text(encoding="utf-8"))
         functions = {
             node.name: node for node in tree.body
             if isinstance(node, ast.FunctionDef)
@@ -636,7 +646,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         self.assertIn("nudge.configure(bg='#b00020')", view_source)
 
     def test_watch_and_gui_route_through_project_filter(self):
-        tree = ast.parse(self.script.read_text(encoding="utf-8"))
+        tree = ast.parse(Path(traodoi.__file__).read_text(encoding="utf-8"))
         functions = {
             node.name: node for node in tree.body
             if isinstance(node, ast.FunctionDef)
@@ -649,7 +659,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         self.assertIn("thread_ids_for_project(state_ref['project'])", view_source)
 
     def test_view_never_schedules_an_unguarded_refresh(self):
-        tree = ast.parse(self.script.read_text(encoding="utf-8"))
+        tree = ast.parse(Path(traodoi.__file__).read_text(encoding="utf-8"))
         view = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
                     and node.name == "cmd_view")
         scheduled = [
@@ -754,8 +764,12 @@ class TraoDoiGovernanceTests(unittest.TestCase):
 
         with patch.dict(sys.modules, {"tkinter": fake_tk}), \
                 patch.object(traodoi, "semantic_nudge", side_effect=semantic_nudge):
+            from unittest.mock import Mock
+            runtime = Mock()
+            runtime.status.return_value = dict(device_id='a' * 64, used_ms=0,
+                trial_expired=False, activation_active=False, activation_expires=None, error=None)
             result = traodoi.cmd_view(argparse.Namespace(
-                interval=2, project=str(project)))
+                interval=2, project=str(project), runtime_context=runtime))
 
         error_log = self.home / "view_error.log"
         self.assertEqual(0, result)
@@ -962,13 +976,13 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         self.assertIn(expected, listed.getvalue())
         self.assertIn(expected, read.getvalue())
         self.assertEqual(expected, traodoi.legacy_notice())
-        tree = ast.parse(self.script.read_text(encoding="utf-8"))
+        tree = ast.parse(Path(traodoi.__file__).read_text(encoding="utf-8"))
         view = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
                     and node.name == "cmd_view")
         self.assertIn("legacy_notice()", ast.unparse(view))
 
     def test_user_visible_copy_uses_vietnamese_diacritics(self):
-        tree = ast.parse(self.script.read_text(encoding="utf-8"))
+        tree = ast.parse(Path(traodoi.__file__).read_text(encoding="utf-8"))
         functions = {
             node.name: node for node in tree.body
             if isinstance(node, ast.FunctionDef)
@@ -981,9 +995,11 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             for node in ast.walk(functions[function_name])
             if isinstance(node, ast.Constant) and isinstance(node.value, str)
         )
+        from traodoi_brand import DISPLAY_NAME
+        self.assertEqual("ClaudeGPT - MÃI LÀ ANH EM", DISPLAY_NAME)
+        self.assertIn("root.title(DISPLAY_NAME)", ast.unparse(functions["cmd_view"]))
         replacements = (
             ("Khong co tkinter tren may nay.", "Không có tkinter trên máy này."),
-            ("Trao doi - Claude / Codex", "Trao đổi - Claude / Codex"),
             ("Cac viec", "Các việc"),
             ("DA DONG", "ĐÃ ĐÓNG"),
             ("TAT CA", "TẤT CẢ"),
@@ -1040,7 +1056,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         cli_copy = "\n".join(
             node.value
             for function_name in (
-                "cmd_new",
+                "cmd_new", "_cmd_new_authorized",
                 "cmd_post",
                 "cmd_decide",
                 "cmd_close",
@@ -1944,7 +1960,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         self.assertIn("QUAY VỀ VIỆC ĐANG MỞ", source)
 
     def test_view_wires_separate_close_and_reopen_callbacks(self):
-        tree = ast.parse(self.script.read_text(encoding="utf-8"))
+        tree = ast.parse(Path(traodoi.__file__).read_text(encoding="utf-8"))
         view = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
                     and node.name == "cmd_view")
         nested = {

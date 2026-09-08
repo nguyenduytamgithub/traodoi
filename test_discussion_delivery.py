@@ -94,7 +94,7 @@ class DiscussionDeliveryTests(TraoDoiCliTestCase):
         thread = self.new_thread("lock-case")
         before = self.events(thread)
         with traodoi._thread_write_transaction(thread):
-            code = "import traodoi; traodoi.THREAD_WRITE_TIMEOUT=.05; traodoi.main()"
+            code = "import traodoi; from test_access_support import inject_test_access; inject_test_access(); traodoi.THREAD_WRITE_TIMEOUT=.05; traodoi.main()"
             result = subprocess.run([sys.executable, "-c", code, "post", thread.upper(),
                                      "--from", "codex", "--reply-through", "1", "--text", "Alias"],
                                     cwd=self.script.parent, env=self.env, capture_output=True,
@@ -143,6 +143,8 @@ def gated(path, record):
             time.sleep(.01)
     return original(path, record)
 traodoi._append = gated
+from test_access_support import inject_test_access
+inject_test_access()
 traodoi.main(['ack', sys.argv[3], '--from', 'codex', '--reply-through', '1'])
 """
         child = subprocess.Popen([sys.executable, "-c", code, str(ready), str(release), thread],
@@ -173,7 +175,7 @@ traodoi.main(['ack', sys.argv[3], '--from', 'codex', '--reply-through', '1'])
                                              "thread-write:" + os.path.normcase(os.path.abspath(traodoi._thread_path(thread))))
         self.assertIsNotNone(holder)
         try:
-            code = "import traodoi; traodoi.THREAD_WRITE_TIMEOUT=.05; traodoi.main()"
+            code = "import traodoi; from test_access_support import inject_test_access; inject_test_access(); traodoi.THREAD_WRITE_TIMEOUT=.05; traodoi.main()"
             result = subprocess.run([sys.executable, "-c", code, "post", thread,
                                      "--from", "codex", "--reply-through", "1",
                                      "--text", "Busy"], cwd=self.script.parent, env=self.env,

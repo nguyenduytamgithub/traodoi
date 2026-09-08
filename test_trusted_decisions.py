@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import traodoi
+from test_access_support import inject_test_access
 from test_reply_attribution import command_source
 import traodoi_exe
 
@@ -20,6 +21,7 @@ class TrustedDecisionTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.home = Path(temp.name)
         traodoi._set_bus(self.home)
+        inject_test_access(self)
         self.create_fixture('work', 'Việc', 'Yêu cầu')
         paths = traodoi.RuntimePaths(self.home)
         traodoi.touch_app(paths, self.home, 'work', pid=123)
@@ -65,7 +67,7 @@ class TrustedDecisionTests(unittest.TestCase):
                     '--session', agent + '-1', '--bind')
         else:
             args = (route, '--for', agent, '--project', str(self.home))
-            if route == 'read':
+            if route in ('read', 'next'):
                 args += ('--session', agent + '-1')
             if route == 'next':
                 args += ('--timeout', '1')
@@ -293,6 +295,7 @@ class TrustedDecisionTests(unittest.TestCase):
         tree = ast.parse(Path(traodoi.__file__).read_text(encoding='utf-8'))
         view = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'cmd_view')
         function = next(n for n in view.body if isinstance(n, ast.FunctionDef) and n.name == name)
+        bindings.setdefault('license_session', Mock(active=True, message='', refresh_status=Mock()))
         env = dict(vars(traodoi), **bindings)
         exec(compile(ast.Module(body=[function], type_ignores=[]), '<GUI callback>', 'exec'), env)
         return env[name]
