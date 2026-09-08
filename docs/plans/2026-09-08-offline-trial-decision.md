@@ -36,12 +36,33 @@ cao hơn mọi dòng khác nhau trong hai bản đó.
   với lỗi thời lượng của runner. Reboot thật giữ 6.064 ms, chỉ cộng lần mở mới
   3.210 ms thành 9.274 ms. Bản sản phẩm vẫn cần nghiệm thu riêng ở F.
 - [x] A2: EXE crypto độc lập chấp nhận chữ ký đúng, từ chối payload/chữ ký sai.
-- [ ] B: adapter định danh, sổ bền vững và các đường ghi/đọc lỗi.
-- [ ] C: tích hợp giờ mở app, sleep không tính, hợp thời gian nhiều cửa sổ.
-- [ ] D: kiểm quyền GUI/CLI, drain báo cáo đúng phạm vi, key ký hợp lệ/sai/hết hạn.
-- [ ] E: đổi tên hiển thị, hướng dẫn/NDT, metadata/shortcut; giữ hook và manifest.
+- [x] B: adapter định danh, sổ bền vững và các đường ghi/đọc lỗi.
+- [x] C: tích hợp giờ mở app, sleep không tính, hợp thời gian nhiều cửa sổ.
+- [x] D: kiểm quyền GUI/CLI, drain báo cáo đúng phạm vi, key ký hợp lệ/sai/hết hạn.
+- [x] E: đổi tên hiển thị, hướng dẫn/NDT, metadata/shortcut; giữ hook và manifest.
 - [ ] F: toàn bộ test, build CLI/GUI/Setup, verifier, nghiệm thu cài lại,
   kiểm gói không chứa khóa riêng/dữ liệu cá nhân, Claude review kết quả thực tế.
+
+B–E đánh dấu phần triển khai đã qua test và review source; nghiệm thu bản đóng
+gói trên máy chính vẫn thuộc F. Windows mutex đã chứng minh ownership xuyên tài
+khoản thường khi đóng/crash/thread chủ kết thúc, thay mô hình file lock ban đầu;
+xem `docs/acceptance/2026-09-08-mutex-evidence.md`. Không dùng PID/TTL riêng làm
+bằng chứng một cửa sổ đã chết.
+
+Source hiện tại: toàn bộ **540 tests, 100.612s, OK**, log riêng
+`.local-test/final-product-suite-green.log`. Các phần adapter, ledger, meter,
+key, access, GUI và packaging đã qua review spec/chất lượng. Lỗi `next` thiếu
+session từng cho đọc tiêu thụ đã sửa thành preview; lỗi cache trạng thái khởi tạo
+thất bại đã sửa và kiểm phục hồi đến handler thật. Đây chưa phải review Claude
+hoặc kết luận nghiệm thu Setup; quá trình build/nghiệm thu F đang tiếp tục.
+
+Bản đóng gói đã build và qua nghiệm thu A/B thật: 16 lệnh con đều exit 0,
+membership 1→2→1→0, dùng thêm 21.981 ms đúng một lần; cài lại giữ nguyên shared
+blob và mirror của từng tài khoản. Xem
+`docs/acceptance/2026-09-08-product-package-evidence.md` để đối chiếu các lần
+runner thất bại trước đó và giới hạn bằng chứng. F còn chờ Claude review.
+Tài khoản/tác vụ/quyền thử đã xóa; 11 hồ sơ đang được Windows giữ nguyên khi còn
+Loaded, chờ lựa chọn khởi động lại của chủ máy để dọn nốt an toàn.
 
 A1/A2 là điều kiện đi trước phần triển khai đầy đủ. Nếu thiếu môi trường hoặc
 phép thử không đạt, hoàn tất bằng chứng có thể thu được và báo đúng phần bị chặn;
