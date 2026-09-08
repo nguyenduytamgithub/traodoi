@@ -88,8 +88,28 @@ _PRIVATE_PEM = re.compile(
 )
 
 
-def _check_private_bytes(path):
-    data = Path(path).read_bytes().lower()
+# cryptography 49.0.0 Windows x64 wheel: _rust.pyd matches its installed
+# RECORD SHA-256 and the unmodified runtime copy (9,907,712 bytes). Its Rust
+# dependency source locations name upstream CI, not this project's machine.
+_UPSTREAM_SCAN_ALLOWLIST = {
+    ('cryptography/hazmat/bindings/_rust.pyd',
+     '813b101f70efb79c388239ce82ac891e195a1e19eeaeb43c32d9bf425e7b51b8'): (
+        b'C:\\Users\\runneradmin\\.cargo\\registry\\src\\'
+        b'index.crates.io-1949cf8c6b5b557f\\',
+    ),
+}
+
+
+def _check_private_bytes(path, *, runtime_name=None):
+    original = Path(path).read_bytes()
+    data = original.lower()
+    prefixes = _UPSTREAM_SCAN_ALLOWLIST.get(
+        (runtime_name, hashlib.sha256(original).hexdigest()), (),
+    )
+    for prefix in prefixes:
+        # Normalize only the scan input; every check below still runs and the
+        # shipped DLL/manifest remain byte-for-byte identical to the wheel.
+        data = data.replace(prefix.lower(), b'')
     if any(marker in data for marker in _private_markers()):
         raise ArtifactPolicyError(f"Artifact chứa đường dẫn hoặc tên dự án riêng: {path}")
     if _THREAD_ASCII.search(data) or _THREAD_UTF16.search(data):
@@ -119,7 +139,7 @@ def verify_runtime_tree(runtime_dir):
         raise ArtifactPolicyError(str(exc)) from exc
     for name in manifest["files"]:
         _check_runtime_name(name)
-        _check_private_bytes(runtime_dir / Path(*name.split("/")))
+        _check_private_bytes(runtime_dir / Path(*name.split("/")), runtime_name=name)
     return manifest
 
 

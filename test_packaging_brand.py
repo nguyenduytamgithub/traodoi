@@ -1,4 +1,5 @@
 """Packaging contracts: temporary files only, every subprocess forbidden."""
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -125,6 +126,55 @@ class PackagingBrandTests(unittest.TestCase):
         # Crypto libraries may contain PEM delimiter literals; they are not secrets.
         artifact.write_bytes(b'-----BEGIN PRIVATE KEY-----')
         build_exe._check_private_bytes(artifact)
+
+    def scan_upstream_fixture(self, payload, *, name=None, approved_payload=None):
+        rust_name = 'cryptography/hazmat/bindings/_rust.pyd'
+        prefix = (b'C:\\Users\\runneradmin\\.cargo\\registry\\src\\'
+                  b'index.crates.io-1949cf8c6b5b557f\\')
+        approved = payload if approved_payload is None else approved_payload
+        allowlist = {(rust_name, hashlib.sha256(approved).hexdigest()): (prefix,)}
+        runtime = Path(tempfile.mkdtemp(prefix='upstream-runtime-', dir=self.root))
+        artifact = runtime / (name or rust_name)
+        artifact.parent.mkdir(parents=True, exist_ok=True)
+        artifact.write_bytes(payload)
+        manifest = traodoi_exe.create_runtime_manifest(runtime, version='1', build_id='test')
+        traodoi_exe.write_runtime_manifest(runtime, manifest)
+        with patch.object(build_exe, '_UPSTREAM_SCAN_ALLOWLIST', allowlist, create=True):
+            build_exe.verify_runtime_tree(runtime)
+        self.assertEqual(payload, artifact.read_bytes())
+
+    def test_verified_upstream_prefix_is_ignored_only_in_scan_input(self):
+        self.scan_upstream_fixture(
+            b'C:\\Users\\runneradmin\\.cargo\\registry\\src\\'
+            b'index.crates.io-1949cf8c6b5b557f\\crate\\source.rs\x00wheel'
+        )
+
+    def test_upstream_exception_rejects_changed_bytes_and_private_append(self):
+        approved = (b'C:\\Users\\runneradmin\\.cargo\\registry\\src\\'
+                    b'index.crates.io-1949cf8c6b5b557f\\crate\\source.rs\x00wheel')
+        for payload in (approved[:-1] + b'X', approved + b'\x00',
+                        approved + b'C:\\Users\\Admin\\private-file',
+                        approved.replace(b'runneradmin\\', b'runneradmin-other\\')):
+            with self.subTest(payload=payload), self.assertRaises(build_exe.ArtifactPolicyError):
+                self.scan_upstream_fixture(payload, approved_payload=approved)
+
+    def test_upstream_exception_rejects_wrong_relative_artifact(self):
+        payload = (b'C:\\Users\\runneradmin\\.cargo\\registry\\src\\'
+                   b'index.crates.io-1949cf8c6b5b557f\\crate\\source.rs')
+        for name in ('_rust.pyd', 'other/cryptography/hazmat/bindings/_rust.pyd',
+                     'cryptography/hazmat/bindings/_rust_other.pyd'):
+            with self.subTest(name=name), self.assertRaises(build_exe.ArtifactPolicyError):
+                self.scan_upstream_fixture(payload, name=name)
+
+    def test_all_private_checks_continue_after_verified_upstream_normalization(self):
+        prefix = (b'C:\\Users\\runneradmin\\.cargo\\registry\\src\\'
+                  b'index.crates.io-1949cf8c6b5b557f\\crate\\source.rs\x00')
+        for private in (b'C:\\Users\\Admin\\private-file', b'salework-project',
+                        b'20260908-1234-abcdefgh',
+                        b'-----BEGIN PRIVATE KEY-----\n' + b'A' * 64 +
+                        b'\n-----END PRIVATE KEY-----'):
+            with self.subTest(private=private), self.assertRaises(build_exe.ArtifactPolicyError):
+                self.scan_upstream_fixture(prefix + private)
 
     def legacy(self):
         old = self.paths['shortcut'].with_name('TraoDoi.lnk')
