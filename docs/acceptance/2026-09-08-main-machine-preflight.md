@@ -117,3 +117,18 @@ capability/policy observations, not evidence that a suspend/resume succeeded.
 Sleep/reboot authorization is pending because the main machine has a running
 Salework Telegram bot. No OS power action or global power-policy change has
 been performed by this acceptance work.
+
+The one-shot sleep operator is now prepared under `.local-test/windows-state/`.
+It passed separate specification/quality review and 31 offline evidence checks,
+including rejection of missing fields, coercible booleans/counters, and arrays
+in place of required objects/strings. Cleanup retains and verifies the exact
+test child's PID, creation time and image before stopping it. Loaded profiles
+remain deferred. Its default invocation on the main machine exited 0 with
+`mode=validation_only`, `runtime_actions=0`, `acceptance=not_run`; the native
+helper also compiled there with zero native API calls. Full preparation proof:
+`.local-test/windows-state/sleep-preparation.json`.
+
+Runner SHA-256: `35ea62c2b67bb317f1e81d016871dd3cd8977d330ed54198b68861f54b79eaac`.
+Power helper SHA-256: `5b287361784437a07c1149805ce76cd57e89be2152d76f62fe852d542255bab0`.
+Actual sleep still requires the pending owner answer; no `-Execute` call has
+been made. This operator does not implement or prove reboot acceptance.
