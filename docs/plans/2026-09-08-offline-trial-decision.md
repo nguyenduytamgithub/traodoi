@@ -23,12 +23,15 @@ cao hơn mọi dòng khác nhau trong hai bản đó.
 ## Các bước và điều kiện kiểm chứng
 
 - [x] Worktree riêng, CodeGraph và baseline test trước thay đổi.
-- [ ] A1: tài khoản thường A/B đọc, ghi, replace, khóa và DPAPI giải mã chéo;
+- [x] A1: tài khoản thường A/B đọc, ghi, replace, khóa và DPAPI giải mã chéo;
   A đọc lại cập nhật của B. SID phải khác thật, không dùng giả lập để báo đạt.
 - [ ] A1: nhận diện phiên còn mở xuyên tài khoản, không cộng trùng hoặc nhận nhầm
   access denied/mất nhịp tạm thời là bằng chứng tiến trình đã chết.
   Đề xuất heartbeat của review phải được kiểm chứng trong trường hợp trễ nhịp,
   sleep/resume và đóng/crash; không coi TTL tự nó là bằng chứng OS đã kết thúc.
+  Đã kiểm A/B thật: Windows từ chối query tiến trình chéo tài khoản; lifetime
+  file lock nhận đúng cửa sổ còn mở, tổng 34.589 ms đúng một lần và crash giữ
+  checkpoint 6.078 ms, không cộng khoảng đã đóng. Sleep/reboot còn chờ.
 - [x] A2: EXE crypto độc lập chấp nhận chữ ký đúng, từ chối payload/chữ ký sai.
 - [ ] B: adapter định danh, sổ bền vững và các đường ghi/đọc lỗi.
 - [ ] C: tích hợp giờ mở app, sleep không tính, hợp thời gian nhiều cửa sổ.
@@ -48,3 +51,9 @@ TRAODOI_HOME của phép thử được tách sang `.local-test/baseline-home`.
 Sau review và sửa hai lỗi probe A1: toàn bộ suite274tests,80.180s,OK; log
 `.local-test/preflight-reviewed-tests.log`. A2 và harness A1 đã qua review spec và chất lượng độc lập
 trong Codex. Đây chưa phải review thực thi của Claude hoặc nghiệm thu sản phẩm.
+
+Sau probe liveness v2 và phép thử A/B trên máy chính: toàn bộ suite 295 tests,
+95.954s, OK; log `.local-test/preflight-main-proof-tests.log`, SHA-256
+`cda367a9a10ab3b552ecc35531a651ded6b5936cfb502ee3f0ead1c9939646b4`.
+Nguồn probe v2 đã được review lại sau khi sửa lỗi đọc file ngoài khóa chung.
+Phép ngủ/khởi động lại còn chờ chủ máy cho phép gián đoạn bot Salework đang chạy.
