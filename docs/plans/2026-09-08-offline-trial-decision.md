@@ -25,13 +25,16 @@ cao hơn mọi dòng khác nhau trong hai bản đó.
 - [x] Worktree riêng, CodeGraph và baseline test trước thay đổi.
 - [x] A1: tài khoản thường A/B đọc, ghi, replace, khóa và DPAPI giải mã chéo;
   A đọc lại cập nhật của B. SID phải khác thật, không dùng giả lập để báo đạt.
-- [ ] A1: nhận diện phiên còn mở xuyên tài khoản, không cộng trùng hoặc nhận nhầm
+- [x] A1: nhận diện phiên còn mở xuyên tài khoản, không cộng trùng hoặc nhận nhầm
   access denied/mất nhịp tạm thời là bằng chứng tiến trình đã chết.
   Đề xuất heartbeat của review phải được kiểm chứng trong trường hợp trễ nhịp,
   sleep/resume và đóng/crash; không coi TTL tự nó là bằng chứng OS đã kết thúc.
   Đã kiểm A/B thật: Windows từ chối query tiến trình chéo tài khoản; lifetime
   file lock nhận đúng cửa sổ còn mở, tổng 34.589 ms đúng một lần và crash giữ
-  checkpoint 6.078 ms, không cộng khoảng đã đóng. Sleep/reboot còn chờ.
+  checkpoint 6.078 ms, không cộng khoảng đã đóng. Phép ngủ thật loại 63.460,2264 ms
+  khỏi bộ đếm, union đúng 12.525 ms; xem báo cáo ngủ để phân biệt kết quả trực tiếp
+  với lỗi thời lượng của runner. Reboot thật giữ 6.064 ms, chỉ cộng lần mở mới
+  3.210 ms thành 9.274 ms. Bản sản phẩm vẫn cần nghiệm thu riêng ở F.
 - [x] A2: EXE crypto độc lập chấp nhận chữ ký đúng, từ chối payload/chữ ký sai.
 - [ ] B: adapter định danh, sổ bền vững và các đường ghi/đọc lỗi.
 - [ ] C: tích hợp giờ mở app, sleep không tính, hợp thời gian nhiều cửa sổ.
@@ -56,4 +59,6 @@ Sau probe liveness v2 và phép thử A/B trên máy chính: toàn bộ suite 29
 95.954s, OK; log `.local-test/preflight-main-proof-tests.log`, SHA-256
 `cda367a9a10ab3b552ecc35531a651ded6b5936cfb502ee3f0ead1c9939646b4`.
 Nguồn probe v2 đã được review lại sau khi sửa lỗi đọc file ngoài khóa chung.
-Phép ngủ/khởi động lại còn chờ chủ máy cho phép gián đoạn bot Salework đang chạy.
+Sau đó chủ máy đã cho phép ngủ/khởi động lại vì máy trống. Các phép đo thực tế
+đã hoàn tất như trên; hồ sơ tài khoản thử đang được dọn theo đúng trạng thái
+Windows, không ép xóa hồ sơ đang nạp. Không thay chính sách nguồn điện.
