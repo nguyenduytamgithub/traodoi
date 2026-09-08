@@ -2656,7 +2656,8 @@ class TraoDoiInstallerTests(unittest.TestCase):
                 errors="replace",
             )
             self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-            self.assertIn("Đã cài TraoDoi", result.stdout)
+            from traodoi_brand import DISPLAY_NAME
+            self.assertIn("Đã cài " + DISPLAY_NAME, result.stdout)
             paths = installer.layout(package, env)
             for path in (paths["app"] / "install-manifest.json", paths["claude"],
                          paths["codex"], paths["shortcut"]):

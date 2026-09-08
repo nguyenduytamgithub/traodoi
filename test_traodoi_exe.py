@@ -13,6 +13,7 @@ import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
+from traodoi_brand import COPYRIGHT, DISPLAY_NAME, PUBLISHER
 
 
 ROOT = Path(__file__).resolve().parent
@@ -23,6 +24,10 @@ def sha256(path):
 
 
 class EntrypointTests(unittest.TestCase):
+    def setUp(self):
+        from test_access_support import inject_test_access
+        inject_test_access(self)
+
     def test_entrypoint_forwards_argv_and_exact_exit_code(self):
         traodoi_exe = importlib.import_module("traodoi_exe")
 
@@ -138,6 +143,7 @@ class EntrypointTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             temporary = Path(temporary)
             shutil.copy2(ROOT / "traodoi_exe.py", temporary / "traodoi_exe.py")
+            shutil.copy2(ROOT / "traodoi_brand.py", temporary / "traodoi_brand.py")
             (temporary / "traodoi.py").write_text(
                 "def main(argv=None):\n"
                 "    return 2\n",
@@ -496,12 +502,14 @@ class ExeShortcutTests(unittest.TestCase):
             exe.write_bytes(b"exe")
             args = ["--home", str(home), "view"]
 
-            installer.create_command_shortcut(shortcut, exe, args, app)
-            actual = self.read_shortcut(shortcut)
-
-            self.assertEqual(str(exe.resolve()).casefold(), actual["target"].casefold())
-            self.assertEqual(subprocess.list2cmdline(args), actual["arguments"])
-            self.assertEqual(str(app.resolve()).casefold(), actual["working_directory"].casefold())
+            with patch("install._run_powershell") as run:
+                installer.create_command_shortcut(shortcut, exe, args, app)
+            command = run.call_args.args[0]
+            self.assertIn("$l.Path=" + installer._ps_literal(exe), command)
+            self.assertIn("$l.Arguments=" + installer._ps_literal(subprocess.list2cmdline(args)), command)
+            self.assertIn("$l.WorkingDirectory=" + installer._ps_literal(app), command)
+            self.assertTrue(shortcut.is_file())
+            self.assertFalse(shortcut.with_name(shortcut.stem + ".installing.lnk").exists())
 
     def test_powershell_probe_does_not_inherit_gui_installers_invalid_stdin(self):
         import install as installer
@@ -518,6 +526,9 @@ class ExeInstallTransactionTests(unittest.TestCase):
         import install as installer
 
         self.installer = installer
+        subprocess_guard = patch('install.subprocess.run', side_effect=AssertionError('No installer subprocess'))
+        subprocess_guard.start()
+        self.addCleanup(subprocess_guard.stop)
         self.traodoi_exe = importlib.import_module("traodoi_exe")
         self.temporary = tempfile.TemporaryDirectory()
         self.root = Path(self.temporary.name) / "Người dùng có dấu"
@@ -755,6 +766,12 @@ class ExeInstallTransactionTests(unittest.TestCase):
         self.assertFalse((self.paths["app"] / "traodoi.py").exists())
 
     def test_same_build_rerun_is_idempotent_and_new_build_updates(self):
+        state = self.root / "ProgramData" / "NDT" / "TraoDoi" / "usage-state.bin"
+        state.parent.mkdir(parents=True)
+        state.write_bytes(b"opaque-dpapi-shared-checkpoint")
+        self.home.mkdir(parents=True, exist_ok=True)
+        history = self.home / "history-sentinel.jsonl"
+        history.write_bytes(b"authorized-history")
         self.install()
         first_config = self.paths["claude"].read_bytes(), self.paths["codex"].read_bytes()
 
@@ -770,6 +787,8 @@ class ExeInstallTransactionTests(unittest.TestCase):
         self.assertFalse(updated["same_build"])
         self.assert_exe_integration("build-b")
         self.assertFalse(self.paths["app"].with_name("app.previous").exists())
+        self.assertEqual(b"opaque-dpapi-shared-checkpoint", state.read_bytes())
+        self.assertEqual(b"authorized-history", history.read_bytes())
 
     def test_corrupted_payload_fails_before_install_mutation(self):
         original_claude = self.paths["claude"].read_bytes()
@@ -969,7 +988,7 @@ class ExeInstallTransactionTests(unittest.TestCase):
         _, hwnd, message, title, flags = calls[1]
         self.assertEqual(4660, hwnd)
         self.assertEqual("Không tìm thấy Codex — thử lại.", message)
-        self.assertEqual("Cài đặt TraoDoi", title)
+        self.assertEqual(f"Cài đặt {DISPLAY_NAME}", title)
         self.assertEqual(
             self.traodoi_exe.MB_ICONERROR
             | self.traodoi_exe.MB_SETFOREGROUND
@@ -1123,9 +1142,15 @@ class BuildContractTests(unittest.TestCase):
                 "--output-filename=TraoDoi.exe",
                 f"--output-dir={output.resolve()}",
                 f"--report={report.resolve()}",
-                "--product-name=TraoDoi",
+                f"--product-name={DISPLAY_NAME}",
+                f"--file-description={DISPLAY_NAME}",
+                f"--company-name={PUBLISHER}",
+                f"--copyright={COPYRIGHT}",
                 "--product-version=1.0.0.0",
                 "--file-version=1.0.0.0",
+                *(f"--include-module={Path(name).stem}" for name in self.build_exe.RUNTIME_FILES),
+                "--include-module=cryptography.hazmat.primitives.asymmetric.ed25519",
+                "--nofollow-import-to=tools.issue_license",
                 str(entrypoint.resolve()),
             ],
             command,

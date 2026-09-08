@@ -8,7 +8,26 @@ Unicode true
   !error "OUTPUT_FILE is required"
 !endif
 
-Name "TraoDoi"
+!ifndef DISPLAY_NAME
+  !error "DISPLAY_NAME is required from the build helper"
+!endif
+!ifndef PUBLISHER
+  !error "PUBLISHER is required"
+!endif
+!ifndef COPYRIGHT
+  !error "COPYRIGHT is required"
+!endif
+!ifndef VERSION
+  !error "VERSION is required"
+!endif
+
+Name "${DISPLAY_NAME}"
+VIProductVersion "${VERSION}"
+VIAddVersionKey "ProductName" "${DISPLAY_NAME}"
+VIAddVersionKey "FileDescription" "${DISPLAY_NAME} Setup"
+VIAddVersionKey "CompanyName" "${PUBLISHER}"
+VIAddVersionKey "LegalCopyright" "${COPYRIGHT}"
+VIAddVersionKey "FileVersion" "${VERSION}"
 OutFile "${OUTPUT_FILE}"
 RequestExecutionLevel user
 InstallDir "$LOCALAPPDATA\TraoDoi"
@@ -50,12 +69,12 @@ install_error_shown:
   Quit
 
 install_fallback:
-  MessageBox MB_ICONSTOP|MB_OK "Không thể hiển thị chi tiết lỗi cài đặt TraoDoi. Hãy đóng các phiên đang dùng TraoDoi rồi chạy lại Setup."
+  MessageBox MB_ICONSTOP|MB_OK "Không thể hiển thị chi tiết lỗi cài đặt ${DISPLAY_NAME}. Hãy đóng các phiên đang dùng ${DISPLAY_NAME} rồi chạy lại Setup."
   SetErrorLevel 1
   Quit
 
 install_ok:
   IfSilent +2
-  MessageBox MB_ICONINFORMATION|MB_OK "Đã cài TraoDoi thành công. Hãy đóng và mở lại các phiên Claude đang chạy."
+  MessageBox MB_ICONINFORMATION|MB_OK "Đã cài ${DISPLAY_NAME} thành công. Hãy đóng và mở lại các phiên Claude đang chạy."
   SetErrorLevel 0
 SectionEnd

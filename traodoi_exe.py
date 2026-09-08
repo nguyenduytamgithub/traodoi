@@ -13,6 +13,7 @@ import sys
 import tempfile
 
 import traodoi
+from traodoi_brand import DISPLAY_NAME
 
 
 MANIFEST_NAME = "runtime-manifest.json"
@@ -22,7 +23,7 @@ SOURCE_SUFFIXES = {".py", ".pyc"}
 MB_ICONERROR = 0x00000010
 MB_SETFOREGROUND = 0x00010000
 MB_TOPMOST = 0x00040000
-INSTALL_DIALOG_TITLE = "Cài đặt TraoDoi"
+INSTALL_DIALOG_TITLE = f"Cài đặt {DISPLAY_NAME}"
 
 
 class RuntimeVerificationError(RuntimeError):
@@ -196,7 +197,7 @@ def install_exe_cli(argv):
     except install.InstallError as exc:
         _best_effort_print(f"[LỖI] {exc}", file=sys.stderr)
         return 1
-    _best_effort_print(f"Đã cài TraoDoi tại: {result['app']}")
+    _best_effort_print(f"Đã cài {DISPLAY_NAME} tại: {result['app']}")
     _best_effort_print(
         f"Đã xác minh sau cài: build {result['verified_build_id']} tại {result['app']}"
     )

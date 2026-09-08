@@ -11,6 +11,8 @@ import sys
 import tempfile
 
 import traodoi_exe
+from install import RUNTIME_FILES
+from traodoi_brand import COPYRIGHT, DISPLAY_NAME, PUBLISHER
 
 
 PRODUCT = "TraoDoi"
@@ -51,9 +53,15 @@ def nuitka_command(interpreter, entrypoint, output_dir, report_path, *, version=
         f"--output-filename={output_filename}",
         f"--output-dir={output_dir}",
         f"--report={report_path}",
-        "--product-name=TraoDoi",
+        f"--product-name={DISPLAY_NAME}",
+        f"--file-description={DISPLAY_NAME}",
+        f"--company-name={PUBLISHER}",
+        f"--copyright={COPYRIGHT}",
         f"--product-version={_windows_version(version)}",
         f"--file-version={_windows_version(version)}",
+        *(f"--include-module={Path(name).stem}" for name in RUNTIME_FILES),
+        "--include-module=cryptography.hazmat.primitives.asymmetric.ed25519",
+        "--nofollow-import-to=tools.issue_license",
         str(Path(entrypoint).resolve()),
     ]
 
@@ -74,21 +82,33 @@ _THREAD_UTF16 = re.compile(
 )
 
 
+_PRIVATE_PEM = re.compile(
+    rb"-----begin (?:[a-z]+ )*private key-----\s+[a-z0-9+/=\s]{32,}"
+    rb"-----end (?:[a-z]+ )*private key-----", re.IGNORECASE,
+)
+
+
 def _check_private_bytes(path):
     data = Path(path).read_bytes().lower()
     if any(marker in data for marker in _private_markers()):
         raise ArtifactPolicyError(f"Artifact chứa đường dẫn hoặc tên dự án riêng: {path}")
     if _THREAD_ASCII.search(data) or _THREAD_UTF16.search(data):
         raise ArtifactPolicyError(f"Artifact chứa mã thread riêng: {path}")
+    # Crypto libraries contain delimiter literals; only a complete block is rejected.
+    if _PRIVATE_PEM.search(data) or _PRIVATE_PEM.search(data.replace(b"\x00", b"")):
+        raise ArtifactPolicyError(f"Artifact chứa khóa bí mật PEM: {path}")
 
 
 def _check_runtime_name(name):
     path = PurePosixPath(name)
     parts = tuple(part.casefold() for part in path.parts)
-    if any(part in {".git", ".codegraph", "docs", "plans"} for part in parts):
+    if any(part in {".git", ".codegraph", ".local-test", "docs", "plans", "tools"} for part in parts):
         raise ArtifactPolicyError(f"Runtime chứa metadata hoặc tài liệu build: {name}")
     if path.name.casefold().startswith("test_"):
         raise ArtifactPolicyError(f"Runtime chứa test: {name}")
+    if (path.stem.casefold() in {"issue_license", "owner-licenses"}
+            or path.suffix.casefold() in {".pem", ".key", ".p12", ".pfx"}):
+        raise ArtifactPolicyError(f"Runtime chứa công cụ cấp key hoặc tệp khóa: {name}")
 
 
 def verify_runtime_tree(runtime_dir):
@@ -191,6 +211,7 @@ def _merge_gui_runtime(cli_runtime, gui_runtime):
 
 
 def build_runtime(interpreter=sys.executable):
+    _customer_documents()
     BUILD_ROOT.mkdir(parents=True, exist_ok=True)
     command = nuitka_command(interpreter, ROOT / "traodoi_exe.py", BUILD_ROOT, REPORT_PATH)
     _run_nuitka(command)
@@ -206,6 +227,7 @@ def build_runtime(interpreter=sys.executable):
     _run_nuitka(gui_command)
     gui_runtime = _standalone_output(GUI_BUILD_ROOT, "TraoDoi-GUI.exe")
     _merge_gui_runtime(runtime, gui_runtime)
+    _copy_customer_documents(runtime)
     build_id = _runtime_build_id(runtime)
     manifest = traodoi_exe.create_runtime_manifest(
         runtime, version=VERSION, build_id=build_id,
@@ -227,14 +249,35 @@ def nsis_command(makensis, runtime_dir, output_file, script):
         "/V4", "/WX", "/INPUTCHARSET", "UTF8",
         f"/DRUNTIME_DIR={Path(runtime_dir).resolve()}",
         f"/DOUTPUT_FILE={Path(output_file).resolve()}",
+        f"/DDISPLAY_NAME={DISPLAY_NAME}",
+        f"/DPUBLISHER={PUBLISHER}",
+        f"/DCOPYRIGHT={COPYRIGHT}",
+        f"/DVERSION={_windows_version(VERSION)}",
         str(Path(script).resolve()),
     ]
 
 
+def _customer_documents():
+    sources = (ROOT / "docs" / "CAI-DAT.md", ROOT / "THIRD-PARTY-NOTICES.txt")
+    for source in sources:
+        if not source.is_file() or not source.stat().st_size:
+            raise ArtifactPolicyError(f"Thiếu tài liệu phát hành: {source.name}")
+        _check_private_bytes(source)
+    return sources
+
+
+def _copy_customer_documents(output_dir):
+    # No directory glob: the owner's guide and issuer must never be distributed.
+    for source in _customer_documents():
+        shutil.copy2(source, Path(output_dir) / source.name)
+
+
 def build_setup(runtime_dir, makensis):
+    _customer_documents()
     DIST_ROOT.mkdir(parents=True, exist_ok=True)
     _run(nsis_command(makensis, runtime_dir, SETUP_PATH, ROOT / "TraoDoi.nsi"))
     evidence = verify_private_artifact(SETUP_PATH, REPORT_PATH)
+    _copy_customer_documents(DIST_ROOT)
     print(f"Setup: {SETUP_PATH}")
     print(f"SHA-256: {evidence['sha256']} | Size: {evidence['size']} bytes")
     return SETUP_PATH

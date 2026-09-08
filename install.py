@@ -10,9 +10,17 @@ import sys
 import tempfile
 import time
 
+from traodoi_brand import DISPLAY_NAME
+
 
 VERSION = "1.0.0"
-RUNTIME_FILES = ("traodoi.py", "traodoi_bridge.py", "traodoi_review.py", "install.py")
+RUNTIME_FILES = (
+    "traodoi.py", "traodoi_bridge.py", "traodoi_review.py", "install.py",
+    "traodoi_access.py", "traodoi_windows.py", "traodoi_license.py",
+    "traodoi_lifetime.py", "traodoi_meter.py", "traodoi_keys.py", "traodoi_runtime.py",
+    "traodoi_public_key.py", "traodoi_brand.py", "traodoi_help.py", "traodoi_dialogs.py",
+    "traodoi_gui_license.py",
+)
 CODEX_START = "<!-- TRAODOI_CONNECT_START -->"
 CODEX_END = "<!-- TRAODOI_CONNECT_END -->"
 
@@ -58,7 +66,7 @@ def layout(source=None, env=None, shortcut=None):
         "home": home,
         "claude": user / ".claude/settings.json",
         "codex": user / ".codex/AGENTS.md",
-        "shortcut": Path(shortcut or _desktop(user, env) / "TraoDoi.lnk").resolve(),
+        "shortcut": Path(shortcut or _desktop(user, env) / f"{DISPLAY_NAME}.lnk").resolve(),
         "local": local,
     }
 
@@ -720,6 +728,7 @@ def install_exe(payload, paths, *, executable_name="TraoDoi.exe",
             ["--home", str(paths["home"]), "view"], app,
             powershell=checks["powershell"],
         )
+        _remove_owned_legacy_shortcut(paths, backup, powershell=checks["powershell"])
     except Exception as exc:
         printer(f"[LỖI] Bước {step} thất bại. Backup: {backup}. "
                 "Hãy sửa điều kiện lỗi rồi chạy lại Setup.")
@@ -817,6 +826,49 @@ def create_shortcut(path, python_exe, script, home, working_directory, *, powers
     )
 
 
+def _remove_owned_legacy_shortcut(paths, backup, *, powershell):
+    """Best-effort migration after the new link is saved; uncertain links stay."""
+    current = paths["shortcut"]
+    legacy = current.with_name("TraoDoi.lnk")
+    if current.name != f"{DISPLAY_NAME}.lnk" or not current.is_file():
+        return False
+    try:
+        before = _current_bytes(legacy)
+        if before is None:
+            return False
+        command = (
+            "$ErrorActionPreference='Stop';"
+            "$u=New-Object Text.UTF8Encoding $false;[Console]::OutputEncoding=$u;"
+            + _shell_link_command(legacy)
+            + "[ordered]@{target=$l.Path;arguments=$l.Arguments;"
+            "working_directory=$l.WorkingDirectory}|ConvertTo-Json -Compress"
+        )
+        details = json.loads(_run_powershell(command, powershell))
+        if not isinstance(details, dict):
+            return False
+        app = _lexical_absolute(paths["app"])
+        expected_args = subprocess.list2cmdline(["--home", str(paths["home"]), "view"])
+        target = details.get("target")
+        if (not isinstance(target, str)
+                or PureWindowsPath(target) not in {
+                    PureWindowsPath(app / "TraoDoi-GUI.exe"),
+                    PureWindowsPath(app / "TraoDoi.exe"),
+                }
+                or details.get("arguments") != expected_args
+                or not isinstance(details.get("working_directory"), str)
+                or PureWindowsPath(details["working_directory"]) != PureWindowsPath(app)
+                or _current_bytes(legacy) != before):
+            return False
+        with (Path(backup) / "legacy-shortcut.lnk").open("xb") as stream:
+            stream.write(before)
+        if _current_bytes(legacy) != before:
+            return False
+        legacy.unlink()
+        return True
+    except (InstallError, OSError, ValueError):
+        return False
+
+
 def install(paths, *, python_exe=Path(sys.executable), probes=None, step_hook=None,
             shortcut_writer=create_shortcut, printer=print):
     probes = {} if probes is None else probes
@@ -843,6 +895,7 @@ def install(paths, *, python_exe=Path(sys.executable), probes=None, step_hook=No
             _fail("Shortcut vừa thay đổi sau preflight", "giữ shortcut mới và chạy lại INSTALL.cmd")
         shortcut_writer(paths["shortcut"], python_exe, script, paths["home"], paths["app"],
                         powershell=checks["powershell"])
+        _remove_owned_legacy_shortcut(paths, backup, powershell=checks["powershell"])
         if runtime["previous"]:
             _remove_runtime_dir(paths, runtime["previous"])
     except Exception as exc:
@@ -895,7 +948,7 @@ def main(argv=None):
         print(f"[LỖI] {exc}")
         return 1
     hashes = "".join(result["manifest"]["files"].values()).encode()
-    print(f"Đã cài TraoDoi {VERSION} tại: {paths['app']}")
+    print(f"Đã cài {DISPLAY_NAME} {VERSION} tại: {paths['app']}")
     print(f"Mã kiểm tra: {hashlib.sha256(hashes).hexdigest()} | Backup: {result['backup']}")
     return 0
 
