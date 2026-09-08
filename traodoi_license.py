@@ -255,26 +255,56 @@ class LedgerStore:
         except Exception as exc:
             raise LicenseStateError('storage_unavailable') from exc
 
+    def _update_locked(self, mutator):
+        loaded = self._load_locked(create=True)
+        previous = loaded.state
+        candidate = deepcopy(previous)
+        mutator(candidate)
+        for field in ('ledger_id', 'identity', 'schema', 'product', 'revision', 'commit_id'):
+            if candidate.get(field) != previous[field]:
+                raise LicenseStateError('immutable_state_field')
+        validate_state(candidate)
+        if candidate['used_ms'] < previous['used_ms']:
+            raise LicenseStateError('usage_rollback', observed_used_ms=previous['used_ms'])
+        if candidate == previous:
+            return loaded
+        candidate['revision'] += 1
+        candidate['commit_id'] = uuid.uuid4().hex
+        return self._persist(candidate)
+
     def update(self, mutator):
         """Reread and recompute under one lock; mutator receives a private copy."""
         try:
             with self.adapter.transaction_lock():
-                loaded = self._load_locked(create=True)
-                previous = loaded.state
-                candidate = deepcopy(previous)
-                mutator(candidate)
-                for field in ('ledger_id', 'identity', 'schema', 'product', 'revision', 'commit_id'):
-                    if candidate.get(field) != previous[field]:
-                        raise LicenseStateError('immutable_state_field')
-                validate_state(candidate)
-                if candidate['used_ms'] < previous['used_ms']:
-                    raise LicenseStateError('usage_rollback', observed_used_ms=previous['used_ms'])
-                if candidate == previous:
-                    return loaded
-                candidate['revision'] += 1
-                candidate['commit_id'] = uuid.uuid4().hex
-                return self._persist(candidate)
+                return self._update_locked(mutator)
         except LicenseStateError:
             raise
         except Exception as exc:
+            raise LicenseStateError('storage_unavailable') from exc
+
+    def update_and_call(self, mutator, callback):
+        """Confirm settlement, then authorize an append while still serialized.
+
+        Lock order is thread/history lock, then this machine lock. Callback must
+        not reacquire the machine lock or enter another thread/history lock.
+        A failed callback leaves the confirmed usage checkpoint intact. It does
+        not mean a failed history append succeeded, and is propagated unchanged.
+        """
+        callback_error = None
+        try:
+            with self.adapter.transaction_lock():
+                result = self._update_locked(mutator)
+                if result.sync_pending:
+                    raise LicenseStateError('mirror_sync_pending',
+                                            observed_used_ms=result.state['used_ms'])
+                try:
+                    return callback(result)
+                except BaseException as exc:
+                    callback_error = exc
+                    raise
+        except LicenseStateError:
+            raise
+        except Exception as exc:
+            if exc is callback_error:
+                raise
             raise LicenseStateError('storage_unavailable') from exc

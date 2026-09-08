@@ -344,6 +344,48 @@ class LedgerTests(unittest.TestCase):
             self.store.load(create=True)
         self.assertEqual(before, self.io.shared)
 
+    def test_authorized_callback_runs_after_confirmed_checkpoint_under_same_lock(self):
+        self.assertTrue(hasattr(self.store, 'update_and_call'), 'post-commit access callback missing')
+        self.fresh()
+        def receive(result):
+            self.assertTrue(self.io.locked)
+            self.assertEqual(5000, result.state['used_ms'])
+            for blob in (self.io.shared, self.io.mirror):
+                self.assertEqual(result.state, json.loads(self.io.unprotect(blob)))
+            return 'appended'
+        self.assertEqual('appended', self.store.update_and_call(
+            lambda state: state.update(used_ms=5000), receive))
+
+    def test_no_callback_when_checkpoint_or_mirror_is_unconfirmed(self):
+        self.assertTrue(hasattr(self.store, 'update_and_call'), 'post-commit access callback missing')
+        for operation in ('write_shared_atomic', 'write_mirror'):
+            with self.subTest(operation=operation):
+                self.setUp(); self.fresh()
+                self.io.failure[operation] = OSError('write failed')
+                with self.assertRaises(license.LicenseStateError):
+                    self.store.update_and_call(lambda state: state.update(used_ms=5000),
+                                               lambda _: self.fail('unconfirmed access callback'))
+
+    def test_failed_callback_keeps_confirmed_usage(self):
+        self.assertTrue(hasattr(self.store, 'update_and_call'), 'post-commit access callback missing')
+        self.fresh()
+        def fail(_):
+            raise OSError('history append failed')
+        with self.assertRaises(OSError):
+            self.store.update_and_call(lambda state: state.update(used_ms=5000), fail)
+        self.assertFalse(self.io.locked)
+        self.assertEqual(5000, self.store.load().state['used_ms'])
+
+    def test_access_lock_acquisition_failure_is_typed_and_never_calls_back(self):
+        @contextmanager
+        def denied():
+            raise PermissionError('lock denied')
+            yield
+        self.io.transaction_lock = denied
+        with self.assertRaises(license.LicenseStateError) as caught:
+            self.store.update_and_call(lambda _: None, lambda _: self.fail('callback ran'))
+        self.assertEqual('storage_unavailable', caught.exception.code)
+
 
 if __name__ == '__main__':
     unittest.main()
