@@ -123,9 +123,12 @@ def validate_state(state):
                 or not _HEX32.fullmatch(member['nonce']) or member['nonce'] in nonces):
             raise LicenseStateError('invalid_member')
         nonces.add(member['nonce'])
-    # Activation schema and signature policy are introduced with key support.
-    if state['activation'] is not None:
-        raise LicenseStateError('unsupported_activation')
+    # Store the signed public envelope intact. Runtime verifies signature/device
+    # and validity dates; an expired key remains readable persisted evidence.
+    activation = state['activation']
+    if activation is not None and (type(activation) is not str or not activation
+                                   or len(activation.encode('utf-8')) > 16384):
+        raise LicenseStateError('invalid_activation')
     return state
 
 
