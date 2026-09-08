@@ -193,3 +193,8 @@ retained product ledger. It is not a claim that every test profile was deleted.
   explicit evidence; they are not supplied by the internal verifier.
 - Final counterpart **Claude review: pending**. Codex spec/quality reviews and
   green automated tests do not substitute for that review.
+
+The original generated execution-report command was used once after these
+checks. It exited 0 and saved `from=codex decision=22 status=done` at
+2026-09-08T18:57:09+07:00 in the existing owner work item. This is an execution
+report receipt, not evidence that Claude has already reviewed the work.
