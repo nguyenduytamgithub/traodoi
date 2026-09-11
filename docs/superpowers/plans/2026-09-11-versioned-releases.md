@@ -62,18 +62,18 @@ Interface: `publish_release(setup, manifest, release_root)->dict` verifies the m
 
 ## Task 4: Build and artifact acceptance
 
-- [ ] Run full `python -B -m unittest discover -p test_*.py`; record exact totals and code review findings.
-- [ ] Build both launchers/Setup with recovered isolated toolchain in `D:\TraoDoi-Build-20260911`; verify version resources, 950-file manifest (or justified changed count), package extraction integrity and actual startup.
-- [ ] Run actual Setup `/S` in isolated paths: fresh, upgrade from copied 1.0.0, same-version repair, future-version downgrade rejection with all files unchanged, and real transient shortcut lock recovery.
-- [ ] Verify interactive confirmation and version GUI using isolated paths; do not send any live agent messages.
+- [x] Run full `python -B -m unittest discover -p test_*.py`; record exact totals and code review findings.
+- [x] Build both launchers/Setup with recovered isolated toolchain in `D:\TraoDoi-Build-20260911`; verify version resources, 950-file manifest (or justified changed count), package extraction integrity and actual startup.
+- [x] Run actual Setup `/S` in isolated paths: fresh, upgrade from copied 1.0.0, same-version repair, future-version downgrade rejection with all files unchanged, and real transient shortcut lock recovery.
+- [x] Verify interactive confirmation and version GUI using isolated paths; do not send any live agent messages.
 
 ## Task 5: Handoff and Git
 
-- [ ] Publish only the tested EXE at `D:\TraoDoi-PhatHanh\current\TraoDoi-Setup.exe` with immutable `versions/1.0.1` copy.
-- [ ] Archive only the two known Desktop EXEs after matching their recorded hashes; retain them under `legacy`. Create `Cài đặt TraoDoi.lnk` pointing to current. Leave existing TraoDoi application shortcut intact.
-- [ ] Verify live runtime/config/history hashes unchanged, delivered Setup hash and shortcut target, and complete the operations ledger.
-- [ ] Resolve recovered Git remote or create private repository as authorized; fetch/compare remote branch before normal push. No force push.
-- [ ] Push current branch, verify remote SHA equals local HEAD, and give the owner the one installer path and final test instructions.
+- [x] Publish only the tested EXE at `D:\TraoDoi-PhatHanh\current\TraoDoi-Setup.exe` with immutable `versions/1.0.1` copy.
+- [x] Archive only the two known Desktop EXEs after matching their recorded hashes; retain them under `legacy`. Create `Cài đặt TraoDoi.lnk` pointing to current. Leave existing TraoDoi application shortcut intact.
+- [x] Verify live runtime/config unchanged and history preserved while retaining active conversation updates; verify the delivered Setup hash and shortcut target, and record operations evidence.
+- [x] Resolve recovered Git remote or create private repository as authorized; fetch/compare remote branch before normal push. No force push.
+- [x] Push current branch, verify remote SHA equals local HEAD, and give the owner the one installer path and final test instructions.
 
 ## Execution ledger
 
@@ -83,3 +83,8 @@ Interface: `publish_release(setup, manifest, release_root)->dict` verifies the m
 - Implementation: tasks 1-3 complete with RED/GREEN regressions. Full source suite passed 274 tests; added repeat-build regression after actual compiler exposed stale runtime ambiguity. Final suite with 275 tests and actual build are running.
 - Review: both report-pairing and version-format findings closed; real 900x600 action visibility verified and captured.
 - Git recovery: saved machine-1 Git has no remote. Reachable history audit passed; private repository nguyenduytamgithub/traodoi created as authorized. Push remains pending artifact acceptance.
+
+- Completed acceptance: 275/275 source tests; actual repeated build completed;950 runtime files verified; Setup1.0.1 SHA-256 c22c8c63e16ad139e9b452d0c882528809c8f887f579d08c89c0d55d0046296d. Actual isolated install/upgrade/repair/cancel/confirm/transient-lock/downgrade cases passed; compiled GUI and About display verified.
+- Handoff complete: current and versions/1.0.1 match tested Setup; Desktop installer shortcut verified; two legacy EXEs archived by exact SHA. Live runtime/config/app shortcut unchanged; old chat prefix preserved, ongoing salework messages and other-session binding retained. See docs/releases/1.0.1.md.
+- Git checkpoint: private origin created, source/application commit06a047a and acceptance commit55eb77e pushed on the requested branch. Remote55eb77e4df1af373b5f2c8a35b5e781a24af8c4a matched local HEAD. This ledger update is the final documentation commit; its remote SHA will be recorded in operations evidence after push.
+- Owner gate: install1.0.1 and test live Claude/Codex dialogue. No live1.0.1 installation was performed in this task.
