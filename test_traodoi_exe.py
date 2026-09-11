@@ -140,6 +140,7 @@ class EntrypointTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             temporary = Path(temporary)
             shutil.copy2(ROOT / "traodoi_exe.py", temporary / "traodoi_exe.py")
+            shutil.copy2(ROOT / "traodoi_version.py", temporary / "traodoi_version.py")
             (temporary / "traodoi.py").write_text(
                 "def main(argv=None):\n"
                 "    return 2\n",
@@ -666,7 +667,7 @@ class ExeInstallTransactionTests(unittest.TestCase):
     def tearDown(self):
         self.temporary.cleanup()
 
-    def write_payload(self, build_id):
+    def write_payload(self, build_id, version="1.0.0"):
         if self.payload.exists():
             shutil.rmtree(self.payload)
         (self.payload / "bin").mkdir(parents=True)
@@ -675,7 +676,7 @@ class ExeInstallTransactionTests(unittest.TestCase):
         (self.payload / "bin" / "support.dll").write_bytes(("dll-" + build_id).encode())
         manifest = self.traodoi_exe.create_runtime_manifest(
             self.payload,
-            version="1.0.0",
+            version=version,
             build_id=build_id,
         )
         self.traodoi_exe.write_runtime_manifest(self.payload, manifest)
@@ -689,6 +690,46 @@ class ExeInstallTransactionTests(unittest.TestCase):
         }
         options.update(kwargs)
         return self.installer.install_exe(self.payload, self.paths, **options)
+
+    def snapshot_files(self):
+        return {p.relative_to(self.root).as_posix(): sha256(p)
+                for p in self.root.rglob("*") if p.is_file()}
+
+    def test_downgrade_is_rejected_before_any_installed_file_changes(self):
+        self.write_payload("newer", version="1.10.0")
+        self.install()
+        self.write_payload("older", version="1.9.9")
+        before = self.snapshot_files()
+        with self.assertRaisesRegex(self.installer.InstallError, "hạ phiên bản"):
+            self.install()
+        self.assertEqual(before, self.snapshot_files())
+
+    def test_equal_version_repair_and_newer_upgrade_are_allowed(self):
+        self.install()
+        same = self.install()
+        self.assertTrue(same["same_build"])
+        self.write_payload("newer", version="1.0.1")
+        self.assertEqual("1.0.1", self.install()["manifest"]["version"])
+
+    def test_cancelled_confirmation_preserves_all_files_and_reports_versions(self):
+        self.install()
+        self.write_payload("newer", version="1.0.1")
+        before = self.snapshot_files()
+        messages = []
+        self.assertTrue(hasattr(self.installer, "InstallCancelled"))
+        with self.assertRaises(self.installer.InstallCancelled):
+            self.install(confirm=lambda message: messages.append(message) or False)
+        self.assertEqual(before, self.snapshot_files())
+        self.assertEqual(1, len(messages))
+        self.assertIn("1.0.0", messages[0])
+        self.assertIn("1.0.1", messages[0])
+
+    def test_invalid_incoming_version_is_rejected_before_changes(self):
+        self.write_payload("invalid", version="1.001")
+        before = self.snapshot_files()
+        with self.assertRaisesRegex(self.installer.InstallError, "phiên bản"):
+            self.install()
+        self.assertEqual(before, self.snapshot_files())
 
     def seed_python_install(self):
         app = self.paths["app"]
@@ -1059,7 +1100,7 @@ class ExeInstallTransactionTests(unittest.TestCase):
         _, hwnd, message, title, flags = calls[1]
         self.assertEqual(4660, hwnd)
         self.assertEqual("Không tìm thấy Codex — thử lại.", message)
-        self.assertEqual("Cài đặt TraoDoi", title)
+        self.assertEqual(f"Cài đặt TraoDoi {self.installer.VERSION}", title)
         self.assertEqual(
             self.traodoi_exe.MB_ICONERROR
             | self.traodoi_exe.MB_SETFOREGROUND
@@ -1137,7 +1178,8 @@ class BuildContractTests(unittest.TestCase):
         runtime = self.write_runtime(files={"TraoDoi.exe": b"cli", "TraoDoi-GUI.exe": b"gui"})
         with patch.object(self.build_exe, "BUILD_ROOT", self.root), patch.object(
             self.build_exe, "_run_nuitka"
-        ), patch.object(self.build_exe, "_standalone_output", return_value=runtime), patch.object(
+        ), patch.object(self.build_exe, "_preserve_previous_runtime"), patch.object(
+            self.build_exe, "_standalone_output", return_value=runtime), patch.object(
             self.build_exe, "_merge_gui_runtime"
         ), patch.object(self.build_exe, "_run") as run:
             self.assertEqual(runtime, self.build_exe.build_runtime())

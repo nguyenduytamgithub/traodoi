@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -11,10 +12,10 @@ import sys
 import tempfile
 
 import traodoi_exe
+from traodoi_version import VERSION, windows_version
 
 
 PRODUCT = "TraoDoi"
-VERSION = "1.0.0"
 ROOT = Path(__file__).resolve().parent
 BUILD_ROOT = ROOT / "build" / "exe"
 DIST_ROOT = ROOT / "dist" / "exe"
@@ -27,13 +28,6 @@ SETUP_PATH = DIST_ROOT / "TraoDoi-Setup.exe"
 
 class ArtifactPolicyError(RuntimeError):
     """The build contains source, private data, or files outside its manifest."""
-
-
-def _windows_version(version):
-    parts = str(version).split(".")
-    if not parts or len(parts) > 4 or any(not part.isdigit() for part in parts):
-        raise ValueError(f"Invalid numeric Windows version: {version}")
-    return ".".join((parts + ["0"] * 4)[:4])
 
 
 def nuitka_command(interpreter, entrypoint, output_dir, report_path, *, version=VERSION,
@@ -52,8 +46,8 @@ def nuitka_command(interpreter, entrypoint, output_dir, report_path, *, version=
         f"--output-dir={output_dir}",
         f"--report={report_path}",
         "--product-name=TraoDoi",
-        f"--product-version={_windows_version(version)}",
-        f"--file-version={_windows_version(version)}",
+        f"--product-version={windows_version(version)}",
+        f"--file-version={windows_version(version)}",
         str(Path(entrypoint).resolve()),
     ]
 
@@ -147,6 +141,20 @@ def _run_nuitka(command):
     _run(command, env=environment)
 
 
+def _preserve_previous_runtime(build_root, output_filename):
+    build_root = Path(build_root).resolve()
+    runtime = build_root / f"{Path(output_filename).stem}.dist"
+    if not runtime.exists():
+        return None
+    if runtime.resolve().parent != build_root or runtime.is_symlink() or runtime.is_junction():
+        raise ArtifactPolicyError(f"Runtime cũ nằm ngoài thư mục build: {runtime}")
+    archive = Path(tempfile.mkdtemp(prefix="previous-runtime-", dir=build_root)) / runtime.name
+    if not archive.resolve().is_relative_to(build_root):
+        raise ArtifactPolicyError(f"Thư mục lưu runtime nằm ngoài build: {archive}")
+    runtime.rename(archive)
+    return archive
+
+
 def _standalone_output(build_root, output_filename="TraoDoi.exe"):
     expected = Path(build_root) / f"{Path(output_filename).stem}.dist"
     candidates = (
@@ -192,6 +200,7 @@ def _merge_gui_runtime(cli_runtime, gui_runtime):
 
 def build_runtime(interpreter=sys.executable):
     BUILD_ROOT.mkdir(parents=True, exist_ok=True)
+    _preserve_previous_runtime(BUILD_ROOT, "TraoDoi.exe")
     command = nuitka_command(interpreter, ROOT / "traodoi_exe.py", BUILD_ROOT, REPORT_PATH)
     _run_nuitka(command)
     runtime = _standalone_output(BUILD_ROOT)
@@ -203,6 +212,7 @@ def build_runtime(interpreter=sys.executable):
         output_filename="TraoDoi-GUI.exe",
         console_mode="disable",
     )
+    _preserve_previous_runtime(GUI_BUILD_ROOT, "TraoDoi-GUI.exe")
     _run_nuitka(gui_command)
     gui_runtime = _standalone_output(GUI_BUILD_ROOT, "TraoDoi-GUI.exe")
     _merge_gui_runtime(runtime, gui_runtime)
@@ -225,6 +235,8 @@ def nsis_command(makensis, runtime_dir, output_file, script):
     return [
         str(Path(makensis).resolve()),
         "/V4", "/WX", "/INPUTCHARSET", "UTF8",
+        f"/DVERSION={VERSION}",
+        f"/DWINDOWS_VERSION={windows_version(VERSION)}",
         f"/DRUNTIME_DIR={Path(runtime_dir).resolve()}",
         f"/DOUTPUT_FILE={Path(output_file).resolve()}",
         str(Path(script).resolve()),
@@ -233,8 +245,19 @@ def nsis_command(makensis, runtime_dir, output_file, script):
 
 def build_setup(runtime_dir, makensis):
     DIST_ROOT.mkdir(parents=True, exist_ok=True)
+    manifest = verify_runtime_tree(runtime_dir)
+    if manifest["version"] != VERSION:
+        raise ArtifactPolicyError("Runtime không thuộc phiên bản nguồn hiện tại")
+    manifest_hash = _sha256(Path(runtime_dir) / traodoi_exe.MANIFEST_NAME)
     _run(nsis_command(makensis, runtime_dir, SETUP_PATH, ROOT / "TraoDoi.nsi"))
     evidence = verify_private_artifact(SETUP_PATH, REPORT_PATH)
+    if verify_runtime_tree(runtime_dir) != manifest:
+        raise ArtifactPolicyError("Runtime thay đổi trong lúc đóng gói Setup")
+    receipt = dict(evidence, schema=1, version=VERSION, build_id=manifest["build_id"],
+                   runtime_manifest_sha256=manifest_hash,
+                   compilation_report_sha256=_sha256(REPORT_PATH))
+    SETUP_PATH.with_suffix(".build.json").write_text(
+        json.dumps(receipt, indent=2)+"\n", encoding="utf-8")
     print(f"Setup: {SETUP_PATH}")
     print(f"SHA-256: {evidence['sha256']} | Size: {evidence['size']} bytes")
     return SETUP_PATH

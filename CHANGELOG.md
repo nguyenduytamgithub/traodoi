@@ -1,0 +1,13 @@
+# Thay đổi phiên bản
+
+## 1.0.1 — 2026-09-11
+
+- Số phiên bản lớn trên giao diện và trong tiêu đề cửa sổ; hộp thông tin phiên bản có nút sao chép thông tin hỗ trợ.
+- Một nguồn số phiên bản dùng chung cho ứng dụng, manifest runtime, EXE và Setup.
+- Xác nhận phiên bản trước khi cài; có thể hủy mà giữ nguyên bản đang dùng. Setup mới chặn hạ phiên bản và cho phép cài lại cùng phiên bản.
+- Công cụ phát hành giữ nguyên từng bản trong kho, quản lý một bộ cài hiện hành và từ chối đổi nội dung dưới cùng số phiên bản.
+- Chờ có giới hạn khi shortcut Desktop bị khóa tạm thời; giữ shortcut cũ và hướng dẫn xử lý nếu vẫn bị khóa.
+
+## Các bản trước 1.0.1
+
+Những bộ cài trước đây cùng mang số 1.0.0 nhưng có mã build khác nhau. Chúng được giữ riêng trong kho legacy để phục hồi, không được đổi nhãn thành 1.0.1. Cơ chế chặn hạ phiên bản chỉ có trong các bộ cài được tạo từ 1.0.1 trở đi.

@@ -47,6 +47,52 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             self.fail("Lenh le ra phai bi tu choi: " + result.stdout)
         return result
 
+    @unittest.skipUnless(sys.platform == 'win32', 'Real Windows Tk layout')
+    def test_minimum_window_keeps_all_action_buttons_visible(self):
+        import tkinter as tk
+        root = tk.Tk()
+        root.withdraw()
+        original_loop = root.mainloop
+        failures = []
+        expected = {'GỬI', 'THẢO LUẬN', 'Việc mới', 'CHỐT', 'ĐÓNG VIỆC',
+                    'CHO HAI ĐỨA TRAO ĐỔI', 'CHO THÊM 3 LƯỢT', 'MỞ LẠI'}
+        def widgets(parent):
+            for child in parent.winfo_children():
+                yield child
+                yield from widgets(child)
+        def inspect():
+            try:
+                root.geometry('900x600')
+                root.update()
+                found = set()
+                for widget in widgets(root):
+                    if widget.winfo_class() not in ('Button', 'TButton'):
+                        continue
+                    label = widget.cget('text')
+                    if label not in expected:
+                        continue
+                    found.add(label)
+                    self.assertTrue(widget.winfo_ismapped(), label)
+                    x = widget.winfo_rootx() - root.winfo_rootx()
+                    y = widget.winfo_rooty() - root.winfo_rooty()
+                    self.assertGreaterEqual(x, 0, label)
+                    self.assertGreaterEqual(y, 0, label)
+                    self.assertLessEqual(x + widget.winfo_width(), 900, label)
+                    self.assertLessEqual(y + widget.winfo_height(), 600, label)
+                self.assertEqual(expected, found)
+            except Exception as exc:
+                failures.append(exc)
+            finally:
+                root.tk.call(root.protocol('WM_DELETE_WINDOW'))
+        def loop():
+            root.after(100, inspect)
+            original_loop()
+        root.mainloop = loop
+        with patch('tkinter.Tk', return_value=root):
+            traodoi.cmd_view(argparse.Namespace(interval=2, project=str(self.home)))
+        if failures:
+            raise failures[0]
+
     def app(self, channel, claude=None, codex=None):
         paths = RuntimePaths(self.home)
         traodoi.touch_app(paths, self.home, channel, pid=123)
@@ -745,7 +791,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         fake_tk.filedialog = types.SimpleNamespace(
             askdirectory=lambda **_kwargs: str(project))
         fake_tk.messagebox = types.SimpleNamespace(askyesno=lambda *_a, **_k: False)
-        fake_tk.ttk = types.SimpleNamespace(Combobox=Widget)
+        fake_tk.ttk = types.SimpleNamespace(Combobox=Widget, Frame=Widget, Label=Widget, Button=Widget)
 
         def semantic_nudge(_agent, _project):
             if fail_refresh["now"]:
@@ -983,7 +1029,6 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         )
         replacements = (
             ("Khong co tkinter tren may nay.", "Không có tkinter trên máy này."),
-            ("Trao doi - Claude / Codex", "Trao đổi - Claude / Codex"),
             ("Cac viec", "Các việc"),
             ("DA DONG", "ĐÃ ĐÓNG"),
             ("TAT CA", "TẤT CẢ"),

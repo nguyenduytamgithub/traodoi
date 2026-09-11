@@ -34,6 +34,7 @@ import time
 import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
+from traodoi_version import window_title
 from traodoi_review import review_pending
 from traodoi_bridge import (InvalidStateError, QueueResult, RuntimePaths,
     acknowledge_project_focus, active_channel, bind_session, canonical_project,
@@ -2068,7 +2069,7 @@ def cmd_view(args):
         raise SystemExit("Không có tkinter trên máy này.")
     bridge_paths = RuntimePaths(Path(BUS))
     root = tk.Tk()
-    root.title("Trao đổi - Claude / Codex")
+    root.title(window_title())
     # Do kich thuoc THAT cua man hinh roi tru taskbar. Truoc day dat cung
     # 1280x920 nen tren man hinh thap thi khung duoi bi day xuong duoi
     # taskbar, chu du an khong thay nut nao.
@@ -2098,11 +2099,16 @@ def cmd_view(args):
 
     root.after(100, bring_to_front)
 
+    from traodoi_version_ui import add_version_header
+    version_header = add_version_header(root)
     top = tk.Frame(root)
     top.pack(fill="x", padx=8, pady=6)
     status_var = tk.StringVar(value="...")
-    tk.Label(top, textvariable=status_var, font=("Segoe UI", 14, "bold"),
-             anchor="w").pack(side="left")
+    status_label = tk.Label(top, textvariable=status_var, font=("Segoe UI", 11, "bold"),
+                            anchor="w", justify="left", wraplength=win_w - 24)
+    status_label.pack(fill="x")
+    root.bind("<Configure>", lambda event: status_label.configure(
+        wraplength=max(300, event.width - 24)) if event.widget is root else None, add="+")
     nudge_var = tk.StringVar(value="")
     nudge = tk.Label(root, textvariable=nudge_var, anchor="w",
                      font=("Segoe UI", 13, "bold"), fg="white", bg="#b00020")
@@ -2152,8 +2158,8 @@ def cmd_view(args):
             state_ref["window_lock"].close()
         root.destroy()
         raise SystemExit(f"Không mở được dự án: {exc}")
-    root.title(f"TraoDoi — {Path(project).name}")
-    tk.Button(top, text="MỞ DỰ ÁN KHÁC...", command=lambda: open_project()).pack(
+    root.title(window_title(Path(project).name))
+    tk.Button(version_header, text="MỞ DỰ ÁN KHÁC...", command=lambda: open_project()).pack(
         side="right", padx=8)
 
     # Hai khung duoi duoc xep TRUOC va ghim day (side="bottom"): trong Tk,
@@ -2210,7 +2216,7 @@ def cmd_view(args):
     crow.pack(fill="x", padx=6, pady=5)
     saybox = tk.Frame(crow)
     saybox.pack(side="left", fill="both", expand=True, padx=(0, 6))
-    say = tk.Text(saybox, font=("Segoe UI", 13), height=4, wrap="word",
+    say = tk.Text(saybox, font=("Segoe UI", 13), width=1, height=4, wrap="word",
                   undo=True)
     saysb = tk.Scrollbar(saybox, command=say.yview)
     say.configure(yscrollcommand=saysb.set)
@@ -2366,7 +2372,7 @@ def cmd_view(args):
 
     row = tk.Frame(bottom)
     row.pack(fill="x", padx=6, pady=4)
-    entry = tk.Text(row, font=("Segoe UI", 13), height=3, wrap="word",
+    entry = tk.Text(row, font=("Segoe UI", 13), width=1, height=3, wrap="word",
                     undo=True)
     entry.pack(side="left", fill="both", expand=True, padx=6)
     msg_var = tk.StringVar(value="")

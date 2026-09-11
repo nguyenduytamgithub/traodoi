@@ -23,15 +23,15 @@ Files: create `traodoi_version.py`, `test_release_version.py`; update `build_exe
 
 Interface: `VERSION='1.0.1'`, `RELEASE_DATE`, `RELEASE_NOTES`, `version_tuple(text)->tuple[int,int,int]`, `windows_version(text)->str`, `release_info(runtime=None)->dict`, `support_text(info)->str`. Extend `install_exe(..., confirm=None)`; confirmation receives a Vietnamese current/incoming summary after preflight and before writes. `InstallCancelled` is distinct from failure.
 
-- [ ] RED: numeric comparison, invalid version rejection, metadata consistency, downgrade preservation, same-version repair, cancellation preservation.
+- [x] RED: numeric comparison, invalid version rejection, metadata consistency, downgrade preservation, same-version repair, cancellation preservation.
   ```python
   self.assertGreater(version_tuple('1.10.0'), version_tuple('1.9.9'))
   with self.assertRaises(InstallError): install_exe(older, installed_paths, **fixture_options)
   self.assertEqual(before_hashes, snapshot(installed_paths))
   ```
-- [ ] Implement strict three-component parsing, shared values, manifest notes, NSIS `/DVERSION` and `/DWINDOWS_VERSION`, and Windows EXE resource versions. Include new runtime modules in the source installer.
-- [ ] Preflight verifies and compares the existing runtime version. Print the summary for CLI; interactive UI uses an OK/Cancel native dialog. Cancellation exits separately and touches no installed files.
-- [ ] Run focused new tests plus existing EXE/installer tests; commit the independently verified change.
+- [x] Implement strict three-component parsing, shared values, manifest notes, NSIS `/DVERSION` and `/DWINDOWS_VERSION`, and Windows EXE resource versions. Include new runtime modules in the source installer.
+- [x] Preflight verifies and compares the existing runtime version. Print the summary for CLI; interactive UI uses an OK/Cancel native dialog. Cancellation exits separately and touches no installed files.
+- [x] Run focused new tests plus existing EXE/installer tests; commit the independently verified change.
 
 ## Task 2: Visible version and support dialog
 
@@ -39,9 +39,9 @@ Files: create `traodoi_version_ui.py`; update `traodoi.py`, `test_release_versio
 
 Interface: `add_version_header(root)->Frame` creates a brand/version row with `show_version_info(root)` and copy action. `window_title(project=None)->str` belongs to the shared version module.
 
-- [ ] RED: title includes version/project; real Tk label is prominent; support text includes version/date/notes/build; copying reads back identical text.
-- [ ] Add the header and version title; keep the project status on its own row and preserve the bottom-pinned action panels at 900x600.
-- [ ] Check real widget layout and inspect an isolated application preview. Commit after focused tests pass.
+- [x] RED: title includes version/project; real Tk label is prominent; support text includes version/date/notes/build; copying reads back identical text.
+- [x] Add the header and version title; keep the project status on its own row and preserve the bottom-pinned action panels at 900x600.
+- [x] Check real widget layout and inspect an isolated application preview. Commit after focused tests pass.
 
 ## Task 3: Managed release publication
 
@@ -49,16 +49,16 @@ Files: create `release_exe.py`, `test_release_exe.py`; update `.gitignore`, `REA
 
 Interface: `publish_release(setup, manifest, release_root)->dict` verifies the manifest version and hashes the Setup, creates `versions/<version>/{TraoDoi-Setup.exe,release.json}`, and promotes the exact immutable directory contents to `current`. The CLI first verifies the runtime tree and build artifact using existing build checks.
 
-- [ ] RED: first publication, idempotent same bytes, same-version different-byte rejection, downgrade rejection, and failure during promotion preserving previous current.
+- [x] RED: first publication, idempotent same bytes, same-version different-byte rejection, downgrade rejection, and failure during promotion preserving previous current.
   ```python
   first = publish_release(setup, manifest, root)
   self.assertEqual(first, publish_release(setup, manifest, root))
   with self.assertRaises(ReleaseError): publish_release(changed_setup, manifest, root)
   self.assertEqual(previous_current_bytes, (root/'current/TraoDoi-Setup.exe').read_bytes())
   ```
-- [ ] Implement staged publication with path checks, current metadata validation, rollback on promotion failure, and no overwriting immutable releases.
-- [ ] Document one build/test/publish workflow, version bump rules and the limit of old pre-1.0.1 installers. Ignore `build/` and `dist/`; never add compiler caches or binaries to Git.
-- [ ] Run focused release tests, review final diff, commit.
+- [x] Implement staged publication with path checks, current metadata validation, rollback on promotion failure, and no overwriting immutable releases.
+- [x] Document one build/test/publish workflow, version bump rules and the limit of old pre-1.0.1 installers. Ignore `build/` and `dist/`; never add compiler caches or binaries to Git.
+- [x] Run focused release tests, review final diff, commit.
 
 ## Task 4: Build and artifact acceptance
 
@@ -79,3 +79,7 @@ Interface: `publish_release(setup, manifest, release_root)->dict` verifies the m
 
 - Baseline: HEAD `7aeb1d8`; prior shortcut fix and its plan uncommitted; build/dist generated and untracked. No remote configured. GitHub CLI account `nguyenduytamgithub`; user authorized recovering remote or creating a new private repository.
 - Installed baseline remains 1.0.0 build `cb0c9619d1d9499a6cfb4388`. No live install will occur in this task.
+
+- Implementation: tasks 1-3 complete with RED/GREEN regressions. Full source suite passed 274 tests; added repeat-build regression after actual compiler exposed stale runtime ambiguity. Final suite with 275 tests and actual build are running.
+- Review: both report-pairing and version-format findings closed; real 900x600 action visibility verified and captured.
+- Git recovery: saved machine-1 Git has no remote. Reachable history audit passed; private repository nguyenduytamgithub/traodoi created as authorized. Push remains pending artifact acceptance.

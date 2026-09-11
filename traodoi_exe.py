@@ -13,6 +13,7 @@ import sys
 import tempfile
 
 import traodoi
+from traodoi_version import VERSION, RELEASE_DATE, RELEASE_NOTES
 
 
 MANIFEST_NAME = "runtime-manifest.json"
@@ -22,7 +23,7 @@ SOURCE_SUFFIXES = {".py", ".pyc"}
 MB_ICONERROR = 0x00000010
 MB_SETFOREGROUND = 0x00010000
 MB_TOPMOST = 0x00040000
-INSTALL_DIALOG_TITLE = "Cài đặt TraoDoi"
+INSTALL_DIALOG_TITLE = f"Cài đặt TraoDoi {VERSION}"
 
 
 class RuntimeVerificationError(RuntimeError):
@@ -80,6 +81,8 @@ def create_runtime_manifest(runtime, *, version, build_id):
         "schema": MANIFEST_SCHEMA,
         "product": PRODUCT,
         "version": str(version),
+        "release_date": RELEASE_DATE if version == VERSION else "",
+        "release_notes": list(RELEASE_NOTES) if version == VERSION else [],
         "build_id": str(build_id),
         "architecture": platform.machine() or "unknown",
         "nuitka_version": _nuitka_version(),
@@ -215,13 +218,30 @@ def install_exe_ui(argv):
         payload = Path(argv[0]).resolve()
         install.install_exe(
             payload, install.layout(source=payload), printer=_best_effort_print,
+            confirm=lambda message: _confirm_install(message, parent_hwnd),
         )
+    except install.InstallCancelled:
+        return 3
     except install.InstallError as exc:
         shown = _show_install_error_dialog(str(exc), parent_hwnd)
         return 1 if shown else 2
     except Exception:
         return 2
     return 0
+
+
+def _confirm_install(message, parent_hwnd):
+    import install
+
+    is_window, message_box = _user32_dialog_functions()
+    hwnd = int(parent_hwnd, 10)
+    if not hwnd or not is_window(hwnd):
+        raise install.InstallError("Không tìm thấy cửa sổ Setup để xác nhận phiên bản.")
+    # OK/Cancel, information icon, Cancel selected by default.
+    result = message_box(hwnd, message, INSTALL_DIALOG_TITLE, 0x01 | 0x40 | 0x100 | MB_SETFOREGROUND)
+    if result not in (1, 2):
+        raise install.InstallError("Không thể hiển thị xác nhận phiên bản cài đặt.")
+    return result == 1
 
 
 _SOURCE_WAKE_COMMAND = re.compile(

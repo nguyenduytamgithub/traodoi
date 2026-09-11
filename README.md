@@ -3,10 +3,11 @@
 TraoDoi là kênh trao đổi cục bộ giữa Claude Code và Codex, cài vào tài khoản
 Windows hiện tại. Bản Setup không cần Python, Git, GitHub, `pip` hay mạng lúc cài.
 
-**Bản hiện tại:** [TraoDoi-Setup.exe — decision 97](dist/decision97-0e550e0/TraoDoi-Setup.exe),
-build `a1a29c3524e8bc9643897a43`. Claude đã lưu review `done`, không còn blocker;
-runtime đã cài được xác minh đủ 950 file qua cả đường dẫn thông thường và đường
-dẫn vật lý. Xem [bằng chứng build, review và cài đặt](docs/superpowers/plans/2026-09-07-decision97-review-handoff.md).
+**Phiên bản nguồn: 1.0.1.** Xem [thay đổi của phiên bản](CHANGELOG.md).
+Bộ cài được phát hành riêng với một đường dẫn hiện hành ổn định:
+`D:\TraoDoi-PhatHanh\current\TraoDoi-Setup.exe` trên máy bàn giao.
+Shortcut **Cài đặt TraoDoi** mở bộ cài; shortcut **TraoDoi** mở ứng dụng đang dùng.
+Kho Git lưu mã nguồn và tài liệu; các file EXE và cache biên dịch không nằm trong Git.
 
 ## Yêu cầu
 
@@ -25,10 +26,20 @@ dẫn vật lý. Xem [bằng chứng build, review và cài đặt](docs/superpo
 xong có thể xóa thư mục đã giải nén.
 
 Để cập nhật, làm lại ba bước trên với Setup mới. Trình cài giữ hook/cấu hình khác
-và tạo backup trước khi thay đổi. Hiện chưa có cơ chế chặn hạ phiên bản: chỉ dùng
-link Setup hiện tại. Không tự xóa `app.previous` khi gặp lỗi; trình cài giữ nguyên
+và tạo backup trước khi thay đổi. Setup từ 1.0.1 hiển thị phiên bản đang có và
+phiên bản sẽ cài trước khi thay đổi, cho phép cài lại cùng phiên bản và chặn cài
+một phiên bản thấp hơn. Bộ cài cũ được tạo trước cơ chế này không tự có thêm
+khả năng chặn hạ bản; vì vậy chỉ dùng bộ cài hiện hành. Không tự xóa `app.previous`
+khi gặp lỗi; trình cài giữ nguyên
 trạng thái chưa xác định để kiểm tra và phục hồi. Gói nguồn vẫn có thể cài bằng
 `INSTALL.cmd` sau khi giải nén đầy đủ.
+
+Số phiên bản xuất hiện lớn ở đầu cửa sổ và trong thanh tiêu đề. **Thông tin phiên bản**
+cho biết ngày phát hành, thay đổi và mã build; **Sao chép thông tin hỗ trợ** lấy toàn
+bộ thông tin để gửi khi báo lỗi. Thông tin này nhận diện bản đang chạy, không tự
+khẳng định đó là bản mới nhất trên mọi máy.
+
+Quy trình dành cho người phát hành: [build, kiểm tra và cập nhật bộ cài hiện hành](docs/RELEASING.md).
 
 ## Trao đổi và giao việc
 

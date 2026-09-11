@@ -11,13 +11,19 @@ import tempfile
 import time
 
 
-VERSION = "1.0.0"
-RUNTIME_FILES = ("traodoi.py", "traodoi_bridge.py", "traodoi_review.py", "install.py")
+from traodoi_version import VERSION, version_tuple
+
+RUNTIME_FILES = ("traodoi.py", "traodoi_bridge.py", "traodoi_review.py", "install.py",
+                 "traodoi_version.py", "traodoi_version_ui.py")
 CODEX_START = "<!-- TRAODOI_CONNECT_START -->"
 CODEX_END = "<!-- TRAODOI_CONNECT_END -->"
 
 
 class InstallError(RuntimeError):
+    pass
+
+
+class InstallCancelled(InstallError):
     pass
 
 
@@ -593,6 +599,14 @@ def preflight_exe(payload, paths, *, executable_name="TraoDoi.exe",
     if payload == app:
         _fail("Setup đang chạy từ thư mục đã cài", "chạy lại tệp Setup tải về")
     manifest = _verify_exe_runtime(payload)
+    current = _valid_exe_runtime(app) if app.is_dir() else None
+    try:
+        incoming_version = version_tuple(manifest.get("version"))
+        if current and version_tuple(current.get("version")) > incoming_version:
+            _fail(f"Không cho phép hạ phiên bản: đang có {current['version']}, "
+                  f"bộ cài này là {manifest['version']}", "dùng bộ cài bằng hoặc mới hơn bản đang có")
+    except ValueError as exc:
+        _fail(str(exc), "dùng bộ cài có số phiên bản hợp lệ")
     for required_executable in (executable_name, gui_executable_name):
         if (required_executable not in manifest["files"]
                 or not (payload / required_executable).is_file()):
@@ -621,6 +635,7 @@ def preflight_exe(payload, paths, *, executable_name="TraoDoi.exe",
         "payloads": payloads,
         "powershell": shell,
         "command": command,
+        "current_manifest": current,
     }
 
 
@@ -673,7 +688,8 @@ def _verify_installed_exe(app, expected_manifest):
 
 def install_exe(payload, paths, *, executable_name="TraoDoi.exe",
                 gui_executable_name="TraoDoi-GUI.exe", step_hook=None,
-                shortcut_writer=None, printer=print, probes=None, remove_runtime=None):
+                shortcut_writer=None, printer=print, probes=None, remove_runtime=None,
+                confirm=None):
     probes = {} if probes is None else probes
     checks = preflight_exe(
         payload,
@@ -684,7 +700,13 @@ def install_exe(payload, paths, *, executable_name="TraoDoi.exe",
     )
     app, _staging, previous = _runtime_locations(paths)
     remove_runtime = _remove_runtime_dir if remove_runtime is None else remove_runtime
-    current = _valid_exe_runtime(app) if app.is_dir() else None
+    current = checks["current_manifest"]
+    old_version = current["version"] if current else "chưa có bản EXE được xác minh"
+    summary = (f"Đang có: {old_version}\nSẽ cài: {checks['manifest']['version']}\n\n"
+               "Lịch sử trao đổi và cấu hình khác được giữ nguyên.")
+    printer(summary)
+    if confirm is not None and not confirm(summary):
+        raise InstallCancelled("Bạn đã hủy cài đặt; bản đang dùng được giữ nguyên.")
     same_build = current == checks["manifest"]
 
     if previous.exists() and not same_build:

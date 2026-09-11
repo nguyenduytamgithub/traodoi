@@ -8,7 +8,20 @@ Unicode true
   !error "OUTPUT_FILE is required"
 !endif
 
-Name "TraoDoi"
+!ifndef VERSION
+  !error "VERSION is required"
+!endif
+!ifndef WINDOWS_VERSION
+  !error "WINDOWS_VERSION is required"
+!endif
+
+Name "TraoDoi ${VERSION}"
+VIProductVersion "${WINDOWS_VERSION}"
+VIAddVersionKey /LANG=1033 "ProductName" "TraoDoi"
+VIAddVersionKey /LANG=1033 "ProductVersion" "${VERSION}"
+VIAddVersionKey /LANG=1033 "FileVersion" "${WINDOWS_VERSION}"
+VIAddVersionKey /LANG=1033 "FileDescription" "Cài đặt TraoDoi ${VERSION}"
+VIAddVersionKey /LANG=1033 "LegalCopyright" "TraoDoi"
 OutFile "${OUTPUT_FILE}"
 RequestExecutionLevel user
 InstallDir "$LOCALAPPDATA\TraoDoi"
@@ -43,7 +56,12 @@ interactive_install:
   Pop $0
   StrCmp $0 "0" install_ok
   StrCmp $0 "1" install_error_shown
+  StrCmp $0 "3" install_cancelled
   Goto install_fallback
+
+install_cancelled:
+  SetErrorLevel 3
+  Quit
 
 install_error_shown:
   SetErrorLevel 1
@@ -56,6 +74,6 @@ install_fallback:
 
 install_ok:
   IfSilent +2
-  MessageBox MB_ICONINFORMATION|MB_OK "Đã cài TraoDoi thành công. Hãy đóng và mở lại các phiên Claude đang chạy."
+  MessageBox MB_ICONINFORMATION|MB_OK "Đã cài TraoDoi ${VERSION} thành công. Hãy đóng và mở lại các phiên Claude đang chạy."
   SetErrorLevel 0
 SectionEnd

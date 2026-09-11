@@ -6,3 +6,5 @@ __pycache__/
 .ruff_cache/
 agent_bus/
 .worktrees/
+build/
+dist/

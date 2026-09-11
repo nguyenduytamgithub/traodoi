@@ -1,0 +1,51 @@
+# Phát hành TraoDoi
+
+## Danh tính phiên bản
+
+Sửa `VERSION`, `RELEASE_DATE`, `RELEASE_NOTES` trong `traodoi_version.py`, rồi cập nhật `CHANGELOG.md` và dòng phiên bản nguồn trong README. Không đặt số độc lập ở giao diện, NSIS hoặc build script. Số `x.y.z` tăng theo bản vá, tính năng tương thích và thay đổi mất tương thích; không dùng số 0 ở đầu thành phần.
+
+Một phiên bản đã phát hành phải giữ nguyên cả EXE và metadata. Nếu biên dịch lại sinh bytes khác, tăng số phiên bản trước khi phát hành. Đổi tên file không thay đổi phiên bản đã nhúng trong chương trình.
+
+## Build và kiểm tra
+
+Dùng Python 3.14, Nuitka 4.2.1, Zig 0.16.0 và NSIS 3.12. Đưa `zig.exe` vào PATH của tiến trình build, và Dependency Walker vào cache Nuitka riêng. Không cần thay Python hoặc PATH toàn máy.
+
+Mỗi lần build cất runtime trước đó trong `build/exe/previous-runtime-*` (và thư mục GUI tương ứng), rồi tạo runtime hiện tại ở đường dẫn cố định. Đây là đầu ra kỹ thuật được Git bỏ qua, không phải các bộ cài để người dùng lựa chọn trên Desktop.
+
+```powershell
+python -B -m unittest discover -p 'test_*.py'
+python -B build_exe.py --makensis 'C:\Tools\NSIS\Bin\makensis.exe'
+```
+
+Build tạo `build/exe/TraoDoi.dist`, hai báo cáo biên dịch, `dist/exe/TraoDoi-Setup.exe` và `TraoDoi-Setup.build.json`. Biên nhận nối SHA-256 của Setup với mã build, phiên bản, manifest runtime và báo cáo biên dịch CLI; không được trộn biên nhận hoặc báo cáo của lần build khác.
+
+Trước khi phát hành, kiểm tra chính Setup trong hồ sơ dùng thử riêng bằng các biến USERPROFILE, LOCALAPPDATA, TRAODOI_HOME và TRAODOI_DESKTOP. Cần có cài mới, nâng cấp, cài lại, từ chối hạ bản mà giữ nguyên dữ liệu, xác nhận/hủy cài và khóa shortcut tạm thời. Kiểm tra version resource của cả hai launcher và Setup, cùng số phiên bản nhìn thấy trên GUI. Không dùng lịch sử hoặc phiên agent thật làm fixture.
+
+## Công bố bộ cài hiện hành
+
+Chỉ chạy sau khi gói đã qua kiểm tra:
+
+```powershell
+python -B release_exe.py --setup 'dist\exe\TraoDoi-Setup.exe' --runtime 'build\exe\TraoDoi.dist' --report 'build\exe\compilation-report.xml' --root 'D:\TraoDoi-PhatHanh'
+```
+
+Thư mục kết quả:
+
+```text
+TraoDoi-PhatHanh/
+  current/TraoDoi-Setup.exe
+  current/release.json
+  versions/1.0.1/TraoDoi-Setup.exe
+  versions/1.0.1/release.json
+  legacy/                         # bộ cài lịch sử đã đối chiếu hash
+```
+
+Shortcut Desktop **Cài đặt TraoDoi** trỏ cố định tới `current/TraoDoi-Setup.exe`; không cần tạo thêm shortcut hoặc tên file `Fix2`, `final` cho mỗi lần phát hành. Shortcut **TraoDoi** vẫn mở ứng dụng đã cài. Chỉ cất các EXE cũ đã xác định vào legacy; không quét hoặc di chuyển tự động bộ cài ở nơi khác.
+
+Công cụ kiểm tra hash bản cũ, tạo bản lưu bất biến, chuẩn bị thư mục mới và chuyển current. Khi việc chuyển lỗi, nó cố phục hồi current trước và giữ phần chưa xử lý để kiểm tra. Nếu còn `.publish.lock` hoặc `.current.previous` sau sự cố, xác minh không còn tiến trình phát hành, đối chiếu `release.json` và kho `versions` trước khi phục hồi; không xóa mù các thư mục đó.
+
+Setup từ 1.0.1 chặn hạ bản dựa trên runtime hiện tại đã xác minh. Một EXE cũ được phát hành trước cơ chế này không thể được vá chỉ bằng cài bản mới, nên bộ cài legacy không nằm ở chỗ người dùng thường bấm. Công cụ này không tải cập nhật tự động qua mạng.
+
+## Git và nghiệm thu
+
+Commit nguồn, test và tài liệu trên nhánh làm việc; push bình thường, không force. `build/`, `dist/`, archive máy và dữ liệu hội thoại không được thêm vào Git. Kiểm tra SHA remote bằng với HEAD sau push. Bàn giao một đường dẫn bộ cài và ghi rõ trạng thái kiểm tra; cài đặt thành công không thay cho lượt đối đáp thật của Claude/Codex.
