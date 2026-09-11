@@ -786,6 +786,29 @@ def _shell_link_command(path):
     )
 
 
+def _replace_shortcut(staged, path):
+    deadline = time.monotonic() + 3.0
+    while True:
+        try:
+            os.replace(staged, path)
+            return
+        except OSError as exc:
+            # Windows can deny replacement while a reader holds the old link,
+            # even with FILE_SHARE_DELETE. Keep the atomic operation and give
+            # short-lived readers time to release it; never delete the old link.
+            if os.name != "nt" or getattr(exc, "winerror", None) not in (5, 32, 33):
+                raise
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise InstallError(
+                    f"Windows chưa cho phép thay shortcut: {path} "
+                    f"(mã lỗi {exc.winerror}). Shortcut cũ không bị xóa. "
+                    "Hãy đóng cửa sổ đang xem hoặc dùng shortcut rồi chạy lại Setup. "
+                    "Nếu vẫn lỗi, kiểm tra quyền sửa file và thư mục Desktop."
+                ) from exc
+            time.sleep(min(0.1, remaining))
+
+
 def create_command_shortcut(path, executable, args, working_directory, *, powershell="powershell.exe"):
     path = _lexical_absolute(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -801,9 +824,13 @@ def create_command_shortcut(path, executable, args, working_directory, *, powers
     )
     try:
         _run_powershell(command, powershell)
-        os.replace(staged, path)
+        _replace_shortcut(staged, path)
     except (InstallError, OSError):
-        staged.unlink(missing_ok=True)
+        try:
+            staged.unlink(missing_ok=True)
+        except OSError:
+            # A reader of the staged link must not hide the original failure.
+            pass
         raise
 
 

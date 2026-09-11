@@ -10,6 +10,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -511,6 +513,94 @@ class ExeShortcutTests(unittest.TestCase):
             installer._run_powershell("Write-Output ok")
 
         self.assertIs(subprocess.DEVNULL, run.call_args.kwargs["stdin"])
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows shortcut sharing semantics")
+    def test_shortcut_update_waits_for_a_real_reader_to_release_existing_link(self):
+        import install as installer
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            old_exe, new_exe = root / "old.exe", root / "new.exe"
+            old_exe.write_bytes(b"old")
+            new_exe.write_bytes(b"new")
+            shortcut = root / "TraoDoi.lnk"
+            installer.create_command_shortcut(shortcut, old_exe, ["old"], root)
+            before = shortcut.read_bytes()
+            reader = shortcut.open("rb")
+            denied, released = threading.Event(), threading.Event()
+            real_replace = installer.os.replace
+            observed_errors = []
+
+            def observe_real_replace(source, destination):
+                try:
+                    return real_replace(source, destination)
+                except OSError as exc:
+                    observed_errors.append(getattr(exc, "winerror", None))
+                    denied.set()
+                    raise
+
+            def release_reader():
+                denied.wait()
+                reader.close()
+                released.set()
+
+            worker = threading.Thread(target=release_reader)
+            worker.start()
+            try:
+                with patch("install.os.replace", side_effect=observe_real_replace):
+                    installer.create_command_shortcut(shortcut, new_exe, ["new value"], root)
+            finally:
+                denied.set()
+                worker.join(10)
+                reader.close()
+            self.assertTrue(released.is_set())
+            self.assertTrue(any(error in (5, 32, 33) for error in observed_errors))
+            self.assertNotEqual(before, shortcut.read_bytes())
+            actual = self.read_shortcut(shortcut)
+            self.assertEqual(str(new_exe).casefold(), actual["target"].casefold())
+            self.assertEqual('"new value"', actual["arguments"])
+            self.assertFalse(root.joinpath("TraoDoi.installing.lnk").exists())
+
+    def test_missing_staged_shortcut_keeps_original_file_error_and_old_link(self):
+        import install as installer
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            shortcut = root / "TraoDoi.lnk"
+            shortcut.write_bytes(b"existing link")
+            with self.assertRaises(FileNotFoundError):
+                installer._replace_shortcut(root / "missing.lnk", shortcut)
+            self.assertEqual(b"existing link", shortcut.read_bytes())
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows shortcut sharing semantics")
+    def test_persistent_shortcut_reader_leaves_old_link_and_reports_recovery(self):
+        import install as installer
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            exe = root / "app.exe"
+            exe.write_bytes(b"exe")
+            shortcut = root / "TraoDoi.lnk"
+            installer.create_command_shortcut(shortcut, exe, ["before"], root)
+            before = shortcut.read_bytes()
+            replacement_started = []
+            real_replace = installer.os.replace
+
+            def measure_replace(source, destination):
+                if not replacement_started:
+                    replacement_started.append(time.monotonic())
+                return real_replace(source, destination)
+
+            with shortcut.open("rb"), patch("install.os.replace", side_effect=measure_replace):
+                with self.assertRaises(installer.InstallError) as caught:
+                    installer.create_command_shortcut(shortcut, exe, ["after"], root)
+                self.assertEqual(before, shortcut.read_bytes())
+            self.assertTrue(replacement_started)
+            self.assertLess(time.monotonic() - replacement_started[0], 8)
+            self.assertIn(str(shortcut), str(caught.exception))
+            self.assertIn("Setup", str(caught.exception))
+            self.assertIsInstance(caught.exception.__cause__, OSError)
+            self.assertFalse(root.joinpath("TraoDoi.installing.lnk").exists())
 
 
 class ExeInstallTransactionTests(unittest.TestCase):
