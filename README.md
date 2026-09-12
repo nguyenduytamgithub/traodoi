@@ -41,6 +41,11 @@ khẳng định đó là bản mới nhất trên mọi máy.
 
 Quy trình dành cho người phát hành: [build, kiểm tra và cập nhật bộ cài hiện hành](docs/RELEASING.md).
 
+Nếu EXE `join`/`read` trả rỗng khi thu output, hãy giữ cả **stdout và stderr**;
+nội dung giao thức của EXE nằm trên stderr. Không bỏ luồng này bằng `2>/dev/null`
+hoặc `2>$null`. Rỗng cũng có thể đúng khi hết nợ hoặc không có phiên phù hợp.
+Xem [bằng chứng và cách xử lý join rỗng](docs/diagnostics/2026-09-12-empty-join.md).
+
 ## Trao đổi và giao việc
 
 - **GỬI** đăng yêu cầu thông thường và dừng phiên THẢO LUẬN đang chạy.
