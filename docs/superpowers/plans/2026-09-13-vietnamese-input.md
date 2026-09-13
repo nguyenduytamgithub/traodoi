@@ -8,6 +8,10 @@
 
 **Tech stack:** Python, Tk 8.6, current Nuitka/Windows runtime, UniKey Telex, Computer Use native key input.
 
+## Final installation update
+
+Owner confirmed correct physical Vietnamese typing on the portable EXE, requested installation, then authorized closure/reopen. Exact Setup succeeded after gracefully closing old/trial GUI windows: exit0 at16:32:16. Installed1.0.2 build566ff2409702db114034bc56 verifies950files; all5history files, bindings and Claude/Codex configuration remain byte-identical. Desktop shortcut uses the real home. GUI PID54792 reopened salework-auto with the same selected channel. Local current release promoted to1.0.2;1.0.1 archive retained. Operation20260913-161246398-install-accepted-traodoi-1-0-2-preserving-real-history-98f1f3 holds backup/receipts/recovery. This later direct installation authorization supersedes the initial no-install scope below.
+
 ## Scope and starting state
 
 - Approved handoff: `C:\Users\Admin\.traodoi\handoffs\20260913-vi-input-scope.md`, read completely.
@@ -24,7 +28,7 @@
 - [x] Open installed baseline in isolated home/project; obtain owner physical typing on the matching minimal Tk runtime. Preserve screenshots and exact code points. Tool-driven physical typing unavailable; no substitute claim from injected text.
 - [x] Minimal Tk without refresh/Return reproduces the same symptoms. Narrow to the CP1258 decoding boundary; do not implement speculative refresh/Return changes. First Text-only hook missed delivery; root-inclusive owner A/B remains pending.
 - [x] Add message-level regression for replacement, combining/surrogate preservation, focus isolation, disabled/reopened draft, callback lifetime and real Shift+Return state on the test thread. Add real GUI source round trip comparing expected/widget/payload/JSONL and one send.
-- [ ] Owner acceptance: physical Telex on root A/B and candidate EXE, long typing across refresh, editing/selection, paste, Shift+Return/Return and close/reopen.
+- [x] Owner confirmed physical Telex displays correctly on candidate EXE and authorized installation. Root A/B superseded. Remaining manual subcases (long typing/editing/paste/send) are recorded as unconfirmed, not fabricated passes; native/source regressions cover the touched contracts.
 - [x] Full repository discovery: 291 tests PASS, 227.954s, exit 0 (`regression-all-final.log`). Initial version fixtures/fake GUI native boundary failures corrected. Old layout fixture left a Tcl timer; isolated layout+input reproduced the warning, then fixture cleanup was fixed. Final 28 related tests PASS with no background Tcl errors (`regression-acceptance-final.log`). No further product change.
 - [x] Independent review: no remaining findings after final 28-case receipt. Build candidate 1.0.2 from cfd9f90173d97725c0e7a5447305685064ed79d3; build 566ff2409702db114034bc56; CLI/GUI verified, 950 hashes match. Portable GUI smoke passed; physical typing remains owner acceptance.
 - [x] Record source/version/build/hash, isolated smoke results, rollback steps and owner test instructions. Source/tests pushed on existing branch (`cfd9f90`); documentation follows on the same branch. No promotion or installation. Owner physical typing remains the only open acceptance task above.

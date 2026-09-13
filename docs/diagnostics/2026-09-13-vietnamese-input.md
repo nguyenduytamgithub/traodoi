@@ -1,5 +1,18 @@
 # Điều tra lỗi gõ tiếng Việt — 13/09/2026
 
+## Kết quả cài đặt sau nghiệm thu, 16:32–16:35
+
+Chủ máy đã xác nhận gõ trực tiếp trên EXE 1.0.2 hiển thị đúng tiếng Việt và yêu cầu cài vào app chính. Sau xác nhận cho đóng/mở lại, ba cửa sổ cũ/thử được đóng bằng UI; không dừng Claude, Codex hoặc tác vụ Salework.
+
+- Chạy chính `TraoDoi-Setup.exe /S`, exit **0** lúc 16:32:16. Lần đầu khi GUI cũ còn mở trả exit 1, bản 1.0.1 vẫn nguyên vẹn. Đóng GUI rồi dùng lại cùng Setup thành công; không vá/sao chép thủ công runtime thay cho installer. Wrapper silent không ghi chi tiết lỗi lần đầu, nên đây là bằng chứng khác biệt theo trạng thái cửa sổ, không phải xác định chính xác WinError bên trong.
+- Bản đã cài tại `%LOCALAPPDATA%\TraoDoi\app`: **1.0.2**, build `566ff2409702db114034bc56`; đủ **950/950** tệp đúng manifest.
+- Cả **5/5** tệp lịch sử khớp SHA-256 trước cài; `bindings.json`, cấu hình Claude và AGENTS.md Codex giữ nguyên byte. Không POST/ACK/join thử vào kênh thật.
+- Shortcut Desktop đọc lại trỏ bản đã cài và home thật `%USERPROFILE%\.traodoi`. GUI mới PID **54792**, tiêu đề **TraoDoi v1.0.2 — salework-auto**; trạng thái app giữ đúng cuộc trao đổi được chọn trước đó và tệp lịch sử tương ứng còn nguyên.
+- Bộ cài hiện hành: `D:\TraoDoi-PhatHanh\current\TraoDoi-Setup.exe`; SHA-256 giữ đúng `30a171b93b4625bb6c3b14515d8d97726face16734366801df089f526a7070e3`. Kho `versions\1.0.1` được giữ để tra cứu/phục hồi; không sinh shortcut Desktop theo từng bản.
+- Hồ sơ thao tác: `D:\Codex_Operations\Sessions\2026\2026-09\2026-09-13\20260913-161246398-install-accepted-traodoi-1-0-2-preserving-real-history-98f1f3`. Có runtime 1.0.1, dữ liệu/cấu hình trước cài, biên nhận hai lượt Setup và kết quả đối chiếu. File lock đang dùng không phải dữ liệu phục hồi và được loại khỏi sao lưu home.
+
+Nghiệm thu người dùng xác nhận việc gõ hiển thị đúng; chưa có xác nhận riêng của người dùng cho mọi ca gõ nhanh/chậm, sửa/chọn giữa câu, paste và gửi. Các kiểm thử native/source ở dưới là bằng chứng riêng, không được trình bày như đã chạy toàn bộ các ca đó bằng tay. Các mục còn lại dưới đây ghi lại quá trình chuẩn bị candidate trước khi cài chính thức.
+
 ## Bằng chứng đã có
 
 - Chủ máy xác nhận dùng UniKey Telex, thấy chữ sai ngay khi gõ trước khi gửi.
@@ -26,7 +39,8 @@ Candidate đang kiểm dùng subclass cục bộ của các HWND thuộc cửa s
 | Native-message regression, Tk decoder CP1258 trong process thử | Trước candidate: 5 lỗi đúng triệu chứng, 1 ca qua; candidate: 9/9 qua |
 | GUI mã nguồn: expected → ô chat → payload gửi → JSONL đọc lại | Qua; giữ cả Unicode decomposed và emoji, gửi đúng một lần |
 | Regression toàn dự án | 291 ca đạt, exit 0; sau dọn timer của fixture layout cũ, 28 ca liên quan chạy lại đạt và không còn lỗi Tcl nền |
-| Gõ thật trên EXE candidate, gửi/lưu và thao tác sửa câu | Chưa kiểm |
+| Gõ thật trên EXE candidate | Chủ máy xác nhận hiển thị đúng tiếng Việt trước khi cho cài |
+| Người dùng kiểm riêng gửi/lưu, paste và toàn bộ thao tác sửa câu trên EXE | Chưa có xác nhận từng ca; không suy ra từ lời xác nhận gõ đúng |
 
 Kiểm thử native message không phải thao tác gõ vật lý. Computer Use ở máy này đọc được danh sách cửa sổ nhưng chụp/bấm vùng nhập thất bại (`SetIsBorderRequired 0x80004002`, `coordinate input geometry is unavailable`); các lượt gõ thật ở trên do chủ máy thực hiện.
 
