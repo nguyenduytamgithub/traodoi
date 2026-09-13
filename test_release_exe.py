@@ -102,7 +102,7 @@ class PublishReleaseTests(unittest.TestCase):
         runtime = self.root/'runtime'
         runtime.mkdir()
         (runtime/'TraoDoi.exe').write_bytes(b'fixture runtime')
-        manifest = traodoi_exe.create_runtime_manifest(runtime, version='1.0.1', build_id='fixture')
+        manifest = traodoi_exe.create_runtime_manifest(runtime, version=build_exe.VERSION, build_id='fixture')
         traodoi_exe.write_runtime_manifest(runtime, manifest)
         report = self.root/'report.xml'
         original = '<report>original compilation</report>'

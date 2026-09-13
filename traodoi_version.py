@@ -4,13 +4,11 @@ from pathlib import Path
 import re
 import sys
 
-VERSION = "1.0.1"
-RELEASE_DATE = "2026-09-11"
+VERSION = "1.0.2"
+RELEASE_DATE = "2026-09-13"
 RELEASE_NOTES = (
-    "Hiển thị rõ phiên bản và thông tin hỗ trợ trong ứng dụng.",
-    "Hiển thị phiên bản trước khi cài; chặn hạ phiên bản bằng bộ cài mới.",
-    "Quản lý một bộ cài hiện hành và lưu riêng các bản đã phát hành.",
-    "Tự chờ khi shortcut Desktop bị khóa tạm thời; giữ bản cũ nếu vẫn bị khóa.",
+    "Giữ đúng ký tự Unicode từ bộ gõ trong ô chat trên Windows.",
+    "Giữ nguyên Enter để gửi, Shift+Enter xuống dòng và khóa việc đã đóng.",
 )
 
 

@@ -83,6 +83,8 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             except Exception as exc:
                 failures.append(exc)
             finally:
+                for pending in root.tk.splitlist(root.tk.call('after', 'info')):
+                    root.after_cancel(pending)
                 root.tk.call(root.protocol('WM_DELETE_WINDOW'))
         def loop():
             root.after(100, inspect)
@@ -799,6 +801,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             return None
 
         with patch.dict(sys.modules, {"tkinter": fake_tk}), \
+                patch('traodoi_input.preserve_unicode_wm_char'), \
                 patch.object(traodoi, "semantic_nudge", side_effect=semantic_nudge):
             result = traodoi.cmd_view(argparse.Namespace(
                 interval=2, project=str(project)))

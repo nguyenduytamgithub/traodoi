@@ -1,5 +1,11 @@
 # Thay đổi phiên bản
 
+## 1.0.2 — 2026-09-13 — candidate
+
+- Sửa đường nhận ký tự Unicode ở ô chat Windows khi Tk đọc nhầm ký tự Latin-1 như byte CP1258.
+- Giữ nguyên refresh, Enter/Shift+Enter, khóa chat và protocol; không sửa lịch sử hoặc chuẩn hóa văn bản.
+- Chưa thay bộ cài hiện hành1.0.1. Xem [bằng chứng và phạm vi nghiệm thu](docs/diagnostics/2026-09-13-vietnamese-input.md).
+
 ## 1.0.1 — 2026-09-11
 
 - Số phiên bản lớn trên giao diện và trong tiêu đề cửa sổ; hộp thông tin phiên bản có nút sao chép thông tin hỗ trợ.

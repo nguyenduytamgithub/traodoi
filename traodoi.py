@@ -2218,6 +2218,8 @@ def cmd_view(args):
     saybox.pack(side="left", fill="both", expand=True, padx=(0, 6))
     say = tk.Text(saybox, font=("Segoe UI", 13), width=1, height=4, wrap="word",
                   undo=True)
+    from traodoi_input import preserve_unicode_wm_char
+    preserve_unicode_wm_char(say)
     saysb = tk.Scrollbar(saybox, command=say.yview)
     say.configure(yscrollcommand=saysb.set)
     saysb.pack(side="right", fill="y")
