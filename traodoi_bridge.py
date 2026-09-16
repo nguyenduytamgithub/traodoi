@@ -185,7 +185,7 @@ def bind_session(paths, agent, project, session, *, now=None, return_changed=Fal
     canonical = str(_project(project))
     with _project_state_transaction(paths, canonical):
         state = _read_app(paths, canonical)
-        if not _app_live(state, now) or not state["channel"]:
+        if not _app_live(state, now):
             return (None, False) if return_changed else None
         session_key = f"{agent}_session"
         changed = state.get(session_key) != session
@@ -197,13 +197,17 @@ def bind_session(paths, agent, project, session, *, now=None, return_changed=Fal
         write_mapping_atomic(paths.app_file(canonical), state)
         channel = state["channel"]
     return (channel, changed) if return_changed else channel
-def active_channel(paths, agent, project, session, *, now=None):
+def bound_channel(paths, agent, project, session, *, now=None):
+    """Return the owned channel, including an empty live app; None means unbound."""
     canonical = _current_project(project)
     state = _read_app(paths, canonical)
     if (not _app_live(state, now) or str(_project(state["project"])) != canonical
             or state.get(f"{agent}_session") != session):
         return None
-    return state["channel"] or None
+    return state["channel"]
+
+def active_channel(paths, agent, project, session, *, now=None):
+    return bound_channel(paths, agent, project, session, now=now) or None
 def _channel_events(paths, channel):
     try:
         lines = (paths.home / "threads" / f"{channel}.jsonl").read_text(encoding="utf-8").splitlines()
@@ -253,12 +257,14 @@ def listener_status(paths, agent, project=None, *, baseline=None, wake_error=Fal
                     now=None):
     try:
         state = _read_app(paths, project)
-        if not state or not state.get(f"{agent}_session") or not state["channel"]:
+        if not state or not state.get(f"{agent}_session"):
             return "CHƯA KẾT NỐI"
         if wake_error:
             return "KHÔNG PHẢN HỒI (WAKE_ERROR)"
         if not _app_live(state, now):
             return "KHÔNG PHẢN HỒI"
+        if not state["channel"]:
+            return "ĐÃ NHỚ, CHỜ VIỆC"
         _, count, age = unread_info(paths, agent, state["channel"], now=now)
         if count:
             return "KHÔNG PHẢN HỒI" if age is not None and age >= 45 else "ĐANG GỌI"
@@ -518,10 +524,13 @@ def wait_for_unread(paths, project, session, *, timeout=32390, interval=2,
         while True:
             if should_continue is not None and not should_continue():
                 return False
-            current = active_channel(paths, "claude", project, session)
-            if not current: return False
-            if channel and current != channel: channel, after = current, 0
-            if (_pending_review(paths, "claude", current)
+            current = bound_channel(paths, "claude", project, session)
+            if current is None:
+                return False
+            if channel is not None and current != channel:
+                after = 0
+            channel = current
+            if current and (_pending_review(paths, "claude", current)
                     or _unread_upto(paths, "claude", current) > after):
                 if should_continue is not None and not should_continue():
                     return False

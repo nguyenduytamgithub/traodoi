@@ -1,6 +1,13 @@
 # Thay đổi phiên bản
 
-## DEMO 0.0.4 — ứng viên, chưa công bố
+## DEMO 0.0.5 — 2026-09-16
+
+- Sửa thứ tự chào agent/gửi tin đầu tiên như chính thức 1.0.5: nhớ phiên trong app đang mở dù chưa có việc, Claude chờ được tin đầu tiên.
+- Hiện “ĐÃ NHỚ, CHỜ VIỆC”; giữ đúng dự án/phiên và dừng khi chuyển sang phiên tự động.
+- Giữ kiểm hạn lúc ghi phiên, trong lúc chờ và trước khi đánh thức. 0.0.5 có lượt 48 giờ mới; cài lại cùng bản không reset.
+- Giữ lịch sử, entry trial cũ và các bản vá 0.0.4. [Bằng chứng](docs/releases/0.0.5.md).
+
+## DEMO 0.0.4 — prerelease cài thử ngày 2026-09-16
 
 - Giữ nguyên lịch sử/quyền review khi thay việc thất bại; đồng bộ với báo cáo đến đồng thời (cùng bản vá chính thức 1.0.4).
 - Kiểm tra hạn ngay trước khi đánh thức/bind agent; từ chối không làm mất lượt đánh thức khi khôi phục.

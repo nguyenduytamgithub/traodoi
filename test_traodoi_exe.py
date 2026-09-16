@@ -48,6 +48,19 @@ class EntrypointTests(unittest.TestCase):
     def test_compiled_hook_rewrites_wake_to_single_executable_command(self):
         traodoi_exe = importlib.import_module("traodoi_exe")
         traodoi = importlib.import_module("traodoi")
+        bridge = importlib.import_module("traodoi_bridge")
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        project = Path(temp.name) / "project"
+        project.mkdir()
+        paths = bridge.RuntimePaths(Path(temp.name) / "bus")
+        old_bus = traodoi.BUS
+        traodoi._set_bus(str(paths.home))
+        self.addCleanup(traodoi._set_bus, old_bus)
+        bridge.touch_app(paths, project, "thread-1", pid=41)
+        bridge.bind_session(paths, "claude", project, "session-1")
+        bridge.append_jsonl(paths.home / "threads/thread-1.jsonl",
+                            {"kind": "message", "from": "user", "text": "hello"})
         stderr = io.StringIO()
 
         def source_hook(_argv, **_kwargs):
@@ -56,17 +69,13 @@ class EntrypointTests(unittest.TestCase):
         launcher = Path(r"C:\Program Files\TraoDoi\TraoDoi.exe")
         payload = json.dumps({
             "hook_event_name": "Stop",
-            "cwd": r"C:\work",
+            "cwd": str(project),
             "session_id": "session-1",
         })
         with patch.object(sys, "argv", [str(launcher)]), patch.object(
             sys, "stdin", io.StringIO(payload),
         ), patch(
             "traodoi.main", side_effect=source_hook,
-        ), patch(
-            "traodoi.active_channel", return_value="thread-1",
-        ), patch(
-            "traodoi.wait_for_unread", return_value=True,
         ), redirect_stderr(stderr):
             result = traodoi_exe.main(["--home", "X", "hook"])
 

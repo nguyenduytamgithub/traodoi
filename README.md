@@ -3,13 +3,13 @@
 TraoDoi là kênh trao đổi cục bộ giữa Claude Code và Codex, cài vào tài khoản
 Windows hiện tại. Bản Setup không cần Python, Git, GitHub, `pip` hay mạng lúc cài.
 
-**Nhánh DEMO: 0.0.4 — ứng viên đang kiểm tra, chưa công bố.** Mỗi phiên bản DEMO mới có 48 giờ cộng dồn khi app mở và máy thức; cài lại cùng phiên bản giữ thời gian cũ. Hết hạn vẫn xem lịch sử và liên hệ NDT để nhận bản chính thức `1.x.x`. Nhánh `codex/traodoi-demo` phát triển riêng; bản chính thức 1.0.3 không giới hạn giờ. Xem [thay đổi của phiên bản](CHANGELOG.md).
+**Nhánh DEMO: 0.0.5.** Mỗi phiên bản DEMO mới có 48 giờ cộng dồn khi app mở và máy thức; cài lại cùng phiên bản giữ thời gian cũ. Hết hạn vẫn xem lịch sử và liên hệ NDT để nhận bản chính thức `1.x.x`. Nhánh `codex/traodoi-demo` phát triển riêng; bản chính thức 1.0.5 không giới hạn giờ. Xem [thay đổi của phiên bản](CHANGELOG.md) và [bằng chứng phát hành](docs/releases/0.0.5.md).
 Tên hiển thị mới; định danh kỹ thuật TraoDoi và lịch sử được giữ nguyên.
 Bộ cài được phát hành riêng với một đường dẫn hiện hành ổn định:
 `D:\TraoDoi-PhatHanh\demo\current\TraoDoi-Setup.exe` trên máy phát hành.
 File gửi người dùng có tên **TraoDoi-Demo-Setup.exe**; shortcut **ClaudeGPT - MÃI LÀ ANH EM** mở ứng dụng đang dùng. Không đổi shortcut cài đặt bản chính thức trên máy chủ dự án.
 Kho Git lưu mã nguồn và tài liệu; các file EXE và cache biên dịch không nằm trong Git.
-Trang tải DEMO: [ClaudeGPT - MÃI LÀ ANH EM — DEMO](https://github.com/nguyenduytamgithub/traodoi-demo-download/releases/latest). Link công khai hiện vẫn là 0.0.3 cho đến khi 0.0.4 được nghiệm thu và công bố. Kênh CHÍNH THỨC `1.x.x` vẫn ở kho tải riêng `traodoi-download`.
+Trang tải DEMO: [ClaudeGPT - MÃI LÀ ANH EM — DEMO](https://github.com/nguyenduytamgithub/traodoi-demo-download/releases/latest). Kênh CHÍNH THỨC `1.x.x` có link mới nhất độc lập ở kho tải `traodoi-download`. Số phiên bản trên trang phát hành xác định bộ cài đã công bố.
 
 ## Yêu cầu
 
