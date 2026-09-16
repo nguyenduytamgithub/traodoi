@@ -18,7 +18,7 @@ Một phiên bản đã phát hành phải giữ nguyên cả EXE và metadata. 
 
 Mỗi kho tải dùng `/releases/latest/download/<tên-file>` của chính kho đó. Không đưa hai kênh vào cùng một danh sách Releases. Publisher từ chối ghi kênh khác vào thư mục đã có current. Demo public Setup là bản sao cùng hash của Setup đã nghiệm thu; tên file trong SHA256SUMS phải trùng tên tải về. Nội bộ mỗi root vẫn lưu `current/TraoDoi-Setup.exe` và `versions/<version>/TraoDoi-Setup.exe`.
 
-Nhãn DEMO chỉ phân biệt nhóm người dùng, không phải giới hạn giờ hoặc cơ chế cấp phép. Hai kênh giữ chung đường dẫn ứng dụng/dữ liệu và shortcut để nâng DEMO lên CHÍNH THỨC mà giữ lịch sử. Mỗi tài khoản Windows chỉ dùng một kênh đã cài; không cài song song hai bridge. Bộ cài CHÍNH THỨC có thể nâng `0.0.3` lên `1.0.3`; bộ cài DEMO không được hạ ngược `1.x.x` xuống `0.x.x`. Không đổi VERSION trên nhánh chính thức để phát hành demo, và không merge toàn bộ nhánh demo vào chính thức: chỉ chuyển các thay đổi tính năng đã duyệt, giữ danh tính kênh đích.
+Từ DEMO 0.0.4, mỗi phiên bản có 48 giờ mở app khi máy thức; edition lấy từ VERSION biên dịch, không lấy build ID. Cài lại cùng VERSION giữ hạn. Hai kênh giữ chung đường dẫn ứng dụng/dữ liệu và shortcut để nâng DEMO lên CHÍNH THỨC mà giữ lịch sử. Mỗi tài khoản Windows chỉ dùng một kênh đã cài; không cài song song hai bridge. Bộ cài CHÍNH THỨC có thể nâng DEMO lên `1.0.3`; bộ cài DEMO không được hạ ngược `1.x.x` xuống `0.x.x`. Không đổi VERSION trên nhánh chính thức để phát hành demo, và không merge toàn bộ nhánh demo vào chính thức: chỉ chuyển các thay đổi tính năng đã duyệt, giữ danh tính kênh đích và loại toàn bộ đường gọi trial khỏi chính thức.
 
 ## Build và kiểm tra
 
@@ -33,7 +33,9 @@ python -B build_exe.py --makensis 'C:\Tools\NSIS\Bin\makensis.exe'
 
 Build tạo `build/exe/TraoDoi.dist`, hai báo cáo biên dịch, `dist/exe/TraoDoi-Setup.exe` và `TraoDoi-Setup.build.json`. Biên nhận nối SHA-256 của Setup với mã build, phiên bản, manifest runtime và báo cáo biên dịch CLI; không được trộn biên nhận hoặc báo cáo của lần build khác.
 
-Trước khi phát hành, kiểm tra chính Setup trong hồ sơ dùng thử riêng bằng các biến USERPROFILE, LOCALAPPDATA, TRAODOI_HOME và TRAODOI_DESKTOP. Cần có cài mới, nâng cấp, cài lại, từ chối hạ bản mà giữ nguyên dữ liệu, xác nhận/hủy cài và khóa shortcut tạm thời. Kiểm tra version resource của cả hai launcher và Setup, cùng số phiên bản nhìn thấy trên GUI. Không dùng lịch sử hoặc phiên agent thật làm fixture.
+Kiểm tra Setup trong hồ sơ riêng bằng USERPROFILE, LOCALAPPDATA, TRAODOI_HOME và TRAODOI_DESKTOP. Các biến này KHÔNG cách ly trial production (Known Folder/HKCU). Chỉ chạy GUI trial production trên VM Windows có snapshot hoặc máy thử được chỉ định. Cần có cài mới, nâng cấp, cài lại, từ chối hạ bản mà giữ nguyên dữ liệu, xác nhận/hủy cài và khóa shortcut tạm thời. Kiểm tra version resource của cả hai launcher và Setup, cùng số phiên bản nhìn thấy trên GUI. Không dùng lịch sử hoặc phiên agent thật làm fixture.
+
+Ma trận trial gồm hết hạn/cài lại/cấp bản mới, nhiều GUI, sleep/hibernate/reboot, lỗi hai nơi lưu và report đang làm. Không thay kiểm thử native bằng unit test clock giả. Chỉ helper kiểm thử ngoài runtime được chuẩn bị sổ sát hạn trong VM; EXE không có cờ reset/bypass. Giữ candidate riêng đến khi nghiệm thu và chính sách tải công khai được duyệt. Source private; không tự chuyển quyền repository hoặc ghi đè current.
 
 ## Công bố bộ cài hiện hành
 

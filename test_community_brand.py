@@ -53,7 +53,7 @@ class BrandContractTests(unittest.TestCase):
         self.assertIn('/DDISPLAY_NAME='+DISPLAY, cmd)
         self.assertIn('/DPUBLISHER=NDT', cmd)
 
-    def test_customer_documents_are_allowlisted_and_no_trial_modules_ship(self):
+    def test_customer_documents_are_allowlisted_and_no_legacy_trial_modules_ship(self):
         import build_exe
         self.assertTrue(hasattr(build_exe, '_copy_customer_documents'))
         with tempfile.TemporaryDirectory() as tmp:

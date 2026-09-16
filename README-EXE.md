@@ -4,6 +4,13 @@ Gói riêng cho Windows 10/11 x64, cài theo người dùng và không yêu cầ
 máy nhận. Runtime được biên dịch bằng CPython 3.14 x64 và Nuitka 4.2.1; Setup
 dùng NSIS 3.12.
 
+DEMO từ 0.0.4 dùng 48 giờ mở app cho mỗi phiên bản. Setup/help/verify không
+khởi tạo bộ đếm. Trial dùng LocalAppData thật qua Known Folder API và
+HKCU riêng; thay `USERPROFILE`/`LOCALAPPDATA` không cách ly trial. Chỉ chạy
+GUI EXE với trạng thái trial thật trên VM hoặc máy thử được chỉ định.
+Các fixture cài đặt đổi môi trường chỉ chứng minh Setup và bảo toàn dữ liệu,
+không chứng minh trial production, ngủ máy hay reboot.
+
 ## Build
 
 Tạo một virtual environment riêng ngoài repository, rồi cài đúng dependency:

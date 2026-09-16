@@ -2,8 +2,12 @@
 
 HELP_TEXT = '''KÊNH DEMO — 0.x.x
 
-Đây là bản dành cho người dùng thử và góp ý; không có khóa theo giờ hoặc
-yêu cầu kích hoạt. Xem GIỚI THIỆU để biết phiên bản và thay đổi của bản đang dùng.
+Từ 0.0.4, mỗi phiên bản DEMO mới có 48 giờ cộng dồn khi app mở và máy thức.
+Thu nhỏ/để không vẫn tính; đóng hết cửa sổ hoặc máy ngủ/tắt thì không tính.
+Cài lại cùng bản giữ hạn, bản DEMO mới được 48 giờ riêng. Không cần mã kích hoạt.
+Thời gian còn lại hiện dưới tên app. Khi hết hạn, lịch sử vẫn xem được;
+bấm Liên hệ NDT để nhận bản chính thức 1.x hoặc Sao chép mã hỗ trợ khi có lỗi.
+Xem GIỚI THIỆU để biết phiên bản và thay đổi của bản đang dùng.
 Khi chuyển sang bản chính thức 1.x.x, đóng app rồi chạy bộ cài chính thức;
 lịch sử và cấu hình được giữ lại. Bản demo không hạ ngược bản chính thức.
 

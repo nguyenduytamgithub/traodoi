@@ -1,5 +1,13 @@
 # Thay đổi phiên bản
 
+## DEMO 0.0.4 — ứng viên, chưa công bố
+
+- 48 giờ mở app cộng dồn cho từng phiên bản; không tính lúc đóng app hoặc máy ngủ/tắt.
+- Cài lại cùng phiên bản giữ hạn; phiên bản DEMO mới được 48 giờ riêng.
+- Hiện thời gian còn lại, thông báo hết hạn và liên hệ NDT; giữ lịch sử và kết quả công việc đã giao.
+- Lưu trạng thái theo tài khoản Windows bằng file riêng và HKCU riêng của app, bảo vệ DPAPI; không có server/key/framework, service hoặc tác vụ định kỳ.
+- Bản chính thức 1.x tiếp tục không giới hạn giờ. Nghiệm thu và giới hạn bằng chứng tại `docs/releases/0.0.4.md`.
+
 ## DEMO 0.0.3 — 2026-09-16
 
 - Tách kênh DEMO `0.x.x`, nhánh nguồn private và trang tải riêng.
