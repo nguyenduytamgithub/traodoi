@@ -8,3 +8,4 @@ agent_bus/
 .worktrees/
 build/
 dist/
+.local-test/

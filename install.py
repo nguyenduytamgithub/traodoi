@@ -12,9 +12,11 @@ import time
 
 
 from traodoi_version import VERSION, version_tuple
+from traodoi_brand import DISPLAY_NAME
 
 RUNTIME_FILES = ("traodoi.py", "traodoi_bridge.py", "traodoi_review.py", "install.py",
-                 "traodoi_version.py", "traodoi_version_ui.py")
+                 "traodoi_version.py", "traodoi_version_ui.py", "traodoi_input.py",
+                 "traodoi_brand.py", "traodoi_help.py")
 CODEX_START = "<!-- TRAODOI_CONNECT_START -->"
 CODEX_END = "<!-- TRAODOI_CONNECT_END -->"
 
@@ -64,7 +66,7 @@ def layout(source=None, env=None, shortcut=None):
         "home": home,
         "claude": user / ".claude/settings.json",
         "codex": user / ".codex/AGENTS.md",
-        "shortcut": Path(shortcut or _desktop(user, env) / "TraoDoi.lnk").resolve(),
+        "shortcut": Path(shortcut or _desktop(user, env) / f"{DISPLAY_NAME}.lnk").resolve(),
         "local": local,
     }
 
@@ -742,6 +744,7 @@ def install_exe(payload, paths, *, executable_name="TraoDoi.exe",
             ["--home", str(paths["home"]), "view"], app,
             powershell=checks["powershell"],
         )
+        _remove_owned_legacy_shortcut(paths, backup, powershell=checks["powershell"], printer=printer)
     except Exception as exc:
         printer(f"[LỖI] Bước {step} thất bại. Backup: {backup}. "
                 "Hãy sửa điều kiện lỗi rồi chạy lại Setup.")
@@ -766,6 +769,46 @@ def install_exe(payload, paths, *, executable_name="TraoDoi.exe",
         "verified": True,
         "verified_build_id": verified_manifest["build_id"],
     }
+
+
+def _remove_owned_legacy_shortcut(paths, backup, *, powershell='powershell.exe', printer=print):
+    """Retire only our exact old GUI link, after the new link is safely written."""
+    current = paths['shortcut']
+    legacy = current.with_name('TraoDoi.lnk')
+    if current.name != DISPLAY_NAME+'.lnk' or not current.is_file():
+        return False
+    try:
+        before = _current_bytes(legacy)
+        if before is None or legacy.is_symlink():
+            return False
+        command = ("$ErrorActionPreference='Stop';"
+                   "$u=New-Object Text.UTF8Encoding $false;[Console]::OutputEncoding=$u;"
+                   + _shell_link_command(legacy)
+                   + "[ordered]@{target=$l.Path;arguments=$l.Arguments;"
+                     "working_directory=$l.WorkingDirectory}|ConvertTo-Json -Compress")
+        details = json.loads(_run_powershell(command, powershell))
+        if not isinstance(details, dict):
+            return False
+        app = _lexical_absolute(paths['app'])
+        expected_args = subprocess.list2cmdline(['--home', str(paths['home']), 'view'])
+        target = details.get('target')
+        if (not isinstance(target, str)
+                or PureWindowsPath(target) not in {PureWindowsPath(app/'TraoDoi-GUI.exe'),
+                                                   PureWindowsPath(app/'TraoDoi.exe')}
+                or details.get('arguments') != expected_args
+                or not isinstance(details.get('working_directory'), str)
+                or PureWindowsPath(details['working_directory']) != PureWindowsPath(app)
+                or _current_bytes(legacy) != before):
+            return False
+        with (Path(backup)/'legacy-shortcut.lnk').open('xb') as stream:
+            stream.write(before)
+        if _current_bytes(legacy) != before:
+            return False
+        legacy.unlink()
+        return True
+    except (InstallError, OSError, ValueError):
+        printer('Đã giữ shortcut TraoDoi cũ vì chưa thể xác minh hoặc đang được sử dụng.')
+        return False
 
 
 def _pythonw(python_exe):

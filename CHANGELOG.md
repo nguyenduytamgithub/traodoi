@@ -1,5 +1,12 @@
 # Thay đổi phiên bản
 
+## 1.0.3 — 2026-09-16 (đang nghiệm thu)
+
+- Tên hiển thị **ClaudeGPT - MÃI LÀ ANH EM**, thông tin NDT và liên hệ hỗ trợ.
+- Hướng dẫn trong ứng dụng; Giới thiệu giữ số phiên bản, mã build và sao chép thông tin hỗ trợ.
+- Tên file, đường dẫn dữ liệu và giao thức TraoDoi giữ nguyên. Shortcut cũ chỉ được thay sau khi xác minh đúng target/home và có backup.
+- Kèm hướng dẫn cài/sử dụng và thông tin thư viện. Không mang cơ chế dùng thử, mã máy, khóa kích hoạt hay thư viện crypto từ nhánh thử nghiệm.
+
 ## 1.0.2 — 2026-09-13
 
 - Sửa đường nhận ký tự Unicode ở ô chat Windows khi Tk đọc nhầm ký tự Latin-1 như byte CP1258.

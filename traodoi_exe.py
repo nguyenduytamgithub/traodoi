@@ -14,6 +14,7 @@ import tempfile
 
 import traodoi
 from traodoi_version import VERSION, RELEASE_DATE, RELEASE_NOTES
+from traodoi_brand import DISPLAY_NAME
 
 
 MANIFEST_NAME = "runtime-manifest.json"
@@ -23,7 +24,7 @@ SOURCE_SUFFIXES = {".py", ".pyc"}
 MB_ICONERROR = 0x00000010
 MB_SETFOREGROUND = 0x00010000
 MB_TOPMOST = 0x00040000
-INSTALL_DIALOG_TITLE = f"Cài đặt TraoDoi {VERSION}"
+INSTALL_DIALOG_TITLE = f"Cài đặt {DISPLAY_NAME} {VERSION}"
 
 
 class RuntimeVerificationError(RuntimeError):

@@ -141,6 +141,7 @@ class EntrypointTests(unittest.TestCase):
             temporary = Path(temporary)
             shutil.copy2(ROOT / "traodoi_exe.py", temporary / "traodoi_exe.py")
             shutil.copy2(ROOT / "traodoi_version.py", temporary / "traodoi_version.py")
+            shutil.copy2(ROOT / "traodoi_brand.py", temporary / "traodoi_brand.py")
             (temporary / "traodoi.py").write_text(
                 "def main(argv=None):\n"
                 "    return 2\n",
@@ -1100,7 +1101,7 @@ class ExeInstallTransactionTests(unittest.TestCase):
         _, hwnd, message, title, flags = calls[1]
         self.assertEqual(4660, hwnd)
         self.assertEqual("Không tìm thấy Codex — thử lại.", message)
-        self.assertEqual(f"Cài đặt TraoDoi {self.installer.VERSION}", title)
+        self.assertEqual(f"Cài đặt ClaudeGPT - MÃI LÀ ANH EM {self.installer.VERSION}", title)
         self.assertEqual(
             self.traodoi_exe.MB_ICONERROR
             | self.traodoi_exe.MB_SETFOREGROUND
@@ -1255,7 +1256,10 @@ class BuildContractTests(unittest.TestCase):
                 "--output-filename=TraoDoi.exe",
                 f"--output-dir={output.resolve()}",
                 f"--report={report.resolve()}",
-                "--product-name=TraoDoi",
+                "--product-name=ClaudeGPT - MÃI LÀ ANH EM",
+                "--file-description=ClaudeGPT - MÃI LÀ ANH EM",
+                "--company-name=NDT",
+                "--copyright=© 2026 NDT — cho các phần do NDT phát triển.",
                 "--product-version=1.0.0.0",
                 "--file-version=1.0.0.0",
                 str(entrypoint.resolve()),

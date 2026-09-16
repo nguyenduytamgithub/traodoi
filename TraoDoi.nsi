@@ -15,13 +15,24 @@ Unicode true
   !error "WINDOWS_VERSION is required"
 !endif
 
-Name "TraoDoi ${VERSION}"
+!ifndef DISPLAY_NAME
+  !error "DISPLAY_NAME is required"
+!endif
+!ifndef PUBLISHER
+  !error "PUBLISHER is required"
+!endif
+!ifndef COPYRIGHT
+  !error "COPYRIGHT is required"
+!endif
+
+Name "${DISPLAY_NAME} ${VERSION}"
 VIProductVersion "${WINDOWS_VERSION}"
-VIAddVersionKey /LANG=1033 "ProductName" "TraoDoi"
+VIAddVersionKey /LANG=1033 "ProductName" "${DISPLAY_NAME}"
+VIAddVersionKey /LANG=1033 "CompanyName" "${PUBLISHER}"
 VIAddVersionKey /LANG=1033 "ProductVersion" "${VERSION}"
 VIAddVersionKey /LANG=1033 "FileVersion" "${WINDOWS_VERSION}"
-VIAddVersionKey /LANG=1033 "FileDescription" "Cài đặt TraoDoi ${VERSION}"
-VIAddVersionKey /LANG=1033 "LegalCopyright" "TraoDoi"
+VIAddVersionKey /LANG=1033 "FileDescription" "Cài đặt ${DISPLAY_NAME} ${VERSION}"
+VIAddVersionKey /LANG=1033 "LegalCopyright" "${COPYRIGHT}"
 OutFile "${OUTPUT_FILE}"
 RequestExecutionLevel user
 InstallDir "$LOCALAPPDATA\TraoDoi"
@@ -68,12 +79,12 @@ install_error_shown:
   Quit
 
 install_fallback:
-  MessageBox MB_ICONSTOP|MB_OK "Không thể hiển thị chi tiết lỗi cài đặt TraoDoi. Hãy đóng các phiên đang dùng TraoDoi rồi chạy lại Setup."
+  MessageBox MB_ICONSTOP|MB_OK "Không thể hiển thị chi tiết lỗi cài đặt ${DISPLAY_NAME}. Hãy đóng các phiên đang dùng ứng dụng rồi chạy lại Setup."
   SetErrorLevel 1
   Quit
 
 install_ok:
   IfSilent +2
-  MessageBox MB_ICONINFORMATION|MB_OK "Đã cài TraoDoi ${VERSION} thành công. Hãy đóng và mở lại các phiên Claude đang chạy."
+  MessageBox MB_ICONINFORMATION|MB_OK "Đã cài ${DISPLAY_NAME} ${VERSION} thành công. Hãy đóng và mở lại các phiên Claude đang chạy."
   SetErrorLevel 0
 SectionEnd

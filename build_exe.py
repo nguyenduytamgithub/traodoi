@@ -13,6 +13,7 @@ import tempfile
 
 import traodoi_exe
 from traodoi_version import VERSION, windows_version
+from traodoi_brand import DISPLAY_NAME, PUBLISHER, COPYRIGHT
 
 
 PRODUCT = "TraoDoi"
@@ -45,7 +46,10 @@ def nuitka_command(interpreter, entrypoint, output_dir, report_path, *, version=
         f"--output-filename={output_filename}",
         f"--output-dir={output_dir}",
         f"--report={report_path}",
-        "--product-name=TraoDoi",
+        f"--product-name={DISPLAY_NAME}",
+        f"--file-description={DISPLAY_NAME}",
+        f"--company-name={PUBLISHER}",
+        f"--copyright={COPYRIGHT}",
         f"--product-version={windows_version(version)}",
         f"--file-version={windows_version(version)}",
         str(Path(entrypoint).resolve()),
@@ -199,6 +203,7 @@ def _merge_gui_runtime(cli_runtime, gui_runtime):
 
 
 def build_runtime(interpreter=sys.executable):
+    _customer_documents()
     BUILD_ROOT.mkdir(parents=True, exist_ok=True)
     _preserve_previous_runtime(BUILD_ROOT, "TraoDoi.exe")
     command = nuitka_command(interpreter, ROOT / "traodoi_exe.py", BUILD_ROOT, REPORT_PATH)
@@ -216,6 +221,7 @@ def build_runtime(interpreter=sys.executable):
     _run_nuitka(gui_command)
     gui_runtime = _standalone_output(GUI_BUILD_ROOT, "TraoDoi-GUI.exe")
     _merge_gui_runtime(runtime, gui_runtime)
+    _copy_customer_documents(runtime)
     build_id = _runtime_build_id(runtime)
     manifest = traodoi_exe.create_runtime_manifest(
         runtime, version=VERSION, build_id=build_id,
@@ -237,10 +243,27 @@ def nsis_command(makensis, runtime_dir, output_file, script):
         "/V4", "/WX", "/INPUTCHARSET", "UTF8",
         f"/DVERSION={VERSION}",
         f"/DWINDOWS_VERSION={windows_version(VERSION)}",
+        f"/DDISPLAY_NAME={DISPLAY_NAME}",
+        f"/DPUBLISHER={PUBLISHER}",
+        f"/DCOPYRIGHT={COPYRIGHT}",
         f"/DRUNTIME_DIR={Path(runtime_dir).resolve()}",
         f"/DOUTPUT_FILE={Path(output_file).resolve()}",
         str(Path(script).resolve()),
     ]
+
+
+def _customer_documents():
+    sources = (ROOT/'docs'/'CAI-DAT.md', ROOT/'docs'/'HUONG-DAN.md', ROOT/'THIRD-PARTY-NOTICES.txt')
+    for source in sources:
+        if not source.is_file() or not source.stat().st_size:
+            raise ArtifactPolicyError(f'Thiếu tài liệu phát hành: {source.name}')
+        _check_private_bytes(source)
+    return sources
+
+
+def _copy_customer_documents(output_dir):
+    for source in _customer_documents():
+        shutil.copy2(source, Path(output_dir)/source.name)
 
 
 def build_setup(runtime_dir, makensis):
@@ -258,6 +281,7 @@ def build_setup(runtime_dir, makensis):
                    compilation_report_sha256=_sha256(REPORT_PATH))
     SETUP_PATH.with_suffix(".build.json").write_text(
         json.dumps(receipt, indent=2)+"\n", encoding="utf-8")
+    _copy_customer_documents(DIST_ROOT)
     print(f"Setup: {SETUP_PATH}")
     print(f"SHA-256: {evidence['sha256']} | Size: {evidence['size']} bytes")
     return SETUP_PATH

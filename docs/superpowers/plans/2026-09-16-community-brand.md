@@ -12,9 +12,9 @@
 
 - [x] Inspect current source and offline-trial design/implementation; identify license coupling and stable fixes missing from the old branch.
 - [x] Record approved design, detailed execution order and rollback before editing implementation.
-- [ ] 1. Baseline full suite; regression tests for display identity/UI/shortcut migration/package boundaries; observe expected failures.
-- [ ] 2. Implement minimal branding, About/Help, metadata, safe shortcut migration and customer documents. Keep technical identities unchanged.
-- [ ] 3. Full suite, focused native UI/Unicode checks and independent review; fix only findings in scope.
+- [x] 1. Baseline full suite; regression tests for display identity/UI/shortcut migration/package boundaries; observe expected failures.
+- [x] 2. Implement minimal branding, About/Help, metadata, safe shortcut migration and customer documents. Keep technical identities unchanged.
+- [x] 3. Full suite, focused native UI/Unicode checks and independent review; fix only findings in scope.
 - [ ] 4. Build candidate 1.0.3 with existing pinned tools. Verify launchers, PE metadata, included modules, privacy checks, notices and manifest.
 - [ ] 5. Exercise exact Setup in isolated profile: fresh, upgrade from 1.0.2, rerun, downgrade rejection; verify existing history/bindings/settings and safe shortcut behavior. Native compiled UI smoke.
 - [ ] 6. Record Windows operation; snapshot verified live runtime and durable user data, preserve drafts, close app normally, install exact accepted Setup, verify and reopen same project. Restore runtime/shortcut if necessary without overwriting history.
@@ -50,4 +50,4 @@ Public repository contains a concise Vietnamese README, install/use guides and m
 
 ## Evidence / next action
 
-2026-09-16: investigation and design complete. Baseline suite started. Implementation not yet begun.
+2026-09-16: baseline 291 tests passed (98.381s); nine new tests failed before implementation. Full suite after implementation: 300 tests passed (104.106s). Independent read-only review found one customer prerequisite wording issue; corrected to Claude Code plus Codex. Source, UI and shortcut tests complete; exact EXE/Setup acceptance next. Logs: .local-test/community-brand/. Operation: 20260916-135259389-release-claudegpt-community-branding-without-trial-licensing-294c8a.

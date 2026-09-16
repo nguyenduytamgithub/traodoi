@@ -1,12 +1,13 @@
-# TraoDoi cho Windows
+# ClaudeGPT - MÃI LÀ ANH EM cho Windows
 
 TraoDoi là kênh trao đổi cục bộ giữa Claude Code và Codex, cài vào tài khoản
 Windows hiện tại. Bản Setup không cần Python, Git, GitHub, `pip` hay mạng lúc cài.
 
-**Phiên bản hiện hành: 1.0.2.** Xem [thay đổi của phiên bản](CHANGELOG.md).
+**Phiên bản nguồn: 1.0.3 — đang nghiệm thu.** Xem [thay đổi của phiên bản](CHANGELOG.md).
+Tên hiển thị mới; định danh kỹ thuật TraoDoi và lịch sử được giữ nguyên.
 Bộ cài được phát hành riêng với một đường dẫn hiện hành ổn định:
 `D:\TraoDoi-PhatHanh\current\TraoDoi-Setup.exe` trên máy bàn giao.
-Shortcut **Cài đặt TraoDoi** mở bộ cài; shortcut **TraoDoi** mở ứng dụng đang dùng.
+Shortcut **Cài đặt TraoDoi** mở bộ cài; shortcut **ClaudeGPT - MÃI LÀ ANH EM** mở ứng dụng đang dùng.
 Kho Git lưu mã nguồn và tài liệu; các file EXE và cache biên dịch không nằm trong Git.
 
 ## Yêu cầu
@@ -19,7 +20,7 @@ Kho Git lưu mã nguồn và tài liệu; các file EXE và cache biên dịch k
 
 1. Đóng TraoDoi và các phiên Claude/Codex đang dùng TraoDoi.
 2. Chạy bản Setup hiện tại trên Windows bên ngoài container, làm theo trình cài.
-3. Mở lại shortcut **TraoDoi** và các phiên agent, rồi kiểm tra runtime theo mục dưới.
+3. Mở lại shortcut **ClaudeGPT - MÃI LÀ ANH EM** và các phiên agent, rồi kiểm tra runtime theo mục dưới.
 
 Ứng dụng nằm tại `%LOCALAPPDATA%\TraoDoi\app`. Lịch sử nằm riêng tại
 `%USERPROFILE%\.traodoi` (hoặc biến `TRAODOI_HOME` nếu bạn đã đặt). Sau khi cài
@@ -34,12 +35,15 @@ khi gặp lỗi; trình cài giữ nguyên
 trạng thái chưa xác định để kiểm tra và phục hồi. Gói nguồn vẫn có thể cài bằng
 `INSTALL.cmd` sau khi giải nén đầy đủ.
 
-Số phiên bản xuất hiện lớn ở đầu cửa sổ và trong thanh tiêu đề. **Thông tin phiên bản**
+Số phiên bản xuất hiện lớn ở đầu cửa sổ và trong thanh tiêu đề. **GIỚI THIỆU**
 cho biết ngày phát hành, thay đổi và mã build; **Sao chép thông tin hỗ trợ** lấy toàn
 bộ thông tin để gửi khi báo lỗi. Thông tin này nhận diện bản đang chạy, không tự
 khẳng định đó là bản mới nhất trên mọi máy.
 
 Quy trình dành cho người phát hành: [build, kiểm tra và cập nhật bộ cài hiện hành](docs/RELEASING.md).
+
+Hướng dẫn dành cho người dùng: [cài đặt](docs/CAI-DAT.md), [sử dụng](docs/HUONG-DAN.md).
+Phát triển và phát hành bởi NDT. Không tích hợp bộ đếm dùng thử, mã máy hoặc kích hoạt.
 
 Nếu EXE `join`/`read` trả rỗng khi thu output, hãy giữ cả **stdout và stderr**;
 nội dung giao thức của EXE nằm trên stderr. Không bỏ luồng này bằng `2>/dev/null`

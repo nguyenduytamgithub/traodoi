@@ -3,12 +3,14 @@ import json
 from pathlib import Path
 import re
 import sys
+from traodoi_brand import DISPLAY_NAME
 
-VERSION = "1.0.2"
-RELEASE_DATE = "2026-09-13"
+VERSION = "1.0.3"
+RELEASE_DATE = "2026-09-16"
 RELEASE_NOTES = (
-    "Giữ đúng ký tự Unicode từ bộ gõ trong ô chat trên Windows.",
-    "Giữ nguyên Enter để gửi, Shift+Enter xuống dòng và khóa việc đã đóng.",
+    "Tên hiển thị ClaudeGPT - MÃI LÀ ANH EM; tác giả và liên hệ NDT.",
+    "Hướng dẫn ngay trong ứng dụng và tài liệu đi kèm bộ cài.",
+    "Giữ kết nối, lịch sử và cách gõ tiếng Việt; không có cơ chế dùng thử hay kích hoạt.",
 )
 
 
@@ -26,7 +28,7 @@ def windows_version(value):
 
 
 def window_title(project=None):
-    return f"TraoDoi v{VERSION}" + (f" — {project}" if project else "")
+    return f"{DISPLAY_NAME} v{VERSION}" + (f" — {project}" if project else "")
 
 
 def release_info(runtime=None):
@@ -47,6 +49,6 @@ def release_info(runtime=None):
 
 
 def support_text(info):
-    return (f"TraoDoi v{info['version']}\nNgày phát hành: {info['release_date']}\n"
+    return (f"{DISPLAY_NAME} v{info['version']}\nNgày phát hành: {info['release_date']}\n"
             f"Mã build: {info['build_id']}\n\nThay đổi:\n"
             + "\n".join("• " + note for note in info["notes"]))
