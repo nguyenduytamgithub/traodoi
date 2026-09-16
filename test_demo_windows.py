@@ -58,12 +58,30 @@ class WindowsTrialIOTests(unittest.TestCase):
         with patch("traodoi_demo_windows._is_reparse_point", return_value=True):
             self.assertStorageCode("unsafe_path", lambda: self.io.write_file(b"data"))
 
+    def test_existing_owned_parent_reparse_is_rejected_before_root_creation(self):
+        owned_parent = self.root.parent
+        with patch(
+            "traodoi_demo_windows._is_reparse_point",
+            side_effect=lambda path: Path(path) == owned_parent,
+        ):
+            self.assertStorageCode("unsafe_path", lambda: self.io.write_file(b"data"))
+        self.assertFalse(self.root.exists())
+
     def test_reparse_state_file_is_rejected_before_read(self):
         self.root.mkdir(parents=True)
         self.io.state_path.write_bytes(b"data")
         with patch(
             "traodoi_demo_windows._is_reparse_point",
             side_effect=lambda path: Path(path) == self.io.state_path,
+        ):
+            self.assertStorageCode("unsafe_path", self.io.read_file)
+
+    def test_owned_parent_reparse_is_rejected_before_file_read(self):
+        self.root.mkdir(parents=True)
+        self.io.state_path.write_bytes(b"data")
+        with patch(
+            "traodoi_demo_windows._is_reparse_point",
+            side_effect=lambda path: Path(path) == self.root.parent,
         ):
             self.assertStorageCode("unsafe_path", self.io.read_file)
 
@@ -166,6 +184,19 @@ class WindowsTrialIOTests(unittest.TestCase):
             finally:
                 if handle is not None:
                     handle.close()
+
+    def test_lock_failure_closes_handle_with_explicit_ctypes_signature(self):
+        kernel = MagicMock()
+        kernel.CreateFileW.return_value = 123
+        kernel.LockFileEx.return_value = 0
+        with patch("traodoi_demo_windows._is_reparse_point", return_value=False), patch(
+            "traodoi_demo_windows._kernel32", return_value=kernel
+        ), patch("traodoi_demo_windows.ctypes.get_last_error", return_value=33):
+            handle, state = self.io._try_lock(self.root / windows.TRANSACTION_FILE)
+        self.assertIsNone(handle)
+        self.assertEqual("contended", state)
+        self.assertEqual([windows.wintypes.HANDLE], kernel.CloseHandle.argtypes)
+        self.assertIs(windows.wintypes.BOOL, kernel.CloseHandle.restype)
 
     def test_observe_lease_distinguishes_live_dead_and_unknown(self):
         with patch.object(self.io, "_try_lock", return_value=(None, "contended")):

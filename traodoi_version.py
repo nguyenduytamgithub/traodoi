@@ -13,7 +13,7 @@ RELEASE_DATE = "2026-09-16"
 RELEASE_NOTES = (
     "Kênh DEMO 0.x.x có 48 giờ trải nghiệm, chỉ tính khi ứng dụng mở và máy đang thức.",
     "Tính năng tương đương bản chính thức 1.0.3, gồm hướng dẫn và phần sửa gõ tiếng Việt.",
-    "Không giới hạn giờ hay yêu cầu kích hoạt; có thể nâng lên bản chính thức 1.x.x.",
+    "Mỗi phiên bản DEMO có 48 giờ riêng; cài lại cùng phiên bản không đặt lại thời gian và không cần mã kích hoạt.",
 )
 
 

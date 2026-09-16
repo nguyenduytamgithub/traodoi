@@ -203,9 +203,18 @@ class WindowsTrialIO:
         self.state_path = self.root / STATE_FILE
 
     def _prepare_root(self):
+        self._validate_owned_paths()
         try:
             self.root.mkdir(parents=True, exist_ok=True)
-            if _is_reparse_point(self.root):
+            self._validate_owned_paths()
+        except TrialStorageError:
+            raise
+        except OSError as error:
+            raise TrialStorageError("unsafe_path") from error
+
+    def _validate_owned_paths(self):
+        try:
+            if _is_reparse_point(self.root.parent) or _is_reparse_point(self.root):
                 raise TrialStorageError("unsafe_path")
         except TrialStorageError:
             raise
@@ -214,6 +223,7 @@ class WindowsTrialIO:
 
     def read_file(self) -> bytes | None:
         try:
+            self._validate_owned_paths()
             if _is_reparse_point(self.state_path):
                 raise TrialStorageError("unsafe_path")
             with self.state_path.open("rb") as stream:
@@ -353,6 +363,8 @@ class WindowsTrialIO:
         if kernel.LockFileEx(handle, lock_flags, 0, 1, 0, ctypes.byref(overlapped)):
             return _LockHandle(handle, path), None
         error = ctypes.get_last_error()
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel.CloseHandle.restype = wintypes.BOOL
         kernel.CloseHandle(handle)
         if error in (_ERROR_LOCK_VIOLATION, _ERROR_SHARING_VIOLATION, _ERROR_IO_PENDING):
             return None, "contended"

@@ -151,6 +151,19 @@ class PureTrialRulesTests(unittest.TestCase):
             reconcile(new_ledger("b" * 64), None, DEVICE)
         self.assertEqual("device_mismatch", caught.exception.code)
 
+    def test_schema_bool_and_unhashable_member_are_rejected_as_state_errors(self):
+        for mutate in (
+            lambda ledger: ledger.update(schema=True),
+            lambda ledger: ledger["editions"][EDITION].update(members=[{}]),
+            lambda ledger: ledger["editions"][EDITION].update(members=[[]]),
+        ):
+            with self.subTest(mutate=mutate):
+                ledger = ensure_edition(new_ledger(DEVICE), EDITION)
+                mutate(ledger)
+                with self.assertRaises(TrialStateError) as caught:
+                    reconcile(ledger, None, DEVICE)
+                self.assertEqual("data_invalid", caught.exception.code)
+
 
 class RuntimeTests(unittest.TestCase):
     def test_status_does_not_start_or_write_trial(self):
@@ -220,6 +233,57 @@ class RuntimeTests(unittest.TestCase):
             runtime.require_new_work()
         self.assertEqual("not_started", caught.exception.status.mode)
         self.assertIn("cửa sổ", str(caught.exception).lower())
+
+    def test_nonowning_cli_uses_another_process_live_gui_without_taking_a_lease(self):
+        io = FakeIO()
+        gui = TrialRuntime(io, EDITION, nonce="a" * 32)
+        cli = TrialRuntime(io, EDITION, nonce="b" * 32)
+        gui.open_gui()
+
+        self.assertTrue(cli.status().has_gui)
+        self.assertIsNone(cli.require_new_work())
+        self.assertNotIn("b" * 32, io.live)
+
+        gui.close_gui()
+        with self.assertRaises(TrialAccessError) as caught:
+            cli.require_new_work()
+        self.assertFalse(caught.exception.status.has_gui)
+
+    def test_malformed_member_snapshot_is_unavailable_and_preserves_storage(self):
+        io = FakeIO()
+        ledger = ensure_edition(new_ledger(DEVICE), EDITION)
+        ledger["editions"][EDITION]["members"] = [{}]
+        io.file = io.registry = encode(io, ledger)
+        original = io.file
+
+        status = TrialRuntime(io, EDITION).status()
+
+        self.assertEqual("unavailable", status.mode)
+        self.assertEqual("data_invalid", status.error_code)
+        self.assertEqual(original, io.file)
+        self.assertEqual(original, io.registry)
+
+    def test_expiry_inside_checkpoint_interval_is_persisted_before_crash(self):
+        io = FakeIO()
+        runtime = TrialRuntime(io, EDITION, nonce="a" * 32)
+        runtime.open_gui()
+        ledger = decode(io.file)
+        ledger["editions"][EDITION].update(
+            used_ms=TRIAL_LIMIT_MS - 1000,
+            expired=False,
+            anchor_ms=0,
+        )
+        io.file = io.registry = encode(io, ledger)
+        io.now = 1000
+
+        status = runtime.checkpoint(force=False)
+
+        persisted = decode(io.file)["editions"][EDITION]
+        self.assertEqual("expired", status.mode)
+        self.assertTrue(persisted["expired"])
+        self.assertEqual(TRIAL_LIMIT_MS, persisted["used_ms"])
+        io.live.clear()  # simulated process death after the expiry checkpoint
+        self.assertEqual("expired", TrialRuntime(io, EDITION).status().mode)
 
     def test_expired_edition_never_reports_negative_remaining(self):
         io = FakeIO()

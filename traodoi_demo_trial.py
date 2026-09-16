@@ -69,9 +69,9 @@ def _validate_entry(entry):
         raise TrialStateError("data_invalid")
     if not isinstance(entry["expired"], bool) or not isinstance(entry["members"], list):
         raise TrialStateError("data_invalid")
-    if len(set(entry["members"])) != len(entry["members"]):
-        raise TrialStateError("data_invalid")
     if any(not _valid_hex(nonce, 32) for nonce in entry["members"]):
+        raise TrialStateError("data_invalid")
+    if len(set(entry["members"])) != len(entry["members"]):
         raise TrialStateError("data_invalid")
 
 
@@ -80,7 +80,7 @@ def _validate_ledger(ledger, device_digest):
         "schema", "product", "ledger_id", "device_digest", "revision", "editions"
     }:
         raise TrialStateError("data_invalid")
-    if ledger["schema"] != 1 or ledger["product"] != PRODUCT:
+    if type(ledger["schema"]) is not int or ledger["schema"] != 1 or ledger["product"] != PRODUCT:
         raise TrialStateError("data_invalid")
     if not _valid_hex(ledger["ledger_id"], 32) or not _valid_hex(ledger["device_digest"], 64):
         raise TrialStateError("data_invalid")
@@ -188,12 +188,8 @@ class TrialRuntime:
         self.nonce = nonce or secrets.token_hex(16)
         self._lease = None
 
-    @property
-    def has_gui(self):
-        return self._lease is not None
-
     def _unavailable(self, code):
-        return TrialStatus("unavailable", self.edition, None, None, None, self.has_gui, code)
+        return TrialStatus("unavailable", self.edition, None, None, None, self._lease is not None, code)
 
     def _translate_error(self, exc):
         if isinstance(exc, TrialStateError):
@@ -245,16 +241,19 @@ class TrialRuntime:
         self.io.write_registry(blob)
         return updated
 
-    def _status(self, ledger, *, estimate=False, now_ms=None):
+    def _status(self, ledger, *, estimate=False, now_ms=None, entry=None, live_nonces=None):
         if ledger is None or self.edition not in ledger["editions"]:
-            return TrialStatus("not_started", self.edition, None, None, None, self.has_gui)
-        entry = ledger["editions"][self.edition]
+            return TrialStatus("not_started", self.edition, None, None, None, False)
+        if entry is None:
+            entry = ledger["editions"][self.edition]
+        if live_nonces is None:
+            live_nonces = self._live(entry)
         if estimate:
-            entry = advance(entry, now_ms, self._live(entry))
+            entry = advance(entry, now_ms, live_nonces)
         used = min(TRIAL_LIMIT_MS, entry["used_ms"])
         remaining = max(0, TRIAL_LIMIT_MS - used)
         mode = "expired" if entry["expired"] or remaining == 0 else "active"
-        return TrialStatus(mode, self.edition, used, remaining, ledger["device_digest"][:12], self.has_gui)
+        return TrialStatus(mode, self.edition, used, remaining, ledger["device_digest"][:12], bool(live_nonces))
 
     def status(self):
         try:
@@ -267,7 +266,7 @@ class TrialRuntime:
             return self._unavailable(self._translate_error(exc))
 
     def open_gui(self):
-        if self.has_gui:
+        if self._lease is not None:
             return self.status()
         try:
             lease = self.io.acquire_lease(self.nonce)
@@ -290,7 +289,7 @@ class TrialRuntime:
             return self._unavailable(self._translate_error(exc))
 
     def checkpoint(self, *, force=False):
-        if not self.has_gui:
+        if self._lease is None:
             return self.status()
         try:
             with self.io.transaction(timeout_ms=250):
@@ -300,16 +299,19 @@ class TrialRuntime:
                     raise TrialStateError("state_missing")
                 now = self.io.awake_ms()
                 entry = ledger["editions"][self.edition]
+                live = self._live(entry)
+                advanced = advance(entry, now, live)
                 if not force and now >= entry["anchor_ms"] and now - entry["anchor_ms"] < CHECKPOINT_INTERVAL_MS:
-                    return self._status(ledger, estimate=True, now_ms=now)
-                ledger["editions"][self.edition] = advance(entry, now, self._live(entry))
+                    if not advanced["expired"] or entry["expired"]:
+                        return self._status(ledger, entry=advanced, live_nonces=live)
+                ledger["editions"][self.edition] = advanced
                 ledger = self._write(ledger)
                 return self._status(ledger)
         except Exception as exc:
             return self._unavailable(self._translate_error(exc))
 
     def close_gui(self):
-        if not self.has_gui:
+        if self._lease is None:
             return self.status()
         status = None
         try:
@@ -339,4 +341,3 @@ class TrialRuntime:
         status = self.checkpoint(force=True)
         if not status.has_gui or status.mode != "active":
             raise TrialAccessError(status)
-
