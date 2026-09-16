@@ -39,11 +39,11 @@ Files: `traodoi.py`; test mới `test_demo_review_fixes.py`; chỉ cập nhật 
 ## Task 3 — Review, build, kiểm gói và lưu nguồn
 
 - [x] Reviewer ngữ cảnh mới kiểm diff, closure của cả 5 finding, không dựa riêng test count. Sửa finding còn đúng trong cùng phạm vi.
-- [ ] Đối chiếu 4 artifact chính thức, history/config trước-sau; source/worktree official không đổi. Commit các file đã duyệt, không đưa fixture hoặc bí mật lên Git.
-- [ ] Build từ commit sạch bằng harness hiện có với output/caches riêng cho `0.0.4-r2`; source-input hashes trước-sau phải trùng. Không đọc `scons-debug.py`.
-- [ ] Kiểm manifest/hash, PE/version, receipt, module biên dịch và policy không ship source/test; verify CLI và GUI launcher chỉ qua `--exe-verify-runtime`.
-- [ ] Cài mới/cài lại/nâng official/chặn downgrade trong hồ sơ Setup cách ly bằng harness, không mở GUI trial thật. Ghi rõ native sleep/DPAPI/locks/EXE expiry chưa nghiệm thu.
-- [ ] Cập nhật release evidence, push nhánh DEMO private; kiểm remote SHA khớp. Không publish hoặc chuyển current.
+- [x] Đối chiếu 4 artifact chính thức, history/config trước-sau; source/worktree official không đổi. Commit các file đã duyệt, không đưa fixture hoặc bí mật lên Git.
+- [x] Build từ commit sạch bằng harness hiện có với output/caches riêng cho `0.0.4-r2`; source-input hashes trước-sau phải trùng. Không đọc `scons-debug.py`.
+- [x] Kiểm manifest/hash, PE/version, receipt, module biên dịch và policy không ship source/test; verify CLI và GUI launcher chỉ qua `--exe-verify-runtime`.
+- [x] Cài mới/cài lại/nâng official/chặn downgrade trong hồ sơ Setup cách ly bằng harness, không mở GUI trial thật. Ghi rõ native sleep/DPAPI/locks/EXE expiry chưa nghiệm thu.
+- [x] Cập nhật release evidence, push nhánh DEMO private; kiểm remote SHA khớp. Không publish hoặc chuyển current.
 
 ## Ledger
 
@@ -55,3 +55,10 @@ Files: `traodoi.py`; test mới `test_demo_review_fixes.py`; chỉ cập nhật 
 - Harness build/Setup r2 đã chuẩn bị ở `build/demo-004-r2/`, chỉ thay thư mục output so với harness đã kiểm; source/runtime/output đang chờ full suite cuối và commit sạch.
 
 - Full suite cuối sau vá rollback: 357 guarded + 27 adapter = **384 PASS**, 0 fail/error/skip. Sáu hash source/test khớp báo cáo reviewer; git diff --check đạt. Chuẩn bị commit rồi build đúng mã này.
+
+- Source đã commit sạch c1150fb; build r2 thành công với build ID d059823a1e67ea908c7fb09d. Hai lần dừng đầu chỉ do env thiếu cache/zig PATH; đã kiểm tool discovery, giữ output/log cũ, không sửa source. Setup SHA-256 a8659e62e11b7c16afd7d87fa3eca9e0bd06b6895138653ed544aac98939fd9a; 11,142,036 byte.
+- Package: 953 hash khớp; 43 source input không đổi; không file dư/thiếu/source/test/reparse; module trial compiled cả hai launcher. Hai launcher verify exit 0, trial production vẫn absent. FileVersion cả ba PE 0.0.4.0; assertion ProductVersion ban đầu dùng sai kỳ vọng 4 thành phần cho NSIS, đã đối chiếu định nghĩa Setup (0.0.4) và xác minh lại, không đổi artifact.
+- Setup r2: cả sáu tình huống đạt (từ chối downgrade exit 1 đúng kỳ vọng), bốn file fixture giữ hash, một shortcut đúng target; production trial unchanged. 4 artifact official, 7 lịch sử cũ và 3 config thật giữ hash. Có thêm một việc dự án khác lúc 18:03:24 trong khi build, chỉ xem metadata và giữ nguyên.
+- Evidence release đã cập nhật. Chờ commit docs/push và kiểm remote; native acceptance, public promotion và SSH chưa thực hiện.
+
+- Source c1150fb đã push lên origin/codex/traodoi-demo và ls-remote xác nhận SHA đầy đủ khớp. Repo nguồn xác nhận private; nhánh official trên remote vẫn 495cf718. Tài liệu evidence được commit/push tiếp cùng nhánh, không đổi source/runtime đã build. Toàn bộ phạm vi vá/build/Setup cách ly hoàn tất; bước tiếp theo duy nhất của nghiệm thu runtime là máy thử được chủ máy cấp, chưa SSH hoặc công bố cộng đồng.
