@@ -5,12 +5,13 @@ import re
 import sys
 from traodoi_brand import DISPLAY_NAME
 
-VERSION = "0.0.3"
+VERSION = "0.0.4"
+TRIAL_EDITION = f"demo:{VERSION}"
 RELEASE_LABEL = "DEMO"
 DISPLAY_VERSION = f"{RELEASE_LABEL} v{VERSION}"
 RELEASE_DATE = "2026-09-16"
 RELEASE_NOTES = (
-    "Kênh DEMO 0.x.x dành cho người dùng thử và góp ý.",
+    "Kênh DEMO 0.x.x có 48 giờ trải nghiệm, chỉ tính khi ứng dụng mở và máy đang thức.",
     "Tính năng tương đương bản chính thức 1.0.3, gồm hướng dẫn và phần sửa gõ tiếng Việt.",
     "Không giới hạn giờ hay yêu cầu kích hoạt; có thể nâng lên bản chính thức 1.x.x.",
 )
