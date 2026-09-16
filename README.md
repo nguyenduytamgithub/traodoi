@@ -3,12 +3,13 @@
 TraoDoi là kênh trao đổi cục bộ giữa Claude Code và Codex, cài vào tài khoản
 Windows hiện tại. Bản Setup không cần Python, Git, GitHub, `pip` hay mạng lúc cài.
 
-**Phiên bản nguồn: 1.0.3 — đang nghiệm thu.** Xem [thay đổi của phiên bản](CHANGELOG.md).
+**Phiên bản hiện hành: 1.0.3.** Xem [thay đổi của phiên bản](CHANGELOG.md).
 Tên hiển thị mới; định danh kỹ thuật TraoDoi và lịch sử được giữ nguyên.
 Bộ cài được phát hành riêng với một đường dẫn hiện hành ổn định:
 `D:\TraoDoi-PhatHanh\current\TraoDoi-Setup.exe` trên máy bàn giao.
 Shortcut **Cài đặt TraoDoi** mở bộ cài; shortcut **ClaudeGPT - MÃI LÀ ANH EM** mở ứng dụng đang dùng.
 Kho Git lưu mã nguồn và tài liệu; các file EXE và cache biên dịch không nằm trong Git.
+Trang tải bộ cài: [ClaudeGPT - MÃI LÀ ANH EM](https://github.com/nguyenduytamgithub/traodoi-download/releases/latest).
 
 ## Yêu cầu
 

@@ -40,12 +40,16 @@ TraoDoi-PhatHanh/
   legacy/                         # bộ cài lịch sử đã đối chiếu hash
 ```
 
-Shortcut Desktop **Cài đặt TraoDoi** trỏ cố định tới `current/TraoDoi-Setup.exe`; không cần tạo thêm shortcut hoặc tên file `Fix2`, `final` cho mỗi lần phát hành. Shortcut **TraoDoi** vẫn mở ứng dụng đã cài. Chỉ cất các EXE cũ đã xác định vào legacy; không quét hoặc di chuyển tự động bộ cài ở nơi khác.
+Shortcut Desktop **Cài đặt TraoDoi** trỏ cố định tới `current/TraoDoi-Setup.exe`; không cần tạo thêm shortcut hoặc tên file `Fix2`, `final` cho mỗi lần phát hành. Shortcut **ClaudeGPT - MÃI LÀ ANH EM** mở ứng dụng đã cài. Shortcut TraoDoi cũ chỉ được cất sau khi xác minh đúng ứng dụng/home và có backup; shortcut tùy chỉnh được giữ lại. Chỉ cất các EXE cũ đã xác định vào legacy; không quét hoặc di chuyển tự động bộ cài ở nơi khác.
 
 Công cụ kiểm tra hash bản cũ, tạo bản lưu bất biến, chuẩn bị thư mục mới và chuyển current. Khi việc chuyển lỗi, nó cố phục hồi current trước và giữ phần chưa xử lý để kiểm tra. Nếu còn `.publish.lock` hoặc `.current.previous` sau sự cố, xác minh không còn tiến trình phát hành, đối chiếu `release.json` và kho `versions` trước khi phục hồi; không xóa mù các thư mục đó.
 
 Setup từ 1.0.1 chặn hạ bản dựa trên runtime hiện tại đã xác minh. Một EXE cũ được phát hành trước cơ chế này không thể được vá chỉ bằng cài bản mới, nên bộ cài legacy không nằm ở chỗ người dùng thường bấm. Công cụ này không tải cập nhật tự động qua mạng.
 
 ## Git và nghiệm thu
+
+Tên hiển thị lấy từ `traodoi_brand.py`; không đổi tên file, manifest product hoặc đường dẫn kỹ thuật TraoDoi. Tài liệu khách hàng chỉ gồm `CAI-DAT.md`, `HUONG-DAN.md`, `THIRD-PARTY-NOTICES.txt`; kiểm tra mã build mới bao gồm các file này. Giới thiệu/Hướng dẫn độc lập với runtime kết nối và không nhập mô-đun dùng thử.
+
+Kho công khai `nguyenduytamgithub/traodoi-download` chỉ nhận README/tài liệu khách hàng và Release assets. Không đẩy nhánh nguồn, báo cáo build, kế hoạch nội bộ hoặc dữ liệu người dùng vào kho đó. Mỗi Release dùng tag `v<version>` với `TraoDoi-Setup.exe`, `SHA256SUMS.txt`, `release.json`. Tải lại asset sau khi đăng và so SHA-256 với gói đã nghiệm thu; đường dẫn `/releases/latest/download/TraoDoi-Setup.exe` giữ ổn định cho người dùng.
 
 Commit nguồn, test và tài liệu trên nhánh làm việc; push bình thường, không force. `build/`, `dist/`, archive máy và dữ liệu hội thoại không được thêm vào Git. Kiểm tra SHA remote bằng với HEAD sau push. Bàn giao một đường dẫn bộ cài và ghi rõ trạng thái kiểm tra; cài đặt thành công không thay cho lượt đối đáp thật của Claude/Codex.
