@@ -4,10 +4,11 @@
 
 - Mã nguồn `nguyenduytamgithub/traodoi`, bao gồm cả hai nhánh, luôn **private**.
 - Bộ cài CHÍNH THỨC `1.x.x` trong `nguyenduytamgithub/traodoi-download` luôn **private**; chỉ chủ dự án hoặc người được cấp quyền mới tải được.
-- Chỉ bộ cài DEMO `0.x.x` trong `nguyenduytamgithub/traodoi-demo-download` được **public**, kèm hướng dẫn, thông báo thư viện, checksum và metadata phát hành. Không đưa mã nguồn ứng dụng vào kho này.
+- Kho DEMO Releases cũ `nguyenduytamgithub/traodoi-demo-download` cũng **private**, giữ nguyên lịch sử và tài liệu nội bộ.
+- Kho duy nhất được **public** là `nguyenduytamgithub/claudegpt-demo-exe`, chỉ chứa đúng `TraoDoi-Demo-Setup.exe` của kênh `0.x.x`. Không đưa README, tài liệu, metadata, checksum, mã nguồn, workflow hoặc file khác vào kho này; không tạo GitHub Release để tránh các mục Source code tự sinh.
 - Quy định này thay thế mô tả công khai kênh 1.x trong kế hoạch và biên nhận lịch sử. Không tự đổi visibility để làm link tải hoạt động.
 
-Trước và sau mỗi lần đăng Release, kiểm tra `gh repo view <repo> --json visibility` cho cả ba kho theo đúng bảng quyền trên. Nếu sai thì dừng phát hành. Kiểm tra không đăng nhập: mã nguồn và kênh 1.x phải trả 404; link DEMO hợp lệ phải tải được. Kiểm tra asset 1.x bằng tài khoản có quyền, rồi so SHA-256. Các mục GitHub tự đặt tên **Source code (zip/tar.gz)** trong kho tải chỉ được chứa bốn tài liệu khách hàng, không được chứa source ứng dụng hay kế hoạch nội bộ.
+Trước và sau mỗi lần phát hành, kiểm tra `gh repo view <repo> --json visibility` cho cả bốn kho theo đúng bảng quyền trên. Kho public phải có đúng một đường dẫn EXE và không có Releases; nếu sai thì dừng phát hành. Kiểm tra không đăng nhập: mã nguồn, kênh 1.x và kho DEMO cũ phải trả 404; tải EXE mới về phải khớp SHA-256 của bản đã nghiệm thu. Checksum và biên nhận giữ private. Link gửi người dùng duy nhất: `https://github.com/nguyenduytamgithub/claudegpt-demo-exe/raw/refs/heads/codex/downloads/TraoDoi-Demo-Setup.exe`. Không gửi link repository hay trang Releases thay cho EXE.
 
 ## Danh tính phiên bản
 
@@ -21,11 +22,11 @@ Một phiên bản đã phát hành phải giữ nguyên cả EXE và metadata. 
 |---|---|---|
 | Phiên bản | `0.x.x`, bắt đầu `0.0.3` | `1.x.x`, hiện tại `1.0.3` |
 | Nhánh nguồn private | `codex/traodoi-demo` | `codex/traodoi-thin-v1` |
-| Kho tải | `nguyenduytamgithub/traodoi-demo-download` — **public** | `nguyenduytamgithub/traodoi-download` — **private** |
+| Kho tải | `nguyenduytamgithub/claudegpt-demo-exe` — **public, chỉ EXE** | `nguyenduytamgithub/traodoi-download` — **private** |
 | File gửi người dùng | `TraoDoi-Demo-Setup.exe` | `TraoDoi-Setup.exe` |
 | Thư mục phát hành trên máy | `D:\TraoDoi-PhatHanh\demo` | `D:\TraoDoi-PhatHanh` |
 
-Mỗi kho tải dùng `/releases/latest/download/<tên-file>` của chính kho đó. Không đưa hai kênh vào cùng một danh sách Releases. Publisher từ chối ghi kênh khác vào thư mục đã có current. Demo public Setup là bản sao cùng hash của Setup đã nghiệm thu; tên file trong SHA256SUMS phải trùng tên tải về. Nội bộ mỗi root vẫn lưu `current/TraoDoi-Setup.exe` và `versions/<version>/TraoDoi-Setup.exe`.
+Kênh chính thức giữ Releases private. DEMO dùng link raw EXE cố định ở trên, không dùng Releases public. Publisher từ chối ghi kênh khác vào thư mục đã có current. Demo public Setup là bản sao cùng hash của Setup đã nghiệm thu. Nội bộ mỗi root vẫn lưu `current/TraoDoi-Setup.exe`, `versions/<version>/TraoDoi-Setup.exe` và checksum; cập nhật EXE public bằng commit thường, không force-push, không thay bytes của bản cũ đã phát hành.
 
 Từ DEMO 0.0.4, mỗi phiên bản có 48 giờ mở app khi máy thức; edition lấy từ VERSION biên dịch, không lấy build ID. Cài lại cùng VERSION giữ hạn. Hai kênh giữ chung đường dẫn ứng dụng/dữ liệu và shortcut để nâng DEMO lên CHÍNH THỨC mà giữ lịch sử. Mỗi tài khoản Windows chỉ dùng một kênh đã cài; không cài song song hai bridge. Bộ cài CHÍNH THỨC có thể nâng DEMO lên `1.0.3`; bộ cài DEMO không được hạ ngược `1.x.x` xuống `0.x.x`. Không đổi VERSION trên nhánh chính thức để phát hành demo, và không merge toàn bộ nhánh demo vào chính thức: chỉ chuyển các thay đổi tính năng đã duyệt, giữ danh tính kênh đích và loại toàn bộ đường gọi trial khỏi chính thức.
 
@@ -75,8 +76,8 @@ Setup từ 1.0.1 chặn hạ bản dựa trên runtime hiện tại đã xác mi
 
 Tên hiển thị lấy từ `traodoi_brand.py`; không đổi tên file, manifest product hoặc đường dẫn kỹ thuật TraoDoi. Tài liệu khách hàng chỉ gồm `CAI-DAT.md`, `HUONG-DAN.md`, `THIRD-PARTY-NOTICES.txt`; kiểm tra mã build mới bao gồm các file này. Giới thiệu/Hướng dẫn độc lập với runtime kết nối và không nhập mô-đun dùng thử.
 
-Nhánh DEMO chỉ phát hành vào kho công khai `nguyenduytamgithub/traodoi-demo-download`, với README/tài liệu khách hàng và Release assets. Không đẩy nhánh nguồn, báo cáo build, kế hoạch nội bộ hoặc dữ liệu người dùng vào kho đó. Mỗi Release dùng tag `v<version>` với `TraoDoi-Demo-Setup.exe`, `SHA256SUMS.txt`, `release.json`. Tải lại asset sau khi đăng và so SHA-256 với gói đã nghiệm thu. Link cố định: `https://github.com/nguyenduytamgithub/traodoi-demo-download/releases/latest/download/TraoDoi-Demo-Setup.exe`.
+Nhánh DEMO chỉ công khai file `TraoDoi-Demo-Setup.exe` trong kho `nguyenduytamgithub/claudegpt-demo-exe`. Mã nguồn, README/tài liệu khách hàng, báo cáo build, checksum, metadata và dữ liệu người dùng không được đưa vào kho public. Tải EXE từ link raw cố định sau khi push và so SHA-256 với gói đã nghiệm thu.
 
-Release trong kho DEMO dùng nhãn DEMO ở tên/mô tả nhưng không bật cờ GitHub prerelease, để đường dẫn `/releases/latest` hoạt động. Kho DEMO riêng bảo đảm link này chỉ chọn bản `0.x.x`; không tạo Release DEMO trong `traodoi-download` của kênh chính thức.
+Kho `traodoi-demo-download` giữ Releases lịch sử ở chế độ private. Không bật lại public và không tạo Release trong kho EXE public; GitHub Releases luôn thêm liên kết archive mà chủ dự án không muốn hiển thị. Mỗi bản mới chỉ cập nhật EXE DEMO ở link cố định, không trộn bản 1.x vào đó.
 
 Commit nguồn, test và tài liệu trên nhánh làm việc; push bình thường, không force. `build/`, `dist/`, archive máy và dữ liệu hội thoại không được thêm vào Git. Kiểm tra SHA remote bằng với HEAD sau push. Bàn giao một đường dẫn bộ cài và ghi rõ trạng thái kiểm tra; cài đặt thành công không thay cho lượt đối đáp thật của Claude/Codex.
