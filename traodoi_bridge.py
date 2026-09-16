@@ -501,18 +501,23 @@ def wait_for_project_focus_ack(paths, project, *, expected_owner_instance,
             return False
         sleeper(interval)
 def wait_for_unread(paths, project, session, *, timeout=32390, interval=2,
-                    after=0, exclusive=False, channel=None):
+                    after=0, exclusive=False, channel=None,
+                    should_continue=None):
     holder = session_lock(paths, session) if exclusive else None
     if exclusive and holder is None:
         return False
     deadline = time.monotonic() + timeout
     try:
         while True:
+            if should_continue is not None and not should_continue():
+                return False
             current = active_channel(paths, "claude", project, session)
             if not current: return False
             if channel and current != channel: channel, after = current, 0
             if (_pending_review(paths, "claude", current)
                     or _unread_upto(paths, "claude", current) > after):
+                if should_continue is not None and not should_continue():
+                    return False
                 return True
             if time.monotonic() >= deadline:
                 return False

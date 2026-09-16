@@ -528,6 +528,39 @@ class ProjectRuntimeTests(unittest.TestCase):
             self.assertTrue(traodoi_bridge.wait_for_unread(paths, project, "claude-1",
                 timeout=0, exclusive=True, channel="chat"))
 
+    def test_waiter_predicate_stops_before_consuming_available_work(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            paths = RuntimePaths(Path(temp_dir)); project = Path(temp_dir) / "project"
+            project.mkdir()
+            now = time.time()
+            traodoi_bridge.touch_app(paths, project, "chat", pid=41, now=now)
+            traodoi_bridge.bind_session(paths, "claude", project, "claude-1", now=now)
+            append_jsonl(paths.home / "threads/chat.jsonl", {
+                "kind": "message", "from": "user",
+            })
+
+            self.assertFalse(traodoi_bridge.wait_for_unread(
+                paths, project, "claude-1", timeout=0,
+                should_continue=lambda: False,
+            ))
+
+    def test_waiter_predicate_is_checked_again_before_reporting_work(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            paths = RuntimePaths(Path(temp_dir)); project = Path(temp_dir) / "project"
+            project.mkdir()
+            now = time.time()
+            traodoi_bridge.touch_app(paths, project, "chat", pid=41, now=now)
+            traodoi_bridge.bind_session(paths, "claude", project, "claude-1", now=now)
+            append_jsonl(paths.home / "threads/chat.jsonl", {
+                "kind": "message", "from": "user",
+            })
+            checks = iter((True, False))
+
+            self.assertFalse(traodoi_bridge.wait_for_unread(
+                paths, project, "claude-1", timeout=0,
+                should_continue=lambda: next(checks),
+            ))
+
     def test_session_lock_allows_only_one_process_and_releases(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             paths = RuntimePaths(Path(temp_dir)); first = traodoi_bridge.session_lock(paths, "same-session")

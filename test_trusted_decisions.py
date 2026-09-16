@@ -12,6 +12,16 @@ from unittest.mock import Mock, patch
 import traodoi
 from test_reply_attribution import command_source
 import traodoi_exe
+from test_demo_helpers import install_active_trial
+
+
+def setUpModule():
+    global _trial_patch
+    _trial_patch = install_active_trial(traodoi)
+
+
+def tearDownModule():
+    _trial_patch.stop()
 
 
 class TrustedDecisionTests(unittest.TestCase):

@@ -13,6 +13,16 @@ from unittest.mock import patch
 import traodoi
 import traodoi_bridge
 from test_reply_attribution import TraoDoiCliTestCase, command_source
+from test_demo_helpers import install_active_trial
+
+
+def setUpModule():
+    global _trial_patch
+    _trial_patch = install_active_trial(traodoi)
+
+
+def tearDownModule():
+    _trial_patch.stop()
 
 
 CONSENSUS = """Giải thích trước khối.

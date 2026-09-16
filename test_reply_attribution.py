@@ -14,6 +14,17 @@ from unittest.mock import patch
 
 import traodoi
 import traodoi_bridge
+from test_demo_helpers import (active_trial_cli_command, active_trial_subprocess_env,
+                               install_active_trial)
+
+
+def setUpModule():
+    global _trial_patch
+    _trial_patch = install_active_trial(traodoi)
+
+
+def tearDownModule():
+    _trial_patch.stop()
 
 
 def message(sender, *, protocol=2, reply_through=None, text="x"):
@@ -132,11 +143,12 @@ class TraoDoiCliTestCase(unittest.TestCase):
         self.script = Path(__file__).with_name("traodoi.py")
         self.env = os.environ.copy()
         self.env["TRAODOI_HOME"] = str(self.home)
+        self.env = active_trial_subprocess_env(self.env, self.home)
         traodoi._set_bus(self.home)
 
     def run_cli(self, *args, success=True):
         result = subprocess.run(
-            [sys.executable, str(self.script), *args],
+            active_trial_cli_command(*args),
             cwd=self.script.parent,
             env=self.env,
             capture_output=True,

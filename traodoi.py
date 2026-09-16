@@ -34,7 +34,8 @@ import time
 import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
-from traodoi_version import window_title
+from traodoi_version import TRIAL_EDITION, window_title
+from traodoi_demo_trial import TrialAccessError, TrialStatus
 from traodoi_review import review_pending
 from traodoi_bridge import (InvalidStateError, QueueResult, RuntimePaths,
     acknowledge_project_focus, active_channel, bind_session, canonical_project,
@@ -70,6 +71,51 @@ CONSENSUS_FORMAT = (
       "Không nối lời dẫn vào tên mục; không thụt lề, không trích dẫn, không fence."
 )
 THINKING_LEASE_SECONDS = 300
+_DEMO_TRIAL = None
+
+
+def get_demo_trial():
+    """Return the process-wide trial controller without touching storage on import."""
+    global _DEMO_TRIAL
+    if _DEMO_TRIAL is None:
+        from traodoi_demo_trial import TrialRuntime
+        from traodoi_demo_windows import WindowsTrialIO
+        try:
+            _DEMO_TRIAL = TrialRuntime(WindowsTrialIO())
+        except Exception as exc:
+            code = getattr(exc, "code", None) or type(exc).__name__
+            status = TrialStatus(
+                mode="unavailable", edition=TRIAL_EDITION, used_ms=None,
+                remaining_ms=None, device_code=None, has_gui=False,
+                error_code=str(code),
+            )
+
+            class UnavailableTrial:
+                def status(self):
+                    return status
+
+                checkpoint = status
+                open_gui = status
+                close_gui = status
+
+                def require_new_work(self):
+                    raise TrialAccessError(status)
+
+            _DEMO_TRIAL = UnavailableTrial()
+    return _DEMO_TRIAL
+
+
+def require_demo_work():
+    return get_demo_trial().require_new_work()
+
+
+def demo_work_active(*, checkpoint=False):
+    try:
+        trial = get_demo_trial()
+        status = trial.checkpoint() if checkpoint else trial.status()
+    except Exception:
+        return False
+    return status.mode == "active" and status.has_gui
 
 
 def _set_bus(home):
@@ -857,6 +903,7 @@ def _require_operator(args):
 
 
 def cmd_new(args):
+    require_demo_work()
     if not getattr(args, "from_gui", False):
         raise SystemExit("Chỉ chủ dự án được tạo việc bằng nút VIỆC MỚI trong GUI.")
     _ensure_dirs()
@@ -904,6 +951,25 @@ def cmd_post(args):
     if not state["project"]:
         raise SystemExit("Thread chưa có project; hãy chạy migrate trước.")
     is_operator = args.sender == "user"
+    reply = reply_status(state, args.sender)
+    reply_through = getattr(args, "reply_through", None)
+    if is_operator:
+        require_demo_work()
+    else:
+        try:
+            require_demo_work()
+        except TrialAccessError:
+            required = reply["reply_through_required"]
+            valid_debt = (
+                reply["user_reply_due"]
+                and isinstance(reply_through, int)
+                and not isinstance(reply_through, bool)
+                and required is not None
+                and required <= reply_through <= len(state["messages"])
+                and reply_through > _reply_through(state, args.sender)
+            )
+            if not valid_debt:
+                raise
     # Chu du an la nguoi dieu phoi: duoc noi bat cu luc nao, khong tinh vong,
     # khong bi khoa khi thread dang cho chot. Chi thread da DONG moi cam han.
     if state["status"] == "closed":
@@ -916,7 +982,6 @@ def cmd_post(args):
     # Mot VONG chi tinh khi hai agent cai nhau. Sau MOI lan chu du an noi,
     # moi agent duoc MOT luot tra loi mien phi. Dung cung phep tinh voi output
     # cmd_read de quyen duoc thong bao va quyen cmd_post thuc thi khong lech nhau.
-    reply = reply_status(state, args.sender)
     free_reply = reply["user_reply_due"]
     discussing = discussion_active(state)
     if not is_operator and not free_reply and not discussing:
@@ -940,7 +1005,6 @@ def cmd_post(args):
             + " --by user. Trong luc cho: IM LANG, cu nghe."
         )
 
-    reply_through = getattr(args, "reply_through", None)
     if not is_operator and reply_through is None:
         raise SystemExit("Bài chưa gắn snapshot nên chưa được ghi. "
                          "Hãy chạy join rồi dùng generated command; không tự nâng mốc.")
@@ -1115,6 +1179,7 @@ def cmd_report(args):
 
 @_locked_thread_command
 def cmd_decide(args):
+    require_demo_work()
     assignee = getattr(args, "assignee", None)
     if assignee not in ("codex", "claude", "both", "none"):
         raise SystemExit("CHỐT cần --assignee codex, claude, both hoặc none.")
@@ -1163,6 +1228,7 @@ def cmd_close(args):
 
 @_locked_thread_command
 def cmd_reopen(args):
+    require_demo_work()
     _require_operator(args)
     events = _read_events(args.thread)
     if events is None:
@@ -1575,6 +1641,8 @@ def _deliver_read(args):
 def cmd_read(args):
     """Read agent messages; consume only for the exact live app session."""
     read_args = argparse.Namespace(**vars(args))
+    if not demo_work_active():
+        read_args.peek = True
     if read_args.agent in ("claude", "codex") and not read_args.peek:
         thread_id = None
         session = getattr(read_args, "session", None)
@@ -1598,6 +1666,13 @@ def cmd_read(args):
 
 
 def cmd_join(args):
+    if not demo_work_active():
+        read_args = argparse.Namespace(
+            agent=args.agent, project=args.project, peek=True, quiet=True,
+            thread=None, full=False,
+            command_prefix=getattr(args, "command_prefix", None),
+        )
+        return _deliver_read(read_args)
     try:
         if args.bind:
             thread_id, binding_changed = bind_session(
@@ -1648,6 +1723,8 @@ def cmd_join(args):
         set_presence(agent, "idle")
     return 0
 def cmd_hook(args):
+    if not demo_work_active(checkpoint=True):
+        return 0
     try:
         payload = json.load(sys.stdin); event = payload.get("hook_event_name")
         project, session = payload["cwd"], payload["session_id"]
@@ -1701,7 +1778,8 @@ def cmd_hook(args):
         active_stop = event == "Stop" and payload.get("stop_hook_active")
         baseline = channel_message_count(paths, channel) if event == "SessionStart" or active_stop else 0
         if wait_for_unread(paths, project, session, timeout=args.timeout, after=baseline,
-                           exclusive=True, channel=channel):
+                           exclusive=True, channel=channel,
+                           should_continue=lambda: demo_work_active(checkpoint=True)):
             print(f'[TRAODOI_WAKE] Run: "{sys.executable}" "{os.path.abspath(__file__)}" --home "{BUS}" join --as claude --project "{project}" --session "{session}"', file=sys.stderr)
             return 2
     except Exception: pass
@@ -1747,6 +1825,8 @@ def cmd_list(args):
 
 def cmd_watch(args):
     """Chan cho toi khi co tin moi cho agent. Hop voi `tail -f` / Monitor."""
+    if not demo_work_active():
+        return 0
     agent = args.agent
     print(f"[traodoi] dang lang nghe cho '{agent}'... (Ctrl+C de dung)",
           flush=True)
@@ -1758,6 +1838,8 @@ def cmd_watch(args):
 
     seen = {tid: _count(tid) for tid in thread_ids_for_project(args.project)}
     while True:
+        if not demo_work_active(checkpoint=True):
+            return 0
         for thread_id in thread_ids_for_project(args.project):
             events = _read_events(thread_id) or []
             before = seen.get(thread_id, 0)
@@ -1794,6 +1876,8 @@ def cmd_watch(args):
 @_locked_thread_command
 def cmd_allow(args):
     """Chu du an mo/dong quyen cho hai agent phan bien nhau trong mot viec."""
+    if args.on:
+        require_demo_work()
     _require_operator(args)
     events = _read_events(args.thread)
     if events is None:
@@ -1816,6 +1900,7 @@ def cmd_extend(args):
     Dung khi hai agent chua thong nhat ma da het gioi han. Khong dung de thay
     quyet dinh hay mo lai viec: hai hanh dong do co lenh rieng.
     """
+    require_demo_work()
     _require_operator(args)
     events = _read_events(args.thread)
     if events is None:
@@ -1840,10 +1925,14 @@ def cmd_next(args):
     im cho, co tin thi in ra va thoat -> agent xu ly -> chay lai. Nho vay chu
     du an khong phai huych tung luot.
     """
+    if not demo_work_active():
+        return 0
     agent = args.agent
     deadline = time.time() + max(0, int(args.timeout)) if args.timeout else None
     set_presence(agent, "idle")
     while True:
+        if not demo_work_active(checkpoint=True):
+            return 0
         cursor = _load_cursor(agent)
         actionable_thread = None
         for thread_id in thread_ids_for_project(args.project):
@@ -2099,8 +2188,9 @@ def cmd_view(args):
 
     root.after(100, bring_to_front)
 
-    from traodoi_version_ui import add_version_header
-    version_header = add_version_header(root)
+    from traodoi_version_ui import add_version_header, show_trial_expired
+    trial = get_demo_trial()
+    version_header = add_version_header(root, trial_status_provider=trial.status)
     top = tk.Frame(root)
     top.pack(fill="x", padx=8, pady=6)
     status_var = tk.StringVar(value="...")
@@ -2117,7 +2207,9 @@ def cmd_view(args):
     state_ref = {"ids": [], "current": None, "sig": None,
                  "pending_new": False, "queued": {}, "baselines": {},
                  "window_lock": None, "window_instance": None,
-                 "window_executable": None}
+                 "window_executable": None, "trial_status": trial.status(),
+                 "expiry_notice_shown": False, "trial_opened": False,
+                 "trial_closed": False, "view_closed": False}
     try:
         project = resolve_view_project(bridge_paths, args.project, lambda:
             filedialog.askdirectory(parent=root, title="Chọn dự án"))
@@ -2231,6 +2323,12 @@ def cmd_view(args):
         body_text = say.get("1.0", "end").strip()
         if not body_text:
             return "break"
+        try:
+            require_demo_work()
+        except TrialAccessError as exc:
+            chat_msg.configure(fg="#b00020")
+            chat_msg_var.set(f"LỖI: {exc}")
+            return "break"
         payload = "[THẢO LUẬN] " + body_text if discussion else body_text
         # Xoa o nhap NGAY lap tuc: nguoi dung thay phan hoi truoc khi ghi dia,
         # khong co cam giac "do".
@@ -2343,8 +2441,9 @@ def cmd_view(args):
         else:
             arm_new()
 
-    tk.Button(crow, text="Việc mới", width=10, height=2,
-              command=toggle_new).pack(side="left", padx=(6, 0))
+    new_btn = tk.Button(crow, text="Việc mới", width=10, height=2,
+                        command=toggle_new)
+    new_btn.pack(side="left", padx=(6, 0))
     chat_msg = tk.Label(chat, textvariable=chat_msg_var, anchor="w",
                         fg="#157a3a", font=("Segoe UI", 12, "bold"))
     chat_msg.pack(fill="x", padx=6)
@@ -2580,6 +2679,19 @@ def cmd_view(args):
         else:
             back_active_btn.pack_forget()
 
+    def apply_demo_controls(status, selected_state):
+        if status.mode == "active" and status.has_gui:
+            return
+        say.configure(state="disabled")
+        send_btn.configure(state="disabled")
+        discussion_btn.configure(state="disabled")
+        new_btn.configure(state="disabled")
+        decide_btn.configure(state="disabled")
+        reopen_btn.configure(state="disabled")
+        extend_btn.configure(state="disabled")
+        if not (selected_state and selected_state.get("debate_allowed")):
+            debate_btn.configure(state="disabled")
+
     def refresh():
         write_project_window_owner(
             bridge_paths, state_ref["project"],
@@ -2602,6 +2714,13 @@ def cmd_view(args):
                 owner_instance=state_ref["window_instance"],
                 request_id=focus_request["request_id"],
             )
+        trial_status = trial.checkpoint()
+        state_ref["trial_status"] = trial_status
+        version_header.update_trial_banner(trial_status)
+        if (trial_status.mode in ("expired", "unavailable")
+                and not state_ref["expiry_notice_shown"]):
+            state_ref["expiry_notice_shown"] = True
+            show_trial_expired(root, trial_status)
         alerts = []
         for agent in ("codex", "claude"):
             alert = semantic_nudge(agent, state_ref["project"])
@@ -2657,6 +2776,7 @@ def cmd_view(args):
             if state_ref.get("current") else None
         )
         apply_item_controls(selected_state)
+        apply_demo_controls(trial_status, selected_state)
         if not state_ref["ids"]:
             text.configure(state="normal")
             text.delete("1.0", "end")
@@ -2687,7 +2807,7 @@ def cmd_view(args):
                     state_ref["baselines"][key] = 0
             baselines[agent] = state_ref["baselines"].get(key)
         wake_error = False
-        if thread_id:
+        if thread_id and trial_status.mode == "active" and trial_status.has_gui:
             prior = state_ref["queued"].get(thread_id, QueueResult(0, 0, "IDLE"))
             queued = queue_codex_once(bridge_paths, state_ref["project"], after=prior.queued,
                                       attempted=prior.attempted)
@@ -2816,6 +2936,14 @@ def cmd_view(args):
             root.after(max(1000, int(args.interval) * 1000), safe_refresh)
 
     def close_view():
+        cleanup_view_once()
+        root.destroy()
+
+    def cleanup_view_once():
+        if state_ref["view_closed"]:
+            return
+        state_ref["view_closed"] = True
+        close_trial_once()
         try:
             touch_app(bridge_paths, state_ref["project"],
                       state_ref["current"] or "", pid=os.getpid(), now=0)
@@ -2829,11 +2957,22 @@ def cmd_view(args):
             pass
         if state_ref.get("window_lock"):
             state_ref["window_lock"].close()
-        root.destroy()
+
+    def close_trial_once():
+        if state_ref["trial_opened"] and not state_ref["trial_closed"]:
+            state_ref["trial_closed"] = True
+            trial.close_gui()
 
     root.protocol("WM_DELETE_WINDOW", close_view)
-    safe_refresh()
-    root.mainloop()
+    opened_status = trial.open_gui()
+    state_ref["trial_opened"] = True
+    state_ref["trial_status"] = opened_status
+    version_header.update_trial_banner(opened_status)
+    try:
+        safe_refresh()
+        root.mainloop()
+    finally:
+        cleanup_view_once()
     return 0
 
 

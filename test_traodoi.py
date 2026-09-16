@@ -20,6 +20,16 @@ from unittest.mock import patch
 import traodoi
 from test_reply_attribution import command_source
 from traodoi_bridge import InvalidStateError, RuntimePaths, session_lock
+from test_demo_helpers import active_trial_cli_command, install_active_trial
+
+
+def setUpModule():
+    global _trial_patch
+    _trial_patch = install_active_trial(traodoi)
+
+
+def tearDownModule():
+    _trial_patch.stop()
 
 
 class TraoDoiGovernanceTests(unittest.TestCase):
@@ -34,7 +44,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
 
     def run_cli(self, *args, success=True):
         result = subprocess.run(
-            [sys.executable, str(self.script), *args],
+            active_trial_cli_command(*args),
             cwd=self.script.parent,
             env=self.env,
             capture_output=True,
@@ -104,7 +114,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             traodoi.bind_session(paths, "codex", self.home, codex)
 
     def hook(self, payload, *extra):
-        command = [sys.executable, str(self.script), "--home", str(self.home), "hook", *extra]
+        command = active_trial_cli_command("--home", str(self.home), "hook", *extra)
         return subprocess.run(command, input=json.dumps(payload), capture_output=True,
             text=True, encoding="utf-8", env=self.env, cwd=self.script.parent)
 
@@ -732,11 +742,13 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         class Widget:
             def __init__(self, *_args, **_kwargs):
                 self.value = ""
+                self.options = dict(_kwargs)
 
             def pack(self, *_args, **_kwargs): pass
             def pack_forget(self): pass
             def pack_propagate(self, *_args): pass
-            def configure(self, *_args, **_kwargs): pass
+            def configure(self, *_args, **_kwargs): self.options.update(_kwargs)
+            def cget(self, key): return self.options.get(key, "")
             def tag_configure(self, *_args, **_kwargs): pass
             def bind(self, *_args, **_kwargs): pass
             def delete(self, *_args, **_kwargs): pass
@@ -1503,8 +1515,8 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         self.assertEqual(0, prompted.returncode, prompted.stderr)
         payload = json.dumps({"hook_event_name": "SessionStart", "cwd": str(self.home),
                               "session_id": "claude-listen"})
-        command = [sys.executable, str(self.script), "--home", str(self.home),
-                   "hook", "--listen", "--timeout", "2"]
+        command = active_trial_cli_command(
+            "--home", str(self.home), "hook", "--listen", "--timeout", "2")
         listener = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE, text=True, encoding="utf-8", env=self.env, cwd=self.script.parent)
         listener.stdin.write(payload); listener.stdin.close(); time.sleep(.2)
@@ -1524,8 +1536,8 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         self.run_cli("post", "rearm", "--from", "user", "--text", "arrived mid-turn")
 
         payload["stop_hook_active"] = True
-        command = [sys.executable, str(self.script), "--home", str(self.home),
-                   "hook", "--timeout", "2"]
+        command = active_trial_cli_command(
+            "--home", str(self.home), "hook", "--timeout", "2")
         waiter = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE, text=True, encoding="utf-8", env=self.env,
             cwd=self.script.parent)
