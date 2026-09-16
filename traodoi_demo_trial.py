@@ -289,18 +289,22 @@ class TrialRuntime:
             return self._unavailable(self._translate_error(exc))
 
     def checkpoint(self, *, force=False):
-        if self._lease is None:
+        if self._lease is None and not force:
             return self.status()
         try:
             with self.io.transaction(timeout_ms=250):
                 device = self.io.device_digest()
                 ledger = self._read(device)
                 if ledger is None or self.edition not in ledger["editions"]:
+                    if self._lease is None:
+                        return self._status(ledger)
                     raise TrialStateError("state_missing")
                 now = self.io.awake_ms()
                 entry = ledger["editions"][self.edition]
                 live = self._live(entry)
                 advanced = advance(entry, now, live)
+                if self._lease is None and not live:
+                    return self._status(ledger, entry=advanced, live_nonces=live)
                 if not force and now >= entry["anchor_ms"] and now - entry["anchor_ms"] < CHECKPOINT_INTERVAL_MS:
                     if not advanced["expired"] or entry["expired"]:
                         return self._status(ledger, entry=advanced, live_nonces=live)

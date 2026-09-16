@@ -249,6 +249,46 @@ class RuntimeTests(unittest.TestCase):
             cli.require_new_work()
         self.assertFalse(caught.exception.status.has_gui)
 
+    def test_nonowning_cli_forced_checkpoint_persists_live_gui_time(self):
+        io = FakeIO()
+        gui = TrialRuntime(io, EDITION, nonce="a" * 32)
+        cli = TrialRuntime(io, EDITION, nonce="b" * 32)
+        gui.open_gui()
+        io.now = 15_000
+
+        self.assertIsNone(cli.require_new_work())
+
+        persisted = decode(io.file)["editions"][EDITION]
+        self.assertEqual(15_000, persisted["used_ms"])
+        self.assertEqual(2, io.write_count)
+        self.assertNotIn("b" * 32, io.live)
+
+    def test_nonowning_cli_denies_work_when_forced_checkpoint_write_fails(self):
+        io = FakeIO()
+        gui = TrialRuntime(io, EDITION, nonce="a" * 32)
+        cli = TrialRuntime(io, EDITION, nonce="b" * 32)
+        gui.open_gui()
+        io.now = 15_000
+        io.fail_registry_once = True
+
+        with self.assertRaises(TrialAccessError) as caught:
+            cli.require_new_work()
+
+        self.assertEqual("unavailable", caught.exception.status.mode)
+        self.assertEqual("registry_write", caught.exception.status.error_code)
+        self.assertNotIn("b" * 32, io.live)
+
+    def test_nonowning_forced_checkpoint_without_gui_does_not_start_or_write(self):
+        io = FakeIO()
+        cli = TrialRuntime(io, EDITION, nonce="b" * 32)
+
+        status = cli.checkpoint(force=True)
+
+        self.assertEqual("not_started", status.mode)
+        self.assertFalse(status.has_gui)
+        self.assertEqual(0, io.write_count)
+        self.assertEqual(set(), io.live)
+
     def test_malformed_member_snapshot_is_unavailable_and_preserves_storage(self):
         io = FakeIO()
         ledger = ensure_edition(new_ledger(DEVICE), EDITION)
