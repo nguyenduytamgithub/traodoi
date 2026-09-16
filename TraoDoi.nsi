@@ -40,6 +40,39 @@ SetCompressor /SOLID lzma
 ShowInstDetails show
 Page instfiles
 
+Var SetupErrorText
+Var SetupErrorLog
+
+Function RecordSetupFailure
+  Push $1
+  StrCpy $SetupErrorText "Thành phần cài đặt kết thúc bất thường hoặc không hiện được chi tiết lỗi (mã $0). Hãy gửi nhật ký cho NDT để kiểm tra."
+  StrCmp $0 "error" launch_error
+  StrCmp $0 "timeout" launch_timeout write_error
+launch_error:
+  StrCpy $SetupErrorText "Không khởi chạy được thành phần cài đặt. Có thể do Smart App Control/chính sách bảo mật chặn hoặc tệp không chạy được. Kiểm tra Windows Security và gửi nhật ký cho NDT."
+  Goto write_error
+launch_timeout:
+  StrCpy $SetupErrorText "Thành phần cài đặt không phản hồi trong thời gian chờ. Hãy gửi nhật ký cho NDT để kiểm tra."
+write_error:
+  StrCpy $SetupErrorLog "$TEMP\ClaudeGPT-Setup-${VERSION}-error.log"
+  ClearErrors
+  FileOpen $1 "$SetupErrorLog" a
+  IfErrors log_unavailable
+  FileWriteUTF16LE $1 "version=${VERSION}; result=$0$\r$\n$SetupErrorText$\r$\n"
+  FileWriteUTF16LE $1 "helper=$PLUGINSDIR\TraoDoiRuntime\TraoDoi.exe$\r$\n$\r$\n"
+  IfErrors log_write_failed
+  FileClose $1
+  Goto log_done
+log_write_failed:
+  FileClose $1
+log_unavailable:
+  StrCpy $SetupErrorLog "Không ghi được nhật ký; hãy chụp lại thông báo và mã lỗi."
+log_done:
+  DetailPrint "$SetupErrorText"
+  DetailPrint "Mã thành phần: $0. Nhật ký: $SetupErrorLog"
+  Pop $1
+FunctionEnd
+
 Section
   SetShellVarContext current
   InitPluginsDir
@@ -59,6 +92,7 @@ silent_install:
   Quit
 
 silent_launch_failed:
+  Call RecordSetupFailure
   SetErrorLevel 1
   Quit
 
@@ -79,7 +113,8 @@ install_error_shown:
   Quit
 
 install_fallback:
-  MessageBox MB_ICONSTOP|MB_OK "Không thể hiển thị chi tiết lỗi cài đặt ${DISPLAY_NAME}. Hãy đóng các phiên đang dùng ứng dụng rồi chạy lại Setup."
+  Call RecordSetupFailure
+  MessageBox MB_ICONSTOP|MB_OK "$SetupErrorText$\r$\n$\r$\nMã thành phần: $0$\r$\nNhật ký: $SetupErrorLog"
   SetErrorLevel 1
   Quit
 
