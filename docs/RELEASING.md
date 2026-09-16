@@ -4,10 +4,11 @@
 
 - Mã nguồn `nguyenduytamgithub/traodoi`, bao gồm cả hai nhánh, luôn **private**.
 - Bộ cài CHÍNH THỨC `1.x.x` trong `nguyenduytamgithub/traodoi-download` luôn **private**; chỉ chủ dự án hoặc người được cấp quyền mới tải được.
-- Chỉ bộ cài DEMO `0.x.x` trong `nguyenduytamgithub/traodoi-demo-download` được **public**, kèm hướng dẫn, thông báo thư viện, checksum và metadata phát hành. Không đưa mã nguồn ứng dụng vào kho này.
+- Kho DEMO Releases cũ `nguyenduytamgithub/traodoi-demo-download` cũng **private**, giữ nguyên lịch sử và tài liệu nội bộ.
+- Kho duy nhất được **public** là `nguyenduytamgithub/claudegpt-demo-exe`, chỉ chứa đúng `TraoDoi-Demo-Setup.exe` của kênh `0.x.x`. Không đưa README, tài liệu, metadata, checksum, mã nguồn, workflow hoặc file khác vào kho này; không tạo GitHub Release để tránh các mục Source code tự sinh.
 - Quy định này thay thế mô tả công khai kênh 1.x trong kế hoạch và biên nhận lịch sử. Không tự đổi visibility để làm link tải hoạt động.
 
-Trước và sau mỗi lần đăng Release, kiểm tra `gh repo view <repo> --json visibility` cho cả ba kho theo đúng bảng quyền trên. Nếu sai thì dừng phát hành. Kiểm tra không đăng nhập: mã nguồn và kênh 1.x phải trả 404; link DEMO hợp lệ phải tải được. Kiểm tra asset 1.x bằng tài khoản có quyền, rồi so SHA-256. Các mục GitHub tự đặt tên **Source code (zip/tar.gz)** trong kho tải chỉ được chứa bốn tài liệu khách hàng, không được chứa source ứng dụng hay kế hoạch nội bộ.
+Trước và sau mỗi lần phát hành, kiểm tra `gh repo view <repo> --json visibility` cho cả bốn kho theo đúng bảng quyền trên. Kho public phải có đúng một đường dẫn EXE và không có Releases; nếu sai thì dừng phát hành. Kiểm tra không đăng nhập: mã nguồn, kênh 1.x và kho DEMO cũ phải trả 404; tải EXE mới về phải khớp SHA-256 của bản đã nghiệm thu. Checksum và biên nhận giữ private. Link gửi người dùng duy nhất: `https://github.com/nguyenduytamgithub/claudegpt-demo-exe/raw/refs/heads/codex/downloads/TraoDoi-Demo-Setup.exe`. Không gửi link repository hay trang Releases thay cho EXE.
 
 ## Danh tính phiên bản
 
@@ -21,11 +22,11 @@ Một phiên bản đã phát hành phải giữ nguyên cả EXE và metadata. 
 |---|---|---|
 | Phiên bản | `0.x.x`, bắt đầu `0.0.3` | `1.x.x`, hiện tại `1.0.3` |
 | Nhánh nguồn private | `codex/traodoi-demo` | `codex/traodoi-thin-v1` |
-| Kho tải | `nguyenduytamgithub/traodoi-demo-download` — **public** | `nguyenduytamgithub/traodoi-download` — **private** |
+| Kho tải | `nguyenduytamgithub/claudegpt-demo-exe` — **public, chỉ EXE** | `nguyenduytamgithub/traodoi-download` — **private** |
 | File gửi người dùng | `TraoDoi-Demo-Setup.exe` | `TraoDoi-Setup.exe` |
 | Thư mục phát hành trên máy | `D:\TraoDoi-PhatHanh\demo` | `D:\TraoDoi-PhatHanh` |
 
-Mỗi kho tải dùng `/releases/latest/download/<tên-file>` của chính kho đó. Không đưa hai kênh vào cùng một danh sách Releases. Publisher từ chối ghi kênh khác vào thư mục đã có current. Demo public Setup là bản sao cùng hash của Setup đã nghiệm thu; tên file trong SHA256SUMS phải trùng tên tải về. Nội bộ mỗi root vẫn lưu `current/TraoDoi-Setup.exe` và `versions/<version>/TraoDoi-Setup.exe`.
+Kênh chính thức giữ Releases private. DEMO dùng link raw EXE cố định ở trên, không dùng Releases public. Publisher từ chối ghi kênh khác vào thư mục đã có current. Demo public Setup là bản sao cùng hash của Setup đã nghiệm thu. Nội bộ mỗi root vẫn lưu `current/TraoDoi-Setup.exe`, `versions/<version>/TraoDoi-Setup.exe` và checksum; cập nhật EXE public bằng commit thường, không force-push, không thay bytes của bản cũ đã phát hành.
 
 Nhãn DEMO chỉ phân biệt nhóm người dùng, không phải giới hạn giờ hoặc cơ chế cấp phép. Hai kênh giữ chung đường dẫn ứng dụng/dữ liệu và shortcut để nâng DEMO lên CHÍNH THỨC mà giữ lịch sử. Mỗi tài khoản Windows chỉ dùng một kênh đã cài; không cài song song hai bridge. Bộ cài CHÍNH THỨC có thể nâng `0.0.3` lên `1.0.3`; bộ cài DEMO không được hạ ngược `1.x.x` xuống `0.x.x`. Không đổi VERSION trên nhánh chính thức để phát hành demo, và không merge toàn bộ nhánh demo vào chính thức: chỉ chuyển các thay đổi tính năng đã duyệt, giữ danh tính kênh đích.
 
