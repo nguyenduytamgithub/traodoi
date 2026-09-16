@@ -38,6 +38,8 @@ _OPEN_ALWAYS = 4
 _FILE_ATTRIBUTE_NORMAL = 0x80
 _LOCKFILE_FAIL_IMMEDIATELY = 1
 _LOCKFILE_EXCLUSIVE_LOCK = 2
+_ERROR_FILE_NOT_FOUND = 2
+_ERROR_PATH_NOT_FOUND = 3
 _ERROR_LOCK_VIOLATION = 33
 _ERROR_SHARING_VIOLATION = 32
 _ERROR_IO_PENDING = 997
@@ -106,14 +108,15 @@ def _known_local_app_data() -> Path:
 
 
 def _is_reparse_point(path: Path) -> bool:
-    if not path.exists():
-        return False
     kernel = _kernel32()
     kernel.GetFileAttributesW.argtypes = [wintypes.LPCWSTR]
     kernel.GetFileAttributesW.restype = wintypes.DWORD
     attributes = kernel.GetFileAttributesW(str(path))
     if attributes == _INVALID_FILE_ATTRIBUTES:
-        raise ctypes.WinError(ctypes.get_last_error())
+        error = ctypes.get_last_error()
+        if error in (_ERROR_FILE_NOT_FOUND, _ERROR_PATH_NOT_FOUND):
+            return False
+        raise ctypes.WinError(error)
     return bool(attributes & _FILE_ATTRIBUTE_REPARSE_POINT)
 
 

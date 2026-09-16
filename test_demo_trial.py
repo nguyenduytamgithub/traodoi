@@ -303,6 +303,40 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(original, io.file)
         self.assertEqual(original, io.registry)
 
+    def test_json_null_in_either_mirror_is_unavailable_without_reset(self):
+        for invalid_store in ("file", "registry"):
+            for other_content in ("missing", "valid", "null"):
+                for operation in ("status", "open_gui", "checkpoint"):
+                    with self.subTest(
+                        invalid_store=invalid_store,
+                        other_content=other_content,
+                        operation=operation,
+                    ):
+                        io = FakeIO()
+                        ledger = ensure_edition(new_ledger(DEVICE), EDITION)
+                        ledger["editions"][EDITION]["used_ms"] = 12_000
+                        other = {
+                            "missing": None,
+                            "valid": encode(io, ledger),
+                            "null": b"protected:null",
+                        }[other_content]
+                        other_store = "registry" if invalid_store == "file" else "file"
+                        setattr(io, invalid_store, b"protected:null")
+                        setattr(io, other_store, other)
+                        original = (io.file, io.registry)
+                        runtime = TrialRuntime(io, EDITION, nonce="a" * 32)
+
+                        if operation == "checkpoint":
+                            status = runtime.checkpoint(force=True)
+                        else:
+                            status = getattr(runtime, operation)()
+
+                        self.assertEqual("unavailable", status.mode)
+                        self.assertEqual("data_invalid", status.error_code)
+                        self.assertEqual(original, (io.file, io.registry))
+                        self.assertEqual(0, io.write_count)
+                        self.assertEqual(set(), io.live)
+
     def test_expiry_inside_checkpoint_interval_is_persisted_before_crash(self):
         io = FakeIO()
         runtime = TrialRuntime(io, EDITION, nonce="a" * 32)

@@ -849,9 +849,9 @@ def _thread_write_transaction(thread_id):
 
 def _locked_thread_command(function):
     @wraps(function)
-    def execute(args):
+    def execute(args, **kwargs):
         with _thread_write_transaction(args.thread):
-            return function(args)
+            return function(args, **kwargs)
     return execute
 
 
@@ -902,7 +902,38 @@ def _require_operator(args):
         raise SystemExit("Chi chu du an moi duoc thay doi quyen dieu phoi.")
 
 
-def cmd_new(args):
+@contextmanager
+def _replace_active_work(project, replacing, *, exclude=None):
+    """Admit the whole replacement before cancelling any existing work.
+
+    Only GUI-confirmed IDs may be displaced. No trial check runs inside the
+    admitted write: expiry cannot close an old item and then reject its replacement.
+    """
+    active = active_thread_ids(project, exclude=exclude)
+    if set(active) - set(replacing):
+        raise SystemExit(f"Dự án đang mở việc '{active[0]}'; hãy đóng việc đó trước.")
+    states = [(item, fold(_read_events(item)).get("status", "open")) for item in active]
+    require_demo_work()
+    displaced = []
+    try:
+        for item, status in states:
+            displaced.append((item, status))
+            cmd_close(argparse.Namespace(thread=item, by="user"))
+        yield
+    except (SystemExit, OSError):
+        for item, status in displaced:
+            try:
+                with _thread_write_transaction(item):
+                    _append(_thread_path(item), {
+                        "kind": "meta_update", "at": _now(), "status": status,
+                        "reason": "hoàn tác vì không thay được việc đang hoạt động",
+                    })
+            except (OSError, SystemExit):
+                pass
+        raise
+
+
+def cmd_new(args, *, replacing=()):
     require_demo_work()
     if not getattr(args, "from_gui", False):
         raise SystemExit("Chỉ chủ dự án được tạo việc bằng nút VIỆC MỚI trong GUI.")
@@ -910,9 +941,6 @@ def cmd_new(args):
     cfg = load_config()
     body = _text_from_args(args)
     project = canonical_project(args.project)
-    active = active_thread_ids(project)
-    if active:
-        raise SystemExit(f"Dự án đang mở việc '{active[0]}'; hãy đóng việc đó trước.")
     thread_id = args.id or (
         datetime.now().strftime("%Y%m%d-%H%M") + "-" + _slug(args.title)
     )
@@ -923,18 +951,21 @@ def cmd_new(args):
     if args.sender != "user" and decider != "user":
         raise SystemExit("Chi chu du an moi duoc dat agent lam nguoi chot.")
     created = _now()
-    _append(path, {
+    metadata = {
         "kind": "meta", "id": thread_id, "title": _display_line(args.title),
         "max_rounds": int(args.max_rounds or cfg["max_rounds"]),
         "decider": decider,
         "opener": args.sender, "created_at": created,
         "project": project, "context": _repo_context(project),
         "debate_allowed": bool(getattr(args, "debate", False)),
-    })
-    _append(path, {
+    }
+    message = {
         "kind": "message", "from": args.sender, "at": created,
         "round": 1, "agree": False, "text": body, "reply_protocol": 2,
-    })
+    }
+    with _replace_active_work(project, replacing):
+        _append(path, metadata)
+        _append(path, message)
     _log_event(f"NEW  {thread_id}  <- {args.sender}: {args.title}")
     print(f"Đã tạo thread: {thread_id}")
     print(f"Vong 1/{int(args.max_rounds or cfg['max_rounds'])} - dang cho ben kia tra loi.")
@@ -1227,7 +1258,7 @@ def cmd_close(args):
 
 
 @_locked_thread_command
-def cmd_reopen(args):
+def cmd_reopen(args, *, replacing=()):
     require_demo_work()
     _require_operator(args)
     events = _read_events(args.thread)
@@ -1237,13 +1268,11 @@ def cmd_reopen(args):
     if state["status"] != "closed":
         print("Việc đang mở.")
         return 0
-    active = active_thread_ids(state["project"], exclude=args.thread)
-    if active:
-        raise SystemExit(f"Dự án đang mở việc '{active[0]}'; hãy đóng việc đó trước.")
-    _append(_thread_path(args.thread), {
-        "kind": "meta_update", "at": _now(), "status": "open",
-        "reason": "mở lại bởi chủ dự án",
-    })
+    with _replace_active_work(state["project"], replacing, exclude=args.thread):
+        _append(_thread_path(args.thread), {
+            "kind": "meta_update", "at": _now(), "status": "open",
+            "reason": "mở lại bởi chủ dự án",
+        })
     _log_event(f"REOPEN {args.thread} <- user")
     print(f"Đã mở lại việc {args.thread}.")
     return 0
@@ -1624,10 +1653,17 @@ def _render_read(args):
     return output.getvalue(), agent, cursor, actionable_thread
 
 
-def _deliver_read(args):
-    payload, agent, cursor, actionable_thread = _render_read(args)
+def _deliver_read(args, *, rendered=None, suffix=""):
+    payload, agent, cursor, actionable_thread = rendered or _render_read(args)
+    if not args.peek and not demo_work_active(checkpoint=True):
+        if getattr(args, "silent_when_inactive", False):
+            return 0
+        preview = argparse.Namespace(**vars(args))
+        preview.peek = True
+        preview.manage_presence = False
+        return _deliver_read(preview)
     writer = getattr(args, "output_writer", None) or _stdout_delivery
-    writer(payload)
+    writer(payload + suffix)
     if not args.peek:
         _save_cursor(agent, cursor)
     if getattr(args, "manage_presence", False):
@@ -1690,9 +1726,11 @@ def cmd_join(args):
     read_args = argparse.Namespace(
         agent=args.agent, project=args.project, peek=False, quiet=True,
         thread=thread_id, full=binding_changed,
+        manage_presence=True, output_writer=getattr(args, "output_writer", None),
         command_prefix=getattr(args, "command_prefix", None),
     )
     payload, agent, cursor, actionable_thread = _render_read(read_args)
+    suffix = ""
     if args.bind:
         summary = io.StringIO()
         with redirect_stdout(summary):
@@ -1713,15 +1751,9 @@ def cmd_join(args):
                         print("CÁC VIỆC KHÁC ĐANG CHỜ (chỉ tóm tắt):")
                     print(f"  {_display_line(other)}: {count} tin chưa đọc")
                     heading = True
-        payload += summary.getvalue()
-    writer = getattr(args, "output_writer", None) or _stdout_delivery
-    writer(payload)
-    _save_cursor(agent, cursor)
-    if actionable_thread:
-        set_presence(agent, "thinking", actionable_thread)
-    else:
-        set_presence(agent, "idle")
-    return 0
+        suffix = summary.getvalue()
+    return _deliver_read(read_args, rendered=(payload, agent, cursor, actionable_thread),
+                         suffix=suffix)
 def cmd_hook(args):
     if not demo_work_active(checkpoint=True):
         return 0
@@ -1952,7 +1984,7 @@ def cmd_next(args):
             return _deliver_read(argparse.Namespace(
                 agent=agent, project=args.project, thread=thread_id,
                 full=False, peek=False, quiet=args.quiet,
-                manage_presence=True,
+                manage_presence=True, silent_when_inactive=True,
                 output_writer=getattr(args, "output_writer", None),
                 command_prefix=getattr(args, "command_prefix", None),
             ))
@@ -1960,7 +1992,7 @@ def cmd_next(args):
             return _deliver_read(argparse.Namespace(
                 agent=agent, project=args.project, thread=actionable_thread,
                 full=False, peek=False, quiet=args.quiet,
-                manage_presence=True,
+                manage_presence=True, silent_when_inactive=True,
                 output_writer=getattr(args, "output_writer", None),
                 command_prefix=getattr(args, "command_prefix", None),
             ))
@@ -2368,7 +2400,6 @@ def cmd_view(args):
                 "'Việc mới'."
             )
             return "break"
-        displaced = []
         if want_new:
             conflict_ids = active_thread_ids(state_ref["project"])
             conflict_states = [fold(_read_events(item_id)) for item_id in conflict_ids]
@@ -2388,29 +2419,17 @@ def cmd_view(args):
                 chat_msg.configure(fg="#157a3a")
                 chat_msg_var.set("Đã gửi. Hai agent sẽ thấy ở lượt đọc kế tiếp.")
             else:
-                for item_id, old_state in zip(conflict_ids, conflict_states):
-                    displaced.append((item_id, old_state.get("status", "open")))
-                    cmd_close(argparse.Namespace(thread=item_id, by="user"))
                 cmd_new(argparse.Namespace(
                     title=body_text[:48], sender="user", id=None,
                     max_rounds=None, decider=None, debate=False, text=payload,
-                    file=None, project=state_ref["project"], from_gui=True))
+                    file=None, project=state_ref["project"], from_gui=True),
+                    replacing=conflict_ids)
                 state_ref["ids"] = []          # buoc ve lai danh sach
                 state_ref["current"] = thread_ids_for_project(state_ref["project"])[-1]
                 state_ref["pending_new"] = False
                 chat_msg.configure(fg="#157a3a")
                 chat_msg_var.set("Đã mở việc mới từ tin của bạn.")
         except (SystemExit, OSError, TrialAccessError) as exc:
-            for item_id, old_status in displaced:
-                try:
-                    with _thread_write_transaction(item_id):
-                        _append(_thread_path(item_id), {
-                            "kind": "meta_update", "at": _now(),
-                            "status": old_status,
-                            "reason": "hoàn tác vì không tạo được việc mới",
-                        })
-                except (OSError, SystemExit):
-                    pass
             restore_say_draft(body_text)
             chat_msg.configure(fg="#b00020")
             chat_msg_var.set(f"LỖI: {exc}")
@@ -2593,7 +2612,6 @@ def cmd_view(args):
         if state.get("status") != "closed":
             msg_var.set("Việc này đang mở.")
             return
-        displaced = []
         try:
             conflict_ids = active_thread_ids(
                 state_ref["project"], exclude=thread_id,
@@ -2606,25 +2624,13 @@ def cmd_view(args):
                     replacement_warning(conflict_states), parent=root,
                     default="no"):
                 return
-            for item_id, old_state in zip(conflict_ids, conflict_states):
-                displaced.append((item_id, old_state.get("status", "open")))
-                cmd_close(argparse.Namespace(thread=item_id, by="user"))
-            cmd_reopen(argparse.Namespace(thread=thread_id, by="user"))
+            cmd_reopen(argparse.Namespace(thread=thread_id, by="user"),
+                       replacing=conflict_ids)
             filter_mode.set("open")
             msg_var.set(f"Đã mở lại việc {thread_id}.")
             state_ref["ids"] = []
             state_ref["sig"] = None
         except (SystemExit, OSError, TrialAccessError) as exc:
-            for item_id, old_status in displaced:
-                try:
-                    with _thread_write_transaction(item_id):
-                        _append(_thread_path(item_id), {
-                            "kind": "meta_update", "at": _now(),
-                            "status": old_status,
-                            "reason": "hoàn tác vì không mở lại được việc khác",
-                        })
-                except (OSError, SystemExit):
-                    pass
             msg_var.set(str(exc))
 
     close_btn = tk.Button(row, text="ĐÓNG VIỆC", width=14,
@@ -2703,6 +2709,13 @@ def cmd_view(args):
         if not (selected_state and selected_state.get("debate_allowed")):
             debate_btn.configure(state="disabled")
 
+    def refresh_trial():
+        if not state_ref["trial_opened"]:
+            status = trial.open_gui()
+            state_ref["trial_opened"] = status.mode in ("active", "expired")
+            return status
+        return trial.checkpoint()
+
     def refresh():
         write_project_window_owner(
             bridge_paths, state_ref["project"],
@@ -2725,7 +2738,7 @@ def cmd_view(args):
                 owner_instance=state_ref["window_instance"],
                 request_id=focus_request["request_id"],
             )
-        trial_status = trial.checkpoint()
+        trial_status = refresh_trial()
         state_ref["trial_status"] = trial_status
         version_header.update_trial_banner(trial_status)
         if (trial_status.mode in ("expired", "unavailable")
@@ -2975,8 +2988,7 @@ def cmd_view(args):
             trial.close_gui()
 
     root.protocol("WM_DELETE_WINDOW", close_view)
-    opened_status = trial.open_gui()
-    state_ref["trial_opened"] = True
+    opened_status = refresh_trial()
     state_ref["trial_status"] = opened_status
     version_header.update_trial_banner(opened_status)
     try:

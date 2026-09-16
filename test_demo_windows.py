@@ -227,6 +227,65 @@ class WindowsTrialIOTests(unittest.TestCase):
 
             self.assertStorageCode("unsafe_path", try_lock_and_close_if_buggy)
 
+    def test_dangling_reparse_owned_paths_are_rejected_before_io(self):
+        lock_path = self.root / windows.TRANSACTION_FILE
+        for destination in (self.root.parent, self.root, self.io.state_path, lock_path):
+            with self.subTest(destination=destination):
+                kernel = MagicMock()
+                kernel.GetFileAttributesW.side_effect = lambda candidate: (
+                    windows._FILE_ATTRIBUTE_REPARSE_POINT
+                    if Path(candidate) == destination
+                    else windows._FILE_ATTRIBUTE_NORMAL
+                )
+                kernel.CreateFileW.return_value = 123
+                kernel.LockFileEx.return_value = 1
+                with patch("pathlib.Path.exists", return_value=False), patch(
+                    "traodoi_demo_windows._kernel32", return_value=kernel
+                ), patch("pathlib.Path.mkdir") as mkdir, patch("pathlib.Path.open") as opened:
+                    opened.return_value.__enter__.return_value.read.return_value = b"data"
+
+                    def operation():
+                        if destination == self.io.state_path:
+                            return self.io.read_file()
+                        if destination == lock_path:
+                            handle, state = self.io._try_lock(lock_path)
+                            if handle is not None:
+                                handle.close()
+                            return handle, state
+                        return self.io._prepare_root()
+
+                    self.assertStorageCode("unsafe_path", operation)
+                    if destination != lock_path:
+                        mkdir.assert_not_called()
+                    opened.assert_not_called()
+                    kernel.CreateFileW.assert_not_called()
+
+    def test_reparse_attribute_errors_other_than_absence_fail_closed(self):
+        for error_code in (0, 5, 32, 87, 123, 4390):
+            with self.subTest(error_code=error_code):
+                kernel = MagicMock()
+                kernel.GetFileAttributesW.return_value = windows._INVALID_FILE_ATTRIBUTES
+                with patch("pathlib.Path.exists", return_value=False), patch(
+                    "traodoi_demo_windows._kernel32", return_value=kernel
+                ), patch("traodoi_demo_windows.ctypes.get_last_error", return_value=error_code):
+                    with self.assertRaises(OSError) as caught:
+                        windows._is_reparse_point(self.io.state_path)
+                self.assertEqual(error_code, caught.exception.winerror)
+
+    def test_confirmed_absence_and_regular_paths_are_not_reparse_points(self):
+        for attributes, error_code in (
+            (windows._INVALID_FILE_ATTRIBUTES, 2),
+            (windows._INVALID_FILE_ATTRIBUTES, 3),
+            (windows._FILE_ATTRIBUTE_NORMAL, 0),
+        ):
+            with self.subTest(attributes=attributes, error_code=error_code):
+                kernel = MagicMock()
+                kernel.GetFileAttributesW.return_value = attributes
+                with patch("pathlib.Path.exists", return_value=False), patch(
+                    "traodoi_demo_windows._kernel32", return_value=kernel
+                ), patch("traodoi_demo_windows.ctypes.get_last_error", return_value=error_code):
+                    self.assertFalse(windows._is_reparse_point(self.io.state_path))
+
 
 if __name__ == "__main__":
     unittest.main()

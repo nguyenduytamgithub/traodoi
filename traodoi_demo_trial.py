@@ -208,7 +208,10 @@ class TrialRuntime:
             raw = self.io.unprotect(blob)
             if not isinstance(raw, bytes) or len(raw) > MAX_STATE_BYTES:
                 raise TrialStateError("data_invalid")
-            return json.loads(raw.decode("utf-8"))
+            ledger = json.loads(raw.decode("utf-8"))
+            if not isinstance(ledger, dict):
+                raise TrialStateError("data_invalid")
+            return ledger
         except TrialStateError:
             raise
         except Exception as exc:
