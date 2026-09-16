@@ -37,11 +37,11 @@
 
 ## Task 3 — build, publish and install
 
-- [ ] Build clean candidate versions with existing toolchain/environment. Audit manifests/hash/PE identity, source binding, no source/private data in packages; do not open scons-debug.py.
-- [ ] Exercise compiled startup-order hook/join flows with fixture homes; official installer upgrade/reinstall and DEMO version upgrade fixtures preserve data. No native DEMO GUI on owner account.
-- [ ] Push both source branches and read back exact remote heads. Publish immutable versioned releases in the two installer repositories; download assets unauthenticated and compare SHA256, update latest/current channel pointers only after validation.
-- [ ] Back up owner state/runtime; install official 1.0.5 and reopen prior project windows. Verify installed manifest/hash, running GUI command/project, history/config preservation and no trial activation.
-- [ ] Record release receipts and final delivery ledger. Clearly separate real installed/runtime evidence from fixtures and unrun remote/48h acceptance.
+- [x] Build clean candidate versions with existing toolchain/environment. Audit manifests/hash/PE identity, source binding, no source/private data in packages; do not open scons-debug.py.
+- [x] Exercise compiled startup-order hook/join flows with fixture homes; official installer upgrade/reinstall and DEMO version upgrade fixtures preserve data. No native DEMO GUI on owner account.
+- [x] Push both source branches and read back exact remote heads. Publish immutable versioned releases in the two installer repositories; download assets unauthenticated and compare SHA256, update latest/current channel pointers only after validation.
+- [x] Back up owner state/runtime; install official 1.0.5 and reopen prior project windows. Verify installed manifest/hash, running GUI command/project, history/config preservation and no trial activation.
+- [x] Record release receipts and final delivery ledger. Clearly separate real installed/runtime evidence from fixtures and unrun remote/48h acceptance.
 
 ## Ledger
 
@@ -49,3 +49,7 @@
 
 - Source complete: 14 shared tests per branch; official 330 PASS, DEMO 404 guarded +27 adapter PASS. Old EXE rewrite mock fixture replaced by real temporary state after it exposed the obsolete lookup mock. Independent review 6/8 PASS, no blockers; default native trial constructor never called.
 - Compiled harness against installed 1.0.3 reproduced missing initial binding in a disposable home. Only source-level checks are green until new EXEs are built.
+
+- Delivery complete: official build `57063c7986188a62290a4e87`, DEMO build `6f8ba503aa1a21e28e8d0c37`; 4/4 official compiled cases, 10/10 final installer scenarios, both package audits PASS. DEMO docs-only repack retained identical compiled binaries and repeated final Setup acceptance.
+- Both private implementation heads pushed/read back. Separate public releases v1.0.5 / v0.0.5 are latest; three customer assets per release and 12 total anonymous asset downloads verified. Local current/versions match release Setup SHA-256.
+- Owner upgraded with verified rollback: official GUI v1.0.5 running, previous project/work restored, 8 history files and 4 config/binding files preserved. No production trial change, Telegram action, remote upgrade or live external-agent trial claimed. Final documentation commit follows without changing build inputs.
