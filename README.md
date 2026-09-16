@@ -3,7 +3,7 @@
 TraoDoi là kênh trao đổi cục bộ giữa Claude Code và Codex, cài vào tài khoản
 Windows hiện tại. Bản Setup không cần Python, Git, GitHub, `pip` hay mạng lúc cài.
 
-**Phiên bản mã nguồn: 1.0.4.** Bộ cài mới đang được nghiệm thu; link công khai vẫn là 1.0.3 cho đến khi phát hành. Xem [thay đổi của phiên bản](CHANGELOG.md).
+**Phiên bản mã nguồn: 1.0.5.** Sửa kết nối khi chào agent trước hoặc sau tin đầu tiên trong cửa sổ dự án đang mở. Xem [thay đổi của phiên bản](CHANGELOG.md) và [bằng chứng phát hành](docs/releases/1.0.5.md).
 Đây là nhánh CHÍNH THỨC `1.x.x`. Kênh DEMO `0.x.x` phát triển riêng trên `codex/traodoi-demo`, với [trang tải riêng](https://github.com/nguyenduytamgithub/traodoi-demo-download/releases/latest). Xem [quy ước hai kênh](docs/RELEASING.md).
 Tên hiển thị mới; định danh kỹ thuật TraoDoi và lịch sử được giữ nguyên.
 Bộ cài được phát hành riêng với một đường dẫn hiện hành ổn định:

@@ -38,7 +38,7 @@ from pathlib import Path
 from traodoi_version import window_title
 from traodoi_review import review_pending
 from traodoi_bridge import (InvalidStateError, QueueResult, RuntimePaths,
-    acknowledge_project_focus, active_channel, bind_session, canonical_project,
+    acknowledge_project_focus, active_channel, bind_session, bound_channel, canonical_project,
     channel_message_count, cleanup_project_focus_acks,
     clear_project_window_owner,
     consume_project_focus_requests,
@@ -1796,12 +1796,19 @@ def cmd_hook(args):
         # SessionStart never changes ownership. A resumed interactive session
         # may re-arm only when it already matches the persisted binding below;
         # scheduled and stale sessions therefore remain unable to take over.
-        channel = active_channel(paths, "claude", project, session)
-        if not channel or event not in ("SessionStart", "Stop"): return 0
+        if _is_scheduled_session(paths, project, session):
+            return 0
+        channel = bound_channel(paths, "claude", project, session)
+        if channel is None or event not in ("SessionStart", "Stop"): return 0
         active_stop = event == "Stop" and payload.get("stop_hook_active")
-        baseline = channel_message_count(paths, channel) if event == "SessionStart" or active_stop else 0
+        baseline = (channel_message_count(paths, channel)
+                    if channel and (event == "SessionStart" or active_stop) else 0)
         if wait_for_unread(paths, project, session, timeout=args.timeout, after=baseline,
-                           exclusive=True, channel=channel):
+                           exclusive=True, channel=channel,
+                           should_continue=lambda: not _is_scheduled_session(paths, project, session)):
+            if (_is_scheduled_session(paths, project, session)
+                    or not active_channel(paths, "claude", project, session)):
+                return 0
             print(f'[TRAODOI_WAKE] Run: "{sys.executable}" "{os.path.abspath(__file__)}" --home "{BUS}" join --as claude --project "{project}" --session "{session}"', file=sys.stderr)
             return 2
     except Exception: pass

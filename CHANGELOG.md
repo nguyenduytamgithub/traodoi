@@ -1,5 +1,12 @@
 # Thay đổi phiên bản
 
+## 1.0.5 — 2026-09-16
+
+- Khi cửa sổ dự án đang mở, chào Claude/Codex trước hoặc gửi tin đầu tiên trong app trước đều kết nối được.
+- Nhớ phiên khi chưa có công việc, hiển thị “ĐÃ NHỚ, CHỜ VIỆC”; Claude chờ tin đầu tiên và qua khoảng trống khi chuyển việc.
+- Phiên cũ, khác dự án hoặc tự động không chiếm quyền nghe; kiểm lại quyền trước khi đánh thức.
+- Bao gồm bản vá lịch sử/review của 1.0.4; bản chính thức không giới hạn giờ. [Bằng chứng](docs/releases/1.0.5.md).
+
 ## 1.0.4 — ứng viên, chưa công bố
 
 - Nếu tạo hoặc mở lại việc thay thế thất bại, giữ nguyên lịch sử và quyền review trước thao tác.

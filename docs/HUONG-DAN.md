@@ -6,6 +6,9 @@ BẮT ĐẦU
 Mở cùng một thư mục dự án trong ứng dụng và các phiên Claude/Codex. Kiểm tra
 tên dự án và trạng thái kết nối trước khi gửi. Mở cửa sổ agent chưa bảo đảm
 phiên đó đã kết nối; hãy tương tác trực tiếp trong phiên đúng dự án để kết nối.
+Khi cửa sổ dự án trong app đang mở, bạn có thể chào Claude/Codex trước
+hoặc gửi tin đầu tiên trong app trước. App nhớ phiên và chờ công việc đầu tiên;
+không cần tạo một việc trống hoặc chào lại chỉ vì chưa có việc.
 Mỗi dự án có một việc đang hoạt động; các việc đã đóng vẫn nằm trong lịch sử.
 
 GỬI YÊU CẦU VÀ THẢO LUẬN
