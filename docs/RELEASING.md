@@ -2,9 +2,23 @@
 
 ## Danh tính phiên bản
 
-Sửa `VERSION`, `RELEASE_DATE`, `RELEASE_NOTES` trong `traodoi_version.py`, rồi cập nhật `CHANGELOG.md` và dòng phiên bản nguồn trong README. Không đặt số độc lập ở giao diện, NSIS hoặc build script. Số `x.y.z` tăng theo bản vá, tính năng tương thích và thay đổi mất tương thích; không dùng số 0 ở đầu thành phần.
+Sửa `VERSION`, `RELEASE_DATE`, `RELEASE_NOTES` trong `traodoi_version.py`, rồi cập nhật `CHANGELOG.md` và dòng phiên bản nguồn trong README. Không đặt số độc lập ở giao diện, NSIS hoặc build script. Từ 16/09/2026, số đầu biểu thị kênh: `0.x.x` là DEMO và `1.x.x` là CHÍNH THỨC. Hai số sau tăng theo các đợt tính năng/bản vá trong từng kênh; không viết thêm số 0 đệm ở đầu thành phần. Cặp đầu tiên `0.0.3` / `1.0.3` có cùng tính năng; các đợt góp ý demo sau đó có thể phát triển riêng.
 
 Một phiên bản đã phát hành phải giữ nguyên cả EXE và metadata. Nếu biên dịch lại sinh bytes khác, tăng số phiên bản trước khi phát hành. Đổi tên file không thay đổi phiên bản đã nhúng trong chương trình.
+
+## Hai kênh riêng
+
+| | DEMO | CHÍNH THỨC |
+|---|---|---|
+| Phiên bản | `0.x.x`, bắt đầu `0.0.3` | `1.x.x`, hiện tại `1.0.3` |
+| Nhánh nguồn private | `codex/traodoi-demo` | `codex/traodoi-thin-v1` |
+| Kho tải public | `nguyenduytamgithub/traodoi-demo-download` | `nguyenduytamgithub/traodoi-download` |
+| File gửi người dùng | `TraoDoi-Demo-Setup.exe` | `TraoDoi-Setup.exe` |
+| Thư mục phát hành trên máy | `D:\TraoDoi-PhatHanh\demo` | `D:\TraoDoi-PhatHanh` |
+
+Mỗi kho tải dùng `/releases/latest/download/<tên-file>` của chính kho đó. Không đưa hai kênh vào cùng một danh sách Releases. Publisher từ chối ghi kênh khác vào thư mục đã có current. Demo public Setup là bản sao cùng hash của Setup đã nghiệm thu; tên file trong SHA256SUMS phải trùng tên tải về. Nội bộ mỗi root vẫn lưu `current/TraoDoi-Setup.exe` và `versions/<version>/TraoDoi-Setup.exe`.
+
+Nhãn DEMO chỉ phân biệt nhóm người dùng, không phải giới hạn giờ hoặc cơ chế cấp phép. Hai kênh giữ chung đường dẫn ứng dụng/dữ liệu và shortcut để nâng DEMO lên CHÍNH THỨC mà giữ lịch sử. Mỗi tài khoản Windows chỉ dùng một kênh đã cài; không cài song song hai bridge. Bộ cài CHÍNH THỨC có thể nâng `0.0.3` lên `1.0.3`; bộ cài DEMO không được hạ ngược `1.x.x` xuống `0.x.x`. Không đổi VERSION trên nhánh chính thức để phát hành demo, và không merge toàn bộ nhánh demo vào chính thức: chỉ chuyển các thay đổi tính năng đã duyệt, giữ danh tính kênh đích.
 
 ## Build và kiểm tra
 

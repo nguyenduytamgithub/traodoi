@@ -55,6 +55,25 @@ class PublishReleaseTests(unittest.TestCase):
         with self.assertRaises(self.release.ReleaseError): self.publish('1.9.9')
         self.assertEqual(before, self.snapshot())
 
+    def test_release_roots_cannot_mix_demo_and_official_channels(self):
+        for current, incoming in (('0.0.3', '1.0.3'), ('1.0.3', '0.0.4')):
+            with self.subTest(current=current, incoming=incoming):
+                self.store = self.root/current
+                self.publish(current)
+                before = self.snapshot()
+                with self.assertRaisesRegex(self.release.ReleaseError, 'kênh'):
+                    self.publish(incoming)
+                self.assertEqual(before, self.snapshot())
+                self.assertFalse((self.store/'.publish.lock').exists())
+
+    def test_demo_promotion_keeps_its_previous_installer(self):
+        self.publish('0.0.3')
+        first = self.setup.read_bytes()
+        self.setup.write_bytes(b'demo feedback update')
+        self.publish('0.0.4')
+        self.assertEqual(first, (self.store/'versions/0.0.3/TraoDoi-Setup.exe').read_bytes())
+        self.assertEqual(b'demo feedback update', (self.store/'current/TraoDoi-Setup.exe').read_bytes())
+
     def test_unknown_files_in_current_are_preserved_and_block_publication(self):
         self.publish()
         (self.store/'current/owner-note.txt').write_text('keep', encoding='utf-8')

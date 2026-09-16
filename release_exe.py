@@ -97,6 +97,8 @@ def publish_release(setup, manifest, release_root):
         if previous.exists():
             raise ReleaseError(f"Còn bản phục hồi từ lần trước; kiểm tra trước khi phát hành: {previous}")
         old = _read_release(current) if current.exists() else None
+        if old and (version_tuple(old['version'])[0] == 0) != (version_tuple(version)[0] == 0):
+            raise ReleaseError("Khác kênh DEMO/CHÍNH THỨC; hãy dùng thư mục phát hành riêng")
         if old and version_tuple(old["version"]) > version_tuple(version):
             raise ReleaseError(f"Không hạ bản hiện hành {old['version']} xuống {version}")
         archive = versions/version
