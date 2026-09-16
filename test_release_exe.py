@@ -74,6 +74,24 @@ class PublishReleaseTests(unittest.TestCase):
         self.assertEqual(first, (self.store/'versions/0.0.3/TraoDoi-Setup.exe').read_bytes())
         self.assertEqual(b'demo feedback update', (self.store/'current/TraoDoi-Setup.exe').read_bytes())
 
+    def test_archived_channel_is_enforced_after_failed_first_promotion(self):
+        real_replace = self.release.os.replace
+        def fail_current(source, destination):
+            if Path(destination).name == 'current':
+                raise PermissionError('Interrupted first promotion')
+            return real_replace(source, destination)
+        with patch('release_exe.os.replace', side_effect=fail_current):
+            with self.assertRaises(self.release.ReleaseError):
+                self.publish('1.0.3')
+        self.assertFalse((self.store/'current').exists())
+        self.assertTrue((self.store/'versions/1.0.3/TraoDoi-Setup.exe').is_file())
+        before = self.snapshot()
+        with self.assertRaisesRegex(self.release.ReleaseError, 'kênh'):
+            self.publish('0.0.3')
+        self.assertEqual(before, self.snapshot())
+        self.assertFalse((self.store/'.publish.lock').exists())
+        self.assertEqual('1.0.3', self.publish('1.0.3')['version'])
+
     def test_unknown_files_in_current_are_preserved_and_block_publication(self):
         self.publish()
         (self.store/'current/owner-note.txt').write_text('keep', encoding='utf-8')
