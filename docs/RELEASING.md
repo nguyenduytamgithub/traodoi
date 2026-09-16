@@ -64,6 +64,8 @@ Setup từ 1.0.1 chặn hạ bản dựa trên runtime hiện tại đã xác mi
 
 Tên hiển thị lấy từ `traodoi_brand.py`; không đổi tên file, manifest product hoặc đường dẫn kỹ thuật TraoDoi. Tài liệu khách hàng chỉ gồm `CAI-DAT.md`, `HUONG-DAN.md`, `THIRD-PARTY-NOTICES.txt`; kiểm tra mã build mới bao gồm các file này. Giới thiệu/Hướng dẫn độc lập với runtime kết nối và không nhập mô-đun dùng thử.
 
-Kho công khai `nguyenduytamgithub/traodoi-download` chỉ nhận README/tài liệu khách hàng và Release assets. Không đẩy nhánh nguồn, báo cáo build, kế hoạch nội bộ hoặc dữ liệu người dùng vào kho đó. Mỗi Release dùng tag `v<version>` với `TraoDoi-Setup.exe`, `SHA256SUMS.txt`, `release.json`. Tải lại asset sau khi đăng và so SHA-256 với gói đã nghiệm thu; đường dẫn `/releases/latest/download/TraoDoi-Setup.exe` giữ ổn định cho người dùng.
+Nhánh DEMO chỉ phát hành vào kho công khai `nguyenduytamgithub/traodoi-demo-download`, với README/tài liệu khách hàng và Release assets. Không đẩy nhánh nguồn, báo cáo build, kế hoạch nội bộ hoặc dữ liệu người dùng vào kho đó. Mỗi Release dùng tag `v<version>` với `TraoDoi-Demo-Setup.exe`, `SHA256SUMS.txt`, `release.json`. Tải lại asset sau khi đăng và so SHA-256 với gói đã nghiệm thu. Link cố định: `https://github.com/nguyenduytamgithub/traodoi-demo-download/releases/latest/download/TraoDoi-Demo-Setup.exe`.
+
+Release trong kho DEMO dùng nhãn DEMO ở tên/mô tả nhưng không bật cờ GitHub prerelease, để đường dẫn `/releases/latest` hoạt động. Kho DEMO riêng bảo đảm link này chỉ chọn bản `0.x.x`; không tạo Release DEMO trong `traodoi-download` của kênh chính thức.
 
 Commit nguồn, test và tài liệu trên nhánh làm việc; push bình thường, không force. `build/`, `dist/`, archive máy và dữ liệu hội thoại không được thêm vào Git. Kiểm tra SHA remote bằng với HEAD sau push. Bàn giao một đường dẫn bộ cài và ghi rõ trạng thái kiểm tra; cài đặt thành công không thay cho lượt đối đáp thật của Claude/Codex.

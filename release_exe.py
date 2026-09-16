@@ -96,6 +96,13 @@ def publish_release(setup, manifest, release_root):
             _directory(folder)
         if previous.exists():
             raise ReleaseError(f"Còn bản phục hồi từ lần trước; kiểm tra trước khi phát hành: {previous}")
+        if versions.exists():
+            for stored in versions.iterdir():
+                stored_record = _read_release(stored)
+                if stored.name != stored_record['version']:
+                    raise ReleaseError(f"Tên bản lưu không khớp phiên bản: {stored}")
+                if (version_tuple(stored_record['version'])[0] == 0) != (version_tuple(version)[0] == 0):
+                    raise ReleaseError("Khác kênh DEMO/CHÍNH THỨC với bản lưu; hãy dùng thư mục phát hành riêng")
         old = _read_release(current) if current.exists() else None
         if old and (version_tuple(old['version'])[0] == 0) != (version_tuple(version)[0] == 0):
             raise ReleaseError("Khác kênh DEMO/CHÍNH THỨC; hãy dùng thư mục phát hành riêng")

@@ -1101,7 +1101,7 @@ class ExeInstallTransactionTests(unittest.TestCase):
         _, hwnd, message, title, flags = calls[1]
         self.assertEqual(4660, hwnd)
         self.assertEqual("Không tìm thấy Codex — thử lại.", message)
-        self.assertEqual(f"Cài đặt ClaudeGPT - MÃI LÀ ANH EM {self.installer.VERSION}", title)
+        self.assertEqual(f"Cài đặt ClaudeGPT - MÃI LÀ ANH EM DEMO v{self.installer.VERSION}", title)
         self.assertEqual(
             self.traodoi_exe.MB_ICONERROR
             | self.traodoi_exe.MB_SETFOREGROUND
