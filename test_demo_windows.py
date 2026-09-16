@@ -147,6 +147,26 @@ class WindowsTrialIOTests(unittest.TestCase):
                 lambda: contextlib.ExitStack().enter_context(self.io.transaction(250)),
             )
 
+    def test_lockfile_boundary_never_uses_blocking_mode(self):
+        kernel = MagicMock()
+        kernel.CreateFileW.return_value = 123
+        kernel.LockFileEx.return_value = 1
+        with patch("traodoi_demo_windows._is_reparse_point", return_value=False), patch(
+            "traodoi_demo_windows._kernel32", return_value=kernel
+        ):
+            handle, state = self.io._try_lock(self.root / windows.TRANSACTION_FILE)
+            try:
+                self.assertIsNone(state)
+                flags = kernel.LockFileEx.call_args.args[1]
+                self.assertEqual(
+                    windows._LOCKFILE_EXCLUSIVE_LOCK
+                    | windows._LOCKFILE_FAIL_IMMEDIATELY,
+                    flags,
+                )
+            finally:
+                if handle is not None:
+                    handle.close()
+
     def test_observe_lease_distinguishes_live_dead_and_unknown(self):
         with patch.object(self.io, "_try_lock", return_value=(None, "contended")):
             self.assertEqual("alive", self.io.observe_lease("a" * 32))

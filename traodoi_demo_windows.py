@@ -36,6 +36,7 @@ _FILE_SHARE_READ = 1
 _FILE_SHARE_WRITE = 2
 _OPEN_ALWAYS = 4
 _FILE_ATTRIBUTE_NORMAL = 0x80
+_LOCKFILE_FAIL_IMMEDIATELY = 1
 _LOCKFILE_EXCLUSIVE_LOCK = 2
 _ERROR_LOCK_VIOLATION = 33
 _ERROR_SHARING_VIOLATION = 32
@@ -348,7 +349,8 @@ class WindowsTrialIO:
             wintypes.DWORD, ctypes.POINTER(_OVERLAPPED),
         ]
         kernel.LockFileEx.restype = wintypes.BOOL
-        if kernel.LockFileEx(handle, _LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, ctypes.byref(overlapped)):
+        lock_flags = _LOCKFILE_EXCLUSIVE_LOCK | _LOCKFILE_FAIL_IMMEDIATELY
+        if kernel.LockFileEx(handle, lock_flags, 0, 1, 0, ctypes.byref(overlapped)):
             return _LockHandle(handle, path), None
         error = ctypes.get_last_error()
         kernel.CloseHandle(handle)
