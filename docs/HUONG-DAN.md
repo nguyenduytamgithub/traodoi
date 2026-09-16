@@ -1,4 +1,11 @@
-# Hướng dẫn ClaudeGPT - MÃI LÀ ANH EM
+# Hướng dẫn ClaudeGPT - MÃI LÀ ANH EM — DEMO
+
+KÊNH DEMO — 0.x.x
+
+Đây là bản dành cho người dùng thử và góp ý. Bản DEMO 0.0.3 có cùng tính năng
+với bản chính thức 1.0.3; không có khóa theo giờ hoặc yêu cầu kích hoạt.
+Khi chuyển sang bản chính thức 1.x.x, đóng app rồi chạy bộ cài chính thức;
+lịch sử và cấu hình được giữ lại. Bản demo không hạ ngược bản chính thức.
 
 BẮT ĐẦU
 

@@ -14,6 +14,9 @@ Unicode true
 !ifndef WINDOWS_VERSION
   !error "WINDOWS_VERSION is required"
 !endif
+!ifndef RELEASE_LABEL
+  !error "RELEASE_LABEL is required"
+!endif
 
 !ifndef DISPLAY_NAME
   !error "DISPLAY_NAME is required"
@@ -25,13 +28,13 @@ Unicode true
   !error "COPYRIGHT is required"
 !endif
 
-Name "${DISPLAY_NAME} ${VERSION}"
+Name "${DISPLAY_NAME} ${RELEASE_LABEL} ${VERSION}"
 VIProductVersion "${WINDOWS_VERSION}"
 VIAddVersionKey /LANG=1033 "ProductName" "${DISPLAY_NAME}"
 VIAddVersionKey /LANG=1033 "CompanyName" "${PUBLISHER}"
 VIAddVersionKey /LANG=1033 "ProductVersion" "${VERSION}"
 VIAddVersionKey /LANG=1033 "FileVersion" "${WINDOWS_VERSION}"
-VIAddVersionKey /LANG=1033 "FileDescription" "Cài đặt ${DISPLAY_NAME} ${VERSION}"
+VIAddVersionKey /LANG=1033 "FileDescription" "Cài đặt ${DISPLAY_NAME} ${RELEASE_LABEL} ${VERSION}"
 VIAddVersionKey /LANG=1033 "LegalCopyright" "${COPYRIGHT}"
 OutFile "${OUTPUT_FILE}"
 RequestExecutionLevel user
@@ -85,6 +88,6 @@ install_fallback:
 
 install_ok:
   IfSilent +2
-  MessageBox MB_ICONINFORMATION|MB_OK "Đã cài ${DISPLAY_NAME} ${VERSION} thành công. Hãy đóng và mở lại các phiên Claude đang chạy."
+  MessageBox MB_ICONINFORMATION|MB_OK "Đã cài ${DISPLAY_NAME} ${RELEASE_LABEL} ${VERSION} thành công. Hãy đóng và mở lại các phiên Claude đang chạy."
   SetErrorLevel 0
 SectionEnd

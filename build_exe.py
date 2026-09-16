@@ -12,7 +12,7 @@ import sys
 import tempfile
 
 import traodoi_exe
-from traodoi_version import VERSION, windows_version
+from traodoi_version import VERSION, RELEASE_LABEL, windows_version
 from traodoi_brand import DISPLAY_NAME, PUBLISHER, COPYRIGHT
 
 
@@ -47,7 +47,7 @@ def nuitka_command(interpreter, entrypoint, output_dir, report_path, *, version=
         f"--output-dir={output_dir}",
         f"--report={report_path}",
         f"--product-name={DISPLAY_NAME}",
-        f"--file-description={DISPLAY_NAME}",
+        f"--file-description={DISPLAY_NAME} — {RELEASE_LABEL}",
         f"--company-name={PUBLISHER}",
         f"--copyright={COPYRIGHT}",
         f"--product-version={windows_version(version)}",
@@ -242,6 +242,7 @@ def nsis_command(makensis, runtime_dir, output_file, script):
         str(Path(makensis).resolve()),
         "/V4", "/WX", "/INPUTCHARSET", "UTF8",
         f"/DVERSION={VERSION}",
+        f"/DRELEASE_LABEL={RELEASE_LABEL}",
         f"/DWINDOWS_VERSION={windows_version(VERSION)}",
         f"/DDISPLAY_NAME={DISPLAY_NAME}",
         f"/DPUBLISHER={PUBLISHER}",

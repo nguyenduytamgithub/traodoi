@@ -1257,7 +1257,7 @@ class BuildContractTests(unittest.TestCase):
                 f"--output-dir={output.resolve()}",
                 f"--report={report.resolve()}",
                 "--product-name=ClaudeGPT - MÃI LÀ ANH EM",
-                "--file-description=ClaudeGPT - MÃI LÀ ANH EM",
+                "--file-description=ClaudeGPT - MÃI LÀ ANH EM — DEMO",
                 "--company-name=NDT",
                 "--copyright=© 2026 NDT — cho các phần do NDT phát triển.",
                 "--product-version=1.0.0.0",

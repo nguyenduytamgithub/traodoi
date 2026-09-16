@@ -36,7 +36,7 @@ class BrandContractTests(unittest.TestCase):
             self.assertEqual(DISPLAY+'.lnk', paths['shortcut'].name)
         self.assertEqual('TraoDoi', traodoi_exe.PRODUCT)
         self.assertEqual(DISPLAY, brand.DISPLAY_NAME)
-        self.assertEqual(DISPLAY+' v'+traodoi_version.VERSION+' — Dự án',
+        self.assertEqual(DISPLAY+' — DEMO v'+traodoi_version.VERSION+' — Dự án',
                          traodoi_version.window_title('Dự án'))
         self.assertIn('traodoi_input.py', install.RUNTIME_FILES)
         self.assertIn('traodoi_brand.py', install.RUNTIME_FILES)
@@ -87,7 +87,7 @@ class NativeBrandTests(unittest.TestCase):
         self.root.update()
         widgets = list(descendants(self.root))
         texts = {str(w.cget('text')) for w in widgets if 'text' in w.keys()}
-        self.assertTrue({DISPLAY, 'v'+VERSION, 'GIỚI THIỆU', 'HƯỚNG DẪN'} <= texts)
+        self.assertTrue({DISPLAY, 'DEMO v'+VERSION, 'GIỚI THIỆU', 'HƯỚNG DẪN'} <= texts)
         for widget in widgets:
             if not widget.winfo_ismapped():
                 continue

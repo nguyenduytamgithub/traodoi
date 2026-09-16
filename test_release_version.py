@@ -16,11 +16,11 @@ class ReleaseVersionTests(unittest.TestCase):
         version = self.version_module()
         import build_exe
         import install
-        self.assertEqual('1.0.3', version.VERSION)
+        self.assertEqual('0.0.3', version.VERSION)
         self.assertEqual(version.VERSION, build_exe.VERSION)
         self.assertEqual(version.VERSION, install.VERSION)
         self.assertGreater(version.version_tuple('1.10.0'), version.version_tuple('1.9.9'))
-        self.assertEqual('1.0.3.0', version.windows_version(version.VERSION))
+        self.assertEqual('0.0.3.0', version.windows_version(version.VERSION))
         self.assertTrue(version.RELEASE_DATE)
         self.assertTrue(version.RELEASE_NOTES)
 
@@ -40,7 +40,8 @@ class ReleaseVersionTests(unittest.TestCase):
             text = version.support_text(info)
             for expected in (version.VERSION, version.RELEASE_DATE, manifest['build_id'], version.RELEASE_NOTES[0]):
                 self.assertIn(expected, text)
-            self.assertEqual(f'ClaudeGPT - MÃI LÀ ANH EM v{version.VERSION} — Dự án', version.window_title('Dự án'))
+            self.assertEqual(f'ClaudeGPT - MÃI LÀ ANH EM — DEMO v{version.VERSION} — Dự án', version.window_title('Dự án'))
+            self.assertIn('DEMO v'+version.VERSION, text)
             manifest['version'] = '9.9.9'
             (root/'runtime-manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
             self.assertNotEqual(manifest['build_id'], version.release_info(root)['build_id'])
@@ -51,6 +52,7 @@ class ReleaseVersionTests(unittest.TestCase):
         command = build_exe.nsis_command('makensis.exe', 'runtime', 'Setup.exe', 'TraoDoi.nsi')
         self.assertIn('/DVERSION='+version.VERSION, command)
         self.assertIn('/DWINDOWS_VERSION='+version.windows_version(version.VERSION), command)
+        self.assertIn('/DRELEASE_LABEL=DEMO', command)
 
     def test_repeated_compilation_preserves_previous_runtime_and_selects_new_output(self):
         import build_exe
@@ -82,7 +84,7 @@ class ReleaseVersionTests(unittest.TestCase):
             header = ui.add_version_header(root)
             from test_community_brand import descendants
             labels = [child for child in descendants(root) if child.winfo_class() == 'Label']
-            version_label = next(child for child in labels if child.cget('text') == 'v'+self.version_module().VERSION)
+            version_label = next(child for child in labels if child.cget('text') == 'DEMO v'+self.version_module().VERSION)
             self.assertGreaterEqual(font.Font(root=root, font=version_label.cget('font')).actual('size'), 20)
             dialog = ui.show_version_info(root)
             text = next(child for child in dialog.winfo_children() if child.winfo_class() == 'Text')

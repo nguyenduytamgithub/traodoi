@@ -5,12 +5,14 @@ import re
 import sys
 from traodoi_brand import DISPLAY_NAME
 
-VERSION = "1.0.3"
+VERSION = "0.0.3"
+RELEASE_LABEL = "DEMO"
+DISPLAY_VERSION = f"{RELEASE_LABEL} v{VERSION}"
 RELEASE_DATE = "2026-09-16"
 RELEASE_NOTES = (
-    "Tên hiển thị ClaudeGPT - MÃI LÀ ANH EM; tác giả và liên hệ NDT.",
-    "Hướng dẫn ngay trong ứng dụng và tài liệu đi kèm bộ cài.",
-    "Giữ kết nối, lịch sử và cách gõ tiếng Việt; không có cơ chế dùng thử hay kích hoạt.",
+    "Kênh DEMO 0.x.x dành cho người dùng thử và góp ý.",
+    "Tính năng tương đương bản chính thức 1.0.3, gồm hướng dẫn và phần sửa gõ tiếng Việt.",
+    "Không giới hạn giờ hay yêu cầu kích hoạt; có thể nâng lên bản chính thức 1.x.x.",
 )
 
 
@@ -28,7 +30,7 @@ def windows_version(value):
 
 
 def window_title(project=None):
-    return f"{DISPLAY_NAME} v{VERSION}" + (f" — {project}" if project else "")
+    return f"{DISPLAY_NAME} — {DISPLAY_VERSION}" + (f" — {project}" if project else "")
 
 
 def release_info(runtime=None):
@@ -49,6 +51,6 @@ def release_info(runtime=None):
 
 
 def support_text(info):
-    return (f"{DISPLAY_NAME} v{info['version']}\nNgày phát hành: {info['release_date']}\n"
+    return (f"{DISPLAY_NAME} — {RELEASE_LABEL} v{info['version']}\nNgày phát hành: {info['release_date']}\n"
             f"Mã build: {info['build_id']}\n\nThay đổi:\n"
             + "\n".join("• " + note for note in info["notes"]))

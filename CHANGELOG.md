@@ -1,5 +1,12 @@
 # Thay đổi phiên bản
 
+## DEMO 0.0.3 — 2026-09-16 (đang nghiệm thu)
+
+- Tách kênh DEMO `0.x.x`, nhánh nguồn private và trang tải riêng.
+- Ghi DEMO trên app/bộ cài; tên tải về `TraoDoi-Demo-Setup.exe`.
+- Giữ tính năng bản chính thức 1.0.3; không có giới hạn giờ hoặc kích hoạt.
+- Dùng chung dữ liệu/shortcut để nâng lên bản chính thức; giữ chặn hạ từ 1.x.x về 0.x.x.
+
 ## 1.0.3 — 2026-09-16
 
 - Tên hiển thị **ClaudeGPT - MÃI LÀ ANH EM**, thông tin NDT và liên hệ hỗ trợ.

@@ -1,5 +1,5 @@
 """Small version header and support-information dialog, independent of chat state."""
-from traodoi_version import VERSION, release_info, support_text
+from traodoi_version import DISPLAY_VERSION, release_info, support_text
 from traodoi_brand import (DISPLAY_NAME, PUBLISHER_LINE, COPYRIGHT, PURPOSE,
                           CONTACT_LABEL, CONTACT_URL)
 
@@ -19,7 +19,7 @@ def show_version_info(root):
     dialog.geometry("760x550")
     dialog.minsize(520, 430)
     dialog.bind('<Escape>', lambda event: dialog.destroy())
-    heading = tk.Label(dialog, text=f"{DISPLAY_NAME}\nv{VERSION}",
+    heading = tk.Label(dialog, text=f"{DISPLAY_NAME}\n{DISPLAY_VERSION}",
                        font=("Segoe UI", 20, "bold"), fg="#0b5cab",
                        anchor="w", justify="left", wraplength=700)
     heading.pack(fill="x", padx=16, pady=(12, 6))
@@ -86,7 +86,7 @@ def add_version_header(root):
     header.pack(fill="x")
     title_row = ttk.Frame(header)
     title_row.pack(fill='x')
-    version = tk.Label(title_row, text=f"v{VERSION}", font=("Segoe UI", 22, "bold"), fg="#0b5cab")
+    version = tk.Label(title_row, text=DISPLAY_VERSION, font=("Segoe UI", 22, "bold"), fg="#0b5cab")
     version.pack(side='right', padx=(12, 0))
     name = ttk.Label(title_row, text=DISPLAY_NAME, font=("Segoe UI", 18, "bold"),
                      anchor='w', justify='left', wraplength=650)

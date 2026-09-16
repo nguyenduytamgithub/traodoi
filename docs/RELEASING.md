@@ -40,17 +40,17 @@ Trước khi phát hành, kiểm tra chính Setup trong hồ sơ dùng thử ri�
 Chỉ chạy sau khi gói đã qua kiểm tra:
 
 ```powershell
-python -B release_exe.py --setup 'dist\exe\TraoDoi-Setup.exe' --runtime 'build\exe\TraoDoi.dist' --report 'build\exe\compilation-report.xml' --root 'D:\TraoDoi-PhatHanh'
+python -B release_exe.py --setup 'dist\exe\TraoDoi-Setup.exe' --runtime 'build\exe\TraoDoi.dist' --report 'build\exe\compilation-report.xml' --root 'D:\TraoDoi-PhatHanh\demo'
 ```
 
 Thư mục kết quả:
 
 ```text
-TraoDoi-PhatHanh/
+TraoDoi-PhatHanh/demo/
   current/TraoDoi-Setup.exe
   current/release.json
-  versions/1.0.1/TraoDoi-Setup.exe
-  versions/1.0.1/release.json
+  versions/0.0.3/TraoDoi-Setup.exe
+  versions/0.0.3/release.json
   legacy/                         # bộ cài lịch sử đã đối chiếu hash
 ```
 
