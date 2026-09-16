@@ -19,7 +19,7 @@ Dung nhanh:
 
 import argparse
 import base64
-from contextlib import contextmanager, redirect_stdout
+from contextlib import ExitStack, contextmanager, redirect_stdout
 from functools import wraps
 import hashlib
 import io
@@ -30,6 +30,7 @@ import shutil
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
 import unicodedata
 from datetime import datetime, timezone
@@ -781,11 +782,9 @@ def counterpart(state, sender):
 
 
 @contextmanager
-def _thread_write_transaction(thread_id):
-    """Serialize the entire read/check/write, not just the final append."""
+def _history_write_lock(lock_key):
     deadline = time.monotonic() + THREAD_WRITE_TIMEOUT
     paths = RuntimePaths(Path(BUS))
-    lock_key = "thread-write:" + os.path.normcase(os.path.abspath(_thread_path(thread_id)))
     while True:
         holder = session_lock(paths, lock_key)
         if holder is not None:
@@ -795,17 +794,25 @@ def _thread_write_transaction(thread_id):
                              "Hãy chạy join để kiểm tra lại trạng thái.")
         time.sleep(min(.05, max(0, deadline - time.monotonic())))
     try:
-        _EVENTS_CACHE.pop(thread_id, None)
         yield
     finally:
         holder.close()
 
 
+@contextmanager
+def _thread_write_transaction(thread_id):
+    """Serialize the entire read/check/write, not just the final append."""
+    key = "thread-write:" + os.path.normcase(os.path.abspath(_thread_path(thread_id)))
+    with _history_write_lock(key):
+        _EVENTS_CACHE.pop(thread_id, None)
+        yield
+
+
 def _locked_thread_command(function):
     @wraps(function)
-    def execute(args):
+    def execute(args, **kwargs):
         with _thread_write_transaction(args.thread):
-            return function(args)
+            return function(args, **kwargs)
     return execute
 
 
@@ -856,41 +863,132 @@ def _require_operator(args):
         raise SystemExit("Chi chu du an moi duoc thay doi quyen dieu phoi.")
 
 
-def cmd_new(args):
+@contextmanager
+def _replace_active_work(project, target_id, replacing=(), *, new=False):
+    """Undo only this operation's append-only tails while all writers are excluded.
+
+    Lock order is project, then sorted thread paths. This is handled-failure
+    rollback, not crash atomicity. Ordinary close/reopen still cancels review.
+    """
+    project = canonical_project(project)
+    with _history_write_lock("project-work:" + project), ExitStack() as stack:
+        active = active_thread_ids(project, exclude=None if new else target_id)
+        if set(active) - set(replacing):
+            raise SystemExit(f"Dự án đang mở việc '{active[0]}'; hãy đóng việc đó trước.")
+        ids = set(active) | {target_id}
+        paths = {item: Path(_thread_path(item)) for item in ids}
+        for path in paths.values():
+            if path.is_symlink() or path.resolve().parent != Path(THREADS).resolve():
+                raise SystemExit("Đường dẫn việc không hợp lệ.")
+        for item in sorted(ids, key=lambda item: os.path.normcase(str(paths[item].resolve()))):
+            stack.enter_context(_thread_write_transaction(item))
+        target = paths[target_id]
+        if new:
+            if target.exists():
+                raise SystemExit(f"Thread da ton tai: {target_id}")
+            state = None
+        else:
+            events = _read_events(target_id)
+            if events is None:
+                raise SystemExit(f"Không tìm thấy thread: {target_id}")
+            state = fold(events)
+            if canonical_project(state["project"]) != project:
+                raise SystemExit("Dự án của việc đã thay đổi; hãy chọn lại việc.")
+            if state["status"] != "closed":
+                yield state
+                return
+        # Handles and recovery offsets are prepared before changing any history.
+        # No cooperating writer can append until commit or rollback is complete.
+        originals = {}
+        for item, path in paths.items():
+            if new and item == target_id:
+                continue
+            handle = stack.enter_context(path.open("r+b"))
+            originals[item] = (handle, os.fstat(handle.fileno()).st_size)
+        fd, recovery = tempfile.mkstemp(prefix="replacement-recovery-", suffix=".json", dir=BUS)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as record:
+                json.dump({"project": project, "target": str(target), "new": new,
+                    "original_sizes": {str(paths[item]): size for item, (_, size) in originals.items()}},
+                    record, ensure_ascii=False)
+                record.flush()
+                os.fsync(record.fileno())
+        except BaseException:
+            try: os.unlink(recovery)
+            except OSError: pass
+            raise
+        owned_new = False
+        keep_recovery = False
+        try:
+            if new:
+                # Ownership is established exclusively, never inferred from preflight.
+                with target.open("xb"):
+                    owned_new = True
+            for item in active:
+                _close_work(argparse.Namespace(thread=item, by="user"))
+            yield state
+        except BaseException as original_error:
+            failures = []
+            for item, (handle, size) in originals.items():
+                try:
+                    handle.truncate(size)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                except OSError as error:
+                    failures.append(f"{paths[item]}: {error}")
+            if owned_new:
+                try: target.unlink()
+                except OSError as error: failures.append(f"{target}: {error}")
+            if failures:
+                keep_recovery = True
+                raise OSError(f"{original_error}; không hoàn tác được: {'; '.join(failures)}. "
+                              f"Giữ thông tin phục hồi tại {recovery}") from original_error
+            if isinstance(original_error, (UnicodeError, ValueError)):
+                # GUI presents IO failures and restores its draft, including a
+                # closed/encoding-incompatible output stream after the append.
+                raise OSError(str(original_error)) from original_error
+            raise
+        finally:
+            for item in ids:
+                _EVENTS_CACHE.pop(item, None)
+            if not keep_recovery:
+                # Cleanup failure cannot turn an already committed action into failure.
+                try: os.unlink(recovery)
+                except OSError: pass
+
+
+def cmd_new(args, *, replacing=()):
     if not getattr(args, "from_gui", False):
         raise SystemExit("Chỉ chủ dự án được tạo việc bằng nút VIỆC MỚI trong GUI.")
     _ensure_dirs()
     cfg = load_config()
     body = _text_from_args(args)
     project = canonical_project(args.project)
-    active = active_thread_ids(project)
-    if active:
-        raise SystemExit(f"Dự án đang mở việc '{active[0]}'; hãy đóng việc đó trước.")
     thread_id = args.id or (
         datetime.now().strftime("%Y%m%d-%H%M") + "-" + _slug(args.title)
     )
     path = _thread_path(thread_id)
-    if os.path.isfile(path):
-        raise SystemExit(f"Thread da ton tai: {thread_id}")
     decider = args.decider or cfg["decider"]
     if args.sender != "user" and decider != "user":
         raise SystemExit("Chi chu du an moi duoc dat agent lam nguoi chot.")
     created = _now()
-    _append(path, {
+    meta = {
         "kind": "meta", "id": thread_id, "title": _display_line(args.title),
         "max_rounds": int(args.max_rounds or cfg["max_rounds"]),
         "decider": decider,
         "opener": args.sender, "created_at": created,
         "project": project, "context": _repo_context(project),
         "debate_allowed": bool(getattr(args, "debate", False)),
-    })
-    _append(path, {
-        "kind": "message", "from": args.sender, "at": created,
-        "round": 1, "agree": False, "text": body, "reply_protocol": 2,
-    })
-    _log_event(f"NEW  {thread_id}  <- {args.sender}: {args.title}")
-    print(f"Đã tạo thread: {thread_id}")
-    print(f"Vong 1/{int(args.max_rounds or cfg['max_rounds'])} - dang cho ben kia tra loi.")
+    }
+    with _replace_active_work(project, thread_id, replacing, new=True):
+        _append(path, meta)
+        _append(path, {
+            "kind": "message", "from": args.sender, "at": created,
+            "round": 1, "agree": False, "text": body, "reply_protocol": 2,
+        })
+        _log_event(f"NEW  {thread_id}  <- {args.sender}: {args.title}")
+        print(f"Đã tạo thread: {thread_id}")
+        print(f"Vong 1/{int(args.max_rounds or cfg['max_rounds'])} - dang cho ben kia tra loi.")
     return 0
 
 
@@ -1144,6 +1242,11 @@ def cmd_decide(args):
 
 @_locked_thread_command
 def cmd_close(args):
+    return _close_work(args)
+
+
+def _close_work(args):
+    """Caller holds this thread's write lock (including replacement transactions)."""
     _require_operator(args)
     events = _read_events(args.thread)
     if events is None:
@@ -1161,25 +1264,22 @@ def cmd_close(args):
     return 0
 
 
-@_locked_thread_command
-def cmd_reopen(args):
+def cmd_reopen(args, *, replacing=()):
     _require_operator(args)
     events = _read_events(args.thread)
     if events is None:
         raise SystemExit(f"Không tìm thấy thread: {args.thread}")
     state = fold(events)
-    if state["status"] != "closed":
-        print("Việc đang mở.")
-        return 0
-    active = active_thread_ids(state["project"], exclude=args.thread)
-    if active:
-        raise SystemExit(f"Dự án đang mở việc '{active[0]}'; hãy đóng việc đó trước.")
-    _append(_thread_path(args.thread), {
-        "kind": "meta_update", "at": _now(), "status": "open",
-        "reason": "mở lại bởi chủ dự án",
-    })
-    _log_event(f"REOPEN {args.thread} <- user")
-    print(f"Đã mở lại việc {args.thread}.")
+    with _replace_active_work(state["project"], args.thread, replacing) as current:
+        if current["status"] != "closed":
+            print("Việc đang mở.")
+            return 0
+        _append(_thread_path(args.thread), {
+            "kind": "meta_update", "at": _now(), "status": "open",
+            "reason": "mở lại bởi chủ dự án",
+        })
+        _log_event(f"REOPEN {args.thread} <- user")
+        print(f"Đã mở lại việc {args.thread}.")
     return 0
 
 
@@ -2260,7 +2360,6 @@ def cmd_view(args):
                 "'Việc mới'."
             )
             return "break"
-        displaced = []
         if want_new:
             conflict_ids = active_thread_ids(state_ref["project"])
             conflict_states = [fold(_read_events(item_id)) for item_id in conflict_ids]
@@ -2280,29 +2379,17 @@ def cmd_view(args):
                 chat_msg.configure(fg="#157a3a")
                 chat_msg_var.set("Đã gửi. Hai agent sẽ thấy ở lượt đọc kế tiếp.")
             else:
-                for item_id, old_state in zip(conflict_ids, conflict_states):
-                    displaced.append((item_id, old_state.get("status", "open")))
-                    cmd_close(argparse.Namespace(thread=item_id, by="user"))
                 cmd_new(argparse.Namespace(
                     title=body_text[:48], sender="user", id=None,
                     max_rounds=None, decider=None, debate=False, text=payload,
-                    file=None, project=state_ref["project"], from_gui=True))
+                    file=None, project=state_ref["project"], from_gui=True),
+                    replacing=conflict_ids)
                 state_ref["ids"] = []          # buoc ve lai danh sach
                 state_ref["current"] = thread_ids_for_project(state_ref["project"])[-1]
                 state_ref["pending_new"] = False
                 chat_msg.configure(fg="#157a3a")
                 chat_msg_var.set("Đã mở việc mới từ tin của bạn.")
         except (SystemExit, OSError) as exc:
-            for item_id, old_status in displaced:
-                try:
-                    with _thread_write_transaction(item_id):
-                        _append(_thread_path(item_id), {
-                            "kind": "meta_update", "at": _now(),
-                            "status": old_status,
-                            "reason": "hoàn tác vì không tạo được việc mới",
-                        })
-                except (OSError, SystemExit):
-                    pass
             say.insert("1.0", body_text)  # tra lai chu, khong mat
             chat_msg.configure(fg="#b00020")
             chat_msg_var.set(f"LỖI: {exc}")
@@ -2484,7 +2571,6 @@ def cmd_view(args):
         if state.get("status") != "closed":
             msg_var.set("Việc này đang mở.")
             return
-        displaced = []
         try:
             conflict_ids = active_thread_ids(
                 state_ref["project"], exclude=thread_id,
@@ -2497,25 +2583,13 @@ def cmd_view(args):
                     replacement_warning(conflict_states), parent=root,
                     default="no"):
                 return
-            for item_id, old_state in zip(conflict_ids, conflict_states):
-                displaced.append((item_id, old_state.get("status", "open")))
-                cmd_close(argparse.Namespace(thread=item_id, by="user"))
-            cmd_reopen(argparse.Namespace(thread=thread_id, by="user"))
+            cmd_reopen(argparse.Namespace(thread=thread_id, by="user"),
+                       replacing=conflict_ids)
             filter_mode.set("open")
             msg_var.set(f"Đã mở lại việc {thread_id}.")
             state_ref["ids"] = []
             state_ref["sig"] = None
         except (SystemExit, OSError) as exc:
-            for item_id, old_status in displaced:
-                try:
-                    with _thread_write_transaction(item_id):
-                        _append(_thread_path(item_id), {
-                            "kind": "meta_update", "at": _now(),
-                            "status": old_status,
-                            "reason": "hoàn tác vì không mở lại được việc khác",
-                        })
-                except (OSError, SystemExit):
-                    pass
             msg_var.set(str(exc))
 
     close_btn = tk.Button(row, text="ĐÓNG VIỆC", width=14,

@@ -1,5 +1,12 @@
 # Thay đổi phiên bản
 
+## 1.0.4 — ứng viên, chưa công bố
+
+- Nếu tạo hoặc mở lại việc thay thế thất bại, giữ nguyên lịch sử và quyền review trước thao tác.
+- Khóa thao tác theo dự án và việc để không làm mất báo cáo gửi đến đồng thời, không tạo hai việc đang mở do chạy cùng lúc.
+- Giữ bản nháp và hiện lỗi khi đầu ra bị lỗi mã hóa/đóng luồng. Không thay quy tắc hủy review khi người dùng đóng việc thật.
+- Không có giới hạn thời gian dùng. Bộ cài và bằng chứng nghiệm thu tách khỏi bản 1.0.3 đã phát hành.
+
 ## 1.0.3 — 2026-09-16
 
 - Tên hiển thị **ClaudeGPT - MÃI LÀ ANH EM**, thông tin NDT và liên hệ hỗ trợ.

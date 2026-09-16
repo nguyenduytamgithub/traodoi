@@ -5,9 +5,11 @@ import re
 import sys
 from traodoi_brand import DISPLAY_NAME
 
-VERSION = "1.0.3"
+VERSION = "1.0.4"
 RELEASE_DATE = "2026-09-16"
 RELEASE_NOTES = (
+    "Giữ nguyên lịch sử và quyền review nếu thao tác thay việc thất bại.",
+    "Đồng bộ thao tác tạo/mở lại việc với báo cáo đến đồng thời.",
     "Tên hiển thị ClaudeGPT - MÃI LÀ ANH EM; tác giả và liên hệ NDT.",
     "Hướng dẫn ngay trong ứng dụng và tài liệu đi kèm bộ cài.",
     "Giữ kết nối, lịch sử và cách gõ tiếng Việt; không có cơ chế dùng thử hay kích hoạt.",
