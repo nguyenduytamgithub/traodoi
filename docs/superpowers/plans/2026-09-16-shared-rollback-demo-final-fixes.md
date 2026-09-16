@@ -39,13 +39,13 @@ Files: `traodoi.py`, new `test_work_replacement.py` on official, then equivalent
 ## Task 3 — versions, complete checks and independent review
 
 - [x] Bump official version/docs/tests to 1.0.4 only; DEMO stays 0.0.4 with updated release notes. Keep two download channels distinct.
-- [ ] Review source diff with a fresh reviewer and targeted negative tests. Fix valid findings before completion, do not settle for a passing count alone.
-- [ ] Run complete official suite in isolated home and complete guarded DEMO suite plus adapter suite. Verify clean diff, exact intended files and owner-runtime/data preservation; commit only reviewed source.
+- [x] Review source diff with a fresh reviewer and targeted negative tests. Fix valid findings before completion, do not settle for a passing count alone.
+- [x] Run complete official suite in isolated home and complete guarded DEMO suite plus adapter suite. Verify clean diff, exact intended files and owner-runtime/data preservation; commit only reviewed source.
 
 ## Task 4 — build and delivery
 
-- [ ] Build candidates from clean commits with PYTHONPATH, NUITKA_CACHE_DIR and Zig PATH explicitly set. Preserve source input hashes, prior released bytes and failed-attempt evidence. Never open `scons-debug.py`.
-- [ ] Verify package hashes/manifests/PE/compiled modules and source binding; run installer fixtures for same-version reinstall, 1.0.3→1.0.4, DEMO→1.0.4 and downgrade rejection. Do not open DEMO native GUI on owner account.
+- [x] Build candidates from clean commits with PYTHONPATH, NUITKA_CACHE_DIR and Zig PATH explicitly set. Preserve source input hashes, prior released bytes and failed-attempt evidence. Never open `scons-debug.py`.
+- [x] Verify package hashes/manifests/PE/compiled modules and source binding; run installer fixtures for same-version reinstall, 1.0.3→1.0.4, DEMO→1.0.4 and downgrade rejection. Do not open DEMO native GUI on owner account.
 - [ ] Update release proof/ledger, push both current private branches, read remote SHA back. Final answer separates source/candidate proof from unrun native trial acceptance and installed owner version.
 
 ## Ledger
@@ -54,3 +54,6 @@ Files: `traodoi.py`, new `test_work_replacement.py` on official, then equivalent
 - Task1: 17 regressions RED then GREEN; worker's 184 scoped checks passed. Three long-path fixture failures reproduced at unchanged baseline; final full suites use short isolated TEMP paths without exclusions.
 - Task2: original 8 regressions had 5 failures and 1 error before repair; exact history/target rollback, actual-close negative control, real competing process report and two-new-work serialization now pass. Additional exclusive-ownership and rollback-failure recovery tests pass. Reviewer found output UnicodeError lost draft despite successful history rollback; normalized bounded output errors and added encoding/closed-stream regressions (13 shared tests total).
 - Official full source suite: 316 tests, zero fail/error/skip, 106.035s. DEMO full guarded suite and independent final reviews in progress; do not interpret source green as installed/native DEMO acceptance.
+- Final review caught wake receipt cleanup poisoning when admission is denied and deletion fails. Fixed with existing atomic-write staging: checkpoint after temp flush/fsync before publishing receipt+submit; denial leaves committed receipt and attempted unchanged even if temp cleanup fails. Four subcases RED→GREEN; independent fsync/cleanup probes passed. Final DEMO full suite: 388 guarded +27 mocked adapter =415 PASS, no skip/fail/error; independent focused review 28 PASS and no blockers. Shared independent review 13 PASS per branch, no blockers.
+- Clean source builds: official `3527867167abf656729fc8bb55955ce097bb59a3`, DEMO `36c69b43a3961a26923066ce1bfb8ce0c2635e42`. Official setup SHA `0a4c89f190380159b71a4b80a868898630e224f3d1fb90306a40f103acefaf83`; DEMO r3 SHA `838b01f99cf035697a773e2a189ec11746219859d3cff261e69d3311dd27f233`. 36/45 source inputs unchanged, each runtime 953 files verified. Compiled official review acceptance 2 PASS; 10 Setup fixture transitions all matched expected exit codes with protected history/binding/config unchanged.
+- Host protection: six runtime/config hashes and seven historical baseline hashes unchanged; production trial file/HKCU absent. Private repo verified; current public tags still v1.0.3/v0.0.3. No installation on owner, native trial GUI, SSH, sleep/reboot/live conversation or public/current promotion performed.
