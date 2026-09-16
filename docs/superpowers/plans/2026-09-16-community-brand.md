@@ -1,0 +1,53 @@
+# ClaudeGPT community release implementation plan
+
+> Execution: sequential implementation using Superpowers executing-plans; bounded independent read-only review when useful. The owner approved the design scope and execution; no additional permission round is required for the listed work.
+
+**Goal:** Ship ClaudeGPT - MÃI LÀ ANH EM 1.0.3 from stable TraoDoi with author/help/contact information and no trial licensing, preserving working data and rollback.
+
+**Architecture:** Retain existing Python/Tk/NSIS delivery. Add `traodoi_brand.py` and `traodoi_help.py`; extend `traodoi_version_ui.py`. No framework, service, crypto or protocol changes.
+
+**Baseline:** current branch `codex/traodoi-thin-v1`, clean `ad18a7b`; installed 1.0.2 build `566ff2409702db114034bc56`. Work in the owner's requested current branch; builds, installer acceptance profiles and runtime probes stay isolated from the live app/home.
+
+## Ledger
+
+- [x] Inspect current source and offline-trial design/implementation; identify license coupling and stable fixes missing from the old branch.
+- [x] Record approved design, detailed execution order and rollback before editing implementation.
+- [ ] 1. Baseline full suite; regression tests for display identity/UI/shortcut migration/package boundaries; observe expected failures.
+- [ ] 2. Implement minimal branding, About/Help, metadata, safe shortcut migration and customer documents. Keep technical identities unchanged.
+- [ ] 3. Full suite, focused native UI/Unicode checks and independent review; fix only findings in scope.
+- [ ] 4. Build candidate 1.0.3 with existing pinned tools. Verify launchers, PE metadata, included modules, privacy checks, notices and manifest.
+- [ ] 5. Exercise exact Setup in isolated profile: fresh, upgrade from 1.0.2, rerun, downgrade rejection; verify existing history/bindings/settings and safe shortcut behavior. Native compiled UI smoke.
+- [ ] 6. Record Windows operation; snapshot verified live runtime and durable user data, preserve drafts, close app normally, install exact accepted Setup, verify and reopen same project. Restore runtime/shortcut if necessary without overwriting history.
+- [ ] 7. Promote current release, retain 1.0.2 rollback, update evidence/docs, commit and push current source branch; compare remote SHA.
+- [ ] 8. Publish public downloads repository with customer docs and release assets only; verify downloaded Setup hash and final ledger. Keep source private.
+
+## Implementation and verification details
+
+### 1-2: source changes
+
+- `traodoi_brand.py`: constants `DISPLAY_NAME`, `PUBLISHER`, `PUBLISHER_LINE`, `COPYRIGHT`, `CONTACT_URL`, `CONTACT_LABEL`, purpose text. No imports or initialization side effects.
+- `traodoi_help.py`: Unicode static help, no 48-hour/key instructions. Mirror installation guidance in `docs/CAI-DAT.md` and `docs/HUONG-DAN.md`.
+- `traodoi_version.py`: 1.0.3/date/release notes; use display name in window/support text. Keep manifest product checking `TraoDoi`.
+- `traodoi_version_ui.py`: extend `show_version_info`; add `show_help`; keep return API from `add_version_header` compatible by returning the action frame. Test minimum 900x600 and larger layouts, no grab/extra mainloop/timer, and existing root usable after closing dialogs.
+- `install.py`: source payload includes current Unicode module and new static/UI modules; branded shortcut; exact owned-legacy migration after successful new shortcut save. Test owned, foreign, changed and locked legacy links, preserved backup and repeated runs.
+- `build_exe.py`, `TraoDoi.nsi`, `traodoi_exe.py`: display metadata only, customer-document allowlist, exclude trial modules/tools, keep version and technical launcher identities. Require real packaged-module inspection.
+- `test_community_brand.py`: layout, lifecycle, side effects, contact fallback, shortcut migration and customer-only build contract. Existing `test_release_version.py` assertions updated only where the approved visible name changes. No weakened protocol/Unicode assertions.
+- `THIRD-PARTY-NOTICES.txt`: reuse upstream notice text only for actual shipped Python/Tcl/Tk/runtime components, document exact sources/versions. Do not bring crypto runtime into this release.
+
+Run tests with `D:\TraoDoi-Build-20260911\Python314\python.exe -B -X utf8 -m unittest discover -p test_*.py`. Save logs under ignored `.local-test/community-brand/`; preserve failed runs. Never run old machine-changing acceptance scripts.
+
+### 3-5: candidate
+
+Use existing Nuitka 4.2.1 / Zig 0.16.0 / NSIS 3.12. Keep candidate in `D:\TraoDoi-PhatHanh\candidates\1.0.3`. Record source SHA/hashes, Setup SHA/size, runtime build/manifest hashes, compilation report and exact acceptance outputs. Synthetic projects have no live agent bindings, so smoke tests do not send messages to real agents.
+
+Reject before promotion on any metadata/manifest/privacy/Unicode/installer preservation failure. Do not replace 1.0.2 `current` until verified.
+
+### 6-8: delivery and recovery
+
+Operations ledger holds baseline/after hashes, backups and recovery steps. Desktop branded shortcut targets the same installed GUI with the same real `--home`. Preserve custom shortcuts. Setup must exit 0; every runtime file must match manifest; real threads and bindings remain unchanged across install. Display-only changes must not rewrite Claude/Codex config. Retain latest history during recovery, restoring only runtime/owned shortcut.
+
+Public repository contains a concise Vietnamese README, install/use guides and matching dependency notices. Release `v1.0.3` contains `TraoDoi-Setup.exe`, SHA-256, and public release metadata. Use the stable latest-download URL; do not upload the private source, internal plans, test logs, user data or owner tools. Verify public visibility only for the new downloads repository and retain private visibility for source.
+
+## Evidence / next action
+
+2026-09-16: investigation and design complete. Baseline suite started. Implementation not yet begun.
