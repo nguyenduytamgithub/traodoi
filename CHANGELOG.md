@@ -2,6 +2,9 @@
 
 ## DEMO 0.0.4 — ứng viên, chưa công bố
 
+- Giữ nguyên lịch sử/quyền review khi thay việc thất bại; đồng bộ với báo cáo đến đồng thời (cùng bản vá chính thức 1.0.4).
+- Kiểm tra hạn ngay trước khi đánh thức/bind agent; từ chối không làm mất lượt đánh thức khi khôi phục.
+- Giữ đúng đầu ra EXE khi xem lịch sử sau hết hạn; báo đúng nguyên nhân không lưu/đọc được giờ và mã hỗ trợ.
 - 48 giờ mở app cộng dồn cho từng phiên bản; không tính lúc đóng app hoặc máy ngủ/tắt.
 - Cài lại cùng phiên bản giữ hạn; phiên bản DEMO mới được 48 giờ riêng.
 - Hiện thời gian còn lại, thông báo hết hạn và liên hệ NDT; giữ lịch sử và kết quả công việc đã giao.

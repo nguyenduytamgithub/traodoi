@@ -105,13 +105,17 @@ def _read_bindings(paths):
     if invalid:
         raise InvalidStateError(f"Invalid bindings.json: {paths.bindings_file}")
     return state
-def _remember_binding(paths, project, claude_session, codex_session):
+def _remember_binding(paths, project, claude_session, codex_session, *, should_continue=None):
     state = _read_bindings(paths)
     sessions = {"claude_session": claude_session, "codex_session": codex_session}
+    # Preparation can wait on storage; admit before the first binding write.
+    if should_continue is not None and not should_continue():
+        return False
     if state["last_project"] != project or state["projects"].get(project) != sessions:
         state["last_project"] = project
         state["projects"][project] = sessions
         write_mapping_atomic(paths.bindings_file, state)
+    return True
 def remembered_project(paths):
     project = _read_bindings(paths)["last_project"]
     return canonical_project(project) if project else None
@@ -174,7 +178,8 @@ def touch_app(paths, project, channel, *, pid=None, now=None):
     return state
 
 
-def bind_session(paths, agent, project, session, *, now=None, return_changed=False):
+def bind_session(paths, agent, project, session, *, now=None, return_changed=False,
+                 should_continue=None):
     if agent not in {"claude", "codex"} or not session:
         return (None, False) if return_changed else None
     canonical = str(_project(project))
@@ -186,7 +191,9 @@ def bind_session(paths, agent, project, session, *, now=None, return_changed=Fal
         changed = state.get(session_key) != session
         state["project"] = canonical
         state[session_key] = session
-        _remember_binding(paths, canonical, state.get("claude_session"), state.get("codex_session"))
+        if not _remember_binding(paths, canonical, state.get("claude_session"),
+                                 state.get("codex_session"), should_continue=should_continue):
+            return (None, False) if return_changed else None
         write_mapping_atomic(paths.app_file(canonical), state)
         channel = state["channel"]
     return (channel, changed) if return_changed else channel
@@ -556,8 +563,12 @@ def resolve_codex_executable(*, local_app_data=None, which=shutil.which):
     base = Path(local_app_data or os.environ.get("LOCALAPPDATA", "")) / "OpenAI/Codex/bin"
     candidates = [path for path in base.glob("*/codex.exe") if path.is_file()]
     return str(max(candidates, key=lambda path: path.stat().st_mtime)) if candidates else None
+class _WakeAdmissionDenied(Exception):
+    """Admission failed before publishing a wake receipt or submitting work."""
+
+
 def queue_codex_once(paths, project, *, after=0, attempted=0, executable=None,
-                     runner=subprocess.Popen):
+                     runner=subprocess.Popen, should_continue=None):
     try:
         with _project_state_transaction(paths, project):
             state = _read_app(paths, project)
@@ -580,7 +591,18 @@ def queue_codex_once(paths, project, *, after=0, attempted=0, executable=None,
                 project, state["channel"], state["codex_session"], upto,
             )
             wake_path = paths.codex_wake_file(project)
-            write_mapping_atomic(wake_path, wake)
+            def admit_wake():
+                # After staged receipt flush, before committing receipt + submit.
+                # A denied/unremovable temp file never counts as a submitted wake.
+                if should_continue is not None and not should_continue():
+                    raise _WakeAdmissionDenied()
+            try:
+                if should_continue is None:
+                    write_mapping_atomic(wake_path, wake)
+                else:
+                    write_mapping_atomic(wake_path, wake, before_replace=admit_wake)
+            except _WakeAdmissionDenied:
+                return QueueResult(after, attempted, "IDLE")
             try:
                 runner([executable, "queue", "--thread", state["codex_session"], "--message",
                     "[TRAODOI_WAKE] A new TraoDoi message is available. Run the "
@@ -650,6 +672,7 @@ def read_mapping(path: str | os.PathLike[str]) -> dict[str, Any]:
 def write_mapping_atomic(
     path: str | os.PathLike[str],
     value: Mapping[str, Any],
+    *, before_replace=None,
 ) -> None:
     state_path = Path(path)
     state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -670,6 +693,8 @@ def write_mapping_atomic(
             handle.write("\n")
             handle.flush()
             os.fsync(handle.fileno())
+        if before_replace is not None:
+            before_replace()
         os.replace(temp_path, state_path)
     except BaseException:
         try:

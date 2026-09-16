@@ -31,15 +31,17 @@ class TrialAccessError(Exception):
     def __init__(self, status: "TrialStatus", message: str | None = None):
         self.status = status
         if message is None:
-            if not status.has_gui:
-                message = "Cần mở một cửa sổ dự án để tiếp tục công việc trong bản DEMO."
-            elif status.mode == "expired":
-                message = "Bạn đã dùng hết 48 giờ trải nghiệm DEMO. Lịch sử vẫn được giữ nguyên."
-            else:
+            if status.mode == "unavailable":
                 message = (
                     "Không đọc hoặc lưu được thời gian dùng thử. Lịch sử vẫn được giữ. "
                     "Vui lòng liên hệ NDT."
                 )
+                if status.error_code:
+                    message += f" Mã lỗi: {status.error_code}."
+            elif status.mode == "expired":
+                message = "Bạn đã dùng hết 48 giờ trải nghiệm DEMO. Lịch sử vẫn được giữ nguyên."
+            else:
+                message = "Cần mở một cửa sổ dự án để tiếp tục công việc trong bản DEMO."
         super().__init__(message)
 
 
