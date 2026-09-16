@@ -2318,6 +2318,16 @@ def cmd_view(args):
     say.pack(side="left", fill="both", expand=True)
     chat_msg_var = tk.StringVar(value="")
 
+    def restore_say_draft(body_text):
+        """Restore the complete draft even when refresh disabled the composer."""
+        prior_state = str(say.cget("state"))
+        if prior_state == "disabled":
+            say.configure(state="normal")
+        say.delete("1.0", "end")
+        say.insert("1.0", body_text)
+        if prior_state == "disabled":
+            say.configure(state="disabled")
+
     def send_say(_event=None, *, discussion=False):
         """Enter = gui. Shift+Enter = xuong dong."""
         body_text = say.get("1.0", "end").strip()
@@ -2343,7 +2353,7 @@ def cmd_view(args):
         if thread_id:
             current = fold(_read_events(thread_id)) or {}
             if current.get("status") == "closed":
-                say.insert("1.0", body_text)
+                restore_say_draft(body_text)
                 chat_msg.configure(fg="#b00020")
                 chat_msg_var.set(
                     "LỖI: việc này ĐÃ ĐÓNG. Chọn việc khác đang mở, hoặc bấm "
@@ -2351,7 +2361,7 @@ def cmd_view(args):
                 )
                 return "break"
         if not thread_id and not want_new:
-            say.insert("1.0", body_text)
+            restore_say_draft(body_text)
             chat_msg.configure(fg="#b00020")
             chat_msg_var.set(
                 "LỖI: chưa chọn việc nào. Bấm vào một việc bên trái, hoặc bấm "
@@ -2366,7 +2376,7 @@ def cmd_view(args):
                     "Đóng việc đang hoạt động?",
                     replacement_warning(conflict_states), parent=root,
                     default="no"):
-                say.insert("1.0", body_text)
+                restore_say_draft(body_text)
                 chat_msg.configure(fg="#b00020")
                 chat_msg_var.set("Đã giữ nguyên việc đang hoạt động; chưa tạo việc mới.")
                 return "break"
@@ -2401,7 +2411,7 @@ def cmd_view(args):
                         })
                 except (OSError, SystemExit):
                     pass
-            say.insert("1.0", body_text)  # tra lai chu, khong mat
+            restore_say_draft(body_text)
             chat_msg.configure(fg="#b00020")
             chat_msg_var.set(f"LỖI: {exc}")
 

@@ -311,8 +311,10 @@ class TrustedDecisionTests(unittest.TestCase):
     def say_scene(self, original='Nội dung của chủ', **state):
         say = Mock()
         say.get.return_value = original
+        restore_say_draft = self.ui_function('restore_say_draft', say=say)
         state_ref = dict(current='work', pending_new=False, project=str(self.home), **state)
         send = self.ui_function('send_say', say=say, state_ref=state_ref,
+                                restore_say_draft=restore_say_draft,
                                 chat_msg=Mock(), chat_msg_var=Mock(),
                                 messagebox=Mock(askyesno=Mock(return_value=True)),
                                 root=Mock())
@@ -366,6 +368,56 @@ class TrustedDecisionTests(unittest.TestCase):
         self.assertEqual(before_threads, set(traodoi.thread_ids_for_project(self.home)))
         say.insert.assert_called_once_with('1.0', 'Bản nháp thay thế')
         self.assertTrue(state['pending_new'])
+
+    def test_gui_restores_draft_when_modal_refresh_disables_composer(self):
+        class StatefulText:
+            def __init__(self, content):
+                self.content = content
+                self.state = 'normal'
+
+            def get(self, *_args):
+                return self.content
+
+            def cget(self, name):
+                return self.state if name == 'state' else ''
+
+            def configure(self, **options):
+                self.state = options.get('state', self.state)
+
+            def delete(self, *_args):
+                if self.state != 'disabled':
+                    self.content = ''
+
+            def insert(self, _index, value):
+                if self.state != 'disabled':
+                    self.content = value
+
+            def update_idletasks(self):
+                pass
+
+        status = TrialStatus('expired', 'demo:0.0.4', 172800000, 0,
+                             '0123456789ab', True, None)
+        trial = Mock()
+        trial.require_new_work.side_effect = [status, TrialAccessError(status)]
+        say = StatefulText('Bản nháp trong hộp thoại')
+        restore = self.ui_function('restore_say_draft', say=say)
+        state_ref = dict(current='work', pending_new=True, project=str(self.home))
+
+        def confirm(*_args, **_kwargs):
+            say.configure(state='disabled')
+            return True
+
+        send = self.ui_function(
+            'send_say', say=say, state_ref=state_ref,
+            restore_say_draft=restore, chat_msg=Mock(), chat_msg_var=Mock(),
+            messagebox=Mock(askyesno=confirm), root=Mock(),
+        )
+        with patch.object(traodoi, 'get_demo_trial', return_value=trial):
+            send()
+
+        self.assertEqual('Bản nháp trong hộp thoại', say.content)
+        self.assertEqual('disabled', say.state)
+        self.assertEqual('open', self.state()['status'])
 
     def test_demo_controls_restore_only_new_work_after_recovery(self):
         controls = {name: Mock() for name in (
