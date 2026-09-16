@@ -1,0 +1,181 @@
+import contextlib
+import hashlib
+import os
+import tempfile
+import unittest
+import uuid
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import traodoi_demo_windows as windows
+from traodoi_demo_windows import TrialStorageError, WindowsTrialIO
+
+
+class WindowsTrialIOTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name) / "fixture-state"
+        self.registry_key = rf"Software\NDT\TraoDoiDemoTests\{uuid.uuid4()}"
+        self.io = WindowsTrialIO(root=self.root, registry_key=self.registry_key)
+
+    def assertStorageCode(self, expected, operation):
+        with self.assertRaises(TrialStorageError) as caught:
+            operation()
+        self.assertEqual(expected, caught.exception.code)
+
+    def test_missing_file_is_not_started(self):
+        self.assertIsNone(self.io.read_file())
+
+    def test_file_access_denied_is_not_missing(self):
+        with patch("pathlib.Path.open", side_effect=PermissionError(13, "denied")):
+            self.assertStorageCode("file_read", self.io.read_file)
+
+    def test_oversized_file_is_rejected(self):
+        self.root.mkdir(parents=True)
+        self.io.state_path.write_bytes(b"x" * (windows.MAX_BLOB_BYTES + 1))
+        self.assertStorageCode("file_size", self.io.read_file)
+
+    def test_atomic_file_write_replaces_from_same_directory(self):
+        self.io.write_file(b"first")
+        with patch("traodoi_demo_windows.os.replace", wraps=os.replace) as replace:
+            self.io.write_file(b"second")
+        self.assertEqual(b"second", self.io.read_file())
+        source, destination = map(Path, replace.call_args.args)
+        self.assertEqual(self.root, source.parent)
+        self.assertEqual(self.io.state_path, destination)
+        self.assertFalse(source.exists())
+
+    def test_atomic_replace_failure_keeps_old_file_and_cleans_own_temp(self):
+        self.io.write_file(b"old")
+        with patch("traodoi_demo_windows.os.replace", side_effect=OSError("replace")):
+            self.assertStorageCode("file_write", lambda: self.io.write_file(b"new"))
+        self.assertEqual(b"old", self.io.read_file())
+        self.assertEqual([self.io.state_path], list(self.root.iterdir()))
+
+    def test_reparse_state_directory_is_rejected(self):
+        self.root.mkdir(parents=True)
+        with patch("traodoi_demo_windows._is_reparse_point", return_value=True):
+            self.assertStorageCode("unsafe_path", lambda: self.io.write_file(b"data"))
+
+    def test_reparse_state_file_is_rejected_before_read(self):
+        self.root.mkdir(parents=True)
+        self.io.state_path.write_bytes(b"data")
+        with patch(
+            "traodoi_demo_windows._is_reparse_point",
+            side_effect=lambda path: Path(path) == self.io.state_path,
+        ):
+            self.assertStorageCode("unsafe_path", self.io.read_file)
+
+    def test_missing_registry_value_is_not_started(self):
+        missing = FileNotFoundError(2, "missing")
+        with patch("traodoi_demo_windows.winreg.OpenKey", side_effect=missing):
+            self.assertIsNone(self.io.read_registry())
+
+    def test_registry_access_denied_is_not_missing(self):
+        with patch(
+            "traodoi_demo_windows.winreg.OpenKey",
+            side_effect=PermissionError(13, "denied"),
+        ):
+            self.assertStorageCode("registry_read", self.io.read_registry)
+
+    def test_registry_wrong_type_is_rejected(self):
+        key = MagicMock()
+        with patch("traodoi_demo_windows.winreg.OpenKey", return_value=key), patch(
+            "traodoi_demo_windows.winreg.QueryValueEx",
+            return_value=("not bytes", windows.winreg.REG_SZ),
+        ):
+            self.assertStorageCode("registry_type", self.io.read_registry)
+
+    def test_registry_write_uses_binary_and_64_bit_view(self):
+        key = MagicMock()
+        with patch("traodoi_demo_windows.winreg.CreateKeyEx", return_value=key) as create, patch(
+            "traodoi_demo_windows.winreg.SetValueEx"
+        ) as set_value:
+            self.io.write_registry(b"payload")
+        self.assertEqual(
+            windows.winreg.KEY_SET_VALUE | windows.winreg.KEY_WOW64_64KEY,
+            create.call_args.args[3],
+        )
+        self.assertEqual(
+            (key.__enter__(), windows.REGISTRY_VALUE, 0, windows.winreg.REG_BINARY, b"payload"),
+            set_value.call_args.args,
+        )
+
+    def test_unprotect_failure_has_stable_error_code(self):
+        with patch("traodoi_demo_windows._crypt_unprotect", side_effect=OSError("bad")):
+            self.assertStorageCode("dpapi_unprotect", lambda: self.io.unprotect(b"bad"))
+
+    def test_device_digest_normalizes_machine_guid_without_exposing_it(self):
+        key = MagicMock()
+        raw = " {ABC-123} \n"
+        expected = hashlib.sha256(b"TraoDoiDemo\0{abc-123}").hexdigest()
+        with patch("traodoi_demo_windows.winreg.OpenKey", return_value=key), patch(
+            "traodoi_demo_windows.winreg.QueryValueEx",
+            return_value=(raw, windows.winreg.REG_SZ),
+        ):
+            self.assertEqual(expected, self.io.device_digest())
+
+    def test_production_paths_ignore_environment_overrides(self):
+        fixed = Path(self.temporary.name) / "known-folder"
+        with patch.dict(
+            os.environ,
+            {"TRAODOI_HOME": "X:/attacker", "LOCALAPPDATA": "Y:/attacker"},
+            clear=True,
+        ), patch("traodoi_demo_windows._known_local_app_data", return_value=fixed):
+            io = WindowsTrialIO()
+        self.assertEqual(fixed / "NDT" / "TraoDoiDemo", io.root)
+        self.assertEqual(windows.PRODUCTION_REGISTRY_KEY, io.registry_key)
+
+    def test_awake_clock_converts_100ns_units_to_ms(self):
+        with patch("traodoi_demo_windows._query_unbiased_interrupt_time", return_value=123456):
+            self.assertEqual(12, self.io.awake_ms())
+
+    def test_transaction_contention_times_out_as_busy(self):
+        with patch.object(self.io, "_try_lock", return_value=(None, "contended")), patch(
+            "traodoi_demo_windows.time.monotonic", side_effect=[1.0, 1.3]
+        ):
+            self.assertStorageCode(
+                "transaction_busy",
+                lambda: contextlib.ExitStack().enter_context(self.io.transaction(250)),
+            )
+
+    def test_transaction_unknown_lock_error_is_not_reported_as_busy(self):
+        with patch.object(self.io, "_try_lock", return_value=(None, "unknown")):
+            self.assertStorageCode(
+                "transaction_lock",
+                lambda: contextlib.ExitStack().enter_context(self.io.transaction(250)),
+            )
+
+    def test_observe_lease_distinguishes_live_dead_and_unknown(self):
+        with patch.object(self.io, "_try_lock", return_value=(None, "contended")):
+            self.assertEqual("alive", self.io.observe_lease("a" * 32))
+        handle = MagicMock()
+        with patch.object(self.io, "_try_lock", return_value=(handle, None)):
+            self.assertEqual("dead", self.io.observe_lease("b" * 32))
+            handle.close.assert_called_once_with()
+        with patch.object(self.io, "_try_lock", return_value=(None, "unknown")):
+            self.assertEqual("unknown", self.io.observe_lease("c" * 32))
+
+    def test_invalid_nonce_never_becomes_a_path(self):
+        self.assertStorageCode("invalid_nonce", lambda: self.io.acquire_lease("../escape"))
+
+    def test_reparse_lock_destination_is_rejected_before_open(self):
+        self.root.mkdir(parents=True)
+        path = self.root / windows.TRANSACTION_FILE
+        path.write_bytes(b"")
+        with patch(
+            "traodoi_demo_windows._is_reparse_point",
+            side_effect=lambda candidate: Path(candidate) == path,
+        ):
+            def try_lock_and_close_if_buggy():
+                handle, state = self.io._try_lock(path)
+                if handle is not None:
+                    handle.close()
+                return handle, state
+
+            self.assertStorageCode("unsafe_path", try_lock_and_close_if_buggy)
+
+
+if __name__ == "__main__":
+    unittest.main()
