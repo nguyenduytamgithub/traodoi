@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from test_demo_helpers import active_trial_subprocess_env
 
 
 GIT_BASH = Path(r"C:\Program Files\Git\bin\bash.exe")
@@ -43,6 +44,7 @@ class ShellTransportMixin:
         (self.home / "threads").mkdir(parents=True)
         self.env = {**os.environ, "TRAODOI_HOME": str(self.home),
                     "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
+        self.env = active_trial_subprocess_env(self.env, temporary.name)
 
     def run_cli(self, *args):
         result = subprocess.run(

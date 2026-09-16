@@ -13,6 +13,17 @@ from unittest.mock import Mock, patch
 from types import SimpleNamespace
 
 from traodoi_input import preserve_unicode_wm_char
+import traodoi
+from test_demo_helpers import install_active_trial
+
+
+def setUpModule():
+    global _trial_patch
+    _trial_patch = install_active_trial(traodoi)
+
+
+def tearDownModule():
+    _trial_patch.stop()
 
 
 @unittest.skipUnless(os.name == 'nt', 'Windows Unicode window messages')

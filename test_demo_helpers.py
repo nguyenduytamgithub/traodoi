@@ -61,9 +61,16 @@ def active_trial_subprocess_env(env, root):
     hook_dir = Path(root) / "fake-trial-site"
     hook_dir.mkdir(parents=True, exist_ok=True)
     (hook_dir / "sitecustomize.py").write_text(
-        "import traodoi\n"
-        "from test_demo_helpers import FakeTrial\n"
-        "traodoi.get_demo_trial = lambda: FakeTrial()\n",
+        "import traodoi_demo_trial as trial\n"
+        "import traodoi_demo_windows as windows\n"
+        "status = trial.TrialStatus('active', 'demo:0.0.4', 0, 172800000, "
+        "'0123456789ab', True, None)\n"
+        "windows.WindowsTrialIO = lambda: object()\n"
+        "trial.TrialRuntime.status = lambda self: status\n"
+        "trial.TrialRuntime.checkpoint = lambda self, force=False: status\n"
+        "trial.TrialRuntime.open_gui = lambda self: status\n"
+        "trial.TrialRuntime.close_gui = lambda self: status\n"
+        "trial.TrialRuntime.require_new_work = lambda self: status\n",
         encoding="utf-8",
     )
     updated = dict(env)
@@ -71,4 +78,5 @@ def active_trial_subprocess_env(env, root):
     if updated.get("PYTHONPATH"):
         paths.append(updated["PYTHONPATH"])
     updated["PYTHONPATH"] = os.pathsep.join(paths)
+    updated["PYTHONDONTWRITEBYTECODE"] = "1"
     return updated

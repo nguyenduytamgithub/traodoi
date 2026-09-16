@@ -13,6 +13,7 @@ import traodoi
 from test_reply_attribution import command_source
 import traodoi_exe
 from test_demo_helpers import install_active_trial
+from traodoi_demo_trial import TrialAccessError, TrialStatus
 
 
 def setUpModule():
@@ -348,6 +349,42 @@ class TrustedDecisionTests(unittest.TestCase):
                 with patch.dict(send.__globals__, cmd_post=Mock(side_effect=error)):
                     send(discussion=True)
                 say.insert.assert_called_once_with('1.0', 'Nội dung của chủ')
+
+    def test_gui_second_trial_denial_restores_replacement_draft_and_old_work(self):
+        status = TrialStatus('expired', 'demo:0.0.4', 172800000, 0,
+                             '0123456789ab', True, None)
+        trial = Mock()
+        trial.require_new_work.side_effect = [status, TrialAccessError(status)]
+        send, say, state = self.say_scene('Bản nháp thay thế')
+        state['pending_new'] = True
+        before_threads = set(traodoi.thread_ids_for_project(self.home))
+
+        with patch.object(traodoi, 'get_demo_trial', return_value=trial):
+            send()
+
+        self.assertEqual('open', self.state()['status'])
+        self.assertEqual(before_threads, set(traodoi.thread_ids_for_project(self.home)))
+        say.insert.assert_called_once_with('1.0', 'Bản nháp thay thế')
+        self.assertTrue(state['pending_new'])
+
+    def test_demo_controls_restore_only_new_work_after_recovery(self):
+        controls = {name: Mock() for name in (
+            'say', 'send_btn', 'discussion_btn', 'new_btn', 'decide_btn',
+            'reopen_btn', 'extend_btn', 'debate_btn',
+        )}
+        apply_controls = self.ui_function(
+            'apply_demo_controls', **controls,
+        )
+        unavailable = TrialStatus('unavailable', 'demo:0.0.4', None, None,
+                                  None, False, 'busy')
+        active = TrialStatus('active', 'demo:0.0.4', 1, 172799999,
+                             '0123456789ab', True, None)
+
+        apply_controls(unavailable, {'status': 'closed', 'debate_allowed': False})
+        apply_controls(active, {'status': 'closed', 'debate_allowed': False})
+
+        self.assertEqual('normal', controls['new_btn'].configure.call_args.kwargs['state'])
+        self.assertEqual('disabled', controls['reopen_btn'].configure.call_args.kwargs['state'])
 
     def test_gui_decide_persists_all_four_structured_assignees(self):
         for label, value in (('Codex', 'codex'), ('Claude', 'claude'),

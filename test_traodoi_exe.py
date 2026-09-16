@@ -15,6 +15,17 @@ import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
+import traodoi
+from test_demo_helpers import install_active_trial
+
+
+def setUpModule():
+    global _trial_patch
+    _trial_patch = install_active_trial(traodoi)
+
+
+def tearDownModule():
+    _trial_patch.stop()
 
 
 ROOT = Path(__file__).resolve().parent

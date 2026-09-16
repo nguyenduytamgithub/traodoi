@@ -2390,7 +2390,7 @@ def cmd_view(args):
                 state_ref["pending_new"] = False
                 chat_msg.configure(fg="#157a3a")
                 chat_msg_var.set("Đã mở việc mới từ tin của bạn.")
-        except (SystemExit, OSError) as exc:
+        except (SystemExit, OSError, TrialAccessError) as exc:
             for item_id, old_status in displaced:
                 try:
                     with _thread_write_transaction(item_id):
@@ -2506,7 +2506,7 @@ def cmd_view(args):
             state_ref["sig"] = None            # buoc ve lai noi dung
             msg_var.set(f"Đã chốt: theo {plan.get()}, giao cho {doer.get()}. "
                         f"Việc vẫn hiện ở đây để bạn xem lại.")
-        except SystemExit as exc:
+        except (SystemExit, TrialAccessError) as exc:
             msg_var.set(str(exc))
 
     decide_btn = tk.Button(row, text="CHỐT", command=do_decide, width=10)
@@ -2523,7 +2523,7 @@ def cmd_view(args):
             cmd_allow(argparse.Namespace(thread=thread_id, on=want, by="user"))
             msg_var.set("Đã CHO PHÉP hai đứa trao đổi." if want
                         else "Đã ĐÓNG quyền trao đổi.")
-        except SystemExit as exc:
+        except (SystemExit, TrialAccessError) as exc:
             msg_var.set(str(exc))
 
     debate_btn = tk.Button(row, text="CHO HAI ĐỨA TRAO ĐỔI", width=22,
@@ -2541,7 +2541,7 @@ def cmd_view(args):
             state_ref["sig"] = None
             msg_var.set(f"Đã cho thêm 3 lượt (giờ tối đa "
                         f"{st.get('max_rounds')}).")
-        except SystemExit as exc:
+        except (SystemExit, TrialAccessError) as exc:
             msg_var.set(str(exc))
 
     extend_btn = tk.Button(row, text="CHO THÊM 3 LƯỢT", width=18,
@@ -2571,7 +2571,7 @@ def cmd_view(args):
             msg_var.set(f"Đã đóng việc {thread_id}; ô chat đã khóa.")
             state_ref["ids"] = []
             state_ref["sig"] = None
-        except (SystemExit, OSError) as exc:
+        except (SystemExit, OSError, TrialAccessError) as exc:
             msg_var.set(str(exc))
 
     def reopen_item():
@@ -2604,7 +2604,7 @@ def cmd_view(args):
             msg_var.set(f"Đã mở lại việc {thread_id}.")
             state_ref["ids"] = []
             state_ref["sig"] = None
-        except (SystemExit, OSError) as exc:
+        except (SystemExit, OSError, TrialAccessError) as exc:
             for item_id, old_status in displaced:
                 try:
                     with _thread_write_transaction(item_id):
@@ -2681,6 +2681,7 @@ def cmd_view(args):
 
     def apply_demo_controls(status, selected_state):
         if status.mode == "active" and status.has_gui:
+            new_btn.configure(state="normal")
             return
         say.configure(state="disabled")
         send_btn.configure(state="disabled")
