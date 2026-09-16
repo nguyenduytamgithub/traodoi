@@ -10,7 +10,7 @@ Bộ cài được phát hành riêng với một đường dẫn hiện hành �
 `D:\TraoDoi-PhatHanh\current\TraoDoi-Setup.exe` trên máy bàn giao.
 Shortcut **Cài đặt TraoDoi** mở bộ cài; shortcut **ClaudeGPT - MÃI LÀ ANH EM** mở ứng dụng đang dùng.
 Kho Git lưu mã nguồn và tài liệu; các file EXE và cache biên dịch không nằm trong Git.
-Trang tải bộ cài: [ClaudeGPT - MÃI LÀ ANH EM](https://github.com/nguyenduytamgithub/traodoi-download/releases/latest).
+Mã nguồn luôn **private**. Trang tải bản CHÍNH THỨC `1.x.x` cũng **private**, cần tài khoản được cấp quyền: [ClaudeGPT - MÃI LÀ ANH EM](https://github.com/nguyenduytamgithub/traodoi-download/releases/latest). Chỉ bộ cài DEMO `0.x.x` và tài liệu khách hàng được công khai ở kho DEMO riêng.
 
 ## Yêu cầu
 

@@ -1,5 +1,14 @@
 # Phát hành TraoDoi
 
+## Quyền truy cập — yêu cầu hiện hành ngày 16/09/2026
+
+- Mã nguồn `nguyenduytamgithub/traodoi`, bao gồm cả hai nhánh, luôn **private**.
+- Bộ cài CHÍNH THỨC `1.x.x` trong `nguyenduytamgithub/traodoi-download` luôn **private**; chỉ chủ dự án hoặc người được cấp quyền mới tải được.
+- Chỉ bộ cài DEMO `0.x.x` trong `nguyenduytamgithub/traodoi-demo-download` được **public**, kèm hướng dẫn, thông báo thư viện, checksum và metadata phát hành. Không đưa mã nguồn ứng dụng vào kho này.
+- Quy định này thay thế mô tả công khai kênh 1.x trong kế hoạch và biên nhận lịch sử. Không tự đổi visibility để làm link tải hoạt động.
+
+Trước và sau mỗi lần đăng Release, kiểm tra `gh repo view <repo> --json visibility` cho cả ba kho theo đúng bảng quyền trên. Nếu sai thì dừng phát hành. Kiểm tra không đăng nhập: mã nguồn và kênh 1.x phải trả 404; link DEMO hợp lệ phải tải được. Kiểm tra asset 1.x bằng tài khoản có quyền, rồi so SHA-256. Các mục GitHub tự đặt tên **Source code (zip/tar.gz)** trong kho tải chỉ được chứa bốn tài liệu khách hàng, không được chứa source ứng dụng hay kế hoạch nội bộ.
+
 ## Danh tính phiên bản
 
 Sửa `VERSION`, `RELEASE_DATE`, `RELEASE_NOTES` trong `traodoi_version.py`, rồi cập nhật `CHANGELOG.md` và dòng phiên bản nguồn trong README. Không đặt số độc lập ở giao diện, NSIS hoặc build script. Từ 16/09/2026, số đầu biểu thị kênh: `0.x.x` là DEMO và `1.x.x` là CHÍNH THỨC. Hai số sau tăng theo các đợt tính năng/bản vá trong từng kênh; không viết thêm số 0 đệm ở đầu thành phần. Cặp đầu tiên `0.0.3` / `1.0.3` có cùng tính năng; các đợt góp ý demo sau đó có thể phát triển riêng.
@@ -12,7 +21,7 @@ Một phiên bản đã phát hành phải giữ nguyên cả EXE và metadata. 
 |---|---|---|
 | Phiên bản | `0.x.x`, bắt đầu `0.0.3` | `1.x.x`, hiện tại `1.0.3` |
 | Nhánh nguồn private | `codex/traodoi-demo` | `codex/traodoi-thin-v1` |
-| Kho tải public | `nguyenduytamgithub/traodoi-demo-download` | `nguyenduytamgithub/traodoi-download` |
+| Kho tải | `nguyenduytamgithub/traodoi-demo-download` — **public** | `nguyenduytamgithub/traodoi-download` — **private** |
 | File gửi người dùng | `TraoDoi-Demo-Setup.exe` | `TraoDoi-Setup.exe` |
 | Thư mục phát hành trên máy | `D:\TraoDoi-PhatHanh\demo` | `D:\TraoDoi-PhatHanh` |
 
@@ -64,6 +73,6 @@ Setup từ 1.0.1 chặn hạ bản dựa trên runtime hiện tại đã xác mi
 
 Tên hiển thị lấy từ `traodoi_brand.py`; không đổi tên file, manifest product hoặc đường dẫn kỹ thuật TraoDoi. Tài liệu khách hàng chỉ gồm `CAI-DAT.md`, `HUONG-DAN.md`, `THIRD-PARTY-NOTICES.txt`; kiểm tra mã build mới bao gồm các file này. Giới thiệu/Hướng dẫn độc lập với runtime kết nối và không nhập mô-đun dùng thử.
 
-Kho công khai `nguyenduytamgithub/traodoi-download` chỉ nhận README/tài liệu khách hàng và Release assets. Không đẩy nhánh nguồn, báo cáo build, kế hoạch nội bộ hoặc dữ liệu người dùng vào kho đó. Mỗi Release dùng tag `v<version>` với `TraoDoi-Setup.exe`, `SHA256SUMS.txt`, `release.json`. Tải lại asset sau khi đăng và so SHA-256 với gói đã nghiệm thu; đường dẫn `/releases/latest/download/TraoDoi-Setup.exe` giữ ổn định cho người dùng.
+Kho private `nguyenduytamgithub/traodoi-download` chỉ nhận README/tài liệu khách hàng và Release assets của kênh 1.x. Không đẩy nhánh nguồn, báo cáo build, kế hoạch nội bộ hoặc dữ liệu người dùng vào kho đó. Mỗi Release dùng tag `v<version>` với `TraoDoi-Setup.exe`, `SHA256SUMS.txt`, `release.json`. Tải lại asset bằng tài khoản có quyền và so SHA-256 với gói đã nghiệm thu; đường dẫn `/releases/latest/download/TraoDoi-Setup.exe` giữ ổn định nhưng không cho tải ẩn danh.
 
 Commit nguồn, test và tài liệu trên nhánh làm việc; push bình thường, không force. `build/`, `dist/`, archive máy và dữ liệu hội thoại không được thêm vào Git. Kiểm tra SHA remote bằng với HEAD sau push. Bàn giao một đường dẫn bộ cài và ghi rõ trạng thái kiểm tra; cài đặt thành công không thay cho lượt đối đáp thật của Claude/Codex.
