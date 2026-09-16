@@ -1,11 +1,12 @@
 # Thay đổi phiên bản
 
-## DEMO 0.0.3 — 2026-09-16 (đang nghiệm thu)
+## DEMO 0.0.3 — 2026-09-16
 
 - Tách kênh DEMO `0.x.x`, nhánh nguồn private và trang tải riêng.
 - Ghi DEMO trên app/bộ cài; tên tải về `TraoDoi-Demo-Setup.exe`.
 - Giữ tính năng bản chính thức 1.0.3; không có giới hạn giờ hoặc kích hoạt.
 - Dùng chung dữ liệu/shortcut để nâng lên bản chính thức; giữ chặn hạ từ 1.x.x về 0.x.x.
+- Đã kiểm tra bộ cài cuối và tải lại cả hai kênh công khai; xem [bằng chứng phát hành](docs/releases/0.0.3.md).
 
 ## 1.0.3 — 2026-09-16
 
