@@ -35,17 +35,17 @@ import time
 import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
-from traodoi_version import TRIAL_EDITION, window_title
+from traodoi_version import VERSION, TRIAL_EDITION, window_title
 from traodoi_demo_trial import TrialAccessError, TrialStatus
 from traodoi_review import review_pending
 from traodoi_bridge import (InvalidStateError, QueueResult, RuntimePaths,
     acknowledge_project_focus, active_channel, bind_session, bound_channel, canonical_project,
-    channel_message_count, cleanup_project_focus_acks,
+    channel_message_count, claude_wake_baseline, cleanup_project_focus_acks,
     clear_project_window_owner,
     consume_project_focus_requests,
     listener_status, project_window_lock, queue_codex_once,
     read_project_window_owner, remembered_project, request_project_focus,
-    session_lock, touch_app, wait_for_project_focus_ack, wait_for_unread,
+    save_claude_wake, session_lock, session_project, touch_app, wait_for_project_focus_ack, wait_for_unread,
     write_mapping_atomic, write_project_window_owner)
 
 # Kiem thu PHAI tro sang thu muc khac bang bien moi truong TRAODOI_HOME.
@@ -1822,22 +1822,25 @@ def cmd_join(args):
         )
         return _deliver_read(read_args)
     try:
+        paths = RuntimePaths(Path(BUS))
+        project = session_project(paths, args.agent, args.project, args.session)
         if args.bind:
             thread_id, binding_changed = bind_session(
-                RuntimePaths(Path(BUS)), args.agent, args.project, args.session,
+                paths, args.agent, project, args.session,
                 return_changed=True,
                 should_continue=lambda: demo_work_active(checkpoint=True),
+                require_existing=project != canonical_project(args.project),
             )
         else:
             thread_id = active_channel(
-                RuntimePaths(Path(BUS)), args.agent, args.project, args.session,
+                paths, args.agent, project, args.session,
             )
             binding_changed = False
     except (InvalidStateError, OSError, json.JSONDecodeError):
         return 0
     if not thread_id: return 0
     read_args = argparse.Namespace(
-        agent=args.agent, project=args.project, peek=False, quiet=True,
+        agent=args.agent, project=project, peek=False, quiet=True,
         thread=thread_id, full=binding_changed,
         manage_presence=True, output_writer=getattr(args, "output_writer", None),
         command_prefix=getattr(args, "command_prefix", None),
@@ -1848,7 +1851,7 @@ def cmd_join(args):
         summary = io.StringIO()
         with redirect_stdout(summary):
             heading = False
-            for other in thread_ids_for_project(args.project):
+            for other in thread_ids_for_project(project):
                 if other == thread_id:
                     continue
                 state = fold(_read_events(other))
@@ -1867,33 +1870,86 @@ def cmd_join(args):
         suffix = summary.getvalue()
     return _deliver_read(read_args, rendered=(payload, agent, cursor, actionable_thread),
                          suffix=suffix)
+
+
+def _hook_log(home, phase, **fields):
+    """Local, bounded, best-effort evidence; never pass payloads or prompt bodies."""
+    try:
+        path = Path(home) / "hook-diagnostics.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists() and path.stat().st_size > 2 * 1024 * 1024:
+            path.replace(path.with_suffix(".previous.jsonl"))
+        row = dict(time=datetime.now(timezone.utc).isoformat(), pid=os.getpid(),
+                   ppid=os.getppid(), version=VERSION, phase=phase, **fields)
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except Exception:
+        # A full disk, concurrent rotation or a denied log must not break hooks.
+        pass
+
+
+def _hook_error_fields(exc):
+    # Exception text and source lines can contain user content. Store locations only.
+    stack, current = [], exc.__traceback__
+    while current is not None:
+        stack.append(f"{Path(current.tb_frame.f_code.co_filename).name}:"
+                     f"{current.tb_lineno}:{current.tb_frame.f_code.co_name}")
+        current = current.tb_next
+    return dict(error_type=type(exc).__name__, errno=getattr(exc, "errno", None),
+                winerror=getattr(exc, "winerror", None), stack=stack)
+
+
 def cmd_hook(args):
+    identity = {}
+    wait_reason = "wait_ended"
+    def trace(phase, **fields):
+        nonlocal wait_reason
+        if phase in {"lock_busy", "unbound", "scheduled", "timeout"}:
+            wait_reason = phase
+        _hook_log(BUS, phase, **identity, **fields)
+    def finish(reason, code=0):
+        trace("exit", reason=reason, code=code)
+        return code
+    trace("start", listen=bool(args.listen), timeout=args.timeout)
     if not demo_work_active(checkpoint=True):
-        return 0
+        return finish("trial_inactive")
     try:
         payload = json.load(sys.stdin); event = payload.get("hook_event_name")
         project, session = payload["cwd"], payload["session_id"]
-        if not isinstance(project, str) or not isinstance(session, str): return 0
+        if not isinstance(project, str) or not isinstance(session, str):
+            return finish("invalid_identity")
+        identity.update(project=project, session=session, event=event)
+        trace("input", stop_hook_active=bool(payload.get("stop_hook_active")))
         paths = RuntimePaths(Path(BUS))
+        if _is_scheduled_session(paths, project, session):
+            return finish("scheduled")
+        resolved = session_project(paths, "claude", project, session)
+        require_existing = resolved != canonical_project(project)
+        if require_existing:
+            original = project
+            project = resolved
+            identity["project"] = project
+            trace("project_resolved", hook_cwd=original)
         if event == "UserPromptSubmit":
             prompt = payload.get("prompt")
             if not isinstance(prompt, str) or not prompt.strip():
-                return 0
+                return finish("empty_prompt")
             if prompt.lstrip().startswith("<scheduled-task "):
                 _remember_scheduled_session(paths, project, session)
-                return 0
+                return finish("scheduled")
             if _is_scheduled_session(paths, project, session):
-                return 0
+                return finish("scheduled")
             # A direct prompt proves which Claude session the user is actively
             # using. Refresh a stale persisted binding here so this same turn's
             # Stop hook can arm the listener. Stop itself stays exact-owner-only
             # below, preventing a delayed hook from an old session taking over.
             channel = bind_session(
                 paths, "claude", project, session,
+                require_existing=require_existing,
                 should_continue=lambda: demo_work_active(checkpoint=True),
             )
             if not channel:
-                return 0
+                return finish("prompt_no_channel")
             read_args = argparse.Namespace(
                 agent="claude", project=project, peek=True, quiet=True,
                 thread=channel, full=False, advisory=True,
@@ -1913,34 +1969,54 @@ def cmd_hook(args):
                         "additionalContext": advisory,
                     }
                 }, ensure_ascii=False))
-            return 0
+            return finish("prompt_complete")
         # The short synchronous SessionStart hook must not block task startup.
         # Its separately installed --listen peer owns the long async wait below.
         if event == "SessionStart" and not args.listen:
-            return 0
+            return finish("session_start_sync")
         # SessionStart never changes ownership. A resumed interactive session
         # may re-arm only when it already matches the persisted binding below;
         # scheduled and stale sessions therefore remain unable to take over.
         if _is_scheduled_session(paths, project, session):
-            return 0
-        channel = bound_channel(paths, "claude", project, session)
-        if channel is None or event not in ("SessionStart", "Stop"): return 0
+            return finish("scheduled")
+        channel = bound_channel(paths, "claude", project, session, trace=trace)
+        if channel is None:
+            return finish("unbound")
+        if event not in ("SessionStart", "Stop"):
+            return finish("unsupported_event")
         active_stop = event == "Stop" and payload.get("stop_hook_active")
         baseline = (channel_message_count(paths, channel)
                     if channel and (event == "SessionStart" or active_stop) else 0)
-        if wait_for_unread(paths, project, session, timeout=args.timeout, after=baseline,
+        if channel and active_stop:
+            baseline = claude_wake_baseline(paths, project, session, channel, fallback=baseline)
+        wake = wait_for_unread(paths, project, session, timeout=args.timeout, after=baseline,
                            exclusive=True, channel=channel,
                            should_continue=lambda: (
                                not _is_scheduled_session(paths, project, session)
-                               and demo_work_active(checkpoint=True))):
-            if (not demo_work_active(checkpoint=True)
-                    or _is_scheduled_session(paths, project, session)
-                    or not active_channel(paths, "claude", project, session)):
-                return 0
+                               and demo_work_active(checkpoint=True)),
+                           trace=trace)
+        if wake:
+            if not demo_work_active(checkpoint=True):
+                return finish("trial_inactive_after_wait")
+            if (_is_scheduled_session(paths, project, session)
+                    or active_channel(paths, "claude", project, session) != wake.channel):
+                return finish("ownership_changed_after_wait")
+            try:
+                if not save_claude_wake(paths, project, session, wake,
+                                       should_continue=lambda: demo_work_active(checkpoint=True)):
+                    return finish("trial_inactive_before_receipt")
+            except (OSError, ValueError, InvalidStateError) as exc:
+                trace("receipt_error", **_hook_error_fields(exc))
+                if not demo_work_active(checkpoint=True):
+                    return finish("trial_inactive_after_receipt_error")
+                # A storage failure must not disappear in the outer hook guard.
+                print(f"TRAODOI_WAKE_STATE_ERROR: {exc}", file=sys.stderr)
             print(f'[TRAODOI_WAKE] Run: "{sys.executable}" "{os.path.abspath(__file__)}" --home "{BUS}" join --as claude --project "{project}" --session "{session}"', file=sys.stderr)
-            return 2
-    except Exception: pass
-    return 0
+            return finish("wake", 2)
+    except Exception as exc:
+        trace("exception", **_hook_error_fields(exc))
+        return finish("exception")
+    return finish(wait_reason)
 
 
 def cmd_show(args):

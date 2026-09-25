@@ -63,6 +63,11 @@ class RuntimePaths:
         key = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
         return self.home / "codex_wakes" / f"{key}.json"
 
+    def claude_wake_file(self, project) -> Path:
+        canonical = str(_project(project))
+        key = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        return self.home / "claude_wakes" / f"{key}.json"
+
     @classmethod
     def resolve(cls) -> RuntimePaths:
         override = os.environ.get("TRAODOI_HOME")
@@ -85,6 +90,59 @@ def _current_project(path):
         raise InvalidStateError(f"Project directory does not exist: {project}")
     return str(project)
 canonical_project = _current_project
+
+
+def _git_common_dir(project):
+    """Read Git's gitfile/commondir layout without launching Git or changing it."""
+    try:
+        start = _project(project)
+        for root in (start, *start.parents):
+            marker = root / ".git"
+            if not marker.exists():
+                continue
+            git_dir = marker
+            if marker.is_file():
+                with marker.open(encoding="utf-8") as stream:
+                    value = stream.read(4096)
+                if len(value) >= 4096 or not value.startswith("gitdir: "):
+                    return None
+                git_dir = root / value[len("gitdir: "):].strip()
+            if not (git_dir / "HEAD").is_file():
+                return None
+            common = git_dir / "commondir"
+            if common.is_file():
+                with common.open(encoding="utf-8") as stream:
+                    value = stream.read(4096).strip()
+                if not value or len(value) >= 4096 or "\n" in value:
+                    return None
+                git_dir = git_dir / value
+            return str(_project(git_dir)) if git_dir.is_dir() else None
+    except (OSError, ValueError, RuntimeError):
+        pass
+    return None
+
+
+def session_project(paths, agent, project, session):
+    """Follow only a unique, already-owned live project across the same Git repo."""
+    original = _current_project(project)
+    if _app_live(_read_app(paths, original)):
+        return original  # An explicitly opened worktree has its own project scope.
+    common = _git_common_dir(original)
+    if not common or agent not in {"claude", "codex"} or not session:
+        return original
+    candidates = []
+    for candidate, sessions in _read_bindings(paths)["projects"].items():
+        if candidate == original or sessions.get(f"{agent}_session") != session:
+            continue
+        try:
+            if (bound_channel(paths, agent, candidate, session) is not None
+                    and _git_common_dir(candidate) == common):
+                candidates.append(candidate)
+        except (InvalidStateError, OSError, ValueError):
+            continue
+    return candidates[0] if len(candidates) == 1 else original
+
+
 def _read_bindings(paths):
     if not paths.bindings_file.exists():
         return {"version": 1, "last_project": None, "projects": {}}
@@ -179,7 +237,7 @@ def touch_app(paths, project, channel, *, pid=None, now=None):
 
 
 def bind_session(paths, agent, project, session, *, now=None, return_changed=False,
-                 should_continue=None):
+                 should_continue=None, require_existing=False):
     if agent not in {"claude", "codex"} or not session:
         return (None, False) if return_changed else None
     canonical = str(_project(project))
@@ -188,6 +246,8 @@ def bind_session(paths, agent, project, session, *, now=None, return_changed=Fal
         if not _app_live(state, now):
             return (None, False) if return_changed else None
         session_key = f"{agent}_session"
+        if require_existing and state.get(session_key) != session:
+            return (None, False) if return_changed else None
         changed = state.get(session_key) != session
         state["project"] = canonical
         state[session_key] = session
@@ -197,12 +257,19 @@ def bind_session(paths, agent, project, session, *, now=None, return_changed=Fal
         write_mapping_atomic(paths.app_file(canonical), state)
         channel = state["channel"]
     return (channel, changed) if return_changed else channel
-def bound_channel(paths, agent, project, session, *, now=None):
+def bound_channel(paths, agent, project, session, *, now=None, trace=None):
     """Return the owned channel, including an empty live app; None means unbound."""
     canonical = _current_project(project)
     state = _read_app(paths, canonical)
     if (not _app_live(state, now) or str(_project(state["project"])) != canonical
             or state.get(f"{agent}_session") != session):
+        if trace is not None:
+            reason = ("app_missing" if not state else "heartbeat_stale" if not _app_live(state, now)
+                      else "project_changed" if str(_project(state["project"])) != canonical
+                      else "session_changed")
+            _notify_hook_trace(trace, "unbound", reason=reason, app_pid=state.get("pid"),
+                heartbeat_age=(round((time.time() if now is None else now) - state["heartbeat_at"], 3)
+                               if state else None))
         return None
     return state["channel"]
 
@@ -513,33 +580,94 @@ def wait_for_project_focus_ack(paths, project, *, expected_owner_instance,
         if monotonic() >= deadline:
             return False
         sleeper(interval)
+
+
+ClaudeWake = namedtuple("ClaudeWake", "channel upto")
+
+
+def claude_wake_baseline(paths, project, session, channel, *, fallback):
+    """Old installations and damaged/foreign receipts retain the legacy baseline."""
+    try:
+        state = read_mapping(paths.claude_wake_file(project))
+        upto = state.get("upto")
+        if (set(state) == {"version", "project", "session", "channel", "upto"}
+                and type(state.get("version")) is int and state["version"] == 1
+                and state.get("project") == str(_project(project))
+                and state.get("session") == session and state.get("channel") == channel
+                and type(upto) is int and 0 <= upto <= fallback):
+            return upto
+    except (OSError, ValueError, InvalidStateError):
+        pass
+    return fallback
+
+
+def save_claude_wake(paths, project, session, wake, *, should_continue=None):
+    record = {
+        "version": 1, "project": str(_project(project)), "session": session,
+        "channel": wake.channel, "upto": wake.upto,
+    }
+    def admit_wake():
+        if should_continue is not None and not should_continue():
+            raise _WakeAdmissionDenied()
+    try:
+        if should_continue is None:
+            write_mapping_atomic(paths.claude_wake_file(project), record)
+        else:
+            write_mapping_atomic(paths.claude_wake_file(project), record, before_replace=admit_wake)
+    except _WakeAdmissionDenied:
+        return False
+    return True
+
+
+def _notify_hook_trace(trace, phase, **fields):
+    # Diagnostics must never change delivery or lock ownership.
+    if trace is not None:
+        try:
+            trace(phase, **fields)
+        except Exception:
+            pass
+
+
 def wait_for_unread(paths, project, session, *, timeout=32390, interval=2,
                     after=0, exclusive=False, channel=None,
-                    should_continue=None):
+                    should_continue=None, trace=None):
     holder = session_lock(paths, session) if exclusive else None
     if exclusive and holder is None:
+        _notify_hook_trace(trace, "lock_busy")
         return False
     deadline = time.monotonic() + timeout
     try:
+        if holder:
+            _notify_hook_trace(trace, "lock_acquired")
+        _notify_hook_trace(trace, "waiting", channel=channel, after=after, timeout=timeout)
         while True:
             if should_continue is not None and not should_continue():
+                _notify_hook_trace(trace, "scheduled")
                 return False
-            current = bound_channel(paths, "claude", project, session)
+            current = bound_channel(paths, "claude", project, session, trace=trace)
             if current is None:
                 return False
             if channel is not None and current != channel:
+                _notify_hook_trace(trace, "channel_changed", channel=current)
                 after = 0
             channel = current
-            if current and (_pending_review(paths, "claude", current)
-                    or _unread_upto(paths, "claude", current) > after):
+            # Freeze the triggering revision; counting again after releasing the
+            # lock could silently include a message arriving after this wake.
+            upto = _unread_upto(paths, "claude", current) if current else 0
+            if current and (_pending_review(paths, "claude", current) or upto > after):
                 if should_continue is not None and not should_continue():
+                    _notify_hook_trace(trace, "scheduled")
                     return False
-                return True
+                _notify_hook_trace(trace, "wake_ready", channel=current, upto=upto)
+                return ClaudeWake(current, upto)
             if time.monotonic() >= deadline:
+                _notify_hook_trace(trace, "timeout")
                 return False
             time.sleep(interval)
     finally:
-        if holder: holder.close()
+        if holder:
+            holder.close()
+            _notify_hook_trace(trace, "lock_released")
 QueueResult = namedtuple("QueueResult", "queued attempted status")
 _CODEX_WAKE_FIELDS = {"version", "project", "channel", "session", "upto"}
 

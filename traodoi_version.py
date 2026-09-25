@@ -5,15 +5,20 @@ import re
 import sys
 from traodoi_brand import DISPLAY_NAME
 
-VERSION = "0.0.5"
+VERSION = "0.0.9"
 TRIAL_EDITION = f"demo:{VERSION}"
 RELEASE_LABEL = "DEMO"
 DISPLAY_VERSION = f"{RELEASE_LABEL} v{VERSION}"
-RELEASE_DATE = "2026-09-16"
+RELEASE_DATE = "2026-09-25"
 RELEASE_NOTES = (
     "Kênh DEMO 0.x.x có 48 giờ trải nghiệm, chỉ tính khi ứng dụng mở và máy đang thức.",
+    "Đồng bộ các bản vá chung đến chính thức 1.0.9, gồm kết nối Claude trong worktree của đúng phiên đã ghép.",
+    "Claude nhận tin đến giữa lượt khi kết thúc; mốc đánh thức theo đúng phiên và công việc tránh lặp tin.",
+    "Nhật ký vòng đời hook ghi lý do thoát và lỗi, không ghi nội dung prompt hay trao đổi.",
+    "THẢO LUẬN giữ nguyên nội dung và thêm đầy đủ khối YÊU CẦU đúng một lần.",
+    "Bộ cài phân biệt lỗi khởi chạy thành phần với việc ứng dụng còn đang mở.",
     "Kết nối đúng phiên khi chào Claude/Codex trước hoặc sau tin đầu tiên trong app đang mở.",
-    "Gồm hướng dẫn, sửa gõ tiếng Việt và bản vá giữ lịch sử/quyền review như bản chính thức 1.0.5.",
+    "Giữ hướng dẫn, sửa gõ tiếng Việt, lịch sử và quyền review.",
     "Mỗi phiên bản DEMO có 48 giờ riêng; cài lại cùng phiên bản không đặt lại thời gian và không cần mã kích hoạt.",
 )
 

@@ -1,5 +1,13 @@
 # Thay đổi phiên bản
 
+## DEMO 0.0.9 — 2026-09-25
+
+- Đồng bộ các bản vá chung đến chính thức 1.0.9: giữ đúng phiên Claude khi làm việc trong Git worktree, nhận tin đến giữa lượt và không đánh thức lặp cùng một tin.
+- Nhật ký hook có lý do thoát, khóa và lỗi; không lưu nội dung prompt/trao đổi.
+- Nút THẢO LUẬN thêm nguyên khối YÊU CẦU đúng một lần, giữ nội dung trao đổi.
+- Bộ cài phân biệt lỗi khởi chạy thành phần với app còn mở; giữ lịch sử và cấu hình.
+- Giữ các kiểm tra hạn DEMO; 0.0.9 có 48 giờ riêng, cài lại cùng bản không reset. [Bằng chứng](docs/releases/0.0.9.md).
+
 ## DEMO 0.0.5 — 2026-09-16
 
 - Sửa thứ tự chào agent/gửi tin đầu tiên như chính thức 1.0.5: nhớ phiên trong app đang mở dù chưa có việc, Claude chờ được tin đầu tiên.
