@@ -1,5 +1,12 @@
 # Thay đổi phiên bản
 
+## 1.0.8 — 2026-09-25 — chẩn đoán
+
+- Ghi vòng đời hook trong `~/.traodoi/hook-diagnostics.jsonl`: bắt đầu trước khi đọc stdin, event/phiên, khóa bận/đã lấy, chờ, lý do thoát và loại/vị trí ngoại lệ.
+- Ghi mất heartbeat hoặc đổi phiên; không lưu nội dung prompt/trao đổi, không thay cơ chế đánh thức. Log xoay ở khoảng 2 MiB và giữ một bản trước; lỗi ghi log không cản hook.
+- Bản 1.0.7 vẫn có báo cáo mất listener trong Claude Desktop. Bản này phục vụ kiểm chứng bằng phiên thật, chưa tuyên bố đã sửa nguyên nhân.
+- Bộ cài không giết hook; thông báo cài thành công hiện có đã yêu cầu mở lại các phiên Claude.
+
 ## 1.0.7 — 2026-09-25
 
 - Claude nhận tin đến giữa lượt ngay khi kết thúc lượt do hook đánh thức; không cần đợi tin tiếp theo.

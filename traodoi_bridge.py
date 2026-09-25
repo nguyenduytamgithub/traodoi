@@ -195,12 +195,19 @@ def bind_session(paths, agent, project, session, *, now=None, return_changed=Fal
         write_mapping_atomic(paths.app_file(canonical), state)
         channel = state["channel"]
     return (channel, changed) if return_changed else channel
-def bound_channel(paths, agent, project, session, *, now=None):
+def bound_channel(paths, agent, project, session, *, now=None, trace=None):
     """Return the owned channel, including an empty live app; None means unbound."""
     canonical = _current_project(project)
     state = _read_app(paths, canonical)
     if (not _app_live(state, now) or str(_project(state["project"])) != canonical
             or state.get(f"{agent}_session") != session):
+        if trace is not None:
+            reason = ("app_missing" if not state else "heartbeat_stale" if not _app_live(state, now)
+                      else "project_changed" if str(_project(state["project"])) != canonical
+                      else "session_changed")
+            _notify_hook_trace(trace, "unbound", reason=reason, app_pid=state.get("pid"),
+                heartbeat_age=(round((time.time() if now is None else now) - state["heartbeat_at"], 3)
+                               if state else None))
         return None
     return state["channel"]
 
@@ -539,21 +546,36 @@ def save_claude_wake(paths, project, session, wake):
     })
 
 
+def _notify_hook_trace(trace, phase, **fields):
+    # Diagnostics must never change delivery or lock ownership.
+    if trace is not None:
+        try:
+            trace(phase, **fields)
+        except Exception:
+            pass
+
+
 def wait_for_unread(paths, project, session, *, timeout=32390, interval=2,
                     after=0, exclusive=False, channel=None,
-                    should_continue=None):
+                    should_continue=None, trace=None):
     holder = session_lock(paths, session) if exclusive else None
     if exclusive and holder is None:
+        _notify_hook_trace(trace, "lock_busy")
         return False
     deadline = time.monotonic() + timeout
     try:
+        if holder:
+            _notify_hook_trace(trace, "lock_acquired")
+        _notify_hook_trace(trace, "waiting", channel=channel, after=after, timeout=timeout)
         while True:
             if should_continue is not None and not should_continue():
+                _notify_hook_trace(trace, "scheduled")
                 return False
-            current = bound_channel(paths, "claude", project, session)
+            current = bound_channel(paths, "claude", project, session, trace=trace)
             if current is None:
                 return False
             if channel is not None and current != channel:
+                _notify_hook_trace(trace, "channel_changed", channel=current)
                 after = 0
             channel = current
             # Freeze the triggering revision; counting again after releasing the
@@ -561,13 +583,18 @@ def wait_for_unread(paths, project, session, *, timeout=32390, interval=2,
             upto = _unread_upto(paths, "claude", current) if current else 0
             if current and (_pending_review(paths, "claude", current) or upto > after):
                 if should_continue is not None and not should_continue():
+                    _notify_hook_trace(trace, "scheduled")
                     return False
+                _notify_hook_trace(trace, "wake_ready", channel=current, upto=upto)
                 return ClaudeWake(current, upto)
             if time.monotonic() >= deadline:
+                _notify_hook_trace(trace, "timeout")
                 return False
             time.sleep(interval)
     finally:
-        if holder: holder.close()
+        if holder:
+            holder.close()
+            _notify_hook_trace(trace, "lock_released")
 QueueResult = namedtuple("QueueResult", "queued attempted status")
 _CODEX_WAKE_FIELDS = {"version", "project", "channel", "session", "upto"}
 

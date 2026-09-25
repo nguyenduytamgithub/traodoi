@@ -23,6 +23,7 @@ def run_suite(command):
                 stream.write(json.dumps({'kind':'message','from':'user','text':text,'reply_protocol':2})+'\n')
         touch_app(paths,home,'work',pid=os.getpid())
         bind_session(paths,'claude',home,'fixture-session')
+        log=home/'hook-diagnostics.jsonl'
         def hook(active,expected):
             touch_app(paths,home,'work',pid=os.getpid())
             result=subprocess.run([*command,'--home',temp,'hook','--timeout','0'],env=env,
@@ -30,6 +31,9 @@ def run_suite(command):
                 capture_output=True,text=True,encoding='utf-8',timeout=20)
             assert result.returncode==expected,(result.returncode,result.stdout,result.stderr)
             assert ('[TRAODOI_WAKE]' in result.stderr)==(expected==2)
+            rows=[json.loads(line) for line in log.read_text(encoding='utf-8').splitlines()]
+            assert rows[-1]['phase']=='exit' and rows[-1]['code']==expected
+            assert rows[-1]['reason']==('wake' if expected==2 else 'timeout')
         post('first')
         hook(True,0) # Upgrade without a receipt retains legacy behavior.
         hook(False,2)
@@ -48,7 +52,14 @@ def run_suite(command):
         paths.claude_wake_file(home).write_text(json.dumps(valid),encoding='utf-8')
         hook(True,2)
         hook(True,0)
-    print('PASS: actual hook mid-turn wake, no-repeat without join, upgrade/corrupt/foreign receipt fallback')
+        malformed=subprocess.run([*command,'--home',temp,'hook','--timeout','0'],env=env,
+            input='{PRIVATE_PROMPT_SENTINEL',capture_output=True,text=True,encoding='utf-8',timeout=20)
+        assert (malformed.returncode,malformed.stdout,malformed.stderr)==(0,'','')
+        logged=log.read_text(encoding='utf-8')
+        rows=[json.loads(line) for line in logged.splitlines()]
+        assert rows[-1]['reason']=='exception' and rows[-2]['error_type']=='JSONDecodeError'
+        assert 'PRIVATE_PROMPT_SENTINEL' not in logged
+    print('PASS: actual hook wake, no-repeat, receipt fallback and safe lifecycle diagnostics')
 
 
 if __name__=='__main__':

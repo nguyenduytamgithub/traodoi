@@ -5,9 +5,11 @@ import re
 import sys
 from traodoi_brand import DISPLAY_NAME
 
-VERSION = "1.0.7"
+VERSION = "1.0.8"
 RELEASE_DATE = "2026-09-25"
 RELEASE_NOTES = (
+    "Bổ sung nhật ký vòng đời hook để xác định nguyên nhân Claude ngừng chờ; chưa kết luận lỗi thực tế đã hết.",
+    "Ghi thời điểm, tiến trình, khóa và lý do thoát; không ghi nội dung prompt hay trao đổi.",
     "Claude nhận tin đến giữa lượt ngay khi kết thúc, không phải chờ có thêm tin mới.",
     "Mốc đánh thức theo đúng phiên và công việc giúp tránh gọi lại cùng một tin.",
     "THẢO LUẬN giữ nguyên nội dung và tự thêm đầy đủ khối YÊU CẦU đúng một lần.",
