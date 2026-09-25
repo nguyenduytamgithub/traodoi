@@ -25,6 +25,35 @@ def tearDownModule():
     _trial_patch.stop()
 
 
+EXPECTED_DISCUSSION_REQUIREMENTS = """[YÊU CẦU]
+Đây là phiên thảo luận nghiêm túc giữa hai bên. Cả hai phải tuân thủ các yêu cầu sau:
+
+1. Điều tra và phản biện độc lập
+   Mỗi bên phải tự kiểm tra vấn đề, xây dựng luận điểm, tìm chứng cứ và chủ động phát hiện lỗ hổng trong lập luận, câu trả lời, phương án của đối phương cũng như của chính mình. Không dựa hoàn toàn vào kết luận của bên kia hoặc coi việc bên kia khẳng định là bằng chứng.
+
+2. Trung thực, chính xác, có kiểm chứng
+   Bảo vệ quan điểm bằng logic và chứng cứ có thể kiểm tra. Không nói suông, bịa đặt, giả mạo chứng cứ, tuyên bố đã kiểm tra khi chưa thực hiện, hoặc dùng ước chừng, phỏng đoán và suy diễn làm kết luận. Phải phân biệt rõ điều đã xác minh với điều chưa biết; thiếu chứng cứ thì nói rõ thiếu gì và cần kiểm tra gì, không tự lấp chỗ trống bằng giả định.
+
+3. Không đồng thuận vội, không tranh luận cố chấp
+   Không đồng ý hoặc chấp nhận đề xuất của đối phương khi chưa kiểm tra căn cứ và tính phù hợp. Phản biện phải chỉ rõ điểm có vấn đề, lý do và chứng cứ; không phản đối chỉ để kéo dài tranh luận. Khi chứng cứ cho thấy quan điểm của mình sai hoặc phương án của đối phương tốt hơn, phải thừa nhận, sửa lại và thống nhất trên cơ sở đã kiểm chứng.
+
+4. Khóa phạm vi, tối ưu cách làm
+   Trước khi chốt kế hoạch, phải xác định rõ yêu cầu cần giải quyết, phạm vi thực hiện, những gì đã có, nguồn lực và tiêu chí hoàn thành. Chọn cách làm ngắn gọn, đơn giản, đúng logic và hiệu quả nhất trong phạm vi đó. Ưu tiên tận dụng hoặc sửa phần hiện có; không làm trùng, không tự mở rộng yêu cầu, không làm phình giải pháp, không thêm bước hoặc thành phần không cần thiết. Công sức, thời gian và tài nguyên bỏ ra phải tương xứng với giá trị thu lại; tối thiểu hóa chi phí nhưng vẫn đáp ứng đầy đủ yêu cầu và mức kiểm chứng cần thiết.
+
+5. Kiểm tra đủ, không suy diễn lan man
+   Tập trung điều tra những điểm có thể ảnh hưởng đến tính đúng đắn, quyết định hoặc kết quả thực hiện. Không overthinking, suy diễn quá rộng, dựng tình huống thiếu căn cứ hoặc kéo dài phân tích khi đã đủ cơ sở quyết định. Đồng thời, không được bỏ qua lỗi, bỏ bước kiểm tra cần thiết hay kết luận “không có vấn đề” chỉ bằng suy đoán. Mọi kết luận phải nằm trong giới hạn của chứng cứ và phạm vi thực tế đã kiểm tra.
+
+6. Chốt phương án rõ ràng, có thể thực hiện
+   Kết luận phải nêu được phương án được chọn, căn cứ lựa chọn, các bước cần thiết và cách xác nhận đã đáp ứng yêu cầu. Nếu còn bất đồng hoặc điểm chưa kiểm chứng có thể làm thay đổi phương án, phải chỉ rõ và xác định cách giải quyết trước khi coi kế hoạch là đã chốt. Không che giấu vấn đề chưa giải quyết bằng sự đồng thuận hình thức.
+
+7. Trách nhiệm của cả hai bên
+   Các hành vi thiếu trách nhiệm như không điều tra cần thiết, viết sai, đưa kết luận không có căn cứ, suy diễn quá mức, lập kế hoạch mất kiểm soát, không khóa phạm vi, làm trùng, lãng phí tài nguyên hoặc làm sai yêu cầu đều được xem là vi phạm.
+
+Nếu sai phạm trong thảo luận hoặc lập kế hoạch của một bên khiến bên còn lại thực hiện sai, người thực hiện vẫn chịu trách nhiệm đối với phần thực hiện của mình; bên gây ra sai phạm trong thảo luận phải chịu trách nhiệm chính đối với toàn bộ phần việc và hậu quả phát sinh từ sai phạm đó, không chỉ riêng câu trả lời đã đưa ra. Không được lấy lý do “bên kia đã đồng ý” hoặc “bên kia là người trực tiếp làm” để phủi bỏ trách nhiệm.
+
+Mục tiêu bắt buộc của phiên thảo luận là đi đến phương án đúng, có căn cứ, đủ phạm vi và hiệu quả; không phải thắng tranh luận hoặc đồng thuận bằng mọi giá."""
+
+
 class TrustedDecisionTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -324,7 +353,8 @@ class TrustedDecisionTests(unittest.TestCase):
         send, say, state = self.say_scene()
         self.assertIn('discussion', __import__('inspect').signature(send).parameters)
         send(discussion=True)
-        self.assertEqual('[THẢO LUẬN] Nội dung của chủ', self.state()['messages'][-1]['text'])
+        self.assertEqual('[THẢO LUẬN]\nNội dung của chủ\n\n' + EXPECTED_DISCUSSION_REQUIREMENTS,
+                         self.state()['messages'][-1]['text'])
         self.assertEqual(2, len(self.state()['messages']))
         say.insert.assert_not_called()
         source = Path(traodoi.__file__).read_text(encoding='utf-8')
@@ -341,7 +371,54 @@ class TrustedDecisionTests(unittest.TestCase):
         self.assertEqual(1, len(created))
         new = traodoi.fold(traodoi._read_events(created.pop()))
         self.assertEqual(original[:48], new['title'])
-        self.assertEqual('[THẢO LUẬN] ' + original, new['messages'][0]['text'])
+        self.assertEqual('[THẢO LUẬN]\n' + original + '\n\n' + EXPECTED_DISCUSSION_REQUIREMENTS,
+                         new['messages'][0]['text'])
+
+    def test_discussion_preserves_full_body_and_unrelated_requirement_heading(self):
+        original = '  Giữ nguyên tiếng Việt.\n\n[YÊU CẦU]\nYêu cầu riêng của tôi.\n  '
+        send, _, _ = self.say_scene(original)
+        send(discussion=True)
+        self.assertEqual(
+            '[THẢO LUẬN]\n' + original + '\n\n' + EXPECTED_DISCUSSION_REQUIREMENTS,
+            self.state()['messages'][-1]['text'],
+        )
+
+    def test_discussion_reuses_existing_payload_without_duplicating_blocks(self):
+        original = 'Đối chiếu chứng cứ'
+        expected = '[THẢO LUẬN]\n' + original + '\n\n' + EXPECTED_DISCUSSION_REQUIREMENTS
+        for incoming in (
+            expected,
+            expected + '\n\n' + EXPECTED_DISCUSSION_REQUIREMENTS,
+            '[THẢO LUẬN] ' + original,
+            original + '\r\n\r\n' + EXPECTED_DISCUSSION_REQUIREMENTS.replace('\n', '\r\n'),
+        ):
+            with self.subTest(incoming=incoming[:40]):
+                send, _, _ = self.say_scene(incoming)
+                send(discussion=True)
+                self.assertEqual(expected, self.state()['messages'][-1]['text'])
+
+    def test_discussion_moves_existing_block_after_all_exchange_text(self):
+        original = 'Luận điểm đầu.\nLuận điểm bổ sung.'
+        incoming = 'Luận điểm đầu.\n\n' + EXPECTED_DISCUSSION_REQUIREMENTS + '\nLuận điểm bổ sung.'
+        send, _, _ = self.say_scene(incoming)
+        send(discussion=True)
+        self.assertEqual(
+            '[THẢO LUẬN]\n' + original + '\n\n' + EXPECTED_DISCUSSION_REQUIREMENTS,
+            self.state()['messages'][-1]['text'],
+        )
+
+    def test_each_discussion_send_contains_exactly_one_full_requirement_block(self):
+        send, _, _ = self.say_scene('Điều tra độc lập')
+        for _ in range(2):
+            send(discussion=True)
+        for message in self.state()['messages'][-2:]:
+            self.assertEqual(1, message['text'].count(EXPECTED_DISCUSSION_REQUIREMENTS))
+            self.assertEqual(1, message['text'].count('[THẢO LUẬN]'))
+
+    def test_normal_send_does_not_add_discussion_requirements(self):
+        send, _, _ = self.say_scene('Nội dung gửi thường')
+        send()
+        self.assertEqual('Nội dung gửi thường', self.state()['messages'][-1]['text'])
 
     def test_discussion_send_failure_restores_original_without_marker(self):
         for error in (SystemExit('rejected'), OSError('disk failed')):

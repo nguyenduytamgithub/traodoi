@@ -71,6 +71,33 @@ CONSENSUS_FORMAT = (
       "tiêu đề riêng (có thể có # Markdown), nội dung ở dòng sau. "
       "Không nối lời dẫn vào tên mục; không thụt lề, không trích dẫn, không fence."
 )
+DISCUSSION_REQUIREMENTS = """[YÊU CẦU]
+Đây là phiên thảo luận nghiêm túc giữa hai bên. Cả hai phải tuân thủ các yêu cầu sau:
+
+1. Điều tra và phản biện độc lập
+   Mỗi bên phải tự kiểm tra vấn đề, xây dựng luận điểm, tìm chứng cứ và chủ động phát hiện lỗ hổng trong lập luận, câu trả lời, phương án của đối phương cũng như của chính mình. Không dựa hoàn toàn vào kết luận của bên kia hoặc coi việc bên kia khẳng định là bằng chứng.
+
+2. Trung thực, chính xác, có kiểm chứng
+   Bảo vệ quan điểm bằng logic và chứng cứ có thể kiểm tra. Không nói suông, bịa đặt, giả mạo chứng cứ, tuyên bố đã kiểm tra khi chưa thực hiện, hoặc dùng ước chừng, phỏng đoán và suy diễn làm kết luận. Phải phân biệt rõ điều đã xác minh với điều chưa biết; thiếu chứng cứ thì nói rõ thiếu gì và cần kiểm tra gì, không tự lấp chỗ trống bằng giả định.
+
+3. Không đồng thuận vội, không tranh luận cố chấp
+   Không đồng ý hoặc chấp nhận đề xuất của đối phương khi chưa kiểm tra căn cứ và tính phù hợp. Phản biện phải chỉ rõ điểm có vấn đề, lý do và chứng cứ; không phản đối chỉ để kéo dài tranh luận. Khi chứng cứ cho thấy quan điểm của mình sai hoặc phương án của đối phương tốt hơn, phải thừa nhận, sửa lại và thống nhất trên cơ sở đã kiểm chứng.
+
+4. Khóa phạm vi, tối ưu cách làm
+   Trước khi chốt kế hoạch, phải xác định rõ yêu cầu cần giải quyết, phạm vi thực hiện, những gì đã có, nguồn lực và tiêu chí hoàn thành. Chọn cách làm ngắn gọn, đơn giản, đúng logic và hiệu quả nhất trong phạm vi đó. Ưu tiên tận dụng hoặc sửa phần hiện có; không làm trùng, không tự mở rộng yêu cầu, không làm phình giải pháp, không thêm bước hoặc thành phần không cần thiết. Công sức, thời gian và tài nguyên bỏ ra phải tương xứng với giá trị thu lại; tối thiểu hóa chi phí nhưng vẫn đáp ứng đầy đủ yêu cầu và mức kiểm chứng cần thiết.
+
+5. Kiểm tra đủ, không suy diễn lan man
+   Tập trung điều tra những điểm có thể ảnh hưởng đến tính đúng đắn, quyết định hoặc kết quả thực hiện. Không overthinking, suy diễn quá rộng, dựng tình huống thiếu căn cứ hoặc kéo dài phân tích khi đã đủ cơ sở quyết định. Đồng thời, không được bỏ qua lỗi, bỏ bước kiểm tra cần thiết hay kết luận “không có vấn đề” chỉ bằng suy đoán. Mọi kết luận phải nằm trong giới hạn của chứng cứ và phạm vi thực tế đã kiểm tra.
+
+6. Chốt phương án rõ ràng, có thể thực hiện
+   Kết luận phải nêu được phương án được chọn, căn cứ lựa chọn, các bước cần thiết và cách xác nhận đã đáp ứng yêu cầu. Nếu còn bất đồng hoặc điểm chưa kiểm chứng có thể làm thay đổi phương án, phải chỉ rõ và xác định cách giải quyết trước khi coi kế hoạch là đã chốt. Không che giấu vấn đề chưa giải quyết bằng sự đồng thuận hình thức.
+
+7. Trách nhiệm của cả hai bên
+   Các hành vi thiếu trách nhiệm như không điều tra cần thiết, viết sai, đưa kết luận không có căn cứ, suy diễn quá mức, lập kế hoạch mất kiểm soát, không khóa phạm vi, làm trùng, lãng phí tài nguyên hoặc làm sai yêu cầu đều được xem là vi phạm.
+
+Nếu sai phạm trong thảo luận hoặc lập kế hoạch của một bên khiến bên còn lại thực hiện sai, người thực hiện vẫn chịu trách nhiệm đối với phần thực hiện của mình; bên gây ra sai phạm trong thảo luận phải chịu trách nhiệm chính đối với toàn bộ phần việc và hậu quả phát sinh từ sai phạm đó, không chỉ riêng câu trả lời đã đưa ra. Không được lấy lý do “bên kia đã đồng ý” hoặc “bên kia là người trực tiếp làm” để phủi bỏ trách nhiệm.
+
+Mục tiêu bắt buộc của phiên thảo luận là đi đến phương án đúng, có căn cứ, đủ phạm vi và hiệu quả; không phải thắng tranh luận hoặc đồng thuận bằng mọi giá."""
 THINKING_LEASE_SECONDS = 300
 _DEMO_TRIAL = None
 
@@ -117,6 +144,18 @@ def demo_work_active(*, checkpoint=False):
     except Exception:
         return False
     return status.mode == "active" and status.has_gui
+
+
+def discussion_payload(body_text):
+    """Append the approved requirements once, preserving other exchange text."""
+    for block in (DISCUSSION_REQUIREMENTS, DISCUSSION_REQUIREMENTS.replace("\n", "\r\n")):
+        for separator in ("\r\n\r\n", "\n\n", ""):
+            body_text = body_text.replace(separator + block, "")
+    for prefix in ("[THẢO LUẬN]\r\n", "[THẢO LUẬN]\n", "[THẢO LUẬN] ", "[THẢO LUẬN]"):
+        if body_text.startswith(prefix):
+            body_text = body_text[len(prefix):]
+            break
+    return "[THẢO LUẬN]\n" + body_text + "\n\n" + DISCUSSION_REQUIREMENTS
 
 
 def _set_bus(home):
@@ -2448,8 +2487,10 @@ def cmd_view(args):
 
     def send_say(_event=None, *, discussion=False):
         """Enter = gui. Shift+Enter = xuong dong."""
-        body_text = say.get("1.0", "end").strip()
-        if not body_text:
+        body_text = say.get("1.0", "end-1c")
+        if not discussion:
+            body_text = body_text.strip()
+        if not body_text.strip():
             return "break"
         try:
             require_demo_work()
@@ -2457,7 +2498,7 @@ def cmd_view(args):
             chat_msg.configure(fg="#b00020")
             chat_msg_var.set(f"LỖI: {exc}")
             return "break"
-        payload = "[THẢO LUẬN] " + body_text if discussion else body_text
+        payload = discussion_payload(body_text) if discussion else body_text
         # Xoa o nhap NGAY lap tuc: nguoi dung thay phan hoi truoc khi ghi dia,
         # khong co cam giac "do".
         say.delete("1.0", "end")
