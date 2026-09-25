@@ -1,5 +1,11 @@
 # Thay đổi phiên bản
 
+## 1.0.9 — 2026-09-25
+
+- Sửa hook/join mất kết nối khi cùng phiên Claude chuyển cwd từ dự án đã ghép sang linked worktree của cùng repository.
+- Chỉ giữ liên kết đã có của đúng agent và session, với đúng một dự án đang mở và cùng Git common directory. Không tự ghép phiên mới hoặc repository khác; dự án mở riêng tại cwd được ưu tiên.
+- Không gộp lịch sử, không đổi cách chuẩn hóa dự án chung, không chạy Git hay thêm thư viện lúc sử dụng. Giữ nhật ký chẩn đoán của 1.0.8.
+
 ## 1.0.8 — 2026-09-25 — chẩn đoán
 
 - Ghi vòng đời hook trong `~/.traodoi/hook-diagnostics.jsonl`: bắt đầu trước khi đọc stdin, event/phiên, khóa bận/đã lấy, chờ, lý do thoát và loại/vị trí ngoại lệ.

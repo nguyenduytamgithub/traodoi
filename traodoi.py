@@ -44,7 +44,7 @@ from traodoi_bridge import (InvalidStateError, QueueResult, RuntimePaths,
     consume_project_focus_requests,
     listener_status, project_window_lock, queue_codex_once,
     read_project_window_owner, remembered_project, request_project_focus,
-    save_claude_wake, session_lock, touch_app, wait_for_project_focus_ack, wait_for_unread,
+    save_claude_wake, session_lock, session_project, touch_app, wait_for_project_focus_ack, wait_for_unread,
     write_mapping_atomic, write_project_window_owner)
 
 # Kiem thu PHAI tro sang thu muc khac bang bien moi truong TRAODOI_HOME.
@@ -1738,21 +1738,24 @@ def cmd_read(args):
 
 def cmd_join(args):
     try:
+        paths = RuntimePaths(Path(BUS))
+        project = session_project(paths, args.agent, args.project, args.session)
         if args.bind:
             thread_id, binding_changed = bind_session(
-                RuntimePaths(Path(BUS)), args.agent, args.project, args.session,
+                paths, args.agent, project, args.session,
                 return_changed=True,
+                require_existing=project != canonical_project(args.project),
             )
         else:
             thread_id = active_channel(
-                RuntimePaths(Path(BUS)), args.agent, args.project, args.session,
+                paths, args.agent, project, args.session,
             )
             binding_changed = False
     except (InvalidStateError, OSError, json.JSONDecodeError):
         return 0
     if not thread_id: return 0
     read_args = argparse.Namespace(
-        agent=args.agent, project=args.project, peek=False, quiet=True,
+        agent=args.agent, project=project, peek=False, quiet=True,
         thread=thread_id, full=binding_changed,
         command_prefix=getattr(args, "command_prefix", None),
     )
@@ -1761,7 +1764,7 @@ def cmd_join(args):
         summary = io.StringIO()
         with redirect_stdout(summary):
             heading = False
-            for other in thread_ids_for_project(args.project):
+            for other in thread_ids_for_project(project):
                 if other == thread_id:
                     continue
                 state = fold(_read_events(other))
@@ -1833,6 +1836,15 @@ def cmd_hook(args):
         identity.update(project=project, session=session, event=event)
         trace("input", stop_hook_active=bool(payload.get("stop_hook_active")))
         paths = RuntimePaths(Path(BUS))
+        if _is_scheduled_session(paths, project, session):
+            return finish("scheduled")
+        resolved = session_project(paths, "claude", project, session)
+        require_existing = resolved != canonical_project(project)
+        if require_existing:
+            original = project
+            project = resolved
+            identity["project"] = project
+            trace("project_resolved", hook_cwd=original)
         if event == "UserPromptSubmit":
             prompt = payload.get("prompt")
             if not isinstance(prompt, str) or not prompt.strip():
@@ -1846,7 +1858,8 @@ def cmd_hook(args):
             # using. Refresh a stale persisted binding here so this same turn's
             # Stop hook can arm the listener. Stop itself stays exact-owner-only
             # below, preventing a delayed hook from an old session taking over.
-            channel = bind_session(paths, "claude", project, session)
+            channel = bind_session(paths, "claude", project, session,
+                                   require_existing=require_existing)
             if not channel:
                 return finish("prompt_no_channel")
             read_args = argparse.Namespace(

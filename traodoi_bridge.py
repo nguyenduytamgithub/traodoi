@@ -90,6 +90,59 @@ def _current_project(path):
         raise InvalidStateError(f"Project directory does not exist: {project}")
     return str(project)
 canonical_project = _current_project
+
+
+def _git_common_dir(project):
+    """Read Git's gitfile/commondir layout without launching Git or changing it."""
+    try:
+        start = _project(project)
+        for root in (start, *start.parents):
+            marker = root / ".git"
+            if not marker.exists():
+                continue
+            git_dir = marker
+            if marker.is_file():
+                with marker.open(encoding="utf-8") as stream:
+                    value = stream.read(4096)
+                if len(value) >= 4096 or not value.startswith("gitdir: "):
+                    return None
+                git_dir = root / value[len("gitdir: "):].strip()
+            if not (git_dir / "HEAD").is_file():
+                return None
+            common = git_dir / "commondir"
+            if common.is_file():
+                with common.open(encoding="utf-8") as stream:
+                    value = stream.read(4096).strip()
+                if not value or len(value) >= 4096 or "\n" in value:
+                    return None
+                git_dir = git_dir / value
+            return str(_project(git_dir)) if git_dir.is_dir() else None
+    except (OSError, ValueError, RuntimeError):
+        pass
+    return None
+
+
+def session_project(paths, agent, project, session):
+    """Follow only a unique, already-owned live project across the same Git repo."""
+    original = _current_project(project)
+    if _app_live(_read_app(paths, original)):
+        return original  # An explicitly opened worktree has its own project scope.
+    common = _git_common_dir(original)
+    if not common or agent not in {"claude", "codex"} or not session:
+        return original
+    candidates = []
+    for candidate, sessions in _read_bindings(paths)["projects"].items():
+        if candidate == original or sessions.get(f"{agent}_session") != session:
+            continue
+        try:
+            if (bound_channel(paths, agent, candidate, session) is not None
+                    and _git_common_dir(candidate) == common):
+                candidates.append(candidate)
+        except (InvalidStateError, OSError, ValueError):
+            continue
+    return candidates[0] if len(candidates) == 1 else original
+
+
 def _read_bindings(paths):
     if not paths.bindings_file.exists():
         return {"version": 1, "last_project": None, "projects": {}}
@@ -179,7 +232,8 @@ def touch_app(paths, project, channel, *, pid=None, now=None):
     return state
 
 
-def bind_session(paths, agent, project, session, *, now=None, return_changed=False):
+def bind_session(paths, agent, project, session, *, now=None, return_changed=False,
+                 require_existing=False):
     if agent not in {"claude", "codex"} or not session:
         return (None, False) if return_changed else None
     canonical = str(_project(project))
@@ -188,6 +242,8 @@ def bind_session(paths, agent, project, session, *, now=None, return_changed=Fal
         if not _app_live(state, now):
             return (None, False) if return_changed else None
         session_key = f"{agent}_session"
+        if require_existing and state.get(session_key) != session:
+            return (None, False) if return_changed else None
         changed = state.get(session_key) != session
         state["project"] = canonical
         state[session_key] = session

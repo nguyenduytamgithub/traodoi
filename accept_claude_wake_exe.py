@@ -24,10 +24,10 @@ def run_suite(command):
         touch_app(paths,home,'work',pid=os.getpid())
         bind_session(paths,'claude',home,'fixture-session')
         log=home/'hook-diagnostics.jsonl'
-        def hook(active,expected):
+        def hook(active,expected,cwd=None):
             touch_app(paths,home,'work',pid=os.getpid())
             result=subprocess.run([*command,'--home',temp,'hook','--timeout','0'],env=env,
-                input=json.dumps(dict(hook_event_name='Stop',cwd=temp,session_id='fixture-session',stop_hook_active=active)),
+                input=json.dumps(dict(hook_event_name='Stop',cwd=str(cwd or temp),session_id='fixture-session',stop_hook_active=active)),
                 capture_output=True,text=True,encoding='utf-8',timeout=20)
             assert result.returncode==expected,(result.returncode,result.stdout,result.stderr)
             assert ('[TRAODOI_WAKE]' in result.stderr)==(expected==2)
@@ -59,7 +59,20 @@ def run_suite(command):
         rows=[json.loads(line) for line in logged.splitlines()]
         assert rows[-1]['reason']=='exception' and rows[-2]['error_type']=='JSONDecodeError'
         assert 'PRIVATE_PROMPT_SENTINEL' not in logged
-    print('PASS: actual hook wake, no-repeat, receipt fallback and safe lifecycle diagnostics')
+        def git(*args): subprocess.run(['git',*args],check=True,capture_output=True)
+        git('init',temp)
+        git('-C',temp,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid',
+            'commit','--allow-empty','-m','fixture')
+        worktree=home/'.worktrees/linked project'
+        git('-C',temp,'worktree','add','--detach',str(worktree))
+        before=paths.bindings_file.read_bytes()
+        post('linked cwd arrival')
+        hook(False,2,worktree)
+        joined=subprocess.run([*command,'--home',temp,'join','--as','claude','--project',str(worktree),
+            '--session','fixture-session','--bind'],env=env,capture_output=True,text=True,encoding='utf-8',timeout=20)
+        assert joined.returncode==0 and 'linked cwd arrival' in joined.stdout+joined.stderr
+        assert paths.bindings_file.read_bytes()==before
+    print('PASS: actual hook wake, no-repeat, receipts, safe diagnostics and linked-worktree hook/join')
 
 
 if __name__=='__main__':
