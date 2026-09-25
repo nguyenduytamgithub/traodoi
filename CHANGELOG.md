@@ -1,5 +1,12 @@
 # Thay đổi phiên bản
 
+## 1.0.6 — 2026-09-25
+
+- THẢO LUẬN gửi tiền tố riêng dòng, nguyên văn trao đổi và nguyên khối YÊU CẦU của chủ dự án.
+- Khối yêu cầu xuất hiện đúng một lần, kể cả khi gửi lại mẫu đã có; giữ nội dung riêng có cùng nhãn và cách GỬI thường.
+- Bao gồm bản vá chẩn đoán bộ cài: phân biệt thành phần bị chặn/không khởi chạy với ứng dụng còn mở; không thay bảo mật Windows.
+- Bản chính thức không giới hạn giờ, giữ dữ liệu và cấu hình. Chỉ lưu và phân phối private.
+
 ## 1.0.5 — 2026-09-16
 
 - Khi cửa sổ dự án đang mở, chào Claude/Codex trước hoặc gửi tin đầu tiên trong app trước đều kết nối được.

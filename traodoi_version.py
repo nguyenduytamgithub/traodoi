@@ -5,9 +5,12 @@ import re
 import sys
 from traodoi_brand import DISPLAY_NAME
 
-VERSION = "1.0.5"
-RELEASE_DATE = "2026-09-16"
+VERSION = "1.0.6"
+RELEASE_DATE = "2026-09-25"
 RELEASE_NOTES = (
+    "THẢO LUẬN giữ nguyên nội dung và tự thêm đầy đủ khối YÊU CẦU đúng một lần.",
+    "Gửi lại nội dung đã có mẫu không chèn lặp; GỬI thường giữ cách hoạt động hiện có.",
+    "Bộ cài phân biệt lỗi khởi chạy thành phần với việc ứng dụng còn đang mở.",
     "Kết nối đúng phiên khi chào Claude/Codex trước hoặc sau tin đầu tiên trong app đang mở.",
     "Claude tiếp tục chờ khi chưa có việc; dừng chờ khi mất phiên, đóng app hoặc chuyển sang phiên tự động.",
     "Giữ nguyên lịch sử và quyền review nếu thao tác thay việc thất bại.",
