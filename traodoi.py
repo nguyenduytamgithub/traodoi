@@ -39,12 +39,12 @@ from traodoi_version import window_title
 from traodoi_review import review_pending
 from traodoi_bridge import (InvalidStateError, QueueResult, RuntimePaths,
     acknowledge_project_focus, active_channel, bind_session, bound_channel, canonical_project,
-    channel_message_count, cleanup_project_focus_acks,
+    channel_message_count, claude_wake_baseline, cleanup_project_focus_acks,
     clear_project_window_owner,
     consume_project_focus_requests,
     listener_status, project_window_lock, queue_codex_once,
     read_project_window_owner, remembered_project, request_project_focus,
-    session_lock, touch_app, wait_for_project_focus_ack, wait_for_unread,
+    save_claude_wake, session_lock, touch_app, wait_for_project_focus_ack, wait_for_unread,
     write_mapping_atomic, write_project_window_owner)
 
 # Kiem thu PHAI tro sang thu muc khac bang bien moi truong TRAODOI_HOME.
@@ -1842,12 +1842,20 @@ def cmd_hook(args):
         active_stop = event == "Stop" and payload.get("stop_hook_active")
         baseline = (channel_message_count(paths, channel)
                     if channel and (event == "SessionStart" or active_stop) else 0)
-        if wait_for_unread(paths, project, session, timeout=args.timeout, after=baseline,
+        if channel and active_stop:
+            baseline = claude_wake_baseline(paths, project, session, channel, fallback=baseline)
+        wake = wait_for_unread(paths, project, session, timeout=args.timeout, after=baseline,
                            exclusive=True, channel=channel,
-                           should_continue=lambda: not _is_scheduled_session(paths, project, session)):
+                           should_continue=lambda: not _is_scheduled_session(paths, project, session))
+        if wake:
             if (_is_scheduled_session(paths, project, session)
-                    or not active_channel(paths, "claude", project, session)):
+                    or active_channel(paths, "claude", project, session) != wake.channel):
                 return 0
+            try:
+                save_claude_wake(paths, project, session, wake)
+            except (OSError, ValueError, InvalidStateError) as exc:
+                # A storage failure must not disappear in the outer hook guard.
+                print(f"TRAODOI_WAKE_STATE_ERROR: {exc}", file=sys.stderr)
             print(f'[TRAODOI_WAKE] Run: "{sys.executable}" "{os.path.abspath(__file__)}" --home "{BUS}" join --as claude --project "{project}" --session "{session}"', file=sys.stderr)
             return 2
     except Exception: pass

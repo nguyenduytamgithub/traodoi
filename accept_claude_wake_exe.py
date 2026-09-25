@@ -1,0 +1,59 @@
+"""Exercise actual Claude hook processes in disposable data, never live sessions."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+from traodoi_bridge import RuntimePaths, bind_session, canonical_project, touch_app
+
+
+def run_suite(command):
+    with tempfile.TemporaryDirectory(prefix='traodoi-wake-') as temp:
+        home=Path(temp)
+        env=dict(os.environ,TRAODOI_HOME=temp)
+        paths=RuntimePaths(home)
+        history=home/'threads/work.jsonl'
+        history.parent.mkdir()
+        history.write_text(json.dumps(dict(kind='meta',id='work',title='Wake fixture',
+            project=canonical_project(home),decider='user',max_rounds=3))+'\n',encoding='utf-8')
+        def post(text):
+            with history.open('a',encoding='utf-8') as stream:
+                stream.write(json.dumps({'kind':'message','from':'user','text':text,'reply_protocol':2})+'\n')
+        touch_app(paths,home,'work',pid=os.getpid())
+        bind_session(paths,'claude',home,'fixture-session')
+        def hook(active,expected):
+            touch_app(paths,home,'work',pid=os.getpid())
+            result=subprocess.run([*command,'--home',temp,'hook','--timeout','0'],env=env,
+                input=json.dumps(dict(hook_event_name='Stop',cwd=temp,session_id='fixture-session',stop_hook_active=active)),
+                capture_output=True,text=True,encoding='utf-8',timeout=20)
+            assert result.returncode==expected,(result.returncode,result.stdout,result.stderr)
+            assert ('[TRAODOI_WAKE]' in result.stderr)==(expected==2)
+        post('first')
+        hook(True,0) # Upgrade without a receipt retains legacy behavior.
+        hook(False,2)
+        hook(True,0) # No join/ACK: same delivered message must not repeat.
+        joined=subprocess.run([*command,'--home',temp,'join','--as','claude','--project',temp,
+            '--session','fixture-session'],env=env,capture_output=True,text=True,encoding='utf-8',timeout=20)
+        assert joined.returncode==0 and 'first' in joined.stdout+joined.stderr
+        post('arrived mid-turn')
+        hook(True,2) # Must not depend on any later post.
+        hook(True,0)
+        valid=json.loads(paths.claude_wake_file(home).read_text(encoding='utf-8'))
+        post('newer unread')
+        for state in ('{broken',json.dumps(dict(valid,session='foreign')),json.dumps(dict(valid,channel='foreign'))):
+            paths.claude_wake_file(home).write_text(state,encoding='utf-8')
+            hook(True,0)
+        paths.claude_wake_file(home).write_text(json.dumps(valid),encoding='utf-8')
+        hook(True,2)
+        hook(True,0)
+    print('PASS: actual hook mid-turn wake, no-repeat without join, upgrade/corrupt/foreign receipt fallback')
+
+
+if __name__=='__main__':
+    exe=Path(sys.argv[1]).resolve(strict=True)
+    assert exe.suffix.lower()=='.exe'
+    verified=subprocess.run([str(exe),'--exe-verify-runtime',str(exe.parent)],capture_output=True,timeout=30)
+    assert verified.returncode==0
+    run_suite([str(exe)])

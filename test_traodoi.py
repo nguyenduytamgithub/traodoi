@@ -1513,15 +1513,29 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         listener.wait(timeout=3); error = listener.stderr.read(); listener.stderr.close()
         self.assertEqual(2, listener.returncode); self.assertIn("join --as claude", error)
 
-    def test_active_stop_ignores_backlog_and_rearms_for_next_post(self):
+    def test_active_stop_wakes_for_arrival_after_previous_wake(self):
+        # The old test required waiting for another post, masking mid-turn loss.
+        self.new_thread("mid-turn"); self.app("mid-turn", claude="claude-mid")
+        payload = {"hook_event_name": "Stop", "cwd": str(self.home),
+                   "session_id": "claude-mid", "stop_hook_active": False}
+        self.assertEqual(2, self.hook(payload, "--timeout", "0").returncode)
+        self.run_cli("join", "--as", "claude", "--project", str(self.home),
+                     "--session", "claude-mid")
+        self.run_cli("post", "mid-turn", "--from", "user", "--text", "arrived mid-turn")
+        payload["stop_hook_active"] = True
+        wake = self.hook(payload, "--timeout", "0")
+        self.assertEqual(2, wake.returncode, wake.stderr)
+        joined = self.run_cli("join", "--as", "claude", "--project", str(self.home),
+                              "--session", "claude-mid")
+        self.assertIn("arrived mid-turn", joined.stdout)
+
+    def test_active_stop_does_not_repeat_delivered_wake_without_join(self):
         self.new_thread("rearm"); self.app("rearm", claude="claude-rearm")
         payload = {"hook_event_name": "Stop", "cwd": str(self.home),
                    "session_id": "claude-rearm", "stop_hook_active": False}
         first_wake = self.hook(payload, "--timeout", "0")
         self.assertEqual(2, first_wake.returncode)
-        self.run_cli("join", "--as", "claude", "--project", str(self.home),
-                     "--session", "claude-rearm")
-        self.run_cli("post", "rearm", "--from", "user", "--text", "arrived mid-turn")
+        # Leave the delivered message unread: no join, ACK or response.
 
         payload["stop_hook_active"] = True
         command = [sys.executable, str(self.script), "--home", str(self.home),
@@ -1551,7 +1565,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         self.assertEqual(2, waiter.returncode); self.assertIn("join --as claude", error)
         joined = self.run_cli("join", "--as", "claude", "--project", str(self.home),
                               "--session", "claude-rearm")
-        self.assertIn("arrived mid-turn", joined.stdout)
+        self.assertIn("Chu du an mo viec", joined.stdout)
         self.assertIn("next batch", joined.stdout)
 
     def new_thread(self, thread_id, *, max_rounds="3", decider="user"):

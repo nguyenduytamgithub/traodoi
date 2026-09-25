@@ -1,5 +1,11 @@
 # Thay đổi phiên bản
 
+## 1.0.7 — 2026-09-25
+
+- Claude nhận tin đến giữa lượt ngay khi kết thúc lượt do hook đánh thức; không cần đợi tin tiếp theo.
+- Lưu mốc đánh thức theo dự án, phiên và công việc; không gọi lặp vì cùng tin chưa join/ACK.
+- Giữ cách SessionStart bỏ qua lịch sử, đánh thức review, luồng Codex và khóa phiên. Không thay cấu hình Claude hay bảo mật Windows.
+
 ## 1.0.6 — 2026-09-25
 
 - THẢO LUẬN gửi tiền tố riêng dòng, nguyên văn trao đổi và nguyên khối YÊU CẦU của chủ dự án.

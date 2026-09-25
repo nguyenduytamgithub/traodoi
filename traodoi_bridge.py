@@ -63,6 +63,11 @@ class RuntimePaths:
         key = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
         return self.home / "codex_wakes" / f"{key}.json"
 
+    def claude_wake_file(self, project) -> Path:
+        canonical = str(_project(project))
+        key = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        return self.home / "claude_wakes" / f"{key}.json"
+
     @classmethod
     def resolve(cls) -> RuntimePaths:
         override = os.environ.get("TRAODOI_HOME")
@@ -506,6 +511,34 @@ def wait_for_project_focus_ack(paths, project, *, expected_owner_instance,
         if monotonic() >= deadline:
             return False
         sleeper(interval)
+
+
+ClaudeWake = namedtuple("ClaudeWake", "channel upto")
+
+
+def claude_wake_baseline(paths, project, session, channel, *, fallback):
+    """Old installations and damaged/foreign receipts retain the legacy baseline."""
+    try:
+        state = read_mapping(paths.claude_wake_file(project))
+        upto = state.get("upto")
+        if (set(state) == {"version", "project", "session", "channel", "upto"}
+                and type(state.get("version")) is int and state["version"] == 1
+                and state.get("project") == str(_project(project))
+                and state.get("session") == session and state.get("channel") == channel
+                and type(upto) is int and 0 <= upto <= fallback):
+            return upto
+    except (OSError, ValueError, InvalidStateError):
+        pass
+    return fallback
+
+
+def save_claude_wake(paths, project, session, wake):
+    write_mapping_atomic(paths.claude_wake_file(project), {
+        "version": 1, "project": str(_project(project)), "session": session,
+        "channel": wake.channel, "upto": wake.upto,
+    })
+
+
 def wait_for_unread(paths, project, session, *, timeout=32390, interval=2,
                     after=0, exclusive=False, channel=None,
                     should_continue=None):
@@ -523,11 +556,13 @@ def wait_for_unread(paths, project, session, *, timeout=32390, interval=2,
             if channel is not None and current != channel:
                 after = 0
             channel = current
-            if current and (_pending_review(paths, "claude", current)
-                    or _unread_upto(paths, "claude", current) > after):
+            # Freeze the triggering revision; counting again after releasing the
+            # lock could silently include a message arriving after this wake.
+            upto = _unread_upto(paths, "claude", current) if current else 0
+            if current and (_pending_review(paths, "claude", current) or upto > after):
                 if should_continue is not None and not should_continue():
                     return False
-                return True
+                return ClaudeWake(current, upto)
             if time.monotonic() >= deadline:
                 return False
             time.sleep(interval)
