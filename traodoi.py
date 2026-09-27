@@ -38,6 +38,7 @@ from pathlib import Path
 from traodoi_version import VERSION, TRIAL_EDITION, window_title
 from traodoi_demo_trial import TrialAccessError, TrialStatus
 from traodoi_review import review_pending
+from traodoi_suffixes import SuffixControls, append_suffix
 from traodoi_bridge import (InvalidStateError, QueueResult, RuntimePaths,
     acknowledge_project_focus, active_channel, bind_session, bound_channel, canonical_project,
     channel_message_count, claude_wake_baseline, cleanup_project_focus_acks,
@@ -146,16 +147,13 @@ def demo_work_active(*, checkpoint=False):
     return status.mode == "active" and status.has_gui
 
 
-def discussion_payload(body_text):
+def discussion_payload(body_text, requirements=DISCUSSION_REQUIREMENTS, *, enabled=True):
     """Append the approved requirements once, preserving other exchange text."""
-    for block in (DISCUSSION_REQUIREMENTS, DISCUSSION_REQUIREMENTS.replace("\n", "\r\n")):
-        for separator in ("\r\n\r\n", "\n\n", ""):
-            body_text = body_text.replace(separator + block, "")
     for prefix in ("[THẢO LUẬN]\r\n", "[THẢO LUẬN]\n", "[THẢO LUẬN] ", "[THẢO LUẬN]"):
         if body_text.startswith(prefix):
             body_text = body_text[len(prefix):]
             break
-    return "[THẢO LUẬN]\n" + body_text + "\n\n" + DISCUSSION_REQUIREMENTS
+    return "[THẢO LUẬN]\n" + append_suffix(body_text, requirements, enabled=enabled)
 
 
 def _set_bus(home):
@@ -2537,6 +2535,7 @@ def cmd_view(args):
                          text="Bạn nói (cả Claude và Codex đều nghe)",
                          font=("Segoe UI", 11, "bold"))
     chat.pack(fill="x", padx=8, pady=(0, 4))
+    discussion_suffix = SuffixControls(chat, BUS, 'discussion', DISCUSSION_REQUIREMENTS)
     crow = tk.Frame(chat)
     crow.pack(fill="x", padx=6, pady=5)
     saybox = tk.Frame(crow)
@@ -2574,7 +2573,9 @@ def cmd_view(args):
             chat_msg.configure(fg="#b00020")
             chat_msg_var.set(f"LỖI: {exc}")
             return "break"
-        payload = discussion_payload(body_text) if discussion else body_text
+        payload = (discussion_payload(body_text, discussion_suffix.text,
+                                      enabled=discussion_suffix.enabled.get())
+                   if discussion else body_text)
         # Xoa o nhap NGAY lap tuc: nguoi dung thay phan hoi truoc khi ghi dia,
         # khong co cam giac "do".
         say.delete("1.0", "end")
@@ -2684,6 +2685,7 @@ def cmd_view(args):
                            text="CHỐT: chọn phương án và giao việc",
                            font=("Segoe UI", 12, "bold"))
     bottom.pack(fill="x", padx=8, pady=(0, 6))
+    decision_suffix = SuffixControls(bottom, BUS, 'decision', DISCUSSION_REQUIREMENTS)
     # Hai lua chon RIENG: theo phuong an cua ai, va giao cho ai lam. Truoc day
     # chi co mot o "nguoi quyet dinh" - de nham la nguoi thuc hien.
     pick = tk.Frame(bottom)
@@ -2707,6 +2709,7 @@ def cmd_view(args):
     row.pack(fill="x", padx=6, pady=4)
     entry = tk.Text(row, font=("Segoe UI", 13), width=1, height=3, wrap="word",
                     undo=True)
+    preserve_unicode_wm_char(entry)
     entry.pack(side="left", fill="both", expand=True, padx=6)
     msg_var = tk.StringVar(value="")
     tk.Label(bottom, textvariable=msg_var, anchor="w",
@@ -2717,10 +2720,11 @@ def cmd_view(args):
         if not thread_id:
             msg_var.set("Chưa chọn việc nào.")
             return
-        body_text = entry.get("1.0", "end").strip()
-        if not body_text:
+        body_text = entry.get("1.0", "end-1c")
+        if not body_text.strip():
             msg_var.set("Nhập lý do / phạm vi trước khi chốt.")
             return
+        body_text = append_suffix(body_text, decision_suffix.text, enabled=decision_suffix.enabled.get())
         full = (
             "LÀM THEO: phương án của " + plan.get() + chr(10)
             + "GIAO CHO: " + doer.get() + chr(10)
@@ -2738,7 +2742,7 @@ def cmd_view(args):
             state_ref["sig"] = None            # buoc ve lai noi dung
             msg_var.set(f"Đã chốt: theo {plan.get()}, giao cho {doer.get()}. "
                         f"Việc vẫn hiện ở đây để bạn xem lại.")
-        except (SystemExit, TrialAccessError) as exc:
+        except (SystemExit, TrialAccessError, OSError) as exc:
             msg_var.set(str(exc))
 
     decide_btn = tk.Button(row, text="CHỐT", command=do_decide, width=10)

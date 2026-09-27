@@ -805,7 +805,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         fake_tk.filedialog = types.SimpleNamespace(
             askdirectory=lambda **_kwargs: str(project))
         fake_tk.messagebox = types.SimpleNamespace(askyesno=lambda *_a, **_k: False)
-        fake_tk.ttk = types.SimpleNamespace(Combobox=Widget, Frame=Widget, Label=Widget, Button=Widget)
+        fake_tk.ttk = types.SimpleNamespace(Combobox=Widget, Frame=Widget, Label=Widget, Button=Widget, Checkbutton=Widget)
 
         def semantic_nudge(_agent, _project):
             if fail_refresh["now"]:

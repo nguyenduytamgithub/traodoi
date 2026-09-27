@@ -3,13 +3,13 @@
 TraoDoi là kênh trao đổi cục bộ giữa Claude Code và Codex, cài vào tài khoản
 Windows hiện tại. Bản Setup không cần Python, Git, GitHub, `pip` hay mạng lúc cài.
 
-**Nhánh DEMO: 0.0.9.** Gồm các bản vá chung đến chính thức 1.0.9. Mỗi phiên bản DEMO mới có 48 giờ cộng dồn khi app mở và máy thức; cài lại cùng phiên bản giữ thời gian cũ. Hết hạn vẫn xem lịch sử và liên hệ NDT để nhận bản chính thức `1.x.x`. Nhánh `codex/traodoi-demo` phát triển riêng; bản chính thức không giới hạn giờ. Xem [thay đổi của phiên bản](CHANGELOG.md) và [bằng chứng phát hành](docs/releases/0.0.9.md).
+**Nhánh DEMO: 0.0.10.** Gồm các bản vá chung đến chính thức 1.0.10; Thảo luận và Chốt có hậu tố bật/tắt, chỉnh sửa và lưu riêng. Mỗi phiên bản DEMO mới có 48 giờ cộng dồn khi app mở và máy thức; cài lại cùng phiên bản giữ thời gian cũ. Hết hạn vẫn xem lịch sử và liên hệ NDT để nhận bản chính thức `1.x.x`. Nhánh `codex/traodoi-demo` phát triển riêng; bản chính thức không giới hạn giờ. Xem [thay đổi của phiên bản](CHANGELOG.md) và [bằng chứng phát hành](docs/releases/0.0.10.md).
 Tên hiển thị mới; định danh kỹ thuật TraoDoi và lịch sử được giữ nguyên.
 Bộ cài được phát hành riêng với một đường dẫn hiện hành ổn định:
 `D:\TraoDoi-PhatHanh\demo\current\TraoDoi-Setup.exe` trên máy phát hành.
 File gửi người dùng có tên **TraoDoi-Demo-Setup.exe**; shortcut **ClaudeGPT - MÃI LÀ ANH EM** mở ứng dụng đang dùng. Không đổi shortcut cài đặt bản chính thức trên máy chủ dự án.
 Kho Git lưu mã nguồn và tài liệu; các file EXE và cache biên dịch không nằm trong Git.
-Link tải DEMO public duy nhất: [TraoDoi-Demo-Setup.exe](https://github.com/nguyenduytamgithub/claudegpt-demo-exe/raw/refs/heads/codex/downloads/TraoDoi-Demo-Setup.exe). Kho public chỉ chứa file EXE, không có tài liệu, metadata hoặc GitHub Releases. Mã nguồn cả hai nhánh, kênh CHÍNH THỨC `1.x.x` và kho DEMO Releases cũ đều **private**. Phiên bản hiện hành là 0.0.9.
+Link tải DEMO public duy nhất: [TraoDoi-Demo-Setup.exe](https://github.com/nguyenduytamgithub/claudegpt-demo-exe/raw/refs/heads/codex/downloads/TraoDoi-Demo-Setup.exe). Kho public chỉ chứa file EXE, không có tài liệu, metadata hoặc GitHub Releases. Mã nguồn cả hai nhánh, kênh CHÍNH THỨC `1.x.x` và kho DEMO Releases cũ đều **private**. Phiên bản hiện hành là 0.0.10.
 
 ## Yêu cầu
 

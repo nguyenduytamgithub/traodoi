@@ -55,4 +55,12 @@ Phát triển và phát hành bởi NDT. Facebook: nguyenduytam3397.
 Ứng dụng kết nối các phiên Claude và Codex của bạn; không cung cấp tài khoản
 hay thay đổi hạn mức của các dịch vụ đó. Các thư viện đi kèm giữ thông tin
 giấy phép riêng trong THIRD-PARTY-NOTICES.txt của bộ cài.
+
+HẬU TỐ YÊU CẦU
+
+Thảo luận và Chốt có ô tick “Thêm yêu cầu” và nút “Sửa…” riêng.
+Bật: thêm hậu tố vào cuối nội dung gửi đi. Tắt: không tự thêm; chữ bạn tự nhập vẫn giữ.
+Trong Sửa: thay nội dung rồi bấm Lưu; Hủy giữ mẫu cũ. Mẫu mặc định chỉ điền lại ô sửa,
+bấm Lưu mới áp dụng. Lựa chọn được lưu cho lần mở sau, không sửa lịch sử đã gửi.
+Hai phần độc lập; GỬI thường không thêm hậu tố. Mặc định dùng mẫu yêu cầu đã có.
 '''
