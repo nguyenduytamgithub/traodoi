@@ -12,9 +12,9 @@
 
 - [x] Write failing tests for suffix formatting/deduplication, independent persistence and save failure; real Tk fixture controls/editor and real decision/discussion callbacks.
 - [x] Implement the small module and wire controls/callbacks, including existing Vietnamese-input guard on the new editor and decision text.
-- [ ] Check focused tests, UI layout at existing minimum dimensions, whole official suite and independent review. Port exact shared changes to DEMO, run guarded DEMO suite without native trial activation.
-- [ ] Commit/build official1.0.10 and demo0.0.10 from clean source. Audit packages and actual installer fixtures; preserve owner/runtime/history/config backups.
-- [ ] Upgrade/reopen owner's official app, retain current project and histories. Push source privately, publish only DEMO EXE at stable public link, verify anonymous downloaded hash. Record concrete evidence and limitations.
+- [x] Check focused tests, UI layout at existing minimum dimensions, whole official suite and independent review. Port exact shared changes to DEMO, run guarded DEMO suite without native trial activation.
+- [x] Commit/build official1.0.10 and demo0.0.10 from clean source. Audit packages and actual installer fixtures; preserve owner/runtime/history/config backups.
+- [x] Upgrade/reopen owner's official app, retain current project and histories. Push source privately, publish only DEMO EXE at stable public link, verify anonymous downloaded hash. Record concrete evidence and limitations.
 
 ## Test/release constraints
 
@@ -23,3 +23,5 @@
 - Owner authorized upgrades earlier, including no further confirmation; announce before closing the installed GUI. Keep rollback and current newer agent settings.
 - Public repository remains one DEMO EXE and zero GitHub Releases. Official binaries/source stay private.
 - Source/fixture/installer proof is not a live Claude/Codex conversation proof.
+
+Completed evidence: [release record](../../releases/0.0.10.md); private source and release receipts retained.
