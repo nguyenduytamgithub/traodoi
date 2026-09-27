@@ -5,9 +5,13 @@ import re
 import sys
 from traodoi_brand import DISPLAY_NAME
 
-VERSION = "1.0.9"
-RELEASE_DATE = "2026-09-25"
+VERSION = "1.0.10"
+RELEASE_DATE = "2026-09-27"
 RELEASE_NOTES = (
+    'Thảo luận và Chốt có ô bật/tắt yêu cầu riêng, cùng nút Sửa để tùy chỉnh hậu tố.',
+    'Lưu lựa chọn và nội dung cho lần mở sau; Hủy giữ mẫu cũ, Mẫu mặc định khôi phục trong ô sửa.',
+    'Giữ nội dung trao đổi và người được giao việc; không tự chèn lặp hậu tố, không thêm khi tắt.',
+
     "Giữ liên kết của đúng phiên khi Claude chuyển vào worktree cùng repository; hook và join tiếp tục nhận việc của dự án đã ghép.",
     "Không ghép phiên mới, repository khác hoặc nhiều dự án trùng quyền; cửa sổ dự án riêng vẫn được ưu tiên.",
     "Nhật ký vòng đời hook giúp xác định lý do ngừng chờ và lỗi phát sinh.",

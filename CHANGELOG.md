@@ -1,5 +1,12 @@
 # Thay đổi phiên bản
 
+## 1.0.10 — 2026-09-27
+
+- Thảo luận và Chốt có ô bật/tắt yêu cầu riêng, cùng nút Sửa để tùy chỉnh hậu tố.
+- Lưu lựa chọn và nội dung cho lần mở sau; Hủy giữ mẫu cũ, Mẫu mặc định khôi phục trong ô sửa.
+- Giữ nội dung trao đổi và người được giao việc; không tự chèn lặp hậu tố, không thêm khi tắt.
+
+
 ## 1.0.9 — 2026-09-25
 
 - Sửa hook/join mất kết nối khi cùng phiên Claude chuyển cwd từ dự án đã ghép sang linked worktree của cùng repository.

@@ -322,7 +322,11 @@ class TrustedDecisionTests(unittest.TestCase):
         tree = ast.parse(Path(traodoi.__file__).read_text(encoding='utf-8'))
         view = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'cmd_view')
         function = next(n for n in view.body if isinstance(n, ast.FunctionDef) and n.name == name)
-        env = dict(vars(traodoi), **bindings)
+        controls = {'text':traodoi.DISCUSSION_REQUIREMENTS,
+                    'enabled':Mock(get=Mock(return_value=True))}
+        env = dict(vars(traodoi), discussion_suffix=type('Control', (), controls)(),
+                   decision_suffix=type('Control', (), controls)())
+        env.update(bindings)
         exec(compile(ast.Module(body=[function], type_ignores=[]), '<GUI callback>', 'exec'), env)
         return env[name]
 
