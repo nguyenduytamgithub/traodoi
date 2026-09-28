@@ -1,5 +1,12 @@
 # Thay đổi phiên bản
 
+## 1.0.11 — 2026-09-28
+
+- Thử lại có giới hạn khi đọc trạng thái hoặc thay file atomic bị tranh chấp trên Windows; giữ khóa waiter qua lỗi tạm thời. Lỗi kéo dài ở hook trả mã 2, có log và lệnh join thay vì im lặng thoát mã 0.
+- REPORT needs_user/done của agent còn lại được tính vào đánh thức và xuất khi đọc/join, kể cả khi cả hai cùng được giao việc. Báo cáo của chính mình không tự tạo lượt đánh thức mới.
+- Lưu mốc REPORT đã xem riêng sau khi xuất thành công; peek hoặc lỗi xuất không tiêu thụ. Giữ nguyên luật quyết định, report và review; lỗi quyền đọc cursor không bị coi là cursor mới.
+- Đóng gói candidate; chưa thay bộ cài hiện hành hoặc xác nhận luồng Claude Desktop thật.
+
 ## 1.0.10 — 2026-09-27
 
 - Thảo luận và Chốt có ô bật/tắt yêu cầu riêng, cùng nút Sửa để tùy chỉnh hậu tố.

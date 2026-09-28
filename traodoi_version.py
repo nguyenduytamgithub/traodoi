@@ -5,9 +5,13 @@ import re
 import sys
 from traodoi_brand import DISPLAY_NAME
 
-VERSION = "1.0.10"
-RELEASE_DATE = "2026-09-27"
+VERSION = "1.0.11"
+RELEASE_DATE = "2026-09-28"
 RELEASE_NOTES = (
+    'Khôi phục việc chờ Claude khi đọc trạng thái tạm thời bị tranh chấp; lỗi kéo dài có chẩn đoán và lệnh kết nối lại.',
+    'Báo cáo mới của agent còn lại đánh thức đúng phiên, có mốc đã đọc riêng để tránh lặp.',
+    'Giữ nguyên quyền quyết định và review; lỗi đọc cursor không phát lại quyền đã nhận.',
+
     'Thảo luận và Chốt có ô bật/tắt yêu cầu riêng, cùng nút Sửa để tùy chỉnh hậu tố.',
     'Lưu lựa chọn và nội dung cho lần mở sau; Hủy giữ mẫu cũ, Mẫu mặc định khôi phục trong ô sửa.',
     'Giữ nội dung trao đổi và người được giao việc; không tự chèn lặp hậu tố, không thêm khi tắt.',
