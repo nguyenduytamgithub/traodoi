@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import hashlib, json, msvcrt, os, shutil, subprocess
 import tempfile
 import threading
@@ -12,6 +13,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+
+from traodoi_review import review_pending
 
 
 class InvalidStateError(RuntimeError):
@@ -272,7 +275,7 @@ def active_channel(paths, agent, project, session, *, now=None):
 def _channel_events(paths, channel):
     try:
         lines = (paths.home / "threads" / f"{channel}.jsonl").read_text(encoding="utf-8").splitlines()
-    except OSError:
+    except FileNotFoundError:
         return []
     events = []
     for line in lines:
@@ -289,7 +292,6 @@ def _messages(paths, channel):
             if event.get("kind") in {"message", "decision"}]
 
 def _pending_review(paths, agent, channel):
-    from traodoi_review import review_pending
     return review_pending(_channel_events(paths, channel), agent)
 
 def channel_message_count(paths, channel):
@@ -312,8 +314,19 @@ def unread_info(paths, agent, channel, *, now=None):
 def _cursor_position(paths, agent, channel):
     try:
         return int(read_mapping(paths.home / "cursors" / f"{agent}.json").get(channel, 0))
-    except (InvalidStateError, OSError, ValueError, json.JSONDecodeError):
+    except (InvalidStateError, ValueError, json.JSONDecodeError):
         return 0
+
+def report_cursor_key(channel):
+    # ':' cannot occur in a Windows thread filename; keep message indices intact.
+    return f"report:{channel}"
+
+def unread_reports(reports, agent, seen):
+    other = {"claude": "codex", "codex": "claude"}.get(agent)
+    return [report for index, report in enumerate(reports, 1)
+            if other and index > seen and report.get("from") == other
+            and report.get("status") in {"needs_user", "done"}]
+
 def listener_status(paths, agent, project=None, *, baseline=None, wake_error=False,
                     now=None):
     try:
@@ -335,9 +348,29 @@ def listener_status(paths, agent, project=None, *, baseline=None, wake_error=Fal
     except (InvalidStateError, OSError, ValueError, json.JSONDecodeError):
         return "KHÔNG PHẢN HỒI"
 def _unread_upto(paths, agent, channel):
-    if unread_info(paths, agent, channel)[0] or _pending_review(paths, agent, channel):
-        return channel_message_count(paths, channel)
-    return 0
+    # Inspect and freeze one event snapshot, including reports arriving without
+    # a new message or a review offer. Reports never become decision authority.
+    events = _channel_events(paths, channel)
+    messages = [event for event in events if event.get("kind") in {"message", "decision"}]
+    reports = [event for event in events if event.get("kind") == "report"]
+    seen = _cursor_position(paths, agent, channel)
+    report_seen = _cursor_position(paths, agent, report_cursor_key(channel)) if reports else 0
+    unread = [message for index, message in enumerate(messages, 1)
+              if index > seen and message.get("from") != agent]
+    unread.extend(unread_reports(reports, agent, report_seen))
+    pending = review_pending(events, agent)
+    if pending:
+        unread.append(pending["report"])
+    # These identities refer only to objects in this snapshot, not stored IDs.
+    # A later report from ourselves must not advance an already-notified wake.
+    unread_ids = {id(event) for event in unread}
+    revision = upto = 0
+    for event in events:
+        if event.get("kind") in {"message", "decision", "report"}:
+            revision += 1
+            if id(event) in unread_ids:
+                upto = revision
+    return upto
 def session_lock(paths, session):
     path = paths.home / "locks" / (hashlib.sha256(session.encode()).hexdigest() + ".lock")
     path.parent.mkdir(parents=True, exist_ok=True); handle = path.open("a+b")
@@ -619,30 +652,45 @@ def wait_for_unread(paths, project, session, *, timeout=32390, interval=2,
         _notify_hook_trace(trace, "lock_busy")
         return False
     deadline = time.monotonic() + timeout
+    read_failures = 0
     try:
         if holder:
             _notify_hook_trace(trace, "lock_acquired")
         _notify_hook_trace(trace, "waiting", channel=channel, after=after, timeout=timeout)
         while True:
-            if should_continue is not None and not should_continue():
-                _notify_hook_trace(trace, "scheduled")
-                return False
-            current = bound_channel(paths, "claude", project, session, trace=trace)
-            if current is None:
-                return False
-            if channel is not None and current != channel:
-                _notify_hook_trace(trace, "channel_changed", channel=current)
-                after = 0
-            channel = current
-            # Freeze the triggering revision; counting again after releasing the
-            # lock could silently include a message arriving after this wake.
-            upto = _unread_upto(paths, "claude", current) if current else 0
-            if current and (_pending_review(paths, "claude", current) or upto > after):
+            try:
                 if should_continue is not None and not should_continue():
                     _notify_hook_trace(trace, "scheduled")
                     return False
-                _notify_hook_trace(trace, "wake_ready", channel=current, upto=upto)
-                return ClaudeWake(current, upto)
+                current = bound_channel(paths, "claude", project, session, trace=trace)
+                if current is None:
+                    return False
+                if channel is not None and current != channel:
+                    _notify_hook_trace(trace, "channel_changed", channel=current)
+                    after = 0
+                channel = current
+                # Freeze the triggering revision before releasing the lock.
+                upto = _unread_upto(paths, "claude", current) if current else 0
+                if current and (_pending_review(paths, "claude", current) or upto > after):
+                    if should_continue is not None and not should_continue():
+                        _notify_hook_trace(trace, "scheduled")
+                        return False
+                    _notify_hook_trace(trace, "wake_ready", channel=current, upto=upto)
+                    return ClaudeWake(current, upto)
+            except OSError as exc:
+                transient = (isinstance(exc, PermissionError)
+                             or exc.errno in {errno.EACCES, errno.EPERM, errno.EAGAIN, errno.EBUSY}
+                             or getattr(exc, "winerror", None) in {5, 32, 33})
+                remaining = deadline - time.monotonic()
+                if not transient or read_failures >= 5 or remaining <= 0:
+                    raise
+                read_failures += 1
+                _notify_hook_trace(trace, "state_read_retry", attempt=read_failures,
+                                   error_type=type(exc).__name__, errno=exc.errno,
+                                   winerror=getattr(exc, "winerror", None))
+                time.sleep(min(interval, remaining))
+                continue
+            read_failures = 0
             if time.monotonic() >= deadline:
                 _notify_hook_trace(trace, "timeout")
                 return False
@@ -797,7 +845,14 @@ def write_mapping_atomic(
             handle.write("\n")
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temp_path, state_path)
+        for attempt in range(6):
+            try:
+                os.replace(temp_path, state_path)
+                break
+            except PermissionError:
+                if attempt == 5:
+                    raise
+                time.sleep(0.05)
     except BaseException:
         try:
             temp_path.unlink(missing_ok=True)

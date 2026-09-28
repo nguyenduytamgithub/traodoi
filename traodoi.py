@@ -44,9 +44,9 @@ from traodoi_bridge import (InvalidStateError, QueueResult, RuntimePaths,
     clear_project_window_owner,
     consume_project_focus_requests,
     listener_status, project_window_lock, queue_codex_once,
-    read_project_window_owner, remembered_project, request_project_focus,
+    read_project_window_owner, remembered_project, report_cursor_key, request_project_focus,
     save_claude_wake, session_lock, session_project, touch_app, wait_for_project_focus_ack, wait_for_unread,
-    write_mapping_atomic, write_project_window_owner)
+    unread_reports, write_mapping_atomic, write_project_window_owner)
 
 # Kiem thu PHAI tro sang thu muc khac bang bien moi truong TRAODOI_HOME.
 # Da xay ra that 03/09: chay kiem thu thang tren kenh that lam xoa thread,
@@ -1329,16 +1329,13 @@ def _load_cursor(agent):
         with open(_cursor_path(agent), "r", encoding="utf-8") as handle:
             data = json.load(handle)
         return data if isinstance(data, dict) else {}
-    except (OSError, json.JSONDecodeError):
+    except (FileNotFoundError, json.JSONDecodeError):
         return {}
 
 
 def _save_cursor(agent, cursor):
     _ensure_dirs()
-    tmp = _cursor_path(agent) + ".tmp"
-    with open(tmp, "w", encoding="utf-8", newline="\n") as handle:
-        json.dump(cursor, handle, ensure_ascii=False, indent=2)
-    os.replace(tmp, _cursor_path(agent))
+    write_mapping_atomic(_cursor_path(agent), cursor)
 
 
 def _all_thread_ids():
@@ -1604,7 +1601,9 @@ def _render_read(args):
                      or (i > seen and m.get("from") != agent)]
             reply = reply_status(state, agent)
             pending = review_pending(state["events"], agent)
-            if not fresh and not (
+            fresh_reports = unread_reports(state["reports"], agent,
+                int(cursor.get(report_cursor_key(thread_id), 0)))
+            if not fresh and not fresh_reports and not (
                     reply["user_reply_due"] or reply["debate_reply_allowed"] or pending):
                 continue
             if actionable_thread is None and actionable_for(state, agent, seen):
@@ -1646,6 +1645,12 @@ def _render_read(args):
                         print("CẢNH BÁO: không phát TRAODOI_DECISION vì mã việc "
                               f"không hợp lệ: {_display_line(thread_id)}")
                 _print_message(msg)
+            if fresh_reports:
+                print("BÁO CÁO MỚI: chỉ cung cấp thông tin; không cấp thêm quyền "
+                      "thực thi, trao đổi hoặc review.")
+                for report in fresh_reports:
+                    if not pending or report != pending["report"]:
+                        _print_report(report)
             if pending:
                 print("REVIEW MỘT LƯỢT: chỉ đọc/đánh giá và ghi một report review; "
                       "không cấp quyền sửa code, không POST hoặc ACK thay kết quả review.")
@@ -1690,6 +1695,8 @@ def _render_read(args):
             print()
             if not args.peek:
                 cursor[thread_id] = len(state["messages"])
+                if state["reports"]:
+                    cursor[report_cursor_key(thread_id)] = len(state["reports"])
         if not found and not getattr(args, "quiet", False):
             print(legacy_notice() or f"Khong co tin moi cho '{agent}'.")
     return output.getvalue(), agent, cursor, actionable_thread
@@ -1825,6 +1832,8 @@ def cmd_hook(args):
     def finish(reason, code=0):
         trace("exit", reason=reason, code=code)
         return code
+    def notify_join():
+        print(f'[TRAODOI_WAKE] Run: "{sys.executable}" "{os.path.abspath(__file__)}" --home "{BUS}" join --as claude --project "{identity["project"]}" --session "{identity["session"]}"', file=sys.stderr)
     trace("start", listen=bool(args.listen), timeout=args.timeout)
     try:
         payload = json.load(sys.stdin); event = payload.get("hook_event_name")
@@ -1913,10 +1922,15 @@ def cmd_hook(args):
                 trace("receipt_error", **_hook_error_fields(exc))
                 # A storage failure must not disappear in the outer hook guard.
                 print(f"TRAODOI_WAKE_STATE_ERROR: {exc}", file=sys.stderr)
-            print(f'[TRAODOI_WAKE] Run: "{sys.executable}" "{os.path.abspath(__file__)}" --home "{BUS}" join --as claude --project "{project}" --session "{session}"', file=sys.stderr)
+            notify_join()
             return finish("wake", 2)
     except Exception as exc:
         trace("exception", **_hook_error_fields(exc))
+        if identity.get("event") in {"Stop", "SessionStart"}:
+            print("TRAODOI_HOOK_ERROR: Listener stopped; inspect hook-diagnostics.jsonl "
+                  "and run join to check unread work.", file=sys.stderr)
+            notify_join()
+            return finish("exception", 2)
         return finish("exception")
     return finish(wait_reason)
 
