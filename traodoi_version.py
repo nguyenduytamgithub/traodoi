@@ -5,18 +5,18 @@ import re
 import sys
 from traodoi_brand import DISPLAY_NAME
 
-VERSION = "0.0.10"
+VERSION = "0.0.11"
 TRIAL_EDITION = f"demo:{VERSION}"
 RELEASE_LABEL = "DEMO"
 DISPLAY_VERSION = f"{RELEASE_LABEL} v{VERSION}"
-RELEASE_DATE = "2026-09-27"
+RELEASE_DATE = "2026-09-28"
 RELEASE_NOTES = (
-    'Thảo luận và Chốt có ô bật/tắt yêu cầu riêng, cùng nút Sửa để tùy chỉnh hậu tố.',
-    'Lưu lựa chọn và nội dung cho lần mở sau; Hủy giữ mẫu cũ, Mẫu mặc định khôi phục trong ô sửa.',
-    'Giữ nội dung trao đổi và người được giao việc; không tự chèn lặp hậu tố, không thêm khi tắt.',
+    'Claude tiếp tục chờ khi đọc trạng thái gặp lỗi chia sẻ tạm thời; lỗi kéo dài được báo rõ để kiểm tra.',
+    'Báo cáo mới của agent còn lại có thể đánh thức Claude để đọc, nhưng không cấp thêm quyền thực thi.',
+    'Giữ chặn hạn DEMO trước và sau khi chờ, kể cả nhánh khôi phục khi hook gặp lỗi.',
 
     "Kênh DEMO 0.x.x có 48 giờ trải nghiệm, chỉ tính khi ứng dụng mở và máy đang thức.",
-    "Đồng bộ các bản vá chung đến chính thức 1.0.10, gồm kết nối Claude trong worktree của đúng phiên đã ghép.",
+    "Đồng bộ các bản vá chung đến chính thức 1.0.11, gồm kết nối Claude trong worktree của đúng phiên đã ghép.",
     "Claude nhận tin đến giữa lượt khi kết thúc; mốc đánh thức theo đúng phiên và công việc tránh lặp tin.",
     "Nhật ký vòng đời hook ghi lý do thoát và lỗi, không ghi nội dung prompt hay trao đổi.",
     "THẢO LUẬN giữ nguyên nội dung và thêm đầy đủ khối YÊU CẦU đúng một lần.",

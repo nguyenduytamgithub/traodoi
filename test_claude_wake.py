@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import traodoi
 import traodoi_bridge as bridge
+from test_demo_helpers import FakeTrial
 
 
 class ClaudeWakeTests(unittest.TestCase):
@@ -108,6 +109,17 @@ class ClaudeWakeTests(unittest.TestCase):
         self.assertEqual(2,result)
         self.assertIn('TRAODOI_WAKE_STATE_ERROR',error)
         self.assertIn('[TRAODOI_WAKE]',error)
+
+    def test_wait_error_after_trial_expires_does_not_emit_recovery_wake(self):
+        trial = FakeTrial()
+        def expire_then_fail(*args, **kwargs):
+            trial.status_value = FakeTrial('expired').status_value
+            raise PermissionError('fixture contention')
+        with patch.object(traodoi, 'get_demo_trial', return_value=trial), \
+                patch.object(traodoi, 'wait_for_unread', side_effect=expire_then_fail):
+            result, error = self.hook(active=False)
+        self.assertEqual(0, result)
+        self.assertNotIn('[TRAODOI_WAKE]', error)
 
 if __name__=='__main__':
     unittest.main()

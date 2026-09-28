@@ -1,5 +1,11 @@
 # Thay đổi phiên bản
 
+## DEMO 0.0.11 — 2026-09-28
+
+- Đồng bộ bản vá đánh thức Claude từ chính thức 1.0.11: thử lại lỗi đọc trạng thái tạm thời và báo rõ lỗi listener kéo dài.
+- Báo cáo `needs_user` hoặc `done` của agent còn lại được thông báo một lần, không cấp thêm quyền thực thi.
+- Giữ kiểm tra hạn DEMO khi bắt đầu, sau chờ, trước lưu biên nhận và trước recovery wake khi gặp lỗi.
+
 ## 0.0.10 — 2026-09-27
 
 - Thảo luận và Chốt có ô bật/tắt yêu cầu riêng, cùng nút Sửa để tùy chỉnh hậu tố.

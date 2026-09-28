@@ -75,11 +75,17 @@ class HookDiagnosticsTests(unittest.TestCase):
 
     def test_exception_from_wait_is_logged_without_exception_message(self):
         with patch.object(traodoi, 'wait_for_unread', side_effect=OSError(5, 'PRIVATE_ERROR_SENTINEL')):
-            self.assertEqual(0, self.hook()[0])
+            code, error = self.hook()
+        self.assertEqual(2, code)
+        self.assertIn('TRAODOI_HOOK_ERROR', error)
+        self.assertIn('join --as claude', error)
+        self.assertIn('--session "session"', error)
+        self.assertNotIn('PRIVATE_ERROR_SENTINEL', error)
         rows = self.records()
         failure = next(row for row in rows if row['phase'] == 'exception')
         self.assertEqual(('OSError', 5), (failure['error_type'], failure['errno']))
         self.assertNotIn('PRIVATE_ERROR_SENTINEL', json.dumps(rows))
+        self.assertEqual(('exception', 2), (rows[-1]['reason'], rows[-1]['code']))
 
     def test_prompt_body_is_never_logged(self):
         payload = dict(hook_event_name='UserPromptSubmit', cwd=str(self.home), session_id='session',
