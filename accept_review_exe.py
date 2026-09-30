@@ -97,8 +97,8 @@ class ReviewAcceptance(unittest.TestCase):
             self.assertNotIn("TRAODOI_REVIEW_COMMAND=", output)
             self.assertNotIn("TRAODOI_POST_COMMAND=", output)
             self.assertNotIn("TRAODOI_ACK_COMMAND=", output)
-            self.assertNotIn("USER_REPLY_DUE=YES", output)
-            self.assertNotIn("DEBATE_REPLY_ALLOWED=YES", output)
+            self.assertNotIn("USER_REPLY_DUE=YES", output.splitlines())
+            self.assertNotIn("DEBATE_REPLY_ALLOWED=YES", output.splitlines())
 
     def test_done_wakes_consumed_cursor_and_exactly_one_review_ends_offer(self):
         for shell in ("bash", "powershell"):

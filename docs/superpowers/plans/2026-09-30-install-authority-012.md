@@ -17,11 +17,11 @@
 
 - [x] Review độc lập diff `2e885d0..5891472`, ưu tiên quyền mới/ACK/snapshot/giới hạn review và đường cài. Không còn blocker nguồn đã xác nhận; `.local-test/authority-012/preinstall-review.md`. Dry merge cấu hình thực giữ phần không do TraoDoi quản lý.
 - [x] Cập nhật VERSION/RELEASE_DATE/RELEASE_NOTES + CHANGELOG/README và test danh tính 1.0.12. Full suite 427 tests, OK, 155.852s, exit 0; `.local-test/authority-012/source-final-green.txt`. Log trước đó còn giữ: chỉ fail assertion số 1.0.11 cũ.
-- [ ] Dùng pipeline snapshot có sẵn, phiên bản 1.0.12, build ra `D:/TraoDoi-PhatHanh/candidates/1.0.12`. Đối chiếu hash Git/snapshot/working tree, manifest runtime và resource của CLI/GUI/Setup. Không thay bytes candidate cũ.
-- [ ] Nghiệm thu EXE cô lập: Chat không ACK được, Discussion intent/peek/giả/lịch sử, frozen snapshot/duplicate, report/wake Windows, review. Kiểm Setup thật trong layout tạm giữ cấu hình/lịch sử. Không cài thật trước khi đạt.
-- [ ] Backup dữ liệu/home và cấu hình + giữ runtime 1.0.10; ghi hash. Đóng riêng GUI TraoDoi có đúng đường dẫn; chạy Setup 1.0.12 /S. Lỗi thì giữ bằng chứng, không lặp mù; xác minh rollback trước xử lý tiếp.
-- [ ] Xác minh app đã cài: hash manifest trùng candidate, cả hai launcher verify, managed guidance/hooks giữ phần ngoài marker; lịch sử còn nguyên. Cập nhật bộ cài `current` nội bộ sau nghiệm thu, mở GUI mới theo đúng dự án đang dùng. Ghi chính xác bằng chứng runtime/kết nối, phần Desktop wake chưa chứng minh và cách nạp lại hook.
-- [ ] Lưu báo cáo release/install, commit kết quả, bàn giao phiên bản/đường dẫn rollback và giới hạn. Không push/publish.
+- [x] Snapshot commit `83c32e9bd6b10d73b5f99f04354682f2207c127b`, build 237.62s; runtime `22eff91cbe6a7d90fb5b1e69`, 953/953 file khớp. Package/privacy/compiler audit đạt; cả ba PE có version số `1.0.12.0`. Candidate cũ giữ nguyên.
+- [x] EXE cô lập: join 9 test, transport 5 test, Discussion, report/Windows contention, Claude wake/worktree và review 2 test đều đạt. Setup thật: cài mới 1.0.10, nâng 1.0.12, cài lại, từ chối hạ về 1.0.10, cài mới 1.0.12; giữ dữ liệu và 7 artifact của máy chủ. Lỗi test review đọc nhầm banner đã sửa đúng cột metadata, 3 regression tests đạt; giữ toàn bộ log đỏ. Không đổi runtime/Setup sau build.
+- [x] Backup `D:/TraoDoi-PhatHanh/rollback/1.0.10-before-1.0.12-20260930-225210`: runtime + 317 file dữ liệu + 4 cấu hình; snapshot bổ sung ngay trước Setup. Đóng GUI bằng CloseMainWindow, không kill Claude/Codex/hook. Setup 1.0.12 /S exit 0.
+- [x] Bản đã cài khớp manifest candidate, cả hai launcher verify exit 0; 11 history file giữ nguyên tiền tố, 4 file cấu hình/preferences/bindings giữ nguyên, managed guidance/hooks khớp merge đã kiểm. `current` nội bộ lên 1.0.12; GUI PID 63104 đúng Salework/thread cũ, title có v1.0.12, Responding=True. EXE đã cài chạy join acceptance 9/9 trên bus tạm, exit 0.
+- [x] Báo cáo `docs/releases/1.0.12.md` và commit bàn giao. Không push hoặc công bố qua mạng; chỉ cập nhật bộ cài current trên máy.
 
 ## Baseline
 
@@ -29,4 +29,4 @@ Trước cài: runtime 1.0.10/build `3e935aa5ea47c1ec9b12cea1`. GUI PID 30048, �
 
 ## Kết quả
 
-Review và full suite đạt. Chuẩn bị build snapshot từ commit metadata; chưa thay bản cài.
+Đã cài và mở lại bản chính thức 1.0.12. Automatic Desktop wake sau nâng cấp chưa được chứng minh bằng một lượt đối đáp live; không dùng GUI heartbeat hoặc synthetic hook làm bằng chứng đó. Nghiệm thu Desktop trước cài là manual source join, đã ghi riêng trong diagnostics. Các phiên mở trước khi nâng cấp cần nạp hướng dẫn/hook mới; không tự đóng Claude/Codex của người dùng.
