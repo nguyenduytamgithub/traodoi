@@ -20,7 +20,7 @@
 - [x] Sửa đồng bộ `install.py::_codex_block_command`, `context_banner` cho cả Claude/Codex, wake `traodoi_bridge.py`, README và hướng dẫn. Owner reply bắt buộc dù DEBATE=NO; thiếu thông tin phản hồi rõ; Thảo luận điều tra+phản biện có chứng cứ; CHỐT mới cấp thực thi.
 - [x] Cập nhật test cũ khóa hành vi ACK im lặng và fixture Thảo luận dùng intent tường minh; lệnh chuẩn full suite 427/427, exit 0. Giữ log các lần lỗi.
 - [x] Review độc lập các biên quyền/snapshot; hai finding đã sửa, reviewer kiểm lại 16/16 và probe chỉ số thành công.
-- [ ] Hoàn tất actual flow **cả Codex lẫn Claude Desktop** trên project/bus thử. Phía Codex có đọc/probe/POST thật; Claude chờ người dùng chuyển lời nhờ ở `CLAUDE-DESKTOP-TEST.txt`. Chưa có bằng chứng auto wake/phiên Desktop tự chọn bus.
+- [x] Actual flow **Codex và Claude Desktop** trên project/bus thử: cả hai có Chat hữu hình và đọc/probe/POST Discussion; Claude phản biện, Codex kiểm lại và đáp. Đối chiếu receipt/file/hash trong báo cáo diagnostics. Phạm vi chỉ manual join bằng ID thử; chưa có bằng chứng auto wake/phiên Desktop tự chọn bus.
 - [x] Báo riêng source/test/build/install/live trong `docs/diagnostics/2026-09-30-discussion-chat-authority.md`; bàn giao nguồn+test+plan bằng commit có Co-Authored-By. Phần live chưa hoàn tất ghi rõ, không suy từ test xanh.
 
 ## Phối hợp
@@ -34,6 +34,6 @@ Review độc lập `authority_review` phát hiện hai lỗi: GUI khóa THẢO 
 - Runtime 1.0.10 khớp 953 file manifest. Các hàm phân quyền/ACK liên quan giống commit biên nhận e6a7efd và baseline 2e885d0; `_render_read` khác do vá wake trước. Không tuyên bố hai build hoàn toàn tương đương.
 - 115 test liên quan + 17 test delivery qua. Full suite lần đầu 425 test: 9 failure/5 error, gồm assertion template cũ, fixture ACK owner cũ, một lỗi test writer mới dùng sai kiểu, và INSTALL.cmd fallback cần kiểm lại riêng. Giữ nguyên log lỗi; không coi full suite đã qua.
 - Kết quả cuối: full suite **427/427, OK, exit 0** (163.501s, `full-final.txt`). Ca INSTALL.cmd giả qua ngoài sandbox, thất bại trong sandbox cả Python 3.13/3.14; không sửa mã launcher. Sau tối ưu tính discussion một lần/thread, nhóm protocol **93/93, OK, exit 0** (`final-protocol.txt`).
-- Bus `.local-test/discussion-authority/desktop/bus` có hai project Chat/Discussion dữ liệu giả. Codex đã đọc/chạy probe thật và gửi hai POST qua launcher sinh sẵn, receipt exit 0 (22:21:12/13 ngày 30/09). Claude Desktop chưa xác minh, đã gửi user lời nhờ. Session thử là ID thay thế; không chứng minh hook/wake tự động.
+- Bus `.local-test/discussion-authority/desktop/bus` có hai project Chat/Discussion dữ liệu giả. Codex gửi hai POST đầu (22:21:12/13), Claude có hai receipt khớp readback (22:26:53/22:30:07), Codex kiểm và đáp lại (22:32:08). Có output probe và 8 hash fixture nguyên vẹn. Session thử là ID thay thế; không chứng minh hook/wake tự động.
 - Helper `desktop_presence.py` chỉ giữ trạng thái hai project fixture tối đa một giờ; không queue agent hoặc chạm bus thật. Dừng bằng file `desktop/stop-presence` khi xong.
 - Chưa build, cài, publish hoặc push trong task này.

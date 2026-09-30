@@ -72,11 +72,24 @@ và kết quả điều tra Discussion qua đúng launcher sinh sẵn: exit 0, r
 `desktop-discussion-20260930 from=codex through=1` lúc 22:21:13 ngày 30/09/2026.
 Readback xác nhận hai bài đã lưu. File chứng cứ: `desktop/codex-evidence.json`.
 
-**Chưa nghiệm thu xong với Claude Desktop.** Người dùng đã nhận câu nhờ Claude
-đọc `CLAUDE-DESKTOP-TEST.txt` trong thư mục evidence. Không yêu cầu login CLI
-riêng. Chỉ coi hoàn thành khi có thao tác đọc/probe thật, phản biện và hai
-receipt của Claude được đối chiếu với bus. Session ID thay thế của fixture chỉ
-chứng minh manual source join; không chứng minh hook/wake Desktop tự động.
+**Hai ca manual qua Claude Desktop đã có bằng chứng.** Người dùng chuyển quy
+trình `CLAUDE-DESKTOP-TEST.txt` vào Claude Desktop; Claude lưu output join/probe,
+exit code và receipt trong `desktop/claude-evidence.txt`. Đã đối chiếu với JSONL:
+- Chat: `from=claude through=2`, 22:26:53 ngày 30/09; trả lời hữu hình dù
+  `USER_REPLY_DUE=YES`, `DEBATE_REPLY_ALLOWED=NO`.
+- Discussion: `from=claude through=2`, 22:30:07; nhận grant read_only không có
+  decision, đọc code/log và chạy probe trong bộ nhớ, phản biện bộ ca Codex.
+- Codex tự kiểm lại ba probe bổ sung và gửi lượt đối chiếu `through=3` lúc
+  22:32:08, receipt exit 0. Chỉ ra chính xác hai ca khoảng trắng giữa/NFC–NFD
+  không bắt được casefold; ca hoa/thường mới bắt được. Không dựng bất đồng giả.
+- Cả 8 file fixture của hai project giữ nguyên SHA-256. Không sửa sản phẩm
+  hoặc fixture trong phiên Thảo luận. Đã có phản hồi Chat của cả hai và đối chiếu
+  hai chiều trong Discussion; không chỉ là assertion chuỗi/test tự động.
+
+Session ID thay thế của fixture chỉ chứng minh **manual source join qua Desktop**;
+không chứng minh hook/wake Desktop tự động. Không yêu cầu đăng nhập CLI riêng.
+Chứng cứ lượt đối chiếu: `desktop/codex-rebuttal-evidence.json`. Helper giữ trạng
+thái fixture được yêu cầu dừng sau khi đối chiếu xong, không để chạy nền vô hạn.
 
 Các bộ cài candidate 1.0.11/0.0.11 đã có trước task này chưa chứa sửa đổi này.
 Bản đang cài vẫn chưa được nâng cấp bởi task này. Không đồng nhất test nguồn,
