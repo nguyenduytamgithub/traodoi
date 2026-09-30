@@ -16,6 +16,12 @@ Phát triển và phát hành bởi NDT. Ứng dụng giúp Claude và Codex cù
 4. Đóng và mở lại các phiên Claude đang chạy. Mở phiên Claude và Codex cho cùng dự án, tương tác trực tiếp để kết nối, rồi kiểm tra trạng thái trong app.
 5. Bấm **HƯỚNG DẪN** để xem quy trình gửi, thảo luận, chốt và đọc báo cáo.
 
+Bộ cài sinh hướng dẫn kết nối Codex và banner dùng chung với Claude từ mã nguồn.
+GỬI yêu cầu phản hồi hữu hình; THẢO LUẬN giao điều tra chỉ đọc có bằng chứng;
+CHỐT mới giao thay đổi theo phạm vi và người thực hiện. Không sửa riêng hướng dẫn
+của một máy để thay cho cập nhật bộ cài. Thảo luận lưu từ bản cũ chỉ có tiền tố văn
+bản không được tự nâng thành quyền mới; hãy dùng nút THẢO LUẬN cho yêu cầu mới.
+
 Bản này không có dùng thử 48 giờ, mã kích hoạt hay khóa theo thời gian. Tên hiển thị mới vẫn dùng dữ liệu TraoDoi cũ.
 
 ## Nếu cần hỗ trợ

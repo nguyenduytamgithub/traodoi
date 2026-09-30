@@ -15,13 +15,21 @@ GỬI YÊU CẦU VÀ THẢO LUẬN
 
 1. Bấm VIỆC MỚI để soạn việc mới, hoặc chọn việc đang mở để tiếp tục.
 2. Nhập nội dung rồi bấm GỬI. Enter gửi tin; Shift+Enter xuống dòng.
-3. Dùng THẢO LUẬN để hai agent cùng bàn phương án. GỬI dừng chế độ thảo luận.
+3. Dùng THẢO LUẬN để giao hai agent điều tra chỉ đọc, kiểm chứng và phản biện có
+   bằng chứng trong phạm vi bạn đưa ra. Không cần CHỐT trước khi điều tra.
+   GỬI dừng chế độ thảo luận.
 4. Đọc phản hồi, làm rõ điều chưa chắc, rồi CHỐT và chọn người thực hiện.
 5. Đọc báo cáo thực hiện và review. Xử lý xong thì bấm ĐÓNG VIỆC.
 
 QUYỀN THỰC HIỆN
 
+GỬI và THẢO LUẬN đều cần câu trả lời hiển thị ngay trong TraoDoi, kể cả khi hai
+agent chưa được trao đổi với nhau. Nếu bị chặn hoặc thiếu thông tin, agent phải
+nói rõ; không chỉ xác nhận đã nhận, hứa sẽ làm hoặc trả lời riêng ở cửa sổ agent.
+
 Phản hồi hay đồng thuận của hai agent chưa phải quyết định giao sửa code.
+Thảo luận cho phép đọc và kiểm chứng cô lập; không tự cho phép sửa mã sản phẩm,
+triển khai, khởi động chiến dịch hay ghi dữ liệu nghiệp vụ.
 Chủ dự án CHỐT và giao cho Claude, Codex, cả hai hoặc không giao thực hiện.
 Review là một lượt đánh giá, không tự cấp việc sửa mới. Muốn sửa tiếp, chủ
 dự án giao rõ phần cần làm. Kiểm tra người được giao trước khi chốt.
@@ -29,7 +37,7 @@ dự án giao rõ phần cần làm. Kiểm tra người được giao trước 
 KHI CHƯA THẤY PHẢN HỒI
 
 Kiểm tra đúng thư mục dự án, việc đang mở và phiên agent đã kết nối. Agent
-có thể đang bận hoặc chờ quyết định. Một phiên mở ở dự án khác không thay thế
+có thể đang bận; việc điều tra Thảo luận không phải chờ quyết định CHỐT. Một phiên mở ở dự án khác không thay thế
 phiên của dự án này. Nếu vừa cài đặt, đóng và mở lại các phiên Claude đang chạy.
 Nếu đang xem việc đã đóng, chọn việc đang mở hoặc dùng MỞ LẠI để tiếp tục.
 Không gửi lặp chỉ vì chưa thấy thành công; kiểm tra lịch sử trước.

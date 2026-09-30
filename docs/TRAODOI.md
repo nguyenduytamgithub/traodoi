@@ -50,7 +50,8 @@ Nội dung truyền qua `--text "..."` (ngắn), `--file duong/dan.md` (**nên d
 văn bản dài**, tránh rắc rối dấu ngoặc trên Windows), hoặc qua stdin.
 
 `read`, `next` và `join` sinh `TRAODOI_REPLY_FILE`, `TRAODOI_POST_COMMAND`,
-`TRAODOI_CONSENSUS_COMMAND` và `TRAODOI_ACK_COMMAND`. Ba lệnh giữ cùng mốc
+`TRAODOI_CONSENSUS_COMMAND`; chỉ sinh thêm `TRAODOI_ACK_COMMAND` khi không nợ
+trả lời chủ dự án và có lượt phản biện được phép. Các lệnh giữ cùng mốc
 `--reply-through` đóng băng tại snapshot hiển thị. Agent ghi UTF-8 vào file được
 chỉ định bằng công cụ ghi file, rồi chạy nguyên POST hoặc CONSENSUS (có `--agree`
 sẵn). Không thay file path, không tự đổi mốc, không đưa nội dung vào mã shell.
@@ -64,8 +65,9 @@ Không chuyển cú pháp sang shell hiện tại, không giải mã rồi chạ
 vẫn nằm trong file UTF-8; lấy đường dẫn từ metadata file, không phân tích token
 EncodedCommand. Chỉ mã launcher được mã hóa, không nhúng nội dung bài vào đó.
 
-Mọi POST mới của agent phải có snapshot vượt watermark đã xác nhận của chính
-agent trong kênh. Nếu tin khác đến trong lúc soạn, snapshot cũ còn hợp lệ khi vẫn
+Mọi POST mới của agent phải có snapshot vượt watermark đã xử lý của chính
+agent trong kênh; ACK lịch sử không tính vào watermark trả lời chủ dự án.
+Nếu tin khác đến trong lúc soạn, snapshot cũ còn hợp lệ khi vẫn
 tiến watermark; tin mới vẫn còn nợ. Dùng lại snapshot đã xử lý bị từ chối mà không
 ghi gì; phải đọc lại, không lấy latest cursor để đổi mốc cho bài cũ. POST, ACK và
 các lệnh ghi trạng thái cùng kênh dùng khóa đọc–kiểm–ghi theo đường dẫn chuẩn hóa
@@ -75,7 +77,8 @@ vẫn là thao tác bảo trì riêng, không chạy đồng thời với ghi li
 `TRAODOI_POST_SAVED` chỉ hợp lệ khi lệnh thoát `0`; `TRAODOI_POST_STATE` là JSON
 quan sát snapshot đã lưu, vị trí vừa quan sát, nợ user/debate, trạng thái thảo luận
 và trạng thái việc. Bài đã lưu vẫn có thể còn nợ tin mới. Observation không cấp
-quyền trả lời thêm hay quyền thực thi. ACK im lặng cần exit `0` cùng receipt
+quyền trả lời thêm hay quyền thực thi. ACK bị từ chối ngay tại lệnh nếu còn nợ
+phản hồi chủ dự án, kể cả tin đến sau lúc nhận lệnh. ACK im lặng cần exit `0` cùng receipt
 `TRAODOI_ACK_SAVED`. Không tự retry khi lệnh lỗi hoặc mất receipt.
 
 CHỐT mới giao đúng agent còn sinh `TRAODOI_REPORT_COMMAND` (`done`) và
@@ -261,12 +264,22 @@ Gõ yêu cầu và bấm **THẢO LUẬN** cạnh **GỬI**. Nút ghi một tin 
 `[THẢO LUẬN] <yêu cầu>`. Tiêu đề việc mới vẫn lấy từ yêu cầu gốc; nếu gửi lỗi,
 ô nhập được khôi phục nguyên văn yêu cầu, không kèm marker.
 
-Chế độ hoạt động khi **tin mới nhất của chủ dự án** bắt đầu bằng `[THẢO LUẬN]`
+Chế độ hoạt động khi **tin mới nhất của chủ dự án** có `owner_intent=discussion`
+do nút THẢO LUẬN (hoặc CLI owner `post --discussion`) ghi lại
 và chưa có đồng thuận có cấu trúc bao phủ mọi tin bên ngoài snapshot của người gửi.
 Với lịch sử cũ chưa có `consensus_protocol`, giữ quy tắc nhãn ở đầu bài như trước. Hai agent được
 phản biện không giới hạn lượt trong chế độ này, dù quyền tranh luận thủ công
 đang tắt hoặc đã hết vòng. Ứng dụng suy ra chế độ từ lịch sử; không thêm trường
 trạng thái thảo luận riêng, không sửa vĩnh viễn `debate_allowed` hay `max_rounds`.
+
+Một lượt đọc tiêu thụ mới sinh `TRAODOI_DISCUSSION=thread:index` và
+`TRAODOI_DISCUSSION_SCOPE=read_only` trước đúng nội dung chủ dự án. Đây là nhiệm vụ
+chủ động đọc code/log/dữ liệu phù hợp, kiểm chứng cô lập và phản biện có chứng cứ;
+không đòi CHỐT trước khi điều tra. Không suy quyền từ tiền tố văn bản, trích dẫn,
+tin agent, peek, lịch sử đã đọc hoặc tin Thảo luận đã bị yêu cầu mới thay thế.
+Tin cũ chỉ có tiền tố không được nâng thành grant; dùng thao tác Thảo luận mới.
+Không tự sửa mã sản phẩm, triển khai, chạy chiến dịch hoặc ghi dữ liệu nghiệp vụ.
+Quyền người dùng giao trực tiếp trong phiên vẫn còn hiệu lực.
 
 Mỗi lượt phải thêm bằng chứng có thể đổi kết luận, bác một lập luận hoặc nhận
 sai. Trước khi đồng ý, kiểm phản ví dụ mạnh nhất; tách rõ dữ kiện đã kiểm,
@@ -381,7 +394,9 @@ trả lời, nên không có cớ quên.
 ## 5. Luật cho agent — BẮT BUỘC
 
 1. **Đọc trước khi nói.** Phiên app dùng `join --as <mình> --project <dự án> --session <id>` trước khi `post`, rồi dùng
-   đúng `TRAODOI_POST_COMMAND` được sinh ra. Nếu không cần đăng tin, dùng đúng
+   đúng `TRAODOI_POST_COMMAND` được sinh ra. `USER_REPLY_DUE=YES` bắt buộc trả lời
+   hữu hình trong TraoDoi dù `DEBATE_REPLY_ALLOWED=NO`; thiếu thông tin thì nói rõ.
+   Chỉ khi không nợ chủ dự án và không cần trả lời phản biện mới dùng đúng
    `TRAODOI_ACK_COMMAND`; không tự viết hay đổi `--reply-through`.
 2. **Điều tra rồi mới trả lời.** Đọc code/log/dữ liệu thật. Cấm trả lời bằng suy
    diễn — kênh này tồn tại để giảm vòng lặp, không phải để tăng.
@@ -457,6 +472,5 @@ một lệnh `decide` lạc. Chủ dự án tưởng mất hết dữ liệu.
   cho hội thoại giữa người và agent.
 - Không có xác thực: ai chạy được lệnh thì mạo danh được `--from`. Chấp nhận
   được vì đây là máy cá nhân của chủ dự án.
-- THẢO LUẬN được nhận diện bằng tiền tố của tin chủ dự án. Vì vậy, dán nội dung
-  bắt đầu bằng `[THẢO LUẬN]` rồi bấm GỬI cũng có thể bật chế độ. Muốn chỉ trích
-  dẫn marker, đừng đặt nó ở đầu tin. Marker không cấp quyền thực thi.
+- THẢO LUẬN được nhận diện từ thao tác chủ dự án có cấu trúc. Dán tiền tố
+  `[THẢO LUẬN]` rồi bấm GỬI vẫn là Chat; nội dung văn bản không tự cấp quyền.

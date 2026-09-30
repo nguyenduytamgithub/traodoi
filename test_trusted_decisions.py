@@ -271,21 +271,21 @@ class TrustedDecisionTests(unittest.TestCase):
     def test_discussion_history_stops_on_user_interrupt_or_agent_agreement(self):
         self.assertTrue(callable(getattr(traodoi, 'discussion_active', None)), 'missing discussion state')
         self.assertFalse(traodoi.discussion_active(self.state()))
-        for sender, text, expected in (
-            ('claude', '[THẢO LUẬN] không phải chủ', False),
-            ('user', '[THẢO LUẬN] kiểm chứng', True),
-            ('codex', 'Có bằng chứng mới', True),
-            ('user', 'Dừng để hỏi thêm', False),
-            ('user', '[THẢO LUẬN] tiếp', True),
-            ('claude', '[ĐỒNG THUẬN] CHỐT: đề nghị', False),
-            ('codex', 'Thêm chi tiết', False),
+        for sender, text, intent, expected in (
+            ('claude', '[THẢO LUẬN] không phải chủ', None, False),
+            ('user', '[THẢO LUẬN] kiểm chứng', 'discussion', True),
+            ('codex', 'Có bằng chứng mới', None, True),
+            ('user', 'Dừng để hỏi thêm', 'chat', False),
+            ('user', '[THẢO LUẬN] tiếp', 'discussion', True),
+            ('claude', '[ĐỒNG THUẬN] CHỐT: đề nghị', None, False),
+            ('codex', 'Thêm chi tiết', None, False),
         ):
-            self.append(kind='message', text=text, **{'from': sender})
+            self.append(kind='message', text=text, owner_intent=intent, **{'from': sender})
             self.assertEqual(expected, traodoi.discussion_active(self.state()))
 
     def test_discussion_posts_bypass_caps_and_permissions_without_mutating_them(self):
         self.append(kind='meta_update', max_rounds=1, debate_allowed=False)
-        self.cli('post', 'work', '--from', 'user', '--text', '[THẢO LUẬN] rà kỹ')
+        self.cli('post', 'work', '--from', 'user', '--discussion', '--text', '[THẢO LUẬN] rà kỹ')
         for number in range(4):
             for sender in ('codex', 'claude'):
                 with self.subTest(number=number, sender=sender):
@@ -309,9 +309,9 @@ class TrustedDecisionTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.cli('post', 'work', '--from', 'codex', '--text', 'Bị chặn')
 
-    def test_discussion_banner_is_conditional_and_never_grants(self):
+    def test_discussion_banner_is_conditional_and_never_grants_execution(self):
         self.assertNotIn('[ĐỒNG THUẬN]', traodoi.context_banner(self.state()))
-        self.append(kind='message', text='[THẢO LUẬN] xem', **{'from': 'user'})
+        self.append(kind='message', text='[THẢO LUẬN] xem', owner_intent='discussion', **{'from': 'user'})
         banner = traodoi.context_banner(self.state())
         for fragment in ('[ĐỒNG THUẬN]', 'BẰNG CHỨNG', 'ĐÃ LOẠI', 'CHƯA CHẮC',
                          'CHỦ DỰ ÁN CẦN LÀM', 'GỬI'):
@@ -340,13 +340,14 @@ class TrustedDecisionTests(unittest.TestCase):
                                 root=Mock())
         return send, say, state_ref
 
-    def test_discussion_button_reuses_sender_and_marks_only_payload(self):
+    def test_discussion_button_records_intent_alongside_unchanged_payload(self):
         send, say, state = self.say_scene()
         self.assertIn('discussion', __import__('inspect').signature(send).parameters)
         send(discussion=True)
         self.assertEqual('[THẢO LUẬN]\nNội dung của chủ\n\n' + EXPECTED_DISCUSSION_REQUIREMENTS,
                          self.state()['messages'][-1]['text'])
         self.assertEqual(2, len(self.state()['messages']))
+        self.assertEqual('discussion', self.state()['messages'][-1]['owner_intent'])
         say.insert.assert_not_called()
         source = Path(traodoi.__file__).read_text(encoding='utf-8')
         self.assertIn('text="THẢO LUẬN"', source)
@@ -362,6 +363,7 @@ class TrustedDecisionTests(unittest.TestCase):
         self.assertEqual(1, len(created))
         new = traodoi.fold(traodoi._read_events(created.pop()))
         self.assertEqual(original[:48], new['title'])
+        self.assertEqual('discussion', new['messages'][0]['owner_intent'])
         self.assertEqual('[THẢO LUẬN]\n' + original + '\n\n' + EXPECTED_DISCUSSION_REQUIREMENTS,
                          new['messages'][0]['text'])
 

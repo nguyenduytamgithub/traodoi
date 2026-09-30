@@ -109,7 +109,7 @@ class ReplyAttributionStateTests(unittest.TestCase):
 
         self.assertEqual(1, len(state["messages"]))
         self.assertEqual(1, state["reply_acks"]["codex"])
-        self.assertFalse(traodoi.reply_status(state, "codex")["user_reply_due"])
+        self.assertTrue(traodoi.reply_status(state, "codex")["user_reply_due"])
 
     def test_legacy_history_keeps_positional_reply_fallback(self):
         state = self.state(
@@ -182,6 +182,12 @@ class TraoDoiCliTestCase(unittest.TestCase):
 
 
 class ReplyCommandTests(TraoDoiCliTestCase):
+    def peer_reply_pending(self, thread):
+        self.run_cli("post", thread, "--from", "codex", "--reply-through", "1",
+                     "--text", "Visible answer to the owner")
+        self.run_cli("post", thread, "--from", "claude", "--reply-through", "2",
+                     "--text", "Peer point for Codex")
+
     def metadata_line(self, output, name):
         return next(
             line for line in output.splitlines()
@@ -190,13 +196,14 @@ class ReplyCommandTests(TraoDoiCliTestCase):
 
     def test_join_freezes_same_reply_through_in_post_and_ack_commands(self):
         thread = self.new_thread()
+        self.peer_reply_pending(thread)
 
         joined = self.join(thread)
 
         post = self.metadata_line(joined.stdout, "TRAODOI_POST_COMMAND")
         ack = self.metadata_line(joined.stdout, "TRAODOI_ACK_COMMAND")
-        self.assertIn("--reply-through 1", command_source(post))
-        self.assertIn("--reply-through 1", command_source(ack))
+        self.assertIn("--reply-through 3", command_source(post))
+        self.assertIn("--reply-through 3", command_source(ack))
 
     def test_stale_post_does_not_acknowledge_message_arriving_after_join(self):
         thread = self.new_thread()
@@ -216,19 +223,20 @@ class ReplyCommandTests(TraoDoiCliTestCase):
         self.assertEqual(2, status["reply_through_required"])
         self.assertEqual(1, state["messages"][-1]["reply_through"])
 
-    def test_ack_is_durable_silent_and_clears_debt(self):
+    def test_ack_is_durable_silent_and_clears_only_peer_debt(self):
         thread = self.new_thread()
+        self.peer_reply_pending(thread)
         self.join(thread)
 
         acked = self.run_cli(
-            "ack", thread, "--from", "codex", "--reply-through", "1",
+            "ack", thread, "--from", "codex", "--reply-through", "3",
         )
 
         self.assertIn("TRAODOI_ACK_SAVED", acked.stdout)
         events = self.events(thread)
         self.assertEqual("reply_ack", events[-1]["kind"])
         state = traodoi.fold(events)
-        self.assertEqual(1, len(state["messages"]))
+        self.assertEqual(3, len(state["messages"]))
         self.assertFalse(traodoi.reply_status(state, "codex")["user_reply_due"])
         repeated = self.run_cli(
             "join", "--as", "codex", "--project", str(self.home),
@@ -238,9 +246,10 @@ class ReplyCommandTests(TraoDoiCliTestCase):
 
     def test_ack_leaves_an_operational_audit_event(self):
         thread = self.new_thread("ack-audit")
+        self.peer_reply_pending(thread)
 
         self.run_cli(
-            "ack", thread, "--from", "codex", "--reply-through", "1",
+            "ack", thread, "--from", "codex", "--reply-through", "3",
         )
 
         audit = (self.home / "events.log").read_text(encoding="utf-8")
@@ -252,7 +261,8 @@ class ReplyCommandTests(TraoDoiCliTestCase):
         thread = self.new_thread("repeat-debate")
         self.join(thread)
         self.run_cli(
-            "ack", thread, "--from", "codex", "--reply-through", "1",
+            "post", thread, "--from", "codex", "--reply-through", "1",
+            "--text", "Visible answer to the owner",
         )
         self.run_cli(
             "post", thread, "--from", "claude", "--reply-through", "1",
@@ -270,13 +280,14 @@ class ReplyCommandTests(TraoDoiCliTestCase):
 
         for delivery in (first.stdout, repeated.stdout):
             self.assertIn("DEBATE_REPLY_ALLOWED=YES", delivery)
-            self.assertIn("--reply-through 2", command_source(self.metadata_line(delivery, "TRAODOI_POST_COMMAND")))
+            self.assertIn("--reply-through 3", command_source(self.metadata_line(delivery, "TRAODOI_POST_COMMAND")))
 
     def test_old_snapshot_post_leaves_later_agent_debate_due(self):
         thread = self.new_thread("debate-race")
         self.join(thread)
         self.run_cli(
-            "ack", thread, "--from", "codex", "--reply-through", "1",
+            "post", thread, "--from", "codex", "--reply-through", "1",
+            "--text", "Visible answer to the owner",
         )
         self.run_cli(
             "post", thread, "--from", "claude", "--reply-through", "1",
@@ -287,12 +298,12 @@ class ReplyCommandTests(TraoDoiCliTestCase):
             "--session", "codex-1",
         )
         self.run_cli(
-            "post", thread, "--from", "claude", "--reply-through", "2",
+            "post", thread, "--from", "claude", "--reply-through", "3",
             "--text", "Claude point arriving after the snapshot",
         )
 
         self.run_cli(
-            "post", thread, "--from", "codex", "--reply-through", "2",
+            "post", thread, "--from", "codex", "--reply-through", "3",
             "--text", "Codex answer prepared from the old snapshot",
         )
 
@@ -300,13 +311,14 @@ class ReplyCommandTests(TraoDoiCliTestCase):
             traodoi.fold(traodoi._read_events(thread)), "codex",
         )
         self.assertTrue(status["debate_reply_allowed"])
-        self.assertEqual(3, status["reply_through_required"])
+        self.assertEqual(4, status["reply_through_required"])
 
     def test_ack_without_reply_obligation_is_rejected_before_append(self):
         thread = self.new_thread("ack-without-debt")
         self.join(thread)
         self.run_cli(
-            "ack", thread, "--from", "codex", "--reply-through", "1",
+            "post", thread, "--from", "codex", "--reply-through", "1",
+            "--text", "Visible answer to the owner",
         )
         path = self.home / "threads" / f"{thread}.jsonl"
         before = path.read_bytes()
@@ -323,9 +335,10 @@ class ReplyCommandTests(TraoDoiCliTestCase):
 
     def test_ack_append_failure_prints_no_success_receipt(self):
         thread = self.new_thread("ack-write-failure")
+        self.peer_reply_pending(thread)
         output = io.StringIO()
         args = argparse.Namespace(
-            thread=thread, sender="codex", reply_through=1,
+            thread=thread, sender="codex", reply_through=3,
         )
 
         with patch.object(traodoi, "_append", side_effect=OSError("disk full")), \

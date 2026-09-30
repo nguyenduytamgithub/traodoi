@@ -94,6 +94,15 @@ class ShellTransportMixin:
     def records(self, path):
         return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
+    def peer_ack_offer(self, thread):
+        path, _ = self.new_thread(thread)
+        self.run_cli('allow', thread, '--by', 'user')
+        self.run_cli('post', thread, '--from', 'codex', '--reply-through', '1', '--text', 'Owner answer')
+        self.run_cli('post', thread, '--from', 'claude', '--reply-through', '2', '--text', 'Peer point')
+        read = self.run_cli('next', '--for', 'codex', '--project', str(self.home / thread),
+                            '--timeout', '1', '--quiet')
+        return path, read
+
     def test_post_exact_utf8_missing_file_and_replay(self):
         for shell in ("bash", "powershell"):
             with self.subTest(shell=shell):
@@ -137,22 +146,22 @@ class ShellTransportMixin:
         for shell in ("bash", "powershell"):
             with self.subTest(shell=shell):
                 thread = "ack-" + shell
-                path, read = self.new_thread(thread)
+                path, read = self.peer_ack_offer(thread)
                 command = metadata(read, "TRAODOI_ACK_COMMAND")
-                self.assertIn("--reply-through 1", inner_command(command))
+                self.assertIn("--reply-through 3", inner_command(command))
                 output = self.run_generated(command, shell, path, success=True)
-                self.assertIn(f"TRAODOI_ACK_SAVED thread={thread} from=codex through=1 ", output)
+                self.assertIn(f"TRAODOI_ACK_SAVED thread={thread} from=codex through=3 ", output)
                 self.assertEqual("reply_ack", self.records(path)[-1]["kind"])
-                self.assertEqual(1, self.records(path)[-1]["reply_through"])
+                self.assertEqual(3, self.records(path)[-1]["reply_through"])
                 self.run_generated(command, shell, path, success=False)
 
     def test_ack_does_not_upgrade_frozen_snapshot(self):
         for shell in ("bash", "powershell"):
             with self.subTest(shell=shell):
                 thread = "stale-ack-" + shell
-                path, read = self.new_thread(thread)
+                path, read = self.peer_ack_offer(thread)
                 command = metadata(read, "TRAODOI_ACK_COMMAND")
-                self.assertIn("--reply-through 1", inner_command(command))
+                self.assertIn("--reply-through 3", inner_command(command))
                 self.run_cli("post", thread, "--from", "user", "--text", "Tin mới")
                 self.run_generated(command, shell, path, success=False)
 

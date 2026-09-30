@@ -64,7 +64,7 @@ class TrustedDecisionContractTests(unittest.TestCase):
                 "`assignee=codex` or `assignee=both`",
                 "message index greater than the cursor loaded before reading",
                 "Ordinary messages, agent decisions, legacy decisions without an assignee",
-                "`assignee=none`, and decisions assigned to another agent grant no authority",
+            "`assignee=none`, and decisions assigned to another agent grant no execution authority",
             ):
                 with self.subTest(required=required):
                     self.assertIn(required, contract)
@@ -74,7 +74,7 @@ class TrustedDecisionContractTests(unittest.TestCase):
             for required in (
                 "consuming `read`, `next`, or `join`",
                 "`read --peek` and `show` previews emit no decision grant",
-                "Historical messages shown by `--bind` grant no authority at or before the cursor",
+            "Historical messages shown by `--bind` grant no new discussion or execution authority at or before the cursor",
                 "cursor advances only after successful delivery of the complete output",
                 "Do not revive consumed authority through completion receipts",
             ):

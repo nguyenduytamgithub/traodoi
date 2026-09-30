@@ -37,9 +37,14 @@ class DiscussionDeliveryTests(TraoDoiCliTestCase):
 
     def begin_discussion(self):
         thread = self.new_thread()
-        self.run_cli("post", thread, "--from", "user", "--text",
+        self.run_cli("post", thread, "--from", "user", "--discussion", "--text",
                      "[THẢO LUẬN] Rà soát")
         return thread
+
+    def peer_reply_pending(self, thread):
+        self.post(thread, 1, "Visible owner answer")
+        self.run_cli("post", thread, "--from", "claude", "--reply-through", "2",
+                     "--text", "Peer point")
 
     def test_used_snapshot_cannot_append_again_even_with_new_debt(self):
         thread = self.new_thread()
@@ -54,14 +59,15 @@ class DiscussionDeliveryTests(TraoDoiCliTestCase):
 
     def test_ack_watermark_also_supersedes_post_snapshot(self):
         thread = self.new_thread()
-        self.run_cli("ack", thread, "--from", "codex", "--reply-through", "1")
+        self.peer_reply_pending(thread)
+        self.run_cli("ack", thread, "--from", "codex", "--reply-through", "3")
         before = self.events(thread)
-        self.post(thread, 1, success=False)
+        self.post(thread, 3, success=False)
         self.assertEqual(before, self.events(thread))
 
     def test_missing_snapshot_cannot_bypass_watermark_after_debt_cleared(self):
         thread = self.begin_discussion()
-        self.run_cli("ack", thread, "--from", "codex", "--reply-through", "2")
+        self.post(thread, 2, "Visible owner answer")
         before = self.events(thread)
         denied = self.run_cli("post", thread, "--from", "codex", "--text", "No snapshot",
                               success=False)
@@ -71,7 +77,7 @@ class DiscussionDeliveryTests(TraoDoiCliTestCase):
     def test_old_consensus_cannot_end_discussion_restarted_after_its_snapshot(self):
         thread = self.begin_discussion()
         self.join(thread)
-        self.run_cli("post", thread, "--from", "user", "--text", "[THẢO LUẬN] Yêu cầu mới")
+        self.run_cli("post", thread, "--from", "user", "--discussion", "--text", "[THẢO LUẬN] Yêu cầu mới")
         posted = self.post(thread, 2, CONSENSUS, "--agree")
         observed = json.loads(self.metadata(posted.stdout, "TRAODOI_POST_STATE"))
         self.assertTrue(observed["user_reply_due"])
@@ -128,6 +134,7 @@ class DiscussionDeliveryTests(TraoDoiCliTestCase):
 
     def test_ack_in_flight_serializes_against_post(self):
         thread = self.new_thread()
+        self.peer_reply_pending(thread)
         ready, release = self.home / "ready", self.home / "release"
         code = """
 import sys, time
@@ -143,7 +150,7 @@ def gated(path, record):
             time.sleep(.01)
     return original(path, record)
 traodoi._append = gated
-traodoi.main(['ack', sys.argv[3], '--from', 'codex', '--reply-through', '1'])
+traodoi.main(['ack', sys.argv[3], '--from', 'codex', '--reply-through', '3'])
 """
         child = subprocess.Popen([sys.executable, "-c", code, str(ready), str(release), thread],
                                  cwd=self.script.parent, env=self.env,
@@ -154,7 +161,7 @@ traodoi.main(['ack', sys.argv[3], '--from', 'codex', '--reply-through', '1'])
                 time.sleep(.01)
             self.assertTrue(ready.exists())
             post = subprocess.Popen([sys.executable, str(self.script), "post", thread,
-                                     "--from", "codex", "--reply-through", "1",
+                                     "--from", "codex", "--reply-through", "3",
                                      "--text", "Must not overtake ACK"], env=self.env,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             release.touch()
@@ -164,7 +171,7 @@ traodoi.main(['ack', sys.argv[3], '--from', 'codex', '--reply-through', '1'])
             release.touch()
             ack_output = child.communicate(timeout=15)
         self.assertEqual(0, child.returncode, ack_output)
-        self.assertEqual(1, sum(e.get("from") == "codex" for e in self.events(thread)))
+        self.assertEqual(2, sum(e.get("from") == "codex" for e in self.events(thread)))
 
     def test_busy_thread_fails_without_append(self):
         thread = self.new_thread()
@@ -238,10 +245,10 @@ traodoi.main(['ack', sys.argv[3], '--from', 'codex', '--reply-through', '1'])
         reply_file = Path(self.metadata(joined, "TRAODOI_REPLY_FILE"))
         normal = command_source(self.metadata(joined, "TRAODOI_POST_COMMAND"))
         agree = command_source(self.metadata(joined, "TRAODOI_CONSENSUS_COMMAND"))
-        ack = command_source(self.metadata(joined, "TRAODOI_ACK_COMMAND"))
+        self.assertNotIn("TRAODOI_ACK_COMMAND=", joined)
         self.assertTrue(reply_file.is_absolute())
         self.assertFalse(reply_file.exists())
-        for command in (normal, agree, ack):
+        for command in (normal, agree):
             self.assertIn("--reply-through 2", command)
         for command in (normal, agree):
             self.assertIn("--file", command)

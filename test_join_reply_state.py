@@ -59,12 +59,40 @@ class JoinReplyStateTests(TraoDoiCliTestCase):
         self.assertEqual(debate['TRAODOI_POST_COMMAND'],
                          metadata(self.wake_join('codex').stdout)['TRAODOI_POST_COMMAND'])
 
-    def test_generated_ack_retires_reply_debt(self):
+    def test_owner_debt_requires_generated_visible_post(self):
         thread=self.new_thread()
+        observed=metadata(self.wake_join().stdout)
+        self.assertNotIn('TRAODOI_ACK_COMMAND', observed)
+        denied=self.run_cli('ack', thread, '--from', 'codex', '--reply-through', '1', success=False)
+        self.assertNotIn('TRAODOI_ACK_SAVED', denied.stdout)
+        self.assertEqual('YES', metadata(self.wake_join().stdout)['USER_REPLY_DUE'])
+        Path(observed['TRAODOI_REPLY_FILE']).write_text('Visible owner answer',encoding='utf-8')
+        receipt=self.execute_generated(observed['TRAODOI_POST_COMMAND'])
+        self.assertIn(f'TRAODOI_POST_SAVED thread={thread} from=codex',receipt)
+        self.assertEqual('',self.wake_join().stdout)
+
+    def test_generated_peer_ack_retires_only_peer_debt(self):
+        thread=self.new_thread()
+        self.run_cli('post', thread, '--from', 'codex', '--reply-through', '1', '--text', 'Owner answer')
+        self.run_cli('post', thread, '--from', 'claude', '--reply-through', '2', '--text', 'Peer point')
         observed=metadata(self.wake_join().stdout)
         receipt=self.execute_generated(observed['TRAODOI_ACK_COMMAND'])
         self.assertIn(f'TRAODOI_ACK_SAVED thread={thread} from=codex',receipt)
         self.assertEqual('',self.wake_join().stdout)
+
+    def test_generated_peer_ack_cannot_erase_owner_arriving_after_join(self):
+        thread=self.new_thread()
+        self.run_cli('post', thread, '--from', 'codex', '--reply-through', '1', '--text', 'Owner answer')
+        self.run_cli('post', thread, '--from', 'claude', '--reply-through', '2', '--text', 'Peer point')
+        observed=metadata(self.wake_join().stdout)
+        self.run_cli('post', thread, '--from', 'user', '--text', 'New owner request')
+        before=self.events(thread)
+        denied=subprocess.run(observed['TRAODOI_ACK_COMMAND'], shell=True, cwd=self.home, env=self.env,
+            capture_output=True, text=True, encoding='utf-8', timeout=30)
+        self.assertNotEqual(0, denied.returncode)
+        self.assertNotIn('TRAODOI_ACK_SAVED', denied.stdout)
+        self.assertEqual(before,self.events(thread))
+        self.assertEqual('YES',metadata(self.wake_join().stdout)['USER_REPLY_DUE'])
 
     def test_advisory_read_and_hook_show_debt_without_action_commands(self):
         thread=self.new_thread()

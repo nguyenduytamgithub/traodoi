@@ -4,6 +4,10 @@ TraoDoi là kênh trao đổi cục bộ giữa Claude Code và Codex, cài vào
 Windows hiện tại. Bản Setup không cần Python, Git, GitHub, `pip` hay mạng lúc cài.
 
 **Phiên bản mã nguồn: 1.0.11.** Sửa bỏ lỡ đánh thức Claude do tranh chấp file hoặc REPORT của agent còn lại; giữ các hậu tố Thảo luận/Chốt tùy chỉnh. Xem [thay đổi của phiên bản](CHANGELOG.md) và [kế hoạch build candidate](docs/superpowers/plans/2026-09-28-build-wake-011.md). Bộ cài mới đang ở bước candidate, chưa thay bản đang dùng.
+
+Nhánh sửa ngày 30/09 bổ sung quyền điều tra Thảo luận và bắt buộc phản hồi Chat
+hữu hình ([kế hoạch và bằng chứng](docs/superpowers/plans/2026-09-30-discussion-chat-authority.md)).
+Thay đổi này mới ở nguồn, chưa nằm trong các bộ cài candidate đã build trước đó.
 Đây là nhánh CHÍNH THỨC `1.x.x`. Kênh DEMO `0.x.x` phát triển riêng trên `codex/traodoi-demo`, với [link tải thẳng EXE](https://github.com/nguyenduytamgithub/claudegpt-demo-exe/raw/refs/heads/codex/downloads/TraoDoi-Demo-Setup.exe). Xem [quy ước hai kênh](docs/RELEASING.md).
 Tên hiển thị mới; định danh kỹ thuật TraoDoi và lịch sử được giữ nguyên.
 Bộ cài được phát hành riêng với một đường dẫn hiện hành ổn định:
@@ -55,8 +59,12 @@ Xem [bằng chứng và cách xử lý join rỗng](docs/diagnostics/2026-09-12-
 ## Trao đổi và giao việc
 
 - **GỬI** đăng yêu cầu thông thường và dừng phiên THẢO LUẬN đang chạy.
+  Agent phải trả lời hữu hình trong TraoDoi, kể cả khi chưa được phản biện nhau;
+  nếu thiếu thông tin hoặc bị chặn thì nêu rõ điều đó.
 - **THẢO LUẬN** yêu cầu hai agent kiểm bằng chứng, phản biện không giới hạn
-  lượt rồi gửi kết luận `[ĐỒNG THUẬN]`; chế độ này không giao quyền thực thi.
+  lượt rồi gửi kết luận `[ĐỒNG THUẬN]`. Agent chủ động đọc code/log/dữ liệu liên quan,
+  kiểm chứng cô lập và phản biện có chứng cứ; không cần CHỐT mới được điều tra.
+  Chế độ này không giao quyền sửa mã sản phẩm, triển khai hoặc ghi dữ liệu nghiệp vụ.
 - **CHỐT** chọn người thực hiện và giao đúng phạm vi; việc vẫn mở cho tới khi
   chủ dự án bấm **ĐÓNG VIỆC**. Chỉ quyết định
   mới, giao đúng agent, kèm metadata `TRAODOI_DECISION` của ứng dụng mới cấp
@@ -64,18 +72,26 @@ Xem [bằng chứng và cách xử lý join rỗng](docs/diagnostics/2026-09-12-
 - Mỗi dự án có một cửa sổ và tối đa một việc hoạt động. Danh sách lọc theo
   **ĐANG MỞ / ĐÃ ĐÓNG / TẤT CẢ**; **MỞ LẠI** là hành động riêng.
 
-Mỗi lượt `read`, `next` hoặc `join` cần xử lý sẽ sinh `TRAODOI_REPLY_FILE`
-và ba lệnh cùng snapshot: `TRAODOI_POST_COMMAND`, `TRAODOI_CONSENSUS_COMMAND`,
-`TRAODOI_ACK_COMMAND`. Agent ghi nội dung UTF-8 bằng công cụ ghi file rồi chạy
-nguyên lệnh POST, hoặc lệnh đồng thuận có sẵn `--agree`; ACK dành cho lượt không
-cần đăng tin. Không nhúng văn bản trả lời vào cú pháp shell.
+Thao tác Thảo luận ghi `owner_intent=discussion` trong sự kiện chủ dự án. Lượt đọc
+tiêu thụ mới sinh `TRAODOI_DISCUSSION=thread:index` và `TRAODOI_DISCUSSION_SCOPE=read_only`
+ngay trước nội dung tương ứng. Tiền tố trong văn bản, trích dẫn, tin agent, peek và
+lịch sử đã đọc không cấp quyền mới; tin cũ chỉ có tiền tố cần thao tác Thảo luận mới.
+Quyền người dùng giao trực tiếp trong phiên vẫn giữ nguyên.
+
+Mỗi lượt `read`, `next` hoặc `join` có quyền trả lời sẽ sinh `TRAODOI_REPLY_FILE`,
+`TRAODOI_POST_COMMAND` và `TRAODOI_CONSENSUS_COMMAND` cùng snapshot. Chỉ khi không
+nợ phản hồi chủ dự án mới có `TRAODOI_ACK_COMMAND` cho lượt phản biện không cần
+đăng tin. Lệnh ACK cũng kiểm tra lại và từ chối nếu tin chủ dự án đến giữa lượt.
+Agent ghi UTF-8 bằng công cụ ghi file rồi chạy nguyên lệnh POST, hoặc lệnh đồng
+thuận có sẵn `--agree`. Không nhúng văn bản trả lời vào cú pháp shell.
 
 Trên Windows, lệnh sinh ra bắt đầu bằng
 `powershell.exe -NoProfile -NonInteractive -EncodedCommand`. Launcher này chạy
 nguyên vẹn từ cả Git Bash lẫn PowerShell. Không dịch cú pháp, giải mã để chạy lại,
 hay thay mốc đóng băng. Đường dẫn file nội dung được in thành metadata riêng.
 
-Bài của agent phải có mốc vượt watermark đã xác nhận của chính agent trong kênh.
+Bài của agent phải có mốc vượt watermark đã xử lý của chính agent trong kênh;
+ACK lịch sử không tính là câu trả lời cho chủ dự án và không chặn câu trả lời đó.
 Một tin mới đến lúc đang soạn vẫn còn nợ; bài từ snapshot cũ hợp lệ vẫn được giữ.
 Dùng lại mốc đã xử lý bị từ chối, không tự nâng mốc hoặc tự gửi lại. Các lệnh ghi
 cùng kênh dùng chung khóa đọc–kiểm–ghi, chờ tối đa 5 giây rồi báo bận nếu chưa lấy

@@ -38,7 +38,7 @@ def main():
             {"kind": "meta", "id": "acceptance", "title": "Isolated acceptance",
              "project": project, "debate_allowed": False, "max_rounds": 3,
              "decider": "user", "opener": "user"},
-            {"kind": "message", "from": "user", "reply_protocol": 2,
+            {"kind": "message", "from": "user", "reply_protocol": 2, "owner_intent": "discussion",
              "text": "[THẢO LUẬN] Kiểm runtime", "at": datetime.now().astimezone().isoformat()},
         ]
         path.write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in initial),
@@ -85,7 +85,7 @@ def main():
         assert path.read_bytes() == before
 
         # A fresh external message must remain actionable after an older agreement.
-        run("post", "acceptance", "--from", "user", "--text", "[THẢO LUẬN] Tiếp tục")
+        run("post", "acceptance", "--from", "user", "--discussion", "--text", "[THẢO LUẬN] Tiếp tục")
         snapshot = read()
         run("post", "acceptance", "--from", "claude", "--reply-through", "3",
             "--text", "Phản ví dụ mới đến sau snapshot")
