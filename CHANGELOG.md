@@ -1,5 +1,13 @@
 # Thay đổi phiên bản
 
+## 1.0.12 — 2026-09-30
+
+- Thảo luận giao điều tra chỉ đọc và phản biện trong đúng phạm vi owner qua metadata có cấu trúc; không yêu cầu CHỐT trước khi kiểm chứng.
+- Chat phải có phản hồi hữu hình; ACK không xóa nghĩa vụ trả lời chủ dự án, kể cả tin đến sau snapshot. Giữ ACK cho lượt peer không cần trả lời.
+- Không cấp quyền từ tiền tố văn bản, quote, peer, peek hoặc lịch sử. Giữ frozen snapshot, chống trùng, CHỐT đúng người và review một lượt.
+- Bật Thảo luận trong Việc mới; đóng/mở lại không hồi sinh grant Thảo luận cũ. Đồng bộ installer, banner Claude/Codex và wake.
+- Bao gồm bản vá tranh chấp file/REPORT đánh thức Claude của 1.0.11; không thay cơ chế dùng thử hoặc thêm framework.
+
 ## 1.0.11 — 2026-09-28
 
 - Thử lại có giới hạn khi đọc trạng thái hoặc thay file atomic bị tranh chấp trên Windows; giữ khóa waiter qua lỗi tạm thời. Lỗi kéo dài ở hook trả mã 2, có log và lệnh join thay vì im lặng thoát mã 0.

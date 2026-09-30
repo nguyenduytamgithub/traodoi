@@ -5,9 +5,15 @@ import re
 import sys
 from traodoi_brand import DISPLAY_NAME
 
-VERSION = "1.0.11"
-RELEASE_DATE = "2026-09-28"
+VERSION = "1.0.12"
+RELEASE_DATE = "2026-09-30"
 RELEASE_NOTES = (
+    'Thảo luận giao điều tra chỉ đọc và phản biện có bằng chứng; không cần Chốt trước khi điều tra.',
+    'Chat bắt buộc có phản hồi hiển thị; xác nhận im lặng không xóa nghĩa vụ trả lời chủ dự án.',
+    'Quyền Thảo luận lấy từ thao tác của chủ dự án, không từ chuỗi giả mạo hoặc lịch sử đã đọc.',
+    'Cho phép Thảo luận khi tạo việc mới; đóng rồi mở lại không khôi phục quyền Thảo luận cũ.',
+    'Giữ phạm vi Chốt, mốc trả lời, chống gửi trùng và review một lượt.',
+
     'Khôi phục việc chờ Claude khi đọc trạng thái tạm thời bị tranh chấp; lỗi kéo dài có chẩn đoán và lệnh kết nối lại.',
     'Báo cáo mới của agent còn lại đánh thức đúng phiên, có mốc đã đọc riêng để tránh lặp.',
     'Giữ nguyên quyền quyết định và review; lỗi đọc cursor không phát lại quyền đã nhận.',
