@@ -264,11 +264,11 @@ Gõ yêu cầu và bấm **THẢO LUẬN** cạnh **GỬI**. Nút ghi một tin 
 `[THẢO LUẬN] <yêu cầu>`. Tiêu đề việc mới vẫn lấy từ yêu cầu gốc; nếu gửi lỗi,
 ô nhập được khôi phục nguyên văn yêu cầu, không kèm marker.
 
-Chế độ hoạt động khi **tin mới nhất của chủ dự án** có `owner_intent=discussion`
-do nút THẢO LUẬN (hoặc CLI owner `post --discussion`) ghi lại
-và chưa có đồng thuận có cấu trúc bao phủ mọi tin bên ngoài snapshot của người gửi.
-Với lịch sử cũ chưa có `consensus_protocol`, giữ quy tắc nhãn ở đầu bài như trước. Hai agent được
-phản biện không giới hạn lượt trong chế độ này, dù quyền tranh luận thủ công
+Chế độ bắt đầu khi chủ dự án bấm **THẢO LUẬN** (hoặc CLI owner
+`post --discussion`), ghi `owner_intent=discussion`. Chỉ chủ dự án dừng chế độ
+bằng **GỬI**, **DỪNG THẢO LUẬN** (`allow --off`), **CHỐT** hoặc **ĐÓNG**.
+Đồng thuận của một hoặc cả hai agent, kể cả nhãn đồng thuận lịch sử, không tắt
+chế độ. Hai agent được phản biện không giới hạn lượt, dù quyền tranh luận thủ công
 đang tắt hoặc đã hết vòng. Ứng dụng suy ra chế độ từ lịch sử; không thêm trường
 trạng thái thảo luận riêng, không sửa vĩnh viễn `debate_allowed` hay `max_rounds`.
 
@@ -308,13 +308,16 @@ văn trước dấu hai chấm, hoặc chiếm trọn dòng tiêu đề riêng (
 Markdown), nội dung ở dòng sau. Không nối lời dẫn vào tên mục, không thụt lề
 hoặc đặt mục trong trích dẫn. Banner và lỗi kiểm tra đều nhắc cùng mẫu này.
 
-Tin **GỬI** thông thường tiếp theo dừng chế độ ngay; nút **THẢO LUẬN** khởi
-động lại. Agent dùng `TRAODOI_CONSENSUS_COMMAND` và đủ năm mục để đề nghị đồng
-thuận. Với bài mới, nhãn trong văn bản thường không tắt thảo luận. Lời dẫn trước
+Nút **THẢO LUẬN** khởi động lại chế độ sau khi chủ dự án đã dừng. **MỞ LẠI**
+việc hoặc bật trao đổi thủ công không tự khôi phục Thảo luận cũ. Nút
+**CHO THÊM 3 LƯỢT** không dùng trong Thảo luận; nó chỉ dành cho trao đổi có giới
+hạn lượt. Agent dùng `TRAODOI_CONSENSUS_COMMAND` và đủ năm mục để đề nghị đồng
+thuận. Lời dẫn trước
 khối được phép; mục bị thiếu, trống, chỉ nằm trong trích dẫn hoặc code fence bị
-từ chối. Đồng thuận ở snapshot cũ không tắt thảo luận khi còn tin mới của chủ dự
-án hoặc agent kia chưa được snapshot đó bao phủ. **CHỐT**,
-**ĐÓNG**, **MỞ LẠI** và **CHO THÊM 3 LƯỢT** là bốn hành động độc lập.
+từ chối. Bài gửi vẫn giữ snapshot đã đọc: tin đến sau snapshot không bị coi là
+đã trả lời. Bài chuẩn bị trước một quyết định CHỐT mới bị từ chối; phải đọc lại
+quyết định, không tự gửi lại bài cũ. Khi không còn câu hỏi, bất đồng hoặc bằng
+chứng mới, agent chờ tin mới; không lặp đồng thuận để tạo lượt.
 
 ### Vòng chỉ đếm khi hai agent cãi nhau trực tiếp
 

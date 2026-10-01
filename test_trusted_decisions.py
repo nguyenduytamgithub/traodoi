@@ -268,7 +268,7 @@ class TrustedDecisionTests(unittest.TestCase):
                 self.cli('decide', 'work', '--text', 'Chốt', *extra)
         self.assertEqual(before, Path(traodoi._thread_path('work')).read_bytes())
 
-    def test_discussion_history_stops_on_user_interrupt_or_agent_agreement(self):
+    def test_discussion_history_stops_only_on_user_interrupt(self):
         self.assertTrue(callable(getattr(traodoi, 'discussion_active', None)), 'missing discussion state')
         self.assertFalse(traodoi.discussion_active(self.state()))
         for sender, text, intent, expected in (
@@ -277,8 +277,8 @@ class TrustedDecisionTests(unittest.TestCase):
             ('codex', 'Có bằng chứng mới', None, True),
             ('user', 'Dừng để hỏi thêm', 'chat', False),
             ('user', '[THẢO LUẬN] tiếp', 'discussion', True),
-            ('claude', '[ĐỒNG THUẬN] CHỐT: đề nghị', None, False),
-            ('codex', 'Thêm chi tiết', None, False),
+            ('claude', '[ĐỒNG THUẬN] CHỐT: đề nghị', None, True),
+            ('codex', 'Thêm chi tiết', None, True),
         ):
             self.append(kind='message', text=text, owner_intent=intent, **{'from': sender})
             self.assertEqual(expected, traodoi.discussion_active(self.state()))

@@ -86,10 +86,11 @@ class DiscussionDeliveryTests(TraoDoiCliTestCase):
     def test_old_consensus_keeps_unread_peer_disagreement_actionable(self):
         thread = self.begin_discussion()
         self.run_cli("allow", thread, "--by", "user", "--off")
+        self.run_cli("post", thread, "--from", "user", "--discussion", "--text", "Điều tra tiếp.")
         self.join(thread)
-        self.run_cli("post", thread, "--from", "claude", "--reply-through", "2",
+        self.run_cli("post", thread, "--from", "claude", "--reply-through", "3",
                      "--text", "New evidence contradicts the proposal")
-        result = self.post(thread, 2, CONSENSUS, "--agree")
+        result = self.post(thread, 3, CONSENSUS, "--agree")
         observed = json.loads(self.metadata(result.stdout, "TRAODOI_POST_STATE"))
         self.assertTrue(observed["discussion_active"])
         self.assertTrue(observed["debate_reply_allowed"])
@@ -213,15 +214,15 @@ traodoi.main(['ack', sys.argv[3], '--from', 'codex', '--reply-through', '3'])
         self.post(thread, 1, success=False)
         self.assertEqual(1, sum(e.get("from") == "codex" for e in self.events(thread)))
 
-    def test_explicit_consensus_with_leading_prose_ends_discussion_only(self):
+    def test_explicit_consensus_with_leading_prose_does_not_end_discussion(self):
         thread = self.begin_discussion()
         posted = self.post(thread, 2, CONSENSUS, "--agree")
         state = traodoi.fold(self.events(thread))
-        self.assertFalse(traodoi.discussion_active(state))
+        self.assertTrue(traodoi.discussion_active(state))
         self.assertEqual("open", state["status"])
         self.assertEqual(0, sum(e.get("kind") == "decision" for e in self.events(thread)))
         observation = json.loads(self.metadata(posted.stdout, "TRAODOI_POST_STATE"))
-        self.assertFalse(observation["discussion_active"])
+        self.assertTrue(observation["discussion_active"])
 
     def test_consensus_text_without_explicit_operation_is_ordinary_text(self):
         thread = self.begin_discussion()

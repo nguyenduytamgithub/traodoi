@@ -267,40 +267,32 @@ def discussion_request(state):
     if state.get("status") == "closed":
         return None
     active = None
-    latest_external = {"codex": 0, "claude": 0}
     index = 0
     for message in state.get("events", state.get("messages", [])):
         kind = message.get("kind")
-        if kind == "meta_update" and message.get("status") == "closed":
-            active = None  # Reopening does not re-grant an old investigation.
+        if kind == "meta_update" and (message.get("status") == "closed"
+                                      or message.get("debate_allowed") is False):
+            active = None  # Only owner controls stop; reopen/allow do not re-grant.
         if kind in ("message", "decision"):
             index += 1  # Reports and metadata never occupy message indices.
         if message.get("kind") == "decision" and message.get("from") == "user":
             active = None
         if message.get("kind") != "message":
             continue
-        sender = message.get("from")
-        body = str(message.get("text", ""))
-        for agent in latest_external:
-            if sender != agent:
-                latest_external[agent] = index
-        if sender == "user":
+        if message.get("from") == "user":
             # Intent comes from the owner operation, never from text/quotes.
             active = index if message.get("owner_intent") == "discussion" else None
-        elif sender in ("claude", "codex"):
-            # Preserve historical interpretation; new posts use an explicit operation.
-            if message.get("consensus_protocol") == 1:
-                through = message.get("reply_through")
-                if (message.get("agree") is True and isinstance(through, int)
-                        and not isinstance(through, bool) and through >= latest_external[sender]):
-                    active = None
-            elif body.startswith("[ĐỒNG THUẬN]"):
-                active = None
     return active
 
 
 def discussion_active(state):
     return discussion_request(state) is not None
+
+
+def round_limit_label(state):
+    if discussion_active(state):
+        return "THẢO LUẬN không giới hạn lượt"
+    return f"tối đa {_display_line(state['max_rounds'])} vòng/bên"
 
 
 def context_banner(state):
@@ -364,8 +356,9 @@ def context_banner(state):
         lines.append("  Chỉ TRAODOI_DECISION mới ở cột 0 cấp quyền đúng phạm vi quyết định đó.")
     if discussion_active(state):
         lines += [
-            "  THẢO LUẬN đang bật, không giới hạn lượt. GỬI dừng; THẢO LUẬN bật lại.",
+            "  THẢO LUẬN đang bật, không giới hạn lượt; chỉ chủ dự án dừng/chốt/đóng. GỬI dừng; THẢO LUẬN bật lại.",
             "  Được phản biện; không được tự triển khai. Đồng thuận chỉ là đề nghị chủ dự án duyệt.",
+            "  Một hoặc cả hai agent đồng thuận không tắt Thảo luận. Không có nội dung mới cần trả lời thì chờ, không tự lặp.",
             "  1. Nhận định hiện trạng phải có bằng chứng đã kiểm. Ghi rõ suy luận, đề nghị",
             "     và điều chưa biết; dùng nguồn phù hợp.",
             "  2. Mỗi lượt phải thêm bằng chứng có thể đổi quyết định, bác một lập luận",
@@ -1114,6 +1107,14 @@ def cmd_post(args):
             f"--reply-through phải nằm trong khoảng 0..{len(state['messages'])}."
         )
 
+    if not is_operator and any(
+            index > reply_through and message.get("kind") == "decision"
+            and message.get("from") == "user"
+            for index, message in enumerate(state["messages"], 1)):
+        raise SystemExit("Chủ dự án đã CHỐT sau snapshot này; bài chưa được ghi. "
+                         "Hãy chạy join để đọc quyết định mới; không gửi lại bài cũ "
+                         "hoặc tự nâng mốc.")
+
     if (not is_operator and reply_through is not None
             and reply_through <= _reply_through(state, args.sender, include_ack=not free_reply)):
         raise SystemExit("Snapshot này đã được xác nhận hoặc bị lượt khác vượt qua; "
@@ -1140,6 +1141,9 @@ def cmd_post(args):
     elif is_operator:
         _log_event(f"POST {args.thread} <- user (dieu phoi, khong tinh vong)")
         print("Da gui tin cua chu du an (khong tinh vao so vong phan bien).")
+    elif discussing:
+        _log_event(f"POST {args.thread} <- {args.sender} (discussion, unlimited)")
+        print("Đã ghi trao đổi THẢO LUẬN — không giới hạn lượt.")
     elif not counts:
         _log_event(f"POST {args.thread} <- {args.sender} (tra loi chu du an, "
                    f"khong tinh vong)")
@@ -1647,7 +1651,8 @@ def _render_read(args):
             used = round_of(state, agent)
             print("=" * 72)
             print(f"THREAD {_display_line(thread_id)}  [{_display_line(state['status'])}]  {_display_line(state['title'])}")
-            print(f"  ban da dung {used}/{limit} vong | nguoi chot: {_display_line(state['decider'])}")
+            progress = round_limit_label(state) if discussion_active(state) else f"ban da dung {used}/{limit} vong"
+            print(f"  {progress} | nguoi chot: {_display_line(state['decider'])}")
             print("=" * 72)
             active_discussion = discussion_request(state)
             for index, msg in fresh:
@@ -1982,7 +1987,7 @@ def cmd_show(args):
     print(f"THREAD {_display_line(state['id'])}  [{_display_line(state['status'])}]")
     print(f"  tieu de : {_display_line(state['title'])}")
     print(f"  mo boi  : {_display_line(state['opener'])}  luc {_display_line(state['created_at'])}")
-    print(f"  gioi han: {_display_line(state['max_rounds'])} vong/ben | nguoi chot: {_display_line(state['decider'])}")
+    print(f"  {round_limit_label(state)} | nguoi chot: {_display_line(state['decider'])}")
     for event in state["timeline"]:
         if event.get("kind") == "report":
             _print_report(event)
@@ -2008,7 +2013,7 @@ def cmd_list(args):
                       if state["reports"][-1].get("status") == "needs_user"
                       else " | BÁO CÁO: HOÀN TẤT")
         print(f"{_display_line(thread_id):46} {_display_line(state['status']):18} {rounds}"
-              f"  (toi da {_display_line(state['max_rounds'])}){report}")
+              f"  ({round_limit_label(state)}){report}")
     return 0
 
 
@@ -2580,7 +2585,7 @@ def cmd_view(args):
         width=12, height=2,
     )
     discussion_btn.pack(side="left", padx=(6, 0))
-    tk.Label(chat, text="THẢO LUẬN: bàn đến khi đồng thuận, không giới hạn lượt. "
+    tk.Label(chat, text="THẢO LUẬN: không giới hạn lượt, chỉ bạn dừng/chốt/đóng. "
              "GỬI dừng chế độ; THẢO LUẬN bật lại.", anchor="w").pack(fill="x", padx=6)
     def arm_new():
         state_ref["pending_new"] = True
@@ -2681,9 +2686,10 @@ def cmd_view(args):
             msg_var.set("Chưa chọn việc nào.")
             return
         st = fold(_read_events(thread_id)) or {}
-        want = not st.get("debate_allowed", False)
+        want = not (discussion_active(st) or st.get("debate_allowed", False))
         try:
             cmd_allow(argparse.Namespace(thread=thread_id, on=want, by="user"))
+            state_ref["sig"] = None
             msg_var.set("Đã CHO PHÉP hai đứa trao đổi." if want
                         else "Đã ĐÓNG quyền trao đổi.")
         except SystemExit as exc:
@@ -2818,7 +2824,7 @@ def cmd_view(args):
         )
         closed = bool(state and state.get("status") == "closed")
         debate_btn.configure(state="disabled" if closed else "normal")
-        extend_btn.configure(state="disabled" if closed else "normal")
+        extend_btn.configure(state="disabled" if closed or (state and discussion_active(state)) else "normal")
         active_elsewhere = bool(
             closed and active_thread_ids(
                 state_ref["project"], exclude=state.get("id"),
@@ -2955,7 +2961,7 @@ def cmd_view(args):
             # xuong day lien tuc.
             sig = (
                 thread_id, len(st["messages"]), len(st["reports"]), st["status"],
-                st.get("debate_allowed"), bool(state_ref.get("pending_new")),
+                st.get("debate_allowed"), discussion_request(st), bool(state_ref.get("pending_new")),
                 tuple(get_presence(a).get("state") for a in ("claude", "codex")),
             )
             if sig == state_ref.get("sig"):
@@ -2978,8 +2984,7 @@ def cmd_view(args):
             text.insert("end", f"{st['title']}\n", "head")
             text.insert(
                 "end",
-                f"{thread_id}  |  {st['status']}  |  tối đa "
-                f"{st['max_rounds']} vòng/bên  |  người chốt: "
+                f"{thread_id}  |  {st['status']}  |  {round_limit_label(st)}  |  người chốt: "
                 f"{st['decider']}")
             if st["reports"]:
                 report_label = ("CẦN BẠN" if st["reports"][-1].get("status") == "needs_user"
@@ -3013,8 +3018,7 @@ def cmd_view(args):
                     "warn",
                 )
             if discussion_active(st):
-                debate_btn.configure(text="DỪNG TRAO ĐỔI" if st.get("debate_allowed")
-                                     else "CHO HAI ĐỨA TRAO ĐỔI")
+                debate_btn.configure(text="DỪNG THẢO LUẬN")
                 text.insert("end", ">>> THẢO LUẬN không giới hạn lượt. GỬI để dừng; "
                             "THẢO LUẬN để bật lại. <<<\n", "warn")
             elif st.get("debate_allowed"):

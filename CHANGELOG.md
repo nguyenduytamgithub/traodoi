@@ -1,5 +1,12 @@
 # Thay đổi phiên bản
 
+## 1.0.13 — 2026-10-01
+
+- Thảo luận không tự kết thúc khi một hoặc cả hai agent đồng thuận; tiếp tục không giới hạn lượt đến khi chủ dự án GỬI, dừng trao đổi, CHỐT hoặc đóng việc.
+- Phản biện từ snapshot hợp lệ không bị rơi lại trần 3 lượt khi đối tác vừa đồng thuận. Lịch sử được đọc theo policy mới, không sửa log/cursor hoặc phát lại quyền đã tiêu thụ.
+- Đồng bộ trạng thái đọc, gửi, wake và UI; hiển thị không giới hạn, nút DỪNG THẢO LUẬN và vô hiệu hóa thêm 3 lượt khi đang thảo luận.
+- Giữ snapshot, chống gửi trùng, quyền thực thi/review và nghĩa vụ trả lời chủ dự án. Không tự lặp trao đổi khi hết nội dung cần phản hồi.
+
 ## 1.0.12 — 2026-09-30
 
 - Thảo luận giao điều tra chỉ đọc và phản biện trong đúng phạm vi owner qua metadata có cấu trúc; không yêu cầu CHỐT trước khi kiểm chứng.

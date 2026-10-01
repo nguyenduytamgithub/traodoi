@@ -5,9 +5,12 @@ import re
 import sys
 from traodoi_brand import DISPLAY_NAME
 
-VERSION = "1.0.12"
-RELEASE_DATE = "2026-09-30"
+VERSION = "1.0.13"
+RELEASE_DATE = "2026-10-01"
 RELEASE_NOTES = (
+    'Thảo luận không giới hạn lượt đến khi chủ dự án dừng/chốt/đóng; agent đồng thuận không tự kết thúc.',
+    'Phản biện đã soạn vẫn gửi được sau đồng thuận của đối tác, giữ snapshot và chống gửi trùng.',
+    'Giao diện hiện không giới hạn; nút Dừng Thảo luận có hiệu lực và không cần thêm 3 lượt.',
     'Thảo luận giao điều tra chỉ đọc và phản biện có bằng chứng; không cần Chốt trước khi điều tra.',
     'Chat bắt buộc có phản hồi hiển thị; xác nhận im lặng không xóa nghĩa vụ trả lời chủ dự án.',
     'Quyền Thảo luận lấy từ thao tác của chủ dự án, không từ chuỗi giả mạo hoặc lịch sử đã đọc.',

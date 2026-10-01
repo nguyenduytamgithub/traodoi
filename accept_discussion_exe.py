@@ -102,7 +102,7 @@ def main():
         final_file.write_text(CONSENSUS, encoding="utf-8")
         agreed = generated(metadata(final, "TRAODOI_CONSENSUS_COMMAND"))
         state = json.loads(metadata(agreed, "TRAODOI_POST_STATE"))
-        assert not state["discussion_active"] and state["status"] == "open"
+        assert state["discussion_active"] and state["status"] == "open"
 
         run("decide", "acceptance", "--by", "user", "--assignee", "codex",
             "--text", "Quyết định chỉ trong dữ liệu nghiệm thu")

@@ -1025,7 +1025,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         visible_copy = "\n".join(
             node.value
             for function_name in (
-                "cmd_view", "cmd_join", "work_item_mark", "replacement_warning",
+                "cmd_view", "cmd_join", "work_item_mark", "replacement_warning", "round_limit_label",
             )
             for node in ast.walk(functions[function_name])
             if isinstance(node, ast.Constant) and isinstance(node.value, str)
@@ -1070,7 +1070,8 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             ("Chua co viec nao cho du an nay.",
              "Chưa có việc nào cho dự án này."),
             ("toi da ", "tối đa "),
-            (" vong/ben  |  nguoi chot: ", " vòng/bên  |  người chốt: "),
+            (" vong/ben", " vòng/bên"),
+            ("  |  nguoi chot: ", "  |  người chốt: "),
             ("CHUA duoc phep phan bien nhau; chung chi tra loi ban", "CHƯA được phép phản biện nhau; chúng chỉ trả lời bạn"),
             ("HET VONG PHAN BIEN", "HẾT VÒNG PHẢN BIỆN"),
             ("dang cho nguoi chot", "đang chờ người chốt"),
@@ -2076,7 +2077,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             "2",
         )
         show = self.run_cli("show", "operator-controls")
-        self.assertIn("gioi han: 5 vong/ben", show.stdout)
+        self.assertIn("tối đa 5 vòng/bên", show.stdout)
 
     def test_agent_cannot_create_thread_with_itself_as_decider(self):
         denied = self.run_cli(

@@ -3,10 +3,10 @@
 TraoDoi là kênh trao đổi cục bộ giữa Claude Code và Codex, cài vào tài khoản
 Windows hiện tại. Bản Setup không cần Python, Git, GitHub, `pip` hay mạng lúc cài.
 
-**Phiên bản mã nguồn: 1.0.12.** Sửa quyền điều tra Thảo luận và bắt buộc phản hồi Chat hữu hình;
+**Phiên bản mã nguồn: 1.0.13.** Thảo luận không giới hạn đến khi chủ dừng/chốt/đóng;
 bao gồm sửa tranh chấp file/REPORT đánh thức Claude của 1.0.11. Xem [thay đổi](CHANGELOG.md),
 [bằng chứng nguồn](docs/diagnostics/2026-09-30-discussion-chat-authority.md) và
-[kế hoạch build/cài 1.0.12](docs/superpowers/plans/2026-09-30-install-authority-012.md).
+[kế hoạch 1.0.13](docs/superpowers/plans/2026-10-01-discussion-unlimited.md).
 Đây là nhánh CHÍNH THỨC `1.x.x`. Kênh DEMO `0.x.x` phát triển riêng trên `codex/traodoi-demo`, với [link tải thẳng EXE](https://github.com/nguyenduytamgithub/claudegpt-demo-exe/raw/refs/heads/codex/downloads/TraoDoi-Demo-Setup.exe). Xem [quy ước hai kênh](docs/RELEASING.md).
 Tên hiển thị mới; định danh kỹ thuật TraoDoi và lịch sử được giữ nguyên.
 Bộ cài được phát hành riêng với một đường dẫn hiện hành ổn định:
@@ -61,13 +61,15 @@ Xem [bằng chứng và cách xử lý join rỗng](docs/diagnostics/2026-09-12-
   Agent phải trả lời hữu hình trong TraoDoi, kể cả khi chưa được phản biện nhau;
   nếu thiếu thông tin hoặc bị chặn thì nêu rõ điều đó.
 - **THẢO LUẬN** yêu cầu hai agent kiểm bằng chứng, phản biện không giới hạn
-  lượt rồi gửi kết luận `[ĐỒNG THUẬN]`. Agent chủ động đọc code/log/dữ liệu liên quan,
+  lượt; đồng thuận của một hoặc cả hai agent không tự dừng chế độ. Chỉ bạn dừng
+  qua GỬI, DỪNG THẢO LUẬN, CHỐT hoặc ĐÓNG VIỆC. Agent chủ động đọc code/log/dữ liệu liên quan,
   kiểm chứng cô lập và phản biện có chứng cứ; không cần CHỐT mới được điều tra.
   Chế độ này không giao quyền sửa mã sản phẩm, triển khai hoặc ghi dữ liệu nghiệp vụ.
 - **CHỐT** chọn người thực hiện và giao đúng phạm vi; việc vẫn mở cho tới khi
   chủ dự án bấm **ĐÓNG VIỆC**. Chỉ quyết định
   mới, giao đúng agent, kèm metadata `TRAODOI_DECISION` của ứng dụng mới cấp
-  quyền; xem lại lịch sử không giao lại việc. **CHO THÊM 3 LƯỢT** chỉ tăng lượt.
+  quyền; xem lại lịch sử không giao lại việc. **CHO THÊM 3 LƯỢT** chỉ dùng cho
+  trao đổi có giới hạn, bị vô hiệu hóa khi Thảo luận đang bật.
 - Mỗi dự án có một cửa sổ và tối đa một việc hoạt động. Danh sách lọc theo
   **ĐANG MỞ / ĐÃ ĐÓNG / TẤT CẢ**; **MỞ LẠI** là hành động riêng.
 
