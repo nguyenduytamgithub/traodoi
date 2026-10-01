@@ -35,9 +35,9 @@
 ### 3. Phát hành và cài
 - [x] Tăng VERSION 1.0.15, README/CHANGELOG/ghi chú; thêm `accept_compose_exe.py` chạy bộ regression qua EXE thật.
 - [x] Full suite chuẩn `python -B -m unittest discover -p 'test_*.py'`: 478 tests OK / 282.788s / exit 0, `.local-test/compose-015/full-suite-green.log`; commit sạch với Co-Authored-By trước build.
-- [ ] Build snapshot Git sạch trên D theo RELEASING; audit manifest/hash/compiled/private data/version resources; EXE và Setup tách home, cài mới/nâng cấp/cài lại/chặn hạ bản.
-- [ ] Sao lưu runtime/dữ liệu/config; đóng GUI đúng app bình thường, cài Setup và mở lại đúng project; không kill Claude/Codex. Xác minh history/config merge/version/build; acceptance EXE đã cài trên home tạm.
-- [ ] Cập nhật current local và biên nhận `docs/releases/1.0.15.md`; không phát hành mạng hoặc DEMO. Phân biệt test/protocol, build/cài và hành vi AI Desktop thực tế chưa kiểm.
+- [x] Build snapshot Git sạch commit `a8bff50e4e46bc36703fb01ab6cde3d774a6aec1`: 244.68s, build `7132b512da719f069eb78202`. Audit 953 file/version/private markers đạt; 9 nhóm EXE exit 0 và 5 tình huống Setup thật đạt trong home riêng.
+- [x] Backup `D:/TraoDoi-PhatHanh/rollback/1.0.14-before-1.0.15-20261001-171348`. Đóng GUI bình thường, không kill agent/hook; Setup exit 0. Xác minh 11 file lịch sử, 4 file bảo vệ, merge/shortcut; GUI PID 5908 đúng salework-auto, Responding=True. EXE đã cài: 14 tests OK / 41.815s trên home tạm.
+- [x] Current local và versions/1.0.15 cùng hash candidate; biên nhận [1.0.15](../../releases/1.0.15.md). Không phát hành mạng/DEMO. Test giao thức/EXE/Setup đạt; hai Desktop AI tự đối đáp/review sau nâng cấp chưa kiểm, thao tác xác nhận/hủy Setup bằng tay chưa kiểm lại.
 
 ## Tự rà kế hoạch
 
