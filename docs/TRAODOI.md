@@ -543,3 +543,12 @@ một lệnh `decide` lạc. Chủ dự án tưởng mất hết dữ liệu.
   được vì đây là máy cá nhân của chủ dự án.
 - THẢO LUẬN được nhận diện từ thao tác chủ dự án có cấu trúc. Dán tiền tố
   `[THẢO LUẬN]` rồi bấm GỬI vẫn là Chat; nội dung văn bản không tự cấp quyền.
+# Báo bằng chứng mới khi cuộc trao đổi đang im (1.0.15)
+
+Sau khi đã trả lời/ACK các tin, `join` có thể không sinh POST. Nếu agent vừa có kết quả thực hiện được chủ giao trực tiếp, SHA, số đo hoặc phản chứng mới cần gửi, dùng cùng executable và `--home` như lệnh join, đổi `join` thành `compose`, giữ `--as`, `--project`, `--session`, bỏ `--bind`.
+
+Compose chỉ nhận phiên đang kết nối đúng project/channel và cuộc trao đổi còn được cho phép (Thảo luận hoặc open/debate còn lượt). Nếu còn tin phải trả lời thì dùng join trước. Ghi nội dung UTF-8 vào `TRAODOI_REPLY_FILE` được trả về, chạy nguyên `TRAODOI_POST_COMMAND` một lần và kiểm `TRAODOI_POST_SAVED`. Không tự viết/sửa token, snapshot hoặc gửi lại khi kết quả chưa rõ.
+
+Mỗi agent được một POST chủ động đến khi chủ hoặc đối tác đăng message mới. ACK/report/xin lượt lại không reset hạn mức. Xin lại một lượt chưa gửi trả cùng file nháp; không xóa nội dung. POST vẫn đánh thức bên kia theo đường thông thường. CHỐT/dừng/đóng/mở lại vô hiệu lệnh cũ; lúc gửi phải đang bind đúng phiên và kênh đã xin lượt.
+
+Compose chỉ mở đường báo bằng chứng, không tạo quyền sửa sản phẩm hoặc review tự động, không thay REPORT/review đang được giao. Đồng thuận và lời “làm đi” ở cửa sổ agent không tạo structured CHỐT; để có vòng thực hiện/review/sửa đến đạt trong TraoDoi, chủ dùng CHỐT. Lời nhắc đồng thuận chưa CHỐT là thông tin, không phải lệnh thực thi.

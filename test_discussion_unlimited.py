@@ -41,6 +41,19 @@ class UnlimitedDiscussionTests(fixtures.TraoDoiCliTestCase):
 
     def state(self,thread): return traodoi.fold(self.events(thread))
 
+    def new_peer_evidence(self, thread, agent, text=CONSENSUS, agree=True):
+        # Quiet agents now explicitly request compose rather than inventing a snapshot.
+        reply = traodoi.reply_status(self.state(thread), agent)
+        if reply['user_reply_due'] or reply['debate_reply_allowed']:
+            output = self.join(thread, agent).stdout
+        else:
+            result = self.run_cli('compose', '--as', agent, '--project', str(self.home),
+                                  '--session', agent + '-1')
+            output = result.stdout
+        flags = metadata(output)
+        Path(flags['TRAODOI_REPLY_FILE']).write_text(text, encoding='utf-8')
+        return self.generated(flags['TRAODOI_CONSENSUS_COMMAND' if agree else 'TRAODOI_POST_COMMAND'])
+
     def generated(self,command,success=True):
         result=subprocess.run(command,env=self.env,capture_output=True,
             text=True,encoding='utf-8',timeout=30)
@@ -60,8 +73,7 @@ class UnlimitedDiscussionTests(fixtures.TraoDoiCliTestCase):
                 self.assertTrue(reply.resolve().is_relative_to(self.home.resolve()))
                 reply.write_text('Phản chứng đã kiểm, chuẩn bị trước đồng thuận.',encoding='utf-8')
                 through=len(self.state(thread)['messages'])
-                self.run_cli('post',thread,'--from',peer,'--reply-through',str(through),
-                             '--agree','--text',CONSENSUS)
+                self.new_peer_evidence(thread, peer)
                 saved=self.generated(flags['TRAODOI_POST_COMMAND'])
                 self.assertIn(f'TRAODOI_POST_SAVED thread={thread} from={agent}',saved)
                 observed=metadata(saved)
@@ -79,8 +91,7 @@ class UnlimitedDiscussionTests(fixtures.TraoDoiCliTestCase):
         thread,peer=self.fixture()
         for agent in (peer,'codex'):
             through=len(self.state(thread)['messages'])
-            self.run_cli('post',thread,'--from',agent,'--reply-through',str(through),
-                         '--agree','--text',CONSENSUS)
+            self.new_peer_evidence(thread, agent)
             self.assertTrue(traodoi.discussion_active(self.state(thread)))
         traodoi._append(traodoi._thread_path(thread),dict(kind='message',
             **{'from':peer},text='[ĐỒNG THUẬN] đề xuất lịch sử',agree=True))
@@ -90,16 +101,16 @@ class UnlimitedDiscussionTests(fixtures.TraoDoiCliTestCase):
     def test_new_evidence_wakes_then_ack_leaves_no_artificial_loop(self):
         thread,peer=self.fixture()
         through=len(self.state(thread)['messages'])
-        self.run_cli('post',thread,'--from',peer,'--reply-through',str(through),
-                     '--agree','--text',CONSENSUS)
+        self.new_peer_evidence(thread, peer)
         flags=metadata(self.join(thread).stdout)
         self.assertEqual('YES',flags['DEBATE_REPLY_ALLOWED'])
         through=len(self.state(thread)['messages'])
         self.run_cli('ack',thread,'--from','codex','--reply-through',str(through))
         self.assertFalse(traodoi.reply_status(self.state(thread),'codex')['debate_reply_allowed'])
         self.assertFalse(traodoi.actionable_for(self.state(thread),'codex',through))
-        self.run_cli('post',thread,'--from',peer,'--reply-through',str(through),
-                     '--text','Bằng chứng mới cần phản biện.')
+        # The owner's new discussion permits new evidence after the first proactive turn.
+        self.run_cli('post', thread, '--from', 'user', '--discussion', '--text', 'Kiểm bằng chứng tiếp.')
+        self.new_peer_evidence(thread, peer, 'Bằng chứng mới cần phản biện.', agree=False)
         self.assertTrue(traodoi.actionable_for(self.state(thread),'codex',through))
         wake=bridge._unread_upto(bridge.RuntimePaths(self.home),'codex',thread)
         self.assertGreater(wake,through)
@@ -108,8 +119,7 @@ class UnlimitedDiscussionTests(fixtures.TraoDoiCliTestCase):
         thread,peer=self.fixture('claude')
         self.join(thread,'claude')
         through=len(self.state(thread)['messages'])
-        self.run_cli('post',thread,'--from',peer,'--reply-through',str(through),
-                     '--agree','--text',CONSENSUS)
+        self.new_peer_evidence(thread, peer)
         for expected in (2,0):
             payload=json.dumps(dict(hook_event_name='Stop',cwd=str(self.home),
                 session_id='claude-1',stop_hook_active=expected==0))

@@ -1,5 +1,12 @@
 # Thay đổi phiên bản
 
+## 1.0.15 — 2026-10-01
+
+- Thêm `compose --as --project --session` để xin một lượt chủ động có bằng chứng mới sau khi đã xử lý tin hiện tại. Chỉ phiên đang bind đúng cuộc trao đổi còn được chủ cho phép mới nhận lệnh gửi.
+- Giữ mốc snapshot, file nháp riêng và lệnh sinh sẵn. Một lượt chủ động mỗi agent đến khi chủ/đối tác có message mới; ACK/report không reset. Gửi trùng, sai phiên, đổi mốc và lệnh trước CHỐT/dừng/đóng bị từ chối ngay lúc ghi.
+- Join im có đồng thuận chưa CHỐT hiện lời nhắc thông tin; không tự tạo lượt, decision, REWORK hay review. Đồng bộ hướng dẫn installer, banner và hook/wake.
+- Không tự chuyển lời giao việc bên ngoài TraoDoi thành CHỐT, không thêm nút CHỐT nhanh hoặc thay vòng review hiện có.
+
 ## 1.0.14 — 2026-10-01
 
 - CHỐT mới trên GUI bật vòng thực hiện/review; done là sẵn sàng kiểm tra, chưa hoàn tất chung. Giao một bên thì đối tác review; giao cả hai chờ đủ execution rồi cả hai kiểm chéo.

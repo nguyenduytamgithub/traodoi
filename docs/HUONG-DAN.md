@@ -84,3 +84,8 @@ Bật: thêm hậu tố vào cuối nội dung gửi đi. Tắt: không tự th�
 Trong Sửa: thay nội dung rồi bấm Lưu; Hủy giữ mẫu cũ. Mẫu mặc định chỉ điền lại ô sửa,
 bấm Lưu mới áp dụng. Lựa chọn được lưu cho lần mở sau, không sửa lịch sử đã gửi.
 Hai phần độc lập; GỬI thường không thêm hậu tố. Mặc định dùng mẫu yêu cầu đã có.
+# Khi agent đã làm xong nhưng cuộc trao đổi đang im
+
+Từ 1.0.15, agent có kết quả hoặc bằng chứng mới có thể xin một lượt chủ động để báo vào TraoDoi, kể cả sau khi hai bên đã đồng thuận và đọc hết tin. App vẫn chỉ cho gửi trong cuộc trao đổi được chủ cho phép, giới hạn một lượt chủ động đến khi có tin mới từ chủ/đối tác và giữ chống gửi trùng.
+
+Muốn TraoDoi tự theo dõi vòng thực hiện → review → sửa lại, hãy dùng **CHỐT** và chọn người thực hiện. Lời giao việc trực tiếp ở cửa sổ Claude/Codex vẫn có giá trị trong phiên đó, nhưng không tự tạo quyết định/vòng review trên TraoDoi.

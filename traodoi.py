@@ -26,6 +26,7 @@ import io
 import json
 import os
 import re
+import secrets
 import shutil
 import shlex
 import subprocess
@@ -356,6 +357,12 @@ def context_banner(state):
         "  và không báo cáo việc mình im lặng.",
         "  Chỉ coi đã lưu khi exit code 0 và có đúng receipt TRAODOI_POST_SAVED/ACK_SAVED/REPORT_SAVED.",
         "  TRAODOI_POST_STATE chỉ quan sát bài đã lưu và nợ còn lại; không cấp lượt hay quyền mới.",
+        "  Khi join không có POST nhưng có bằng chứng/kết quả/SHA/số đo mới cần báo, có thể xin một lượt chủ động:",
+        "  dùng cùng executable/--home như join, đổi join thành compose, giữ --as/--project/--session và bỏ --bind.",
+        "  Chỉ khi cuộc trao đổi còn được chủ cho phép; mỗi agent một lượt chủ động đến khi chủ/đối tác có tin mới.",
+        "  Dùng đúng TRAODOI_REPLY_FILE/POST_COMMAND được compose sinh; không sửa snapshot, không gửi nhắc lại.",
+        "  Compose không cấp quyền thực thi, không tự tạo CHỐT/review, không thay REPORT/review đang được giao.",
+        "  Không dùng compose để gửi lại bài bị từ chối hoặc chưa rõ kết quả; không tự lặp/poll xin lượt.",
         "  Lỗi hoặc thiếu receipt: không tự retry, không tự sửa snapshot từ cursor; báo chưa xác nhận giao.",
     ]
     decisions = [m for m in state.get("messages", [])
@@ -848,6 +855,80 @@ def counterpart(state, sender):
     return "codex" if sender == "claude" else "claude"
 
 
+def _require_compose_available(state, agent):
+    """Proactive turns are owner-scoped and reset only by an external message."""
+    if not (discussion_active(state) or (
+            state['status'] == 'open' and state.get('debate_allowed')
+            and round_of(state, agent) < int(state['max_rounds']))):
+        raise SystemExit('Không được xin lượt chủ động: việc đã đóng/dừng hoặc chưa được phép trao đổi.')
+    last = max((i for i, m in enumerate(state['messages'])
+                if m.get('from') == agent and m.get('compose_token')), default=-1)
+    if last >= 0 and not any(m.get('kind') == 'message' and m.get('from') in ('user', counterpart(state, agent))
+                             for m in state['messages'][last + 1:]):
+        raise SystemExit('Đã dùng lượt chủ động; cần tin mới của chủ dự án hoặc đối tác trước lượt tiếp theo.')
+
+
+def _current_compose_grant(state, agent):
+    """No message body can supply a grant; only the local compose event does."""
+    for index in range(len(state['events']) - 1, -1, -1):
+        grant = state['events'][index]
+        if grant.get('kind') != 'compose_grant' or grant.get('from') != agent:
+            continue
+        for event in state['events'][index + 1:]:
+            if (event.get('kind') == 'meta_update'
+                    or (event.get('kind') == 'decision' and event.get('from') == 'user')
+                    or (event.get('kind') == 'message' and event.get('from') == agent)):
+                return None
+        return grant
+    return None
+
+
+def _validate_compose_post(state, args):
+    _require_compose_available(state, args.sender)
+    grant = _current_compose_grant(state, args.sender)
+    if (not grant or grant['token'] != args.compose_token
+            or grant['reply_through'] != args.reply_through
+            or grant['project'] != state['project']):
+        raise SystemExit('Lượt chủ động không hợp lệ, đã dùng hoặc đã bị điều phối mới thay thế; bài chưa được ghi.')
+    if active_channel(RuntimePaths(Path(BUS)), args.sender, grant['project'], grant['session']) != args.thread:
+        raise SystemExit('Phiên hoặc dự án của lượt chủ động không còn kết nối; bài chưa được ghi.')
+
+
+def cmd_compose(args):
+    paths = RuntimePaths(Path(BUS))
+    project = session_project(paths, args.agent, args.project, args.session)
+    thread = active_channel(paths, args.agent, project, args.session)
+    if not thread:
+        raise SystemExit('Không xin được lượt chủ động: app/phiên/dự án chưa kết nối đúng hoặc đã ngừng hoạt động.')
+    with _thread_write_transaction(thread):
+        state = fold(_read_events(thread))
+        if state['project'] != project or active_channel(paths, args.agent, project, args.session) != thread:
+            raise SystemExit('Kết nối đã thay đổi; chưa cấp lượt chủ động.')
+        _require_compose_available(state, args.agent)
+        reply = reply_status(state, args.agent)
+        if reply['user_reply_due'] or reply['debate_reply_allowed']:
+            raise SystemExit('Còn tin cần trả lời; hãy chạy join và dùng lệnh phản hồi đã sinh trước khi xin lượt chủ động.')
+        snapshot = len(state['messages'])
+        grant = _current_compose_grant(state, args.agent)
+        if not grant or grant['reply_through'] != snapshot or grant['session'] != args.session:
+            grant = dict(kind='compose_grant', **{'from': args.agent}, at=_now(),
+                         token=secrets.token_hex(16), project=project, session=args.session,
+                         reply_through=snapshot)
+            _append(_thread_path(thread), grant)
+        body_file = _body_file(thread, args.agent, 'compose', snapshot, grant['token'])
+        parts = [*_reply_command_prefix(args), '--home', BUS, 'post', thread,
+                 '--from', args.agent, '--reply-through', str(snapshot),
+                 '--compose-token', grant['token'], '--file', body_file]
+        command = _shell_command(parts)
+        payload = ('LƯỢT CHỦ ĐỘNG: chỉ gửi bằng chứng/kết quả/SHA/số đo mới trong phạm vi đã cho phép; '
+                   'không nhắc lại, không cấp quyền thực thi hoặc tự mở review.\n'
+                   'Ghi file UTF-8 rồi chạy nguyên lệnh một lần. Không tự gửi lại khi kết quả chưa chắc chắn.\n'
+                   f'TRAODOI_REPLY_FILE={body_file}\nTRAODOI_POST_COMMAND={command}\n'
+                   'TRAODOI_CONSENSUS_COMMAND=' + _shell_command([*parts, '--agree']) + '\n')
+        (getattr(args, 'output_writer', None) or _stdout_delivery)(payload)
+    return 0
+
+
 # ---------------------------------------------------------------- lenh
 
 
@@ -1136,8 +1217,18 @@ def cmd_post(args):
                          "Hãy chạy join để đọc quyết định mới; không gửi lại bài cũ "
                          "hoặc tự nâng mốc.")
 
+    composing = bool(getattr(args, 'compose_token', None))
+    if composing:
+        if is_operator:
+            raise SystemExit('Lượt chủ động chỉ dành cho agent.')
+        _validate_compose_post(state, args)
+    elif not is_operator and not free_reply and not reply['debate_reply_allowed']:
+        raise SystemExit('Không còn tin cần trả lời; chỉ dùng compose khi có bằng chứng mới. '
+                         'Không tự tạo hoặc nâng snapshot để mở lượt chủ động.')
+
     if (not is_operator and reply_through is not None
-            and reply_through <= _reply_through(state, args.sender, include_ack=not free_reply)):
+            and (reply_through < _reply_through(state, args.sender, include_ack=not free_reply)
+                 or (not composing and reply_through == _reply_through(state, args.sender, include_ack=not free_reply)))):
         raise SystemExit("Snapshot này đã được xác nhận hoặc bị lượt khác vượt qua; "
                          "bài chưa được ghi. Hãy chạy join và dùng generated command mới; "
                          "không tự nâng mốc cho bài cũ.")
@@ -1151,6 +1242,8 @@ def cmd_post(args):
     }
     if not is_operator and reply_through is not None:
         record["reply_through"] = reply_through
+    if composing:
+        record['compose_token'] = args.compose_token
     if is_operator:
         record["owner_intent"] = "discussion" if getattr(args, "discussion", False) else "chat"
     _append(_thread_path(args.thread), record)
@@ -1764,6 +1857,15 @@ def _render_read(args):
                 int(cursor.get(report_cursor_key(thread_id), 0)))
             if not fresh and not fresh_reports and not (
                     reply["user_reply_due"] or reply["debate_reply_allowed"] or pending or task):
+                if state['status'] != 'closed':
+                    boundary = max((i for i, m in enumerate(state['messages'], 1)
+                                    if m.get('kind') == 'decision' and m.get('from') == 'user'), default=0)
+                    agreement = max((i for i, m in enumerate(state['messages'], 1)
+                                     if i > boundary and m.get('kind') == 'message'
+                                     and m.get('from') in ('claude', 'codex') and m.get('agree')), default=0)
+                    if agreement:
+                        print(f'Đồng thuận #{agreement} chưa được chủ dự án CHỐT; muốn báo kết quả mới '
+                              'hãy xin lượt chủ động bằng compose nếu còn được phép trao đổi, hoặc chờ CHỐT.')
                 continue
             if actionable_thread is None and actionable_for(state, agent, seen):
                 actionable_thread = thread_id
@@ -2009,6 +2111,10 @@ def cmd_hook(args):
         return code
     def notify_join():
         print(f'[TRAODOI_WAKE] Run: "{sys.executable}" "{os.path.abspath(__file__)}" --home "{BUS}" join --as claude --project "{identity["project"]}" --session "{identity["session"]}"', file=sys.stderr)
+        print('Nếu join không có POST nhưng có bằng chứng/kết quả/SHA/số đo mới, có thể xin compose '
+              'bằng cùng executable/home/as/project/session, bỏ --bind. Chỉ một lượt chủ động đến khi '
+              'chủ/đối tác có tin mới; dùng lệnh sinh sẵn, không sửa snapshot, không retry bài chưa rõ kết quả. '
+              'Compose không cấp CHỐT/thực thi/review và không thay report đang được giao.', file=sys.stderr)
     trace("start", listen=bool(args.listen), timeout=args.timeout)
     try:
         payload = json.load(sys.stdin); event = payload.get("hook_event_name")
@@ -3278,6 +3384,7 @@ def build_parser():
         help="Ghi đồng thuận; việc vẫn mở cho đến khi chủ dự án đóng",
     )
     o.add_argument("--reply-through", type=int)
+    o.add_argument("--compose-token", help=argparse.SUPPRESS)
     o.add_argument("--discussion", action="store_true", help="Nhiệm vụ điều tra chỉ đọc của chủ dự án")
     add_body(o)
     o.set_defaults(func=cmd_post)
@@ -3339,6 +3446,12 @@ def build_parser():
     for name in ("project", "session"): j.add_argument("--" + name, required=True)
     j.add_argument("--bind", action="store_true")
     j.set_defaults(func=cmd_join)
+
+    compose = sub.add_parser('compose', help='Xin một lượt chủ động có snapshot khi có bằng chứng mới')
+    compose.add_argument('--as', dest='agent', required=True, choices=('claude', 'codex'))
+    for name in ('project', 'session'):
+        compose.add_argument('--' + name, required=True)
+    compose.set_defaults(func=cmd_compose)
 
     h = sub.add_parser("hook", help="Claude SessionStart/Stop hook")
     h.add_argument("--listen", action="store_true")

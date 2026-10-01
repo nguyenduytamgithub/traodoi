@@ -5,9 +5,11 @@ import re
 import sys
 from traodoi_brand import DISPLAY_NAME
 
-VERSION = "1.0.14"
+VERSION = "1.0.15"
 RELEASE_DATE = "2026-10-01"
 RELEASE_NOTES = (
+    'Agent có bằng chứng mới được xin một lượt chủ động khi Thảo luận đang im, giữ đúng phiên và snapshot.',
+    'Chặn lượt chủ động liên tiếp, gửi trùng và lệnh cũ sau điều phối; báo rõ đồng thuận chưa được chủ CHỐT.',
     'CHỐT mới tự theo dõi thực hiện, review chéo và sửa lại đến khi kết quả hiện tại đạt; không dừng ở báo cáo xong.',
     'Giao cả hai: chờ đủ thực hiện, sau đó cả hai kiểm chéo; kết quả đạt của vòng cũ không nghiệm thu vòng mới.',
     'Lệnh gắn đúng quyết định/vòng, chặn trùng và lệnh cũ; quyền sửa lại chỉ trong phạm vi CHỐT của chủ.',

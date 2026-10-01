@@ -3,7 +3,9 @@
 TraoDoi là kênh trao đổi cục bộ giữa Claude Code và Codex, cài vào tài khoản
 Windows hiện tại. Bản Setup không cần Python, Git, GitHub, `pip` hay mạng lúc cài.
 
-**Phiên bản mã nguồn: 1.0.14.** CHỐT mới theo dõi thực hiện → review chéo → sửa lại,
+**Phiên bản mã nguồn: 1.0.15.** Agent có bằng chứng mới có thể xin một lượt chủ động
+bằng `compose` khi cuộc trao đổi đang im; giữ snapshot và chống lặp.
+CHỐT mới theo dõi thực hiện → review chéo → sửa lại,
 chỉ hoàn tất khi kết quả hiện hành được đủ reviewer đánh giá đạt. Giữ Thảo luận
 không giới hạn và các bảo vệ phiên, quyền, lịch sử. Xem [thay đổi](CHANGELOG.md) và
 [kế hoạch 1.0.14](docs/superpowers/plans/2026-10-01-iterative-decision-review.md).

@@ -2,6 +2,7 @@
 import argparse
 import io
 import json
+import subprocess
 from contextlib import redirect_stdout
 from pathlib import Path
 import unittest
@@ -192,7 +193,14 @@ class DiscussionAuthorityTests(unittest.TestCase):
         self.assertIn('TRAODOI_ACK_COMMAND=', output)
         self.cli('ack', 'work', '--from', 'codex', '--reply-through', '3')
         self.assertFalse(traodoi.reply_status(self.state(), 'codex')['debate_reply_allowed'])
-        self.cli('post', 'work', '--from', 'claude', '--reply-through', '3', '--text', 'Thêm')
+        # Claude has no owed reply here: new evidence now needs explicit compose.
+        output = self.cli('compose', '--as', 'claude', '--project', str(self.home), '--session', 'claude-1')
+        flags = dict(line.split('=', 1) for line in output.splitlines() if line.startswith('TRAODOI_'))
+        Path(flags['TRAODOI_REPLY_FILE']).write_text('Thêm bằng chứng mới', encoding='utf-8')
+        posted = subprocess.run(flags['TRAODOI_POST_COMMAND'], capture_output=True,
+                                text=True, encoding='utf-8', timeout=30)
+        self.assertEqual(0, posted.returncode, posted.stdout + posted.stderr)
+        self.assertIn('TRAODOI_POST_SAVED', posted.stdout + posted.stderr)
         self.reader('join')
         self.cli('post', 'work', '--from', 'user', '--text', 'Câu hỏi mới')
         with self.assertRaises(SystemExit):
