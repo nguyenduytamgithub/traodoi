@@ -23,10 +23,10 @@ Baseline sạch: `6da07c77f37d760816db9671d6046c31cbf878c0`; nhánh mới `codex
 - [x] RED: test vòng >3 đối xứng hai agent, generated POST đóng băng trước counterpart agree vẫn được lưu một lần; một/hai agree, legacy agreement text, bằng chứng mới, không ping-pong sau ACK. Regression stop/decision/close/reopen và UI. Fixture hoàn toàn tạm, không khách hàng thật.
 - [x] GREEN: sửa tối thiểu `traodoi.py`, guidance `install.py`/`traodoi_bridge.py`, cập nhật kỳ vọng cũ trong `test_discussion_delivery.py`, `test_trusted_decisions.py`; thêm `test_discussion_unlimited.py` và acceptance tái sử dụng cùng ca CLI trên EXE.
 - [x] Kiểm liên quan rồi toàn suite `python -B -m unittest discover -p 'test_*.py'`. Review độc lập phạm vi/state/gates sau khi có diff, không dùng assertions chuỗi thay POST thực.
-- [ ] Tăng VERSION/notes/docs/test identity 1.0.13. Commit sạch có Co-Authored-By; build snapshot và giữ hash/manifest/compiler receipts. Không ghi đè bytes 1.0.12.
-- [ ] Kiểm EXE mới bằng regression thật: hai phía >3, agree giữa read/send, snapshot/dedup, wake/ACK/authority. Package audit, GUI/resource/version; Setup mới/nâng/cài lại/hạ bản trên hồ sơ tạm.
-- [ ] Nếu tất cả đạt: backup 1.0.12 + dữ liệu/cấu hình; cài và mở lại đúng dự án, verify PID/path/build/hash/history. Cập nhật current nội bộ, không publish mạng. Nếu chưa cài ghi rõ.
-- [ ] Báo cáo nguyên nhân, RED/GREEN, SHA, artifact path/version/build/hash và giới hạn live Desktop. Commit bàn giao.
+- [x] Tăng VERSION/notes/docs/test identity 1.0.13. Commit sạch có Co-Authored-By; build snapshot và giữ hash/manifest/compiler receipts. Không ghi đè bytes 1.0.12.
+- [x] Kiểm EXE mới bằng regression thật: hai phía >3, agree giữa read/send, snapshot/dedup, wake/ACK/authority. Package audit, GUI/resource/version; Setup mới/nâng/cài lại/hạ bản trên hồ sơ tạm.
+- [x] Nếu tất cả đạt: backup 1.0.12 + dữ liệu/cấu hình; cài và mở lại đúng dự án, verify PID/path/build/hash/history. Cập nhật current nội bộ, không publish mạng. Nếu chưa cài ghi rõ.
+- [x] Báo cáo nguyên nhân, RED/GREEN, SHA, artifact path/version/build/hash và giới hạn live Desktop. Commit bàn giao.
 
 ## Tiến độ
 
@@ -39,3 +39,5 @@ Focused command: `python -B -m unittest test_discussion_unlimited test_discussio
 Full suite lượt đầu: 439 tests, 341.273s, hai assertion chuỗi cũ trong `test_traodoi.py` thất bại (`source-final-green.txt`). Output thực đã dùng nhãn có dấu chung và tách giới hạn/“người chốt”; cập nhật kỳ vọng, thêm helper `round_limit_label` vào vùng kiểm dấu tiếng Việt, vẫn kiểm cả hai chuỗi. Hai test đó đã đạt 2/2, 2.794s (`display-expectations-green.txt`). Không sửa sản phẩm để chiều test cũ; đang chạy lại full suite vào `source-verified.txt`.
 
 Full suite cuối: **439 tests, OK, 346.170s, exit 0**, cùng lệnh chuẩn trên (`source-verified.txt`). Version, hướng dẫn và test identity 1.0.13 đã đồng bộ. Chuẩn bị commit nguồn sạch để build; chưa có artifact hay cài đặt 1.0.13 tại mốc này.
+
+Hoàn tất: build commit `8d15d74fc88a3197c1ed2e020da8f5ae871f5448`, 280.45s, build `79955c9aec047cfc1788f61b`. 953 file audit khớp; bảy nhóm acceptance EXE đều exit 0, năm kịch bản Setup đạt. Đã backup và cài 1.0.13, mở lại GUI PID 46808 đúng project/kênh, giữ 11 tệp lịch sử. Helper kiểm mở GUI ban đầu đọc heartbeat khởi động trước khi chọn việc; đọc lại cùng PID xác nhận đúng kênh, không chạy lại Setup/GUI. EXE đã cài đạt 7 regression, 28.526s. `current` nội bộ đã cập nhật; không publish/push. Bằng chứng và giới hạn tại `docs/releases/1.0.13.md`.
