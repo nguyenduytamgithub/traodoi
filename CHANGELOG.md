@@ -1,5 +1,13 @@
 # Thay đổi phiên bản
 
+## 1.0.14 — 2026-10-01
+
+- CHỐT mới trên GUI bật vòng thực hiện/review; done là sẵn sàng kiểm tra, chưa hoàn tất chung. Giao một bên thì đối tác review; giao cả hai chờ đủ execution rồi cả hai kiểm chéo.
+- Review cần sửa mở vòng mới đúng assignee, trong CHỐT gốc. Chỉ hoàn tất khi mọi review vòng hiện tại đạt; không dùng pass cũ, không trần vòng hoặc tự đóng việc.
+- Báo cáo có kết quả/bằng chứng/còn vướng, mốc decision/cycle đóng băng. Chặn lệnh trùng, sai pha, cũ hoặc đã hủy ngay trước ghi. Quyền sửa lại chỉ phát từ transition mới hợp lệ; peek/lịch sử/chuỗi giả không cấp quyền.
+- Wake và trạng thái GUI theo nhiệm vụ còn nợ, kể cả đã đọc. Hiển thị vòng sửa, người còn phải review và vướng cần chủ; ACK/Chat không thay kết quả công việc.
+- Quyết định lịch sử và CLI không opt-in giữ cơ chế cũ; không sửa lịch sử, hậu tố riêng hoặc quyền trực tiếp. Không thêm framework, server, trial hoặc watchdog.
+
 ## 1.0.13 — 2026-10-01
 
 - Thảo luận không tự kết thúc khi một hoặc cả hai agent đồng thuận; tiếp tục không giới hạn lượt đến khi chủ dự án GỬI, dừng trao đổi, CHỐT hoặc đóng việc.

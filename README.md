@@ -3,10 +3,10 @@
 TraoDoi là kênh trao đổi cục bộ giữa Claude Code và Codex, cài vào tài khoản
 Windows hiện tại. Bản Setup không cần Python, Git, GitHub, `pip` hay mạng lúc cài.
 
-**Phiên bản mã nguồn: 1.0.13.** Thảo luận không giới hạn đến khi chủ dừng/chốt/đóng;
-bao gồm sửa tranh chấp file/REPORT đánh thức Claude của 1.0.11. Xem [thay đổi](CHANGELOG.md),
-[bằng chứng nguồn](docs/diagnostics/2026-09-30-discussion-chat-authority.md) và
-[kế hoạch 1.0.13](docs/superpowers/plans/2026-10-01-discussion-unlimited.md).
+**Phiên bản mã nguồn: 1.0.14.** CHỐT mới theo dõi thực hiện → review chéo → sửa lại,
+chỉ hoàn tất khi kết quả hiện hành được đủ reviewer đánh giá đạt. Giữ Thảo luận
+không giới hạn và các bảo vệ phiên, quyền, lịch sử. Xem [thay đổi](CHANGELOG.md) và
+[kế hoạch 1.0.14](docs/superpowers/plans/2026-10-01-iterative-decision-review.md).
 Đây là nhánh CHÍNH THỨC `1.x.x`. Kênh DEMO `0.x.x` phát triển riêng trên `codex/traodoi-demo`, với [link tải thẳng EXE](https://github.com/nguyenduytamgithub/claudegpt-demo-exe/raw/refs/heads/codex/downloads/TraoDoi-Demo-Setup.exe). Xem [quy ước hai kênh](docs/RELEASING.md).
 Tên hiển thị mới; định danh kỹ thuật TraoDoi và lịch sử được giữ nguyên.
 Bộ cài được phát hành riêng với một đường dẫn hiện hành ổn định:

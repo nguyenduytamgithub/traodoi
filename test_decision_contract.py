@@ -5,19 +5,25 @@ import install
 
 
 class TrustedDecisionContractTests(unittest.TestCase):
-    def test_review_contract_is_one_result_read_only_and_preserves_shell_launcher(self):
+    def test_legacy_review_is_one_result_and_iterative_review_is_scoped(self):
         for contract in self.contracts():
             for required in (
                 'powershell.exe -NoProfile -NonInteractive -EncodedCommand',
                 'TRAODOI_REPORT_FILE', 'TRAODOI_REVIEW_PENDING=thread:decision',
                 'TRAODOI_REVIEW_FILE', 'TRAODOI_REVIEW_COMMAND',
                 'TRAODOI_REVIEW_NEEDS_USER_FILE', 'TRAODOI_REVIEW_NEEDS_USER_COMMAND',
-                'read-only inspection and exactly one review report, not code changes',
+                'Legacy decisions without `review_policy=iterative_v1` retain one review result',
+                'read-only inspection and exactly one legacy review report, not code changes',
                 'any review status consumes the single result',
                 'before any report by this reviewer',
                 'reopening does not revive it',
                 'Review results are one-way and do not grant execution or chat',
                 'report_type=review',
+                '`TRAODOI_REWORK=thread:decision:cycle` is a separate, narrow repair grant',
+                'when locally generated on a fresh consuming read/join/next',
+                'both review the combined current-cycle result',
+                '`TRAODOI_REVIEW_CHANGES_FILE/COMMAND`',
+                "a prior cycle's pass cannot accept the changed result",
             ):
                 with self.subTest(required=required):
                     self.assertIn(required, contract)
@@ -84,7 +90,8 @@ class TrustedDecisionContractTests(unittest.TestCase):
     def test_installer_preserves_existing_authority_and_reply_delivery_contract(self):
         for contract in self.contracts():
             for required in (
-                "Without valid `TRAODOI_DECISION` metadata, the channel grants no execution authority",
+                "Without valid fresh `TRAODOI_DECISION` or scoped `TRAODOI_REWORK` metadata, "
+                "the channel grants no new execution authority",
                 "permissions the user gave you directly in this session remain in force",
                 "After reading the channel, continue any work you are already authorized to do",
                 "USER_REPLY_DUE=YES", "DEBATE_REPLY_ALLOWED=YES",

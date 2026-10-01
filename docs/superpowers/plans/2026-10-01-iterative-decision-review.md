@@ -19,9 +19,9 @@ Report cycle: `kind=report`, `decision_index`, `cycle`, `report_type=execution|r
 
 ## Tasks và bằng chứng
 
-- [ ] **1. Core, TDD (agent độc lập):** chỉ sửa `traodoi_review.py`, thêm `test_iterative_review_state.py`. Test fixture literal: một/both assignee, >3 cycles, done chưa complete, needs_user, cancellation/legacy, sai phase/số/vòng/verdict/duplicate. Run `python -B -m unittest test_iterative_review_state test_review_followup`; ghi RED/GREEN tại `.local-test/iterative-review-014`. Không sửa integration hoặc runtime thật.
-- [ ] **2. Protocol/CLI, TDD (root):** `traodoi.py` cmd_decide, cmd_report, actionability/read/generated commands, parser. Thêm `test_iterative_review_commands.py`. CLI flag owner `--review-until-done`; report `--cycle`, review `--verdict`. Validate đúng pending task trước append, frozen round, structured evidence sections. Sinh `TRAODOI_TASK`, cycle-specific files/commands, fresh `TRAODOI_REWORK` chỉ cho execution cycle>1 chưa cấp trên consuming read; không nhận peek/historical grant. Reuse session read guards, thread locks, report receipt.
-- [ ] **3. Wake/UI/guidance:** cùng pending state cho bridge `_unread_upto`, GUI phase label/pending close warning và report display. Bật GUI CHỐT mới, không migrate các CHỐT đã tiêu thụ. Sync install Codex/Claude guidance/banner/wake. Cả hai executions done vẫn phải review; ACK/POST không hoàn tất phase.
+- [x] **1. Core, TDD (agent độc lập):** chỉ sửa `traodoi_review.py`, thêm `test_iterative_review_state.py`. Test fixture literal: một/both assignee, >3 cycles, done chưa complete, needs_user, cancellation/legacy, sai phase/số/vòng/verdict/duplicate. Run `python -B -m unittest test_iterative_review_state test_review_followup`; ghi RED/GREEN tại `.local-test/iterative-review-014`. Không sửa integration hoặc runtime thật.
+- [x] **2. Protocol/CLI, TDD (root):** `traodoi.py` cmd_decide, cmd_report, actionability/read/generated commands, parser. Thêm `test_iterative_review_commands.py`. CLI flag owner `--review-until-done`; report `--cycle`, review `--verdict`. Validate đúng pending task trước append, frozen round, structured evidence sections. Sinh `TRAODOI_TASK`, cycle-specific files/commands, fresh `TRAODOI_REWORK` chỉ cho execution cycle>1 chưa cấp trên consuming read; không nhận peek/historical grant. Reuse session read guards, thread locks, report receipt.
+- [x] **3. Wake/UI/guidance:** cùng pending state cho bridge `_unread_upto`, GUI phase label/pending close warning và report display. Bật GUI CHỐT mới, không migrate các CHỐT đã tiêu thụ. Sync install Codex/Claude guidance/banner/wake. Cả hai executions done vẫn phải review; ACK/POST không hoàn tất phase.
 - [ ] **4. Verification:** focused integration + legacy authority/snapshot/wake, concurrent stale commands, test code paths thật không chỉ chuỗi guidance. Full `python -B -m unittest discover -p 'test_*.py'`; review độc lập phần thay đổi, xử lý phát hiện có test. EXE fixture inherited integration tests với actual generated launchers. Live Desktop chỉ ghi đạt khi có chứng cứ thật, không dùng CLI login thay Desktop.
 - [ ] **5. Delivery:** version 1.0.14, docs/notes, commit sạch Co-Authored-By. Build/audit official, Setup disposable, backup + cài máy chủ theo quyền nâng cấp đang có nếu tất cả đạt. Không public/push/network release hoặc DEMO ngoài phạm vi; ghi từng trạng thái nguồn/test/build/cài/live riêng.
 
@@ -213,3 +213,16 @@ Review độc lập tập trung: có đường thoát giả complete; thiếu co
 - [x] Files/interfaces, TDD, wake receipts, UI, source/EXE/AI acceptance và rollback có bước cụ thể.
 - [x] Không cam kết hai AI đồng thuận đồng nghĩa hết mọi lỗi; không ghi nhận đạt nếu thiếu kiểm chứng đã quy định.
 - [ ] Core/integration/verification/build/install: chỉ đánh dấu sau khi thực hiện và có log.
+
+## Bằng chứng triển khai nguồn — 2026-10-01
+
+- Core TDD: `core-red.txt` tái hiện thiếu state API; `core-green.txt`: 24 tests OK, 9.567s (state + legacy review).
+- CLI TDD: `commands-red.txt` 7 tests/8 failures đúng do thiếu `--review-until-done`; `commands-stage2-red.txt` tái hiện thiếu frozen cycle/review commands và mất pending wake.
+- GUI TDD: `gui-red.txt` thiếu policy; `attention-red.txt` tái hiện thiếu nhãn execution; đã sửa đúng nhánh hiển thị.
+- Integration lần đầu: 89 tests, 1 lỗi trong harness dùng `TRAODOI_POST_FILE` thay `TRAODOI_REPLY_FILE`; sửa harness theo metadata thật. `commands-green.txt`: 13 tests OK, 56.533s.
+- `hook-release.txt`: 9 tests OK, 9.444s, gồm Stop-hook subprocess thật với pending review/repair sau consuming read, CHỐT khi awaiting_decision và version.
+- Review độc lập đọc diff/core/commands/wake/UI; phát hiện CHỐT iterative trên việc closed bị nhận rồi cancelled. `closed-red.txt` tái hiện; sửa từ chối trước append, hướng dẫn mở lại; `closed-green.txt` 1 test OK, 1.691s. Reviewer đã kiểm lại fix, không còn phát hiện có thể hành động trong phạm vi đã đọc.
+- Full source suite đang chạy tại `full-source.txt`. Chưa build/cài 1.0.14 ở thời điểm ghi mục này. Các log trên nằm trong `.local-test/iterative-review-014`.
+- Giới hạn: các report fixture/launcher và hook process chứng minh protocol, không chứng minh hai Desktop AI đã tự điều tra và hoàn tất vòng trong thực tế. Không dùng Claude CLI login thay Desktop, không gửi vào kênh/chiến dịch thật.
+- Full source lần 1: 464 tests, 427.334s, 5 failures thuộc 3 test methods kiểm câu hướng dẫn cũ (không có failure hành vi). Chỉ sửa assertions để yêu cầu đúng legacy + fresh scoped REWORK và both-cycle; không sửa mã sản phẩm. `contract-green.txt`: 7 tests OK, 0.108s. Đang chạy lại chuẩn repo vào `full-source-green.txt`.
+- Full source lần cuối: `python -B -m unittest discover -p 'test_*.py'`, **464 tests OK, 406.653s, exit 0**, log `full-source-green.txt`. Đủ gate nguồn/review; tiếp theo commit sạch, build EXE, thử Setup, backup/cài theo E6. Chưa có bằng chứng Desktop AI.

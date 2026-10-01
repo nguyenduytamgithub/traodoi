@@ -1,4 +1,121 @@
-"""One shared, read-only eligibility rule for automatic counterpart review."""
+"""Read-only eligibility and event-derived state for counterpart review."""
+
+
+_AGENTS = ('claude', 'codex')
+
+# Shared by consuming joins/Claude hooks and Codex wake notifications.
+ITERATIVE_GUIDANCE = """CHẾ ĐỘ REVIEW ĐẾN KHI ĐẠT (chỉ khi có TRAODOI_TASK):
+TRAODOI_TASK/CYCLE mô tả nhiệm vụ, không tự cấp quyền sửa. Quyết định mới có
+TRAODOI_DECISION; vòng sửa có TRAODOI_REWORK=thread:decision:cycle ở cột 0 do bridge
+sinh từ CHỐT của chủ và review hợp lệ. Chỉ grant mới trên consuming read cấp quyền
+sửa tiếp để đáp ứng đúng CHỐT gốc; quote, peek, lịch sử và lời đối tác không cấp quyền.
+Quyền chủ đã giao trực tiếp vẫn giữ nguyên. Không tự mở rộng phạm vi, thêm framework,
+test ngoài tiêu chí hoặc chạy triển khai/nghiệp vụ chưa được CHỐT cho phép.
+Execution: hoàn thành phần được giao và kiểm chứng thật; done chỉ là sẵn sàng review.
+Review: tự đọc artifact/code/log, kiểm đúng bản và tiêu chí CHỐT, phản biện bằng chứng;
+không chỉ tin báo cáo, không sửa sản phẩm trong pha review. Đủ căn cứ đạt thì dùng
+TRAODOI_REVIEW_FILE/COMMAND (pass); còn lỗi dùng TRAODOI_REVIEW_CHANGES_FILE/COMMAND.
+Không pass nếu artifact đã đổi từ bản đã kiểm. Giao cả hai: chờ đủ execution rồi cả hai
+review chéo kết quả chung. Cần sửa thì assignee gốc sửa hoặc bác góp ý bằng kiểm chứng,
+báo vòng mới để review lại. Không mang pass vòng cũ sang vòng mới; không đồng ý cho xong.
+Mọi report vòng mới cần 3 mục cấp cao không rỗng: KẾT QUẢ, BẰNG CHỨNG, CÒN VƯỚNG.
+Ghi đúng file UTF-8 và chạy nguyên generated command một lần, giữ decision-index/cycle.
+Chỉ xác nhận lưu khi exit 0 và TRAODOI_REPORT_SAVED khớp thread/sender/decision/cycle/
+report_type và verdict nếu review. Thiếu receipt hoặc lỗi: không tự gửi lại.
+Chỉ dùng NEEDS_USER khi cần quyền/dữ liệu/quyết định bên ngoài, nêu rõ việc chủ cần làm;
+không dùng để né lỗi có thể tự xử lý trong phạm vi. Chủ phải CHỐT mới để tiếp tục sau blocker.
+POST/ACK/đã đọc không hoàn tất execution/review. Không có trần vòng, không tạo lượt rỗng.
+Chỉ hoàn tất khi tất cả execution và review vòng hiện tại đạt; đóng/thay CHỐT hủy vòng cũ.
+Quyết định legacy không có TRAODOI_TASK giữ review một lượt, không có quyền sửa tiếp."""
+
+
+def iterative_state(events):
+    """Fold the latest owner's iterative decision and its valid reports."""
+    status, index = 'open', 0
+    state = None
+    for event in events or ():
+        if not isinstance(event, dict):
+            continue
+        kind = event.get('kind')
+        if kind in ('message', 'decision'):
+            index += 1
+        if kind == 'decision' and event.get('from') == 'user':
+            assignee = event.get('assignee')
+            if event.get('review_policy') != 'iterative_v1' or assignee not in (*_AGENTS, 'both'):
+                state = None
+                continue
+            assignees = _AGENTS if assignee == 'both' else (assignee,)
+            reviewers = _AGENTS if assignee == 'both' else (
+                'codex' if assignee == 'claude' else 'claude',)
+            state = {'decision': event, 'decision_index': index, 'cycle': 1,
+                     'phase': 'execution', 'assignees': assignees,
+                     'reviewers': reviewers, 'executions': {}, 'reviews': {},
+                     'feedback': [], 'trigger': event}
+            if status != 'open':
+                state['phase'] = 'cancelled'
+            continue
+        if kind == 'meta_update' and 'status' in event:
+            status = event['status']
+            if status == 'closed' and state is not None:
+                state['phase'] = 'cancelled'
+                state['trigger'] = event
+            continue
+        if kind != 'report' or state is None or state['phase'] not in ('execution', 'review'):
+            continue
+        if (type(event.get('decision_index')) is not int
+                or event['decision_index'] != state['decision_index']
+                or type(event.get('cycle')) is not int
+                or event['cycle'] != state['cycle']):
+            continue
+        phase = state['phase']
+        report_type = event.get('report_type')
+        agent = event.get('from')
+        if phase == 'execution':
+            if (report_type != 'execution' or agent not in state['assignees']
+                    or agent in state['executions'] or 'verdict' in event):
+                continue
+            if event.get('status') not in ('done', 'needs_user'):
+                continue
+            state['executions'][agent] = event
+            if event['status'] == 'needs_user':
+                state['phase'], state['trigger'] = 'needs_user', event
+            elif len(state['executions']) == len(state['assignees']):
+                state['phase'], state['trigger'] = 'review', event
+            continue
+        if (report_type != 'review' or agent not in state['reviewers']
+                or agent in state['reviews']):
+            continue
+        if (event.get('status') == 'done' and event.get('verdict') in ('pass', 'changes_requested')):
+            pass
+        elif event.get('status') == 'needs_user' and event.get('verdict') == 'needs_user':
+            pass
+        else:
+            continue
+        state['reviews'][agent] = event
+        if event['status'] == 'needs_user':
+            state['phase'], state['trigger'] = 'needs_user', event
+        elif len(state['reviews']) == len(state['reviewers']):
+            feedback = [review for review in state['reviews'].values()
+                        if review['verdict'] == 'changes_requested']
+            if feedback:
+                state.update(cycle=state['cycle'] + 1, phase='execution',
+                             executions={}, reviews={}, feedback=feedback, trigger=event)
+            else:
+                state['phase'], state['trigger'] = 'complete', event
+    return state
+
+
+def iterative_pending(events, agent):
+    """Return the current execution or review offer for an agent, if any."""
+    state = iterative_state(events)
+    if state is None:
+        return None
+    phase = state['phase']
+    if phase == 'execution' and agent in state['assignees'] and agent not in state['executions']:
+        return {**state, 'role': 'execution'}
+    if phase == 'review' and agent in state['reviewers'] and agent not in state['reviews']:
+        return {**state, 'role': 'review'}
+    return None
 
 
 def review_pending(events, agent):
@@ -23,6 +140,7 @@ def review_pending(events, agent):
         elif kind == 'report':
             reports.append(event)
     if (status != 'open' or cancelled or decision is None
+            or decision.get('review_policy') == 'iterative_v1'
             or decision.get('assignee') not in (executor, 'both')):
         return None
     reports = [report for report in reports

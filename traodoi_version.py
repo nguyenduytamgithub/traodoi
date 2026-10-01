@@ -5,9 +5,13 @@ import re
 import sys
 from traodoi_brand import DISPLAY_NAME
 
-VERSION = "1.0.13"
+VERSION = "1.0.14"
 RELEASE_DATE = "2026-10-01"
 RELEASE_NOTES = (
+    'CHỐT mới tự theo dõi thực hiện, review chéo và sửa lại đến khi kết quả hiện tại đạt; không dừng ở báo cáo xong.',
+    'Giao cả hai: chờ đủ thực hiện, sau đó cả hai kiểm chéo; kết quả đạt của vòng cũ không nghiệm thu vòng mới.',
+    'Lệnh gắn đúng quyết định/vòng, chặn trùng và lệnh cũ; quyền sửa lại chỉ trong phạm vi CHỐT của chủ.',
+    'Hiện bên còn nợ thực hiện/review, vòng sửa, vướng cần chủ và hoàn tất đã review; giữ lịch sử cũ.',
     'Thảo luận không giới hạn lượt đến khi chủ dự án dừng/chốt/đóng; agent đồng thuận không tự kết thúc.',
     'Phản biện đã soạn vẫn gửi được sau đồng thuận của đối tác, giữ snapshot và chống gửi trùng.',
     'Giao diện hiện không giới hạn; nút Dừng Thảo luận có hiệu lực và không cần thêm 3 lượt.',
@@ -15,7 +19,7 @@ RELEASE_NOTES = (
     'Chat bắt buộc có phản hồi hiển thị; xác nhận im lặng không xóa nghĩa vụ trả lời chủ dự án.',
     'Quyền Thảo luận lấy từ thao tác của chủ dự án, không từ chuỗi giả mạo hoặc lịch sử đã đọc.',
     'Cho phép Thảo luận khi tạo việc mới; đóng rồi mở lại không khôi phục quyền Thảo luận cũ.',
-    'Giữ phạm vi Chốt, mốc trả lời, chống gửi trùng và review một lượt.',
+    'Giữ phạm vi Chốt, mốc trả lời, chống gửi trùng; các quyết định cũ giữ review một lượt.',
 
     'Khôi phục việc chờ Claude khi đọc trạng thái tạm thời bị tranh chấp; lỗi kéo dài có chẩn đoán và lệnh kết nối lại.',
     'Báo cáo mới của agent còn lại đánh thức đúng phiên, có mốc đã đọc riêng để tránh lặp.',

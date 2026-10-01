@@ -22,7 +22,9 @@ GỬI YÊU CẦU VÀ THẢO LUẬN
    Khi không có bằng chứng/câu hỏi/bất đồng mới cần trả lời, agent chờ bạn;
    chế độ vẫn bật nhưng không tự tạo trao đổi lặp.
 4. Đọc phản hồi, làm rõ điều chưa chắc, rồi CHỐT và chọn người thực hiện.
-5. Đọc báo cáo thực hiện và review. Xử lý xong thì bấm ĐÓNG VIỆC.
+5. Đọc báo cáo thực hiện rồi chờ review kiểm kết quả. Nếu reviewer nêu lỗi,
+   người được giao sửa hoặc phản biện bằng chứng cứ và gửi lại để kiểm vòng mới.
+   Khi app hiện **HOÀN TẤT — ĐÃ REVIEW**, bạn có thể bấm ĐÓNG VIỆC.
 
 QUYỀN THỰC HIỆN
 
@@ -34,8 +36,24 @@ Phản hồi hay đồng thuận của hai agent chưa phải quyết định gi
 Thảo luận cho phép đọc và kiểm chứng cô lập; không tự cho phép sửa mã sản phẩm,
 triển khai, khởi động chiến dịch hay ghi dữ liệu nghiệp vụ.
 Chủ dự án CHỐT và giao cho Claude, Codex, cả hai hoặc không giao thực hiện.
-Review là một lượt đánh giá, không tự cấp việc sửa mới. Muốn sửa tiếp, chủ
-dự án giao rõ phần cần làm. Kiểm tra người được giao trước khi chốt.
+Kiểm tra người được giao, phạm vi và tiêu chí đạt trước khi CHỐT. Với CHỐT mới
+có người được giao trên GUI, app bật review và sửa theo vòng. Giao một bên:
+bên kia kiểm. Giao cả hai: chờ cả hai báo thực hiện rồi cả hai review chéo.
+Một báo cáo “đã làm xong” chưa phải hoàn tất chung. Chỉ khi kết quả mới nhất
+được đủ reviewer đánh giá đạt mới hiện **HOÀN TẤT — ĐÃ REVIEW**; app không tự
+đóng việc. Các CHỐT lịch sử và lệnh CLI không bật chế độ mới vẫn giữ review
+một lượt như trước.
+
+Review chỉ cho đọc, kiểm artifact và báo kết quả; không tự cấp quyền sửa sản
+phẩm. Nếu cần sửa, app giao vòng mới đúng người đã được CHỐT, trong phạm vi
+và tiêu chí gốc. Họ phải nêu kết quả, bằng chứng kiểm thật và điều còn vướng;
+nhận xét sai thì phản biện có bằng chứng. Không cần bạn CHỐT lại khi vẫn có
+cách xử lý trong phạm vi. Khi thiếu quyền, dữ liệu, tiêu chí quan trọng hoặc
+còn bất đồng không có cách kiểm mới, app hiện **CẦN CHỦ DỰ ÁN** và dừng tự động;
+bạn cần CHỐT mới để tiếp tục. ĐÓNG VIỆC hoặc CHỐT mới hủy lệnh vòng cũ; MỞ
+LẠI không khôi phục chúng. Không gửi lại báo cáo chỉ vì chưa thấy receipt.
+Muốn giao vòng mới trên việc đã đóng, bấm MỞ LẠI rồi CHỐT; app không âm thầm
+tạo nhiệm vụ đã hủy trong việc đóng.
 
 KHI CHƯA THẤY PHẢN HỒI
 

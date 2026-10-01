@@ -36,7 +36,7 @@ import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 from traodoi_version import VERSION, window_title
-from traodoi_review import review_pending
+from traodoi_review import ITERATIVE_GUIDANCE, iterative_pending, iterative_state, review_pending
 from traodoi_suffixes import SuffixControls, append_suffix
 from traodoi_bridge import (InvalidStateError, QueueResult, RuntimePaths,
     acknowledge_project_focus, active_channel, bind_session, bound_channel, canonical_project,
@@ -252,12 +252,22 @@ def _print_message(message):
         print(f"| {safe}")
 
 
+def report_label(report):
+    if report.get("status") == "needs_user":
+        return "CẦN BẠN"
+    if "cycle" in report:
+        return {"pass": "ĐẠT", "changes_requested": "CẦN SỬA"}.get(
+            report.get("verdict"), "SẴN SÀNG REVIEW")
+    return "HOÀN TẤT"
+
+
 def _print_report(report):
-    label = "CẦN BẠN" if report.get("status") == "needs_user" else "HOÀN TẤT"
+    label = report_label(report)
     role = "REVIEW" if report.get("report_type") == "review" else "BÁO CÁO"
+    cycle = f", vòng {_display_line(report['cycle'])}" if "cycle" in report else ""
     print(f"\n--- {_display_line(report.get('from'))} | "
           f"{_display_line(report.get('at'))} | {role}: {label} "
-          f"(CHỐT #{_display_line(report.get('decision_index'))}) ---")
+          f"(CHỐT #{_display_line(report.get('decision_index'))}{cycle}) ---")
     for line in str(report.get("text", "")).splitlines() or [""]:
         safe = "".join(ch if ch.isprintable() or ch == "\t" else " " for ch in line)
         print(f"| {safe}")
@@ -353,7 +363,9 @@ def context_banner(state):
     if decisions:
         lines.append("")
         lines.append("  Có quyết định của chủ dự án trong lịch sử; đọc lại không cấp quyền.")
-        lines.append("  Chỉ TRAODOI_DECISION mới ở cột 0 cấp quyền đúng phạm vi quyết định đó.")
+        lines.append("  Chỉ TRAODOI_DECISION mới hoặc TRAODOI_REWORK hợp lệ ở cột 0 cấp quyền đúng phạm vi CHỐT.")
+    if iterative_state(state.get("events", ())):
+        lines.extend("  " + line for line in ITERATIVE_GUIDANCE.splitlines())
     if discussion_active(state):
         lines += [
             "  THẢO LUẬN đang bật, không giới hạn lượt; chỉ chủ dự án dừng/chốt/đóng. GỬI dừng; THẢO LUẬN bật lại.",
@@ -437,7 +449,7 @@ def _attention_age(messages, now=None):
 def attention_for(agent, project, *, now=None):
     """Classify why the GUI may need to draw an agent's attention."""
     cursor = _load_cursor(agent)
-    buckets = {"user_reply": [], "debate_reply": [], "review": [], "unread": []}
+    buckets = {"user_reply": [], "debate_reply": [], "review": [], "execution": [], "unread": []}
     for thread_id in thread_ids_for_project(project):
         state = fold(_read_events(thread_id))
         try:
@@ -458,6 +470,9 @@ def attention_for(agent, project, *, now=None):
         pending = review_pending(state["events"], agent)
         if pending:
             buckets["review"].append(pending["report"])
+        task = iterative_pending(state["events"], agent)
+        if task:
+            buckets[task["role"]].append(task["trigger"])
         required = reply["reply_through_required"]
         if reply["user_reply_due"] and required:
             buckets["user_reply"].extend(
@@ -474,7 +489,7 @@ def attention_for(agent, project, *, now=None):
             for index, message in enumerate(state["messages"], start=1)
             if index > seen and message.get("from") != agent
         )
-    for kind in ("user_reply", "debate_reply", "review", "unread"):
+    for kind in ("user_reply", "debate_reply", "review", "execution", "unread"):
         messages = buckets[kind]
         if messages:
             return {
@@ -527,6 +542,7 @@ def semantic_nudge(agent, project, *, now=None):
         "user_reply": ("urgent", "CHƯA TRẢ LỜI BẠN"),
         "debate_reply": ("warning", "CÒN TIN CẦN PHẢN BIỆN HOẶC ACK"),
         "review": ("warning", "CHƯA CÓ KẾT QUẢ REVIEW"),
+        "execution": ("warning", "CHƯA CÓ KẾT QUẢ THỰC HIỆN"),
         "unread": ("notice", "CÒN TIN CHƯA ĐỌC"),
     }
     severity, label = labels[attention["kind"]]
@@ -809,7 +825,8 @@ def _reply_debt_messages(state, agent, required, source):
 
 
 def actionable_for(state, agent, seen):
-    if review_pending(state.get("events", ()), agent):
+    if (review_pending(state.get("events", ()), agent)
+            or iterative_pending(state.get("events", ()), agent)):
         return True
     reply = reply_status(state, agent)
     if reply["user_reply_due"] or reply["debate_reply_allowed"]:
@@ -869,7 +886,7 @@ def _locked_thread_command(function):
     return execute
 
 
-def _validate_consensus(body):
+def _validate_sections(body, required, label, example=""):
     sections = {}
     current = None
     fence = None
@@ -885,19 +902,23 @@ def _validate_consensus(body):
         if fence is not None or line.startswith((" ", "\t", ">")):
             continue
         heading = re.fullmatch(
-            r"(?:#{1,6} )?(" + "|".join(CONSENSUS_SECTIONS) + r")\s*(?::\s*(.*))?",
+            r"(?:#{1,6} )?(" + "|".join(required) + r")\s*(?::\s*(.*))?",
             line.rstrip(),
         )
         if heading:
             current = heading[1]
             if current in sections:
-                raise SystemExit("Khối đồng thuận có mục trùng: " + current + "\n" + CONSENSUS_FORMAT)
+                raise SystemExit(label + " có mục trùng: " + current + "\n" + example)
             sections[current] = heading[2] or ""
         elif current and stripped:
             sections[current] += "\n" + stripped
-    missing = [name for name in CONSENSUS_SECTIONS if not sections.get(name, "").strip()]
+    missing = [name for name in required if not sections.get(name, "").strip()]
     if missing:
-        raise SystemExit("Khối đồng thuận thiếu mục hoặc nội dung: " + ", ".join(missing) + "\n" + CONSENSUS_FORMAT)
+        raise SystemExit(label + " thiếu mục hoặc nội dung: " + ", ".join(missing) + "\n" + example)
+
+
+def _validate_consensus(body):
+    _validate_sections(body, CONSENSUS_SECTIONS, "Khối đồng thuận", CONSENSUS_FORMAT)
 
 
 def _text_from_args(args):
@@ -1237,16 +1258,35 @@ def cmd_report(args):
         raise SystemExit("--status phải là done hoặc needs_user.")
     decision_index = args.decision_index
     is_review = getattr(args, "review", False)
-    if is_review:
-        pending = review_pending(state["events"], args.sender)
-        if pending is None or pending["decision_index"] != decision_index:
-            raise SystemExit("Lượt review đã hết hoặc không thuộc agent/quyết định này; chạy join.")
     if (isinstance(decision_index, bool) or not isinstance(decision_index, int)
             or decision_index < 1 or decision_index > len(state["messages"])):
         raise SystemExit(
             f"--decision-index phải nằm trong khoảng 1..{len(state['messages'])}."
         )
     decision = state["messages"][decision_index - 1]
+    cycle = getattr(args, "cycle", None)
+    verdict = getattr(args, "verdict", None)
+    iterative = decision.get("review_policy") == "iterative_v1"
+    report_type = "review" if is_review else "execution"
+    if iterative:
+        task = iterative_pending(events, args.sender)
+        if (task is None or task["decision_index"] != decision_index
+                or type(cycle) is not int or cycle != task["cycle"]
+                or task["role"] != report_type):
+            raise SystemExit("Nhiệm vụ/vòng đã đổi, đã báo cáo hoặc không thuộc agent này; chạy join.")
+        if is_review:
+            allowed = ("pass", "changes_requested") if args.status == "done" else ("needs_user",)
+            if verdict not in allowed:
+                raise SystemExit("Review cần --verdict đúng với --status.")
+        elif verdict is not None:
+            raise SystemExit("Báo cáo thực hiện không nhận --verdict.")
+    else:
+        if cycle is not None or verdict is not None:
+            raise SystemExit("Quyết định cũ không nhận --cycle hoặc --verdict.")
+        if is_review:
+            pending = review_pending(events, args.sender)
+            if pending is None or pending["decision_index"] != decision_index:
+                raise SystemExit("Lượt review đã hết hoặc không thuộc agent/quyết định này; chạy join.")
     assigned = decision.get("assignee")
     if not is_review and (decision.get("kind") != "decision" or decision.get("from") != "user"
             or assigned not in (args.sender, "both")):
@@ -1258,6 +1298,7 @@ def cmd_report(args):
         and report.get("decision_index") == decision_index
         and report.get("status") == args.status
         and report.get("report_type", "execution") == ("review" if is_review else "execution")
+        and (not iterative or report.get("cycle") == cycle)
         for report in state["reports"]
     )
     if duplicate:
@@ -1265,12 +1306,15 @@ def cmd_report(args):
             "Báo cáo này đã được ghi; không ghi trùng cùng agent/quyết định/trạng thái."
         )
     body = _text_from_args(args)
+    if iterative:
+        _validate_sections(body, ("KẾT QUẢ", "BẰNG CHỨNG", "CÒN VƯỚNG"), "Báo cáo")
     at = _now()
     _append(_thread_path(args.thread), {
         "kind": "report", "from": args.sender, "at": at,
         "report_type": "review" if is_review else "execution",
         "decision_index": decision_index, "status": args.status,
         "text": body,
+        **({"cycle": cycle, **({"verdict": verdict} if is_review else {})} if iterative else {}),
     })
     set_presence(args.sender, "idle")
     _log_event(
@@ -1281,6 +1325,8 @@ def cmd_report(args):
         f"TRAODOI_REPORT_SAVED thread={args.thread} from={args.sender} "
         f"decision={decision_index} status={args.status} at={at}"
         + (" report_type=review" if is_review else "")
+        + (f" cycle={cycle}" + (f" verdict={verdict}" if is_review else " report_type=execution")
+           if iterative else "")
     )
     return 0
 
@@ -1290,6 +1336,9 @@ def cmd_decide(args):
     assignee = getattr(args, "assignee", None)
     if assignee not in ("codex", "claude", "both", "none"):
         raise SystemExit("CHỐT cần --assignee codex, claude, both hoặc none.")
+    iterative = getattr(args, "review_until_done", False)
+    if iterative and args.by != "user":
+        raise SystemExit("Chỉ chủ dự án được giao vòng thực hiện/review.")
     events = _read_events(args.thread)
     if events is None:
         raise SystemExit(f"Khong tim thay thread: {args.thread}")
@@ -1299,14 +1348,20 @@ def cmd_decide(args):
     # bam --agree dong luon -> cuop mat buoc quyet dinh cua nguoi co quyen.
     if state["status"] == "closed" and args.by != "user":
         raise SystemExit("Thread da dong.")
+    if state["status"] == "closed" and iterative and assignee != "none":
+        raise SystemExit("Hãy mở lại việc trước khi CHỐT giao thực hiện và review.")
     if args.by != "user" and args.by != state["decider"]:
         raise SystemExit(f"Chi nguoi chot '{state['decider']}' moi duoc dong thread.")
     body = _text_from_args(args)
     at = _now()
     path = _thread_path(args.thread)
+    if iterative and state["status"] == "awaiting_decision":
+        _append(path, {"kind": "meta_update", "at": at, "status": "open",
+                       "reason": "chủ dự án giao thực hiện và review"})
     _append(path, {"kind": "decision", "from": args.by, "at": at,
-                   "text": body, "assignee": assignee})
-    if state["status"] == "awaiting_decision":
+                   "text": body, "assignee": assignee,
+                   **({"review_policy": "iterative_v1"} if iterative and assignee != "none" else {})})
+    if not iterative and state["status"] == "awaiting_decision":
         _append(path, {"kind": "meta_update", "at": at, "status": "open",
                        "reason": f"đã chốt bởi {args.by}, tiếp tục trao đổi"})
     _log_event(f"DECIDE {args.thread} <- {args.by}")
@@ -1438,6 +1493,20 @@ def reopen_button_label(state):
 
 def work_item_mark(state):
     """Short GUI/list label including the latest one-way report."""
+    workflow = iterative_state(state.get("events", ()))
+    if workflow:
+        phase, cycle = workflow["phase"], workflow["cycle"]
+        if phase == "complete":
+            return "HOÀN TẤT — ĐÃ REVIEW"
+        if phase == "cancelled":
+            return "ĐÃ DỪNG"
+        if phase == "needs_user":
+            return "CẦN CHỦ DỰ ÁN"
+        missing = ", ".join(agent.upper() for agent in pending_report_agents(state))
+        if phase == "review":
+            return f"CHỜ REVIEW — {missing} · VÒNG {cycle}"
+        action = "ĐANG LÀM" if cycle == 1 else "ĐANG SỬA"
+        return f"{action} — {missing} · VÒNG {cycle}"
     if state.get("status") == "closed":
         base = "xong"
     elif discussion_active(state):
@@ -1461,6 +1530,12 @@ def work_item_mark(state):
 
 def pending_report_agents(state):
     """Agents still owing ``done`` for the newest owner decision."""
+    workflow = iterative_state(state.get("events", ()))
+    if workflow:
+        if workflow["phase"] == "needs_user":
+            return [workflow["trigger"]["from"]]
+        return [agent for agent in ("claude", "codex")
+                if iterative_pending(state["events"], agent)]
     latest = None
     for index, message in enumerate(state.get("messages", []), start=1):
         if message.get("kind") == "decision" and message.get("from") == "user":
@@ -1503,7 +1578,7 @@ def replacement_warning(states):
             for state, agents in pending
         )
         details.append(
-            "CHƯA CÓ BÁO CÁO hoàn tất từ: " + missing + "."
+            "CHƯA CÓ BÁO CÁO hoàn tất hoặc còn chờ review từ: " + missing + "."
         )
     details.append("Tiếp tục sẽ đóng việc đang hoạt động rồi chuyển sang việc bạn chọn.")
     return "\n\n".join(details)
@@ -1607,14 +1682,60 @@ def _body_file(thread_id, agent, purpose, position, status=""):
     return str(Path(BUS).absolute() / f"reply-{key}.txt")
 
 
-def _assigned_report_command(args, thread_id, decision_index, status, *, review=False):
+def _report_file(thread_id, agent, decision_index, status, *, review=False, cycle=None, verdict=None):
+    purpose = "review" if review else "report"
+    if cycle is not None:
+        purpose += f":cycle:{cycle}:{verdict or ''}"
+    return _body_file(thread_id, agent, purpose, decision_index, status)
+
+
+def _assigned_report_command(args, thread_id, decision_index, status, *, review=False, cycle=None, verdict=None):
     return _shell_command([
         *_reply_command_prefix(args),
         "--home", BUS, "report", thread_id, "--from", args.agent,
         "--decision-index", str(decision_index), "--status", status,
-        "--file", _body_file(thread_id, args.agent, "review" if review else "report", decision_index, status),
+        "--file", _report_file(thread_id, args.agent, decision_index, status,
+                               review=review, cycle=cycle, verdict=verdict),
         *(["--review"] if review else []),
+        *(["--cycle", str(cycle)] if cycle is not None else []),
+        *(["--verdict", verdict] if verdict is not None else []),
     ])
+
+
+def _iterative_task_output(args, thread_id, state, task, cursor):
+    """Emit a pending task; only a fresh, consumed transition grants rework."""
+    index, cycle, role = task["decision_index"], task["cycle"], task["role"]
+    print(f"VÒNG THỰC HIỆN/REVIEW {cycle}: {role}; báo xong chưa phải nghiệm thu.")
+    _print_message(task["decision"])
+    for report in (*task["executions"].values(), *task["feedback"]):
+        _print_report(report)
+    if (args.peek or getattr(args, "advisory", False)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", thread_id)):
+        return
+    print(f"TRAODOI_TASK={thread_id}:{index}:{cycle}:{role}")
+    print(f"TRAODOI_CYCLE={cycle}")
+    if role == "execution" and cycle > 1:
+        key = f"rework:{thread_id}:{index}"
+        report_seen = int(cursor.get(report_cursor_key(thread_id), 0))
+        trigger_fresh = any(position > report_seen and report is task["trigger"]
+                            for position, report in enumerate(state["reports"], 1))
+        if trigger_fresh and int(cursor.get(key, 0)) < cycle:
+            print(f"TRAODOI_REWORK={thread_id}:{index}:{cycle}")
+            cursor[key] = cycle
+    review = role == "review"
+    if review:
+        print(f"TRAODOI_REVIEW_PENDING={thread_id}:{index}")
+    variants = (("done", "", "pass"), ("done", "_CHANGES", "changes_requested"),
+                ("needs_user", "_NEEDS_USER", "needs_user")) if review else (
+                    ("done", "", None), ("needs_user", "_NEEDS_USER", None))
+    prefix = "TRAODOI_REVIEW" if review else "TRAODOI_REPORT"
+    for status, suffix, verdict in variants:
+        options = dict(review=review, cycle=cycle, verdict=verdict)
+        command = _assigned_report_command(args, thread_id, index, status, **options)
+        if command:
+            print(prefix + suffix + "_FILE=" + _report_file(
+                thread_id, args.agent, index, status, **options))
+            print(prefix + suffix + "_COMMAND=" + command)
 
 
 def _render_read(args):
@@ -1638,10 +1759,11 @@ def _render_read(args):
                      or (i > seen and m.get("from") != agent)]
             reply = reply_status(state, agent)
             pending = review_pending(state["events"], agent)
+            task = iterative_pending(state["events"], agent)
             fresh_reports = unread_reports(state["reports"], agent,
                 int(cursor.get(report_cursor_key(thread_id), 0)))
             if not fresh and not fresh_reports and not (
-                    reply["user_reply_due"] or reply["debate_reply_allowed"] or pending):
+                    reply["user_reply_due"] or reply["debate_reply_allowed"] or pending or task):
                 continue
             if actionable_thread is None and actionable_for(state, agent, seen):
                 actionable_thread = thread_id
@@ -1663,12 +1785,18 @@ def _render_read(args):
                     print(f"TRAODOI_DISCUSSION={thread_id}:{index}")
                     print("TRAODOI_DISCUSSION_SCOPE=read_only")
                 assigned_decision = (
-                    not args.peek and index > seen
+                    not args.peek and not getattr(args, "advisory", False) and index > seen
                     and msg.get("kind") == "decision" and msg.get("from") == "user"
                     and agent in ("codex", "claude")
                     and msg.get("assignee") in (agent, "both")
+                    and (msg.get("review_policy") != "iterative_v1" or (
+                        task and task["decision_index"] == index and task["cycle"] == 1
+                        and task["role"] == "execution"))
                 )
-                if assigned_decision:
+                if assigned_decision and msg.get("review_policy") == "iterative_v1":
+                    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", thread_id):
+                        print(f"TRAODOI_DECISION={thread_id}:{index}")
+                elif assigned_decision:
                     if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", thread_id):
                         report_command = _assigned_report_command(
                             args, thread_id, index, "done",
@@ -1711,6 +1839,8 @@ def _render_read(args):
                             print(f"TRAODOI_REVIEW{suffix}_FILE=" + _body_file(
                                 thread_id, agent, "review", index, status))
                             print(f"TRAODOI_REVIEW{suffix}_COMMAND={command}")
+            if task:
+                _iterative_task_output(args, thread_id, state, task, cursor)
             print()
             print("USER_REPLY_DUE=" + (
                 "YES" if reply["user_reply_due"] else "NO"
@@ -2665,7 +2795,7 @@ def cmd_view(args):
         try:
             # Nguoi bam nut nay LA chu du an, nen luon ghi by="user".
             cmd_decide(argparse.Namespace(
-                thread=thread_id, by="user", text=full, file=None,
+                thread=thread_id, by="user", text=full, file=None, review_until_done=True,
                 assignee={"Codex": "codex", "Claude": "claude", "Cả hai": "both",
                           "Chưa giao - chỉ ghi nhận": "none"}.get(doer.get())))
             entry.delete("1.0", "end")
@@ -2986,19 +3116,21 @@ def cmd_view(args):
                 "end",
                 f"{thread_id}  |  {st['status']}  |  {round_limit_label(st)}  |  người chốt: "
                 f"{st['decider']}")
-            if st["reports"]:
-                report_label = ("CẦN BẠN" if st["reports"][-1].get("status") == "needs_user"
-                                else "HOÀN TẤT")
+            if iterative_state(st["events"]):
+                text.insert("end", "  |  " + work_item_mark(st))
+            elif st["reports"]:
+                label = report_label(st["reports"][-1])
                 role = "review" if st["reports"][-1].get("report_type") == "review" else "báo cáo"
-                text.insert("end", f"  |  {role}: {report_label}")
+                text.insert("end", f"  |  {role}: {label}")
             text.insert("end", "\n\n")
             for event in st["timeline"]:
                 sender = str(event.get("from") or "?")
                 if event.get("kind") == "report":
-                    report_label = ("CẦN BẠN" if event.get("status") == "needs_user"
-                                    else "HOÀN TẤT")
+                    label = report_label(event)
                     role = "REVIEW" if event.get("report_type") == "review" else "BÁO CÁO"
-                    tag = f"{role} {report_label} · CHỐT #{event.get('decision_index')}"
+                    tag = f"{role} {label} · CHỐT #{event.get('decision_index')}"
+                    if "cycle" in event:
+                        tag += f" · VÒNG {event['cycle']}"
                 else:
                     tag = "CHỐT" if event.get("kind") == "decision" else (
                         "ĐỒNG Ý" if event.get("agree") else f"vòng {event.get('round')}")
@@ -3166,6 +3298,8 @@ def build_parser():
     rp.add_argument("--decision-index", type=int, required=True)
     rp.add_argument("--status", required=True, choices=("done", "needs_user"))
     rp.add_argument("--review", action="store_true", help="Một kết quả review của agent còn lại")
+    rp.add_argument("--cycle", type=int, help="Vòng đóng băng do bridge cấp")
+    rp.add_argument("--verdict", choices=("pass", "changes_requested", "needs_user"))
     add_body(rp)
     rp.set_defaults(func=cmd_report)
 
@@ -3173,6 +3307,7 @@ def build_parser():
     d.add_argument("thread")
     d.add_argument("--by", default="user", choices=AGENTS)
     d.add_argument("--assignee", required=True, choices=("codex", "claude", "both", "none"))
+    d.add_argument("--review-until-done", action="store_true", help="Giao thực hiện và review đến khi đạt")
     add_body(d)
     d.set_defaults(func=cmd_decide)
 
