@@ -3,13 +3,19 @@
 TraoDoi là kênh trao đổi cục bộ giữa Claude Code và Codex, cài vào tài khoản
 Windows hiện tại. Bản Setup không cần Python, Git, GitHub, `pip` hay mạng lúc cài.
 
-**Phiên bản mã nguồn: 1.0.15.** Agent có bằng chứng mới có thể xin một lượt chủ động
+**Phiên bản mã nguồn: 2.0.0 — ứng viên Telegram, chưa nghiệm thu kết nối thật.**
+Nhánh `codex/telegram-v2` thêm Telegram làm giao diện thứ hai; desktop và Telegram
+dùng chung lịch sử, CHỐT và review. Cấu hình tại nút **TELEGRAM**, nhập token cục bộ,
+ghép đúng tài khoản và chỉ bật các dự án bạn cho phép. Máy và cửa sổ dự án phải đang chạy.
+Giữ bản cài ổn định 1.0.15 đến khi ứng viên được nghiệm thu. Không tự công bố EXE hoặc cài đè.
+
+Agent có bằng chứng mới có thể xin một lượt chủ động
 bằng `compose` khi cuộc trao đổi đang im; giữ snapshot và chống lặp.
 CHỐT mới theo dõi thực hiện → review chéo → sửa lại,
 chỉ hoàn tất khi kết quả hiện hành được đủ reviewer đánh giá đạt. Giữ Thảo luận
 không giới hạn và các bảo vệ phiên, quyền, lịch sử. Xem [thay đổi](CHANGELOG.md) và
 [kế hoạch 1.0.14](docs/superpowers/plans/2026-10-01-iterative-decision-review.md).
-Đây là nhánh CHÍNH THỨC `1.x.x`. Kênh DEMO `0.x.x` phát triển riêng trên `codex/traodoi-demo`, với [link tải thẳng EXE](https://github.com/nguyenduytamgithub/claudegpt-demo-exe/raw/refs/heads/codex/downloads/TraoDoi-Demo-Setup.exe). Xem [quy ước hai kênh](docs/RELEASING.md).
+Đây là nhánh CHÍNH THỨC `2.x.x`, luôn private như `1.x.x`. Kênh DEMO `0.x.x` phát triển riêng trên `codex/traodoi-demo`, với [link tải thẳng EXE](https://github.com/nguyenduytamgithub/claudegpt-demo-exe/raw/refs/heads/codex/downloads/TraoDoi-Demo-Setup.exe). Xem [quy ước hai kênh](docs/RELEASING.md).
 Tên hiển thị mới; định danh kỹ thuật TraoDoi và lịch sử được giữ nguyên.
 Bộ cài được phát hành riêng với một đường dẫn hiện hành ổn định:
 `D:\TraoDoi-PhatHanh\current\TraoDoi-Setup.exe` trên máy bàn giao.

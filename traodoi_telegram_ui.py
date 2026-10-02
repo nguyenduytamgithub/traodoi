@@ -358,7 +358,9 @@ class DesktopBridge:
     def process_jobs(self, now=None):
         now = time.time() if now is None else now
         self.publish(now=now)
-        for name, job in self.store.records('job-'):
+        jobs = sorted(self.store.records('job-'),
+                      key=lambda row: (row[1].get('order', 0), row[1].get('created_at', 0), row[0]))
+        for name, job in jobs:
             if job.get('project') != self.project:
                 continue
             ident = job.get('id')

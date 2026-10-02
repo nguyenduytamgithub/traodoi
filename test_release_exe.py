@@ -74,6 +74,17 @@ class PublishReleaseTests(unittest.TestCase):
         self.assertEqual(first, (self.store/'versions/0.0.3/TraoDoi-Setup.exe').read_bytes())
         self.assertEqual(b'demo feedback update', (self.store/'current/TraoDoi-Setup.exe').read_bytes())
 
+    def test_v2_remains_official_and_does_not_mix_with_public_demo(self):
+        self.publish('1.0.15')
+        old = self.setup.read_bytes()
+        self.setup.write_bytes(b'verified private v2 candidate')
+        self.assertEqual('2.0.0', self.publish('2.0.0')['version'])
+        self.assertEqual(old, (self.store/'versions/1.0.15/TraoDoi-Setup.exe').read_bytes())
+        before = self.snapshot()
+        with self.assertRaisesRegex(self.release.ReleaseError, 'kênh'):
+            self.publish('0.0.16')
+        self.assertEqual(before, self.snapshot())
+
     def test_archived_channel_is_enforced_after_failed_first_promotion(self):
         real_replace = self.release.os.replace
         def fail_current(source, destination):

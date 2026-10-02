@@ -125,6 +125,15 @@ class DesktopTelegramTests(unittest.TestCase):
         self.bridge.close()
         self.assertEqual(other, self.store.read(name))
 
+    def test_consecutive_chats_use_enqueue_order_not_hash_filename_order(self):
+        for ident, order, body in [('zz-first', 1, 'Thứ nhất'), ('aa-second', 2, 'Thứ hai')]:
+            request = OwnerActions(core).prepare(str(self.project), 'test', 'chat', body=body)
+            job = self.job(ident=ident, payload={'request': request})
+            job['order'] = order
+            self.store.write('job-' + ident, job)
+        self.bridge.process_jobs()
+        self.assertEqual(['Thứ nhất', 'Thứ hai'], [e['text'] for e in core._read_events('test')[-2:]])
+
 
 if __name__ == '__main__':
     unittest.main()

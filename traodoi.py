@@ -2752,7 +2752,8 @@ def cmd_view(args):
         if not body_text.strip():
             return "break"
         payload = chat_payload(body_text, discussion=discussion,
-                               setting={'text': discussion_suffix.text, 'enabled': discussion_suffix.enabled.get()})
+                               setting=({'text': discussion_suffix.text, 'enabled': discussion_suffix.enabled.get()}
+                                        if discussion else None))
         # Xoa o nhap NGAY lap tuc: nguoi dung thay phan hoi truoc khi ghi dia,
         # khong co cam giac "do".
         say.delete("1.0", "end")
@@ -2904,9 +2905,9 @@ def cmd_view(args):
         if not body_text.strip():
             msg_var.set("Nhập lý do / phạm vi trước khi chốt.")
             return
-        full = decision_payload(body_text, plan.get(), doer.get(),
-                                {'text': decision_suffix.text, 'enabled': decision_suffix.enabled.get()})
         try:
+            full = decision_payload(body_text, plan.get(), doer.get(),
+                                    {'text': decision_suffix.text, 'enabled': decision_suffix.enabled.get()})
             # Nguoi bam nut nay LA chu du an, nen luon ghi by="user".
             cmd_decide(argparse.Namespace(
                 thread=thread_id, by="user", text=full, file=None, review_until_done=True,
@@ -2918,7 +2919,7 @@ def cmd_view(args):
             state_ref["sig"] = None            # buoc ve lai noi dung
             msg_var.set(f"Đã chốt: theo {plan.get()}, giao cho {doer.get()}. "
                         f"Việc vẫn hiện ở đây để bạn xem lại.")
-        except (SystemExit, OSError) as exc:
+        except (SystemExit, OSError, ValueError) as exc:
             msg_var.set(str(exc))
 
     decide_btn = tk.Button(row, text="CHỐT", command=do_decide, width=10)
@@ -3079,6 +3080,19 @@ def cmd_view(args):
         state_ref['window_instance'],
         get_thread=lambda: None if state_ref['pending_new'] else state_ref['current'],
         select_thread=select_remote_thread, launch_project=launch_project)
+
+    def select_local_thread(_event=None):
+        selected = listbox.curselection()
+        if selected and selected[0] < len(state_ref['ids']):
+            thread_id = state_ref['ids'][selected[0]]
+            drafts.switch((thread_id, False))
+            state_ref.update(current=thread_id, pending_new=False, sig=None)
+            try:
+                telegram_bridge.publish()
+            except (ValueError, OSError):
+                telegram_status.set('Telegram: chưa cập nhật lựa chọn')
+
+    listbox.bind('<<ListboxSelect>>', select_local_thread, add='+')
 
     def show_telegram():
         dialog = telegram_dialog[0]

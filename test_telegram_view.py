@@ -28,6 +28,10 @@ class TelegramViewTests(unittest.TestCase):
             old = core.BUS
             self.addCleanup(core._set_bus, old)
             core._set_bus(str(home))
+            core.cmd_new(argparse.Namespace(title='Việc cũ', sender='user', id='closed',
+                max_rounds=3, decider='user', debate=False, text='Cũ', file=None,
+                project=str(project), from_gui=True))
+            core.cmd_close(argparse.Namespace(thread='closed', by='user'))
             core.cmd_new(argparse.Namespace(title='Thử GUI', sender='user', id='fixture',
                 max_rounds=3, decider='user', debate=False, text='Bắt đầu', file=None,
                 project=str(project), from_gui=True))
@@ -56,6 +60,25 @@ class TelegramViewTests(unittest.TestCase):
                         root.update()
                         self.assertTrue(any('Tin từ điện thoại 🙂' in w.get('1.0', 'end-1c')
                                             for w in children(root) if isinstance(w, tk.Text)))
+                        next(w for w in children(root) if isinstance(w, tk.Radiobutton)
+                             and w.cget('text') == 'TẤT CẢ').invoke()
+                        box = next(w for w in children(root) if isinstance(w, tk.Listbox))
+                        deadline = time.monotonic() + 3
+                        while box.size() < 2 and time.monotonic() < deadline:
+                            root.update()
+                            time.sleep(.01)
+                        self.assertEqual(2, box.size())
+                        old = store.records('view-')[0][1]
+                        first = box.curselection()[0]
+                        box.selection_clear(0, 'end')
+                        box.selection_set(1 - first)
+                        box.event_generate('<<ListboxSelect>>', when='now')
+                        box.selection_clear(0, 'end')
+                        box.selection_set(first)
+                        box.event_generate('<<ListboxSelect>>', when='now')
+                        fresh = store.records('view-')[0][1]
+                        self.assertEqual(old['thread'], fresh['thread'])
+                        self.assertNotEqual(old['selection'], fresh['selection'])
                     finally:
                         callback = root.protocol('WM_DELETE_WINDOW')
                         if callback:

@@ -1,5 +1,16 @@
 # Phát hành TraoDoi
 
+## Ứng viên Telegram 2.x
+
+`2.x.x` tiếp tục thuộc kênh CHÍNH THỨC private như `1.x.x`; không cập nhật kho public DEMO.
+Ứng viên đầu `2.0.0` nằm trên `codex/telegram-v2`. Chỉ build vào workspace ứng viên,
+chưa chạy publisher để thay `current`, chưa đẩy gói lên GitHub và chưa cài đè 1.0.15
+khi chưa có biên nhận nghiệm thu Telegram thật. Hồ sơ thử dùng home và dự án riêng.
+Lưu lại runtime/manifest 1.0.15 đã xác minh trước nâng cấp. Installer chặn hạ bản;
+rollback phải phục hồi runtime đã xác minh và tắt Telegram, không khôi phục đè lịch sử
+bằng backup cũ. Dữ liệu Telegram nằm riêng trong `home/telegram`; sự kiện công việc
+tiếp tục theo định dạng cũ. Không chạy đồng thời hai phiên bản trên cùng một home.
+
 ## Quyền truy cập — yêu cầu hiện hành ngày 16/09/2026
 
 - Mã nguồn `nguyenduytamgithub/traodoi`, bao gồm cả hai nhánh, luôn **private**.

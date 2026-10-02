@@ -1,5 +1,30 @@
 # Hướng dẫn ClaudeGPT - MÃI LÀ ANH EM
 
+TELEGRAM — GIAO DIỆN TÙY CHỌN TỪ BẢN 2
+
+1. Trên máy, bấm **TELEGRAM**. Tạo bot riêng bằng @BotFather trên Telegram,
+   nhập token tại màn hình cấu hình rồi bấm **Kiểm tra và lưu token**. Không
+   gửi token trong cuộc trò chuyện; app mã hóa token theo tài khoản Windows.
+2. Bấm **Tạo mã ghép tài khoản**, gửi đúng lệnh `/start <mã>` vào bot trong
+   chat riêng. Mã có hiệu lực 5 phút. Trên máy, đối chiếu tài khoản chờ rồi
+   xác nhận; người gửi đầu tiên không tự có quyền điều khiển.
+3. Chỉ thêm các dự án cần điều khiển. Trên điện thoại gửi `/menu`, chọn dự án
+   và việc. Nội dung thường là Chat. Dùng nút **Thảo luận / Việc mới / CHỐT**
+   để soạn nhiều phần; có thể gửi tệp `.txt` UTF-8 tối đa 1 MB. Xem trước đầy
+   đủ và xác nhận CHỐT sau khi chọn phương án, người làm.
+4. Menu có lịch sử, trạng thái, hậu tố riêng, đóng/mở lại, cho/dừng trao đổi.
+   Lịch sử và trạng thái công việc dùng chung với GUI. Bản nháp chưa gửi được
+   giữ riêng; sửa hậu tố đồng thời có kiểm tra xung đột, không ghi đè im lặng.
+5. Khi đổi việc/cửa sổ trên PC, nút cũ có thể hết hiệu lực. Chọn lại đúng việc
+   trước khi thao tác; không gửi lặp khi chưa biết kết quả. **Đã lưu** là đã
+   vào lịch sử, không có nghĩa agent đã làm xong hoặc review đạt.
+
+Máy, app và phiên agent đúng dự án phải đang chạy, có mạng; có thể thu nhỏ.
+Ngủ/tắt máy hoặc thoát app thì không thực thi từ xa. Telegram chỉ giữ update
+chưa nhận tối đa 24 giờ. App không cài dịch vụ, tác vụ tự khởi động hay sửa
+chế độ ngủ. Có thể tắt Telegram ngay trên màn hình cấu hình, desktop vẫn dùng
+bình thường. Nội dung các dự án được bật sẽ được gửi qua bot Telegram của bạn.
+
 BẮT ĐẦU
 
 Ứng dụng cần Claude Code và ứng dụng Codex đã cài, đăng nhập trên máy.

@@ -49,7 +49,7 @@ def chat_payload(body, *, discussion=False, setting=None):
 
 def decision_payload(body, plan, assignee, setting):
     if plan not in PLANS or assignee not in ASSIGNEES:
-        raise ValueError('Phương án hoặc người được giao không hợp lệ.')
+        raise ValueError('Phương án hoặc người được giao (assignee) không hợp lệ.')
     if not isinstance(body, str) or not body.strip():
         raise ValueError('Nhập lý do / phạm vi trước khi chốt.')
     return ('LÀM THEO: phương án của ' + plan + '\nGIAO CHO: ' + assignee + '\n\n'

@@ -1,5 +1,14 @@
 # Thay đổi phiên bản
 
+## 2.0.0 — 2026-10-02 — ứng viên, chưa phát hành
+
+- Telegram là giao diện chủ dự án tùy chọn, dùng chung lịch sử và lệnh lõi với GUI; giữ nguyên bridge Claude/Codex và vòng review.
+- Menu dự án/việc/lịch sử/trạng thái, Chat, bản nháp nhiều phần cho Thảo luận/CHỐT, chọn phương án/người thực hiện, đóng/mở việc, quyền trao đổi và hậu tố riêng.
+- Token nhập cục bộ, mã hóa Windows theo người dùng; ghép riêng bằng mã hết hạn và xác nhận tài khoản trên PC. Không cài dịch vụ hay thay chính sách Windows.
+- Lệnh được gắn cửa sổ/lựa chọn/quyền hiện tại và có biên nhận; nút cũ bị chặn, kết quả gửi chưa xác định được giữ để đối chiếu thay vì tự gửi lại.
+- Bản nháp GUI gắn công việc; hậu tố cập nhật giữa các cửa sổ với kiểm tra xung đột.
+- Chưa nghiệm thu mạng Telegram/điện thoại/đối đáp agent thật; xem biên nhận riêng trước khi cài/phát hành. Mã nguồn và kênh 2.x private, DEMO không đổi.
+
 ## 1.0.15 — 2026-10-01
 
 - Thêm `compose --as --project --session` để xin một lượt chủ động có bằng chứng mới sau khi đã xử lý tin hiện tại. Chỉ phiên đang bind đúng cuộc trao đổi còn được chủ cho phép mới nhận lệnh gửi.

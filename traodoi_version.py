@@ -5,9 +5,15 @@ import re
 import sys
 from traodoi_brand import DISPLAY_NAME
 
-VERSION = "1.0.15"
-RELEASE_DATE = "2026-10-01"
+VERSION = "2.0.0"
+RELEASE_DATE = "2026-10-02"
 RELEASE_NOTES = (
+    'Telegram tùy chọn là giao diện thứ hai: chọn dự án/việc, Chat, Thảo luận, CHỐT, lịch sử và báo cáo cùng với GUI.',
+    'Ghép tài khoản riêng bằng mã và xác nhận trên máy; token mã hóa theo người dùng Windows, không đưa vào lệnh hoặc nhật ký.',
+    'CHỐT từ xa có xem trước đầy đủ và xác nhận; giữ người được giao, phạm vi, hậu tố và vòng review chéo hiện có.',
+    'Nút cũ khi đổi việc/cửa sổ/quyền bị từ chối; lưu biên nhận và không tự gửi lại khi kết quả chưa chắc chắn.',
+    'Hậu tố hai giao diện có kiểm tra xung đột; bản nháp GUI được giữ riêng theo công việc.',
+    'Máy và cửa sổ dự án phải đang chạy. Không cài dịch vụ, tự khởi động cùng Windows hoặc thay kết nối agent.',
     'Agent có bằng chứng mới được xin một lượt chủ động khi Thảo luận đang im, giữ đúng phiên và snapshot.',
     'Chặn lượt chủ động liên tiếp, gửi trùng và lệnh cũ sau điều phối; báo rõ đồng thuận chưa được chủ CHỐT.',
     'CHỐT mới tự theo dõi thực hiện, review chéo và sửa lại đến khi kết quả hiện tại đạt; không dừng ở báo cáo xong.',
