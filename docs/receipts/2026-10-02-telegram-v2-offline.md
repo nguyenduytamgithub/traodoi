@@ -2,6 +2,8 @@
 
 Ngày 02/10/2026. Đây là ứng viên để nghiệm thu Telegram, chưa phải biên nhận sử dụng thực tế hoặc phát hành.
 
+Cập nhật sau lượt kiểm offline: chủ đã yêu cầu cài dùng thử và cấp bot. Trạng thái cài đặt mới được ghi riêng trong [biên nhận cài 2.0.0](2026-10-02-telegram-v2-install.md); các kết quả bên dưới mô tả thời điểm kiểm offline trước khi cài.
+
 ## Danh tính và phạm vi
 
 - Nguồn private: nhánh `codex/telegram-v2`, tách từ `cfb370bcafc341544f99adcff62e94fed9ec26ab`.
