@@ -26,8 +26,8 @@
 - [x] Nhóm controller/đồng bộ/usability 46 test đạt. Review độc lập context/confirm/nonce khép hai lỗi F1/F2 sau một lượt vá; owner/suffix nằm trong full suite cuối.
 - [x] Tăng `traodoi_version.py` thành 2.0.1, cập nhật README/CHANGELOG/hướng dẫn. Full suite 598 tests OK (skip 1), build pinned toolchain, Setup cô lập và EXE guards 13 tests đạt.
 - [x] Sao lưu runtime/config/home 2.0.0 và cài 2.0.1; manifest đúng, 15 tệp lịch sử/tùy chọn/token/cấu hình ghép không đổi. Kiểm thật phát hiện lỗi bộ đếm worker; Task 2 xử lý cho 2.0.2.
-- [ ] Kiểm biên nhận Telegram đã gửi bàn phím/hội thoại mới; hướng dẫn người dùng bấm nút để nghiệm thu thật. Chưa có hành vi thật thì ghi rõ, không dùng test xanh thay cho thao tác điện thoại/AI.
-- [ ] Commit có Co-Authored-By và push private nhánh hiện tại. Ghi biên nhận nguồn/test/build/cài/API riêng.
+- [x] Telegram đã nhận bàn phím bảy nút 2.0.2 (message_id 72), tin Codex/Claude (73/74); worker do GUI tự sinh đã running. Đã ghi rõ giới hạn: chưa trực tiếp kiểm màn hình điện thoại hoặc đối đáp AI thật.
+- [x] Commit có Co-Authored-By và bàn giao bằng push thường lên nhánh private hiện tại; đối chiếu HEAD với remote ở bước bàn giao. Biên nhận nguồn/test/build/cài/API riêng tại `docs/receipts/2026-10-03-telegram-simple-controls.md`.
 
 ## Nghiệm thu cụ thể
 
@@ -49,11 +49,13 @@ Implement the design and acceptance criteria above in `traodoi_telegram.py`. Own
 Live validation after installing 2.0.1 found `worker-launch.at=1790960104.453951, attempts=3`, followed by successful `worker-status.at=1790962782.6629322, state=running`. Closing and reopening GUI left no worker because ensure_worker caps total launches permanently. This is a pre-existing launch-budget bug exposed by the actual upgrade.
 
 - [x] TDD and minimal repair in `traodoi_telegram_ui.py` / `test_telegram_setup.py`: count consecutive failed starts; a later running heartbeat proves the previous start succeeded. Preserve freshness, cooldown, launch lock, three failed-attempt cap and force behavior. No new scheduler/framework or process polling. Commit 4af6ee6; independent review passed 11 tests and boundary probes.
-- [ ] Focused independent review, final tests, build 2.0.2. Extend compiled acceptance fixture with persisted attempts=3 and a later successful heartbeat; real compiled GUI must start worker.
-- [ ] Back up current runtime/config and upgrade through the tested Setup. Verify automatic GUI child worker without manual launch, keyboard/event delivery, preserved pairing/history, then private Git push.
+- [x] Focused independent review, final tests, build 2.0.2. Extended compiled acceptance fixture with persisted attempts=3 and a later successful heartbeat; real compiled GUI started worker. Full suite 607 tests OK (skip 1), EXE 13 tests OK; Setup upgrade/reinstall/rollback acceptance PASS.
+- [x] Backed up runtime/config/home, installed tested Setup 2.0.2; 15 history/preferences/pairing files unchanged. GUI10848 automatically started worker89696; Telegram accepted seven-button keyboard and named messages. Private Git delivery is the final item above.
 
 Temporary recovery during this repair used the installed `TraoDoi-GUI.exe --home ... telegram-worker` in a hidden process, retaining the existing holder lock and real GUI lifecycle. This is not the final acceptance of automatic restart. Version 2.0.1 bytes remain identified by their recorded hash; the source repair is 2.0.2.
 
 ### Task 3: Explicit Chat and clear main labels
 
 User asked what Công việc/Hội thoại mean and where Chat is. Agreed scope was clarified in reply: add Chat; rename current emitted labels to Danh sách việc and Xem tin nhắn. Main rows: Chat / Thảo luận / CHỐT; Việc mới / Danh sách việc; Xem tin nhắn / Cấu hình. Old label input remains compatible. Pressing Chat alone never posts a user message. Existing draft must remain until explicit keep/resume/cancel choice; stale cancel cannot erase newer draft, and cancel never claims to undo a queued request. TDD and bounded review, no new storage framework or agent changes. Root owns docs/version/build; implementer owns controller/tests only.
+
+Completed at b9eaf52 after bounded T3-F1 fix/re-review: trusted terminal rejection permits explicit local discard; pending/applying/uncertain and mismatched receipts remain protected. Scoped 62 tests pass; independent six tests and receipt/context probes pass. See final receipt for build/install/API evidence.
