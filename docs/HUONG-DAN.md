@@ -12,11 +12,14 @@ TELEGRAM — GIAO DIỆN TÙY CHỌN TỪ BẢN 2
    được phép và đang mở. Nếu có nhiều dự án, bấm tên dự án cần dùng.
    Các nút chính nằm dưới ô nhập; nếu Telegram thu bàn phím, bấm biểu tượng
    bàn phím cạnh ô nhập để mở lại. Không cần gõ lệnh để dùng hằng ngày.
-4. **Gõ nội dung và gửi** là Chat. Bấm **Thảo luận / Việc mới / CHỐT** để
+4. **Chat** là gửi tin thường: bấm nút Chat, nhập nội dung rồi bấm mũi tên gửi
+   của Telegram. Nếu đang có nháp Thảo luận/CHỐT, chọn giữ hoặc hủy nháp để
+   chuyển chế độ; Chat không tự xóa nháp và không thu hồi yêu cầu đã gửi.
+   Bấm **Thảo luận / Việc mới / CHỐT** để
    soạn nhiều phần; có thể gửi tệp `.txt` UTF-8 tối đa 1 MB. Bấm **Xem trước**,
    chọn phương án/người làm nếu CHỐT, rồi xác nhận. Muốn bỏ nháp, bấm **Hủy**.
-5. **Hội thoại** hiện tin gần nhất; **Cũ hơn / Mới hơn** để đọc tiếp.
-   **Công việc** chuyển việc. **Cấu hình** chứa dự án, hậu tố, trạng thái,
+5. **Xem tin nhắn** hiện tin gần nhất; **Cũ hơn / Mới hơn** để đọc tiếp.
+   **Danh sách việc** chuyển việc, giống cột bên trái app. **Cấu hình** chứa dự án, hậu tố, trạng thái,
    đóng/mở lại và cho/dừng trao đổi. Tin mới và báo cáo tự gửi tới bot.
    Đầu mỗi tin ghi **Bạn / Claude / Codex**; tin dài chia phần vẫn giữ tên
    người gửi. Báo cáo ghi rõ thực hiện hay review.

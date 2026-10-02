@@ -53,3 +53,7 @@ Live validation after installing 2.0.1 found `worker-launch.at=1790960104.453951
 - [ ] Back up current runtime/config and upgrade through the tested Setup. Verify automatic GUI child worker without manual launch, keyboard/event delivery, preserved pairing/history, then private Git push.
 
 Temporary recovery during this repair used the installed `TraoDoi-GUI.exe --home ... telegram-worker` in a hidden process, retaining the existing holder lock and real GUI lifecycle. This is not the final acceptance of automatic restart. Version 2.0.1 bytes remain identified by their recorded hash; the source repair is 2.0.2.
+
+### Task 3: Explicit Chat and clear main labels
+
+User asked what Công việc/Hội thoại mean and where Chat is. Agreed scope was clarified in reply: add Chat; rename current emitted labels to Danh sách việc and Xem tin nhắn. Main rows: Chat / Thảo luận / CHỐT; Việc mới / Danh sách việc; Xem tin nhắn / Cấu hình. Old label input remains compatible. Pressing Chat alone never posts a user message. Existing draft must remain until explicit keep/resume/cancel choice; stale cancel cannot erase newer draft, and cancel never claims to undo a queued request. TDD and bounded review, no new storage framework or agent changes. Root owns docs/version/build; implementer owns controller/tests only.

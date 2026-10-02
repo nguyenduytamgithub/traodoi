@@ -63,12 +63,14 @@ Tạo mã ghép, gửi đúng lệnh /start vào bot trong cuộc trò chuyện 
 máy, đối chiếu tài khoản đang chờ và xác nhận. Chỉ bật các dự án bạn cần dùng.
 Sau ghép, bot tự hiện hội thoại đang xem trên PC nếu chỉ có một dự án được
 phép đang mở; nhiều dự án thì bấm tên cần dùng. Nút chính nằm dưới ô nhập:
-Thảo luận, CHỐT, Việc mới, Công việc, Hội thoại, Cấu hình. Nếu bị thu gọn,
+Chat, Thảo luận, CHỐT, Việc mới, Danh sách việc, Xem tin nhắn, Cấu hình. Nếu bị thu gọn,
 bấm biểu tượng bàn phím cạnh ô nhập để mở lại; không cần gõ lệnh hằng ngày.
-Gõ và gửi thường là Chat. Thảo luận/Việc mới/CHỐT mở bản nháp nhiều phần.
+Bấm Chat rồi gõ và gửi bằng mũi tên Telegram là tin thường. Nếu đang có nháp,
+chọn giữ hoặc hủy rõ ràng trước khi chuyển; không tự xóa nháp hoặc thu hồi
+yêu cầu đã gửi. Thảo luận/Việc mới/CHỐT mở bản nháp nhiều phần.
 Xem trước rồi xác nhận; CHỐT chọn phương án/người làm. Hủy để bỏ bản nháp.
-Có thể gửi tệp .txt UTF-8 trong bản nháp. Hội thoại hiện tin gần nhất,
-có Cũ hơn/Mới hơn. Công việc để chuyển việc; Cấu hình chứa dự án, hậu tố,
+Có thể gửi tệp .txt UTF-8 trong bản nháp. Xem tin nhắn hiện tin gần nhất,
+có Cũ hơn/Mới hơn. Danh sách việc để chuyển việc; Cấu hình chứa dự án, hậu tố,
 trạng thái và các tùy chọn ít dùng. Tin mới và báo cáo tự hiện trong bot.
 Mỗi tin và mỗi phần tin dài ghi rõ Bạn / Claude / Codex, loại tin hoặc review.
 Khi PC đổi việc, bot cập nhật phần đọc và yêu cầu xác nhận đích Chat đầu.

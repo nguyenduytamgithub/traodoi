@@ -8,8 +8,9 @@ from traodoi_brand import DISPLAY_NAME
 VERSION = "2.0.2"
 RELEASE_DATE = "2026-10-03"
 RELEASE_NOTES = (
+    'Nút Chat giúp về gửi tin thường, giữ nháp tới khi bạn chọn hủy; Danh sách việc để chuyển việc, Xem tin nhắn để đọc lịch sử.',
     'Telegram tự kết nối lại khi mở app sau các lần chạy thành công; chỉ giới hạn những lần khởi động lỗi liên tiếp.',
-    'Telegram có bàn phím chính cố định: Thảo luận, CHỐT, Việc mới, Công việc, Hội thoại và Cấu hình; không cần gõ lệnh để sử dụng.',
+    'Telegram có bàn phím chính cố định: Chat, Thảo luận, CHỐT, Việc mới, Danh sách việc, Xem tin nhắn và Cấu hình; không cần gõ lệnh để sử dụng.',
     'Tự mở hội thoại gần nhất của dự án duy nhất đang kết nối; lịch sử mới nhất hiện trước, tùy chọn ít dùng đặt trong Cấu hình.',
     'Tin nhắn ghi rõ Bạn, Claude hoặc Codex; báo cáo phân biệt thực hiện/review, tin dài giữ tên người gửi trên từng phần.',
     'Theo công việc đang xem trên PC, giữ bản nháp khi đổi việc và yêu cầu xác nhận đích trước khi gửi Chat sau chuyển việc.',

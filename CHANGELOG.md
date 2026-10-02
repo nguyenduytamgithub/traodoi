@@ -2,6 +2,7 @@
 
 ## 2.0.2 — 2026-10-03
 
+- Thêm nút Chat để nhận biết rõ chế độ gửi tin thường; đang có nháp thì cho giữ hoặc hủy rõ ràng. Đổi Công việc thành Danh sách việc, Hội thoại thành Xem tin nhắn.
 - Sửa lỗi bộ đếm khởi động Telegram cộng dồn cả lần đã chạy thành công: nay một heartbeat chạy thành công sau lần khởi động cũ cho phép mở app/kết nối lại bình thường.
 - Giữ thời gian chờ giữa hai lần thử, khóa một worker và giới hạn ba lần khởi động lỗi liên tiếp; không tự bỏ giới hạn hoặc đổi token khi lỗi.
 - Bao gồm đầy đủ giao diện nút bấm và tên người gửi của 2.0.1. Phát hiện khi kiểm chạy thật sau nâng cấp; không yêu cầu người dùng xóa cấu hình hay ghép lại.

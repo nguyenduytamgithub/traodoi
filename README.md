@@ -8,8 +8,10 @@ Nhánh `codex/telegram-v2` thêm Telegram làm giao diện thứ hai; desktop v�
 dùng chung lịch sử, CHỐT và review. Cấu hình tại nút **TELEGRAM**, nhập token cục bộ,
 ghép đúng tài khoản và chỉ bật các dự án bạn cho phép. Máy và cửa sổ dự án phải đang chạy.
 Sau khi ghép, bot tự hiện hội thoại đang xem trên PC nếu chỉ có một dự án được phép.
-Bàn phím chính có **Thảo luận, CHỐT, Việc mới, Công việc, Hội thoại, Cấu hình**.
-Gõ và gửi bình thường là Chat; tùy chọn dự án/hậu tố đặt trong Cấu hình.
+Bàn phím chính có **Chat, Thảo luận, CHỐT, Việc mới, Danh sách việc, Xem tin nhắn, Cấu hình**.
+Chat là gửi tin thường; Danh sách việc chuyển việc, Xem tin nhắn mở lịch sử gần nhất.
+Nếu đang soạn Thảo luận/CHỐT, bấm Chat sẽ cho chọn giữ hoặc hủy nháp trước khi chuyển.
+Tùy chọn dự án/hậu tố đặt trong Cấu hình.
 Bản 2.0.0 đã cài dùng thử theo yêu cầu của chủ; biên nhận nguồn, cài đặt, API và
 nghiệm thu điện thoại/agent được ghi riêng trong `docs/receipts`. Không tự công bố EXE.
 
