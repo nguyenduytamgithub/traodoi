@@ -74,14 +74,18 @@ def ensure_worker(core, store, *, force=False, now=None, spawn=None):
         return False
     if not store.get_token():
         return False
-    status = store.read('worker-status')
-    if not force and 0 <= now - status.get('at', 0) < 30:
-        return False
     with store._locked('worker-launch'):
         previous = store.read('worker-launch')
+        status = store.read('worker-status')
+        from traodoi_bridge import write_mapping_atomic
+        if (status.get('state') == 'running' and status.get('at', 0) > previous.get('at', 0)
+                and previous.get('attempts', 0)):
+            previous = {**previous, 'attempts': 0}
+            write_mapping_atomic(store._path('worker-launch'), previous)
+        if not force and 0 <= now - status.get('at', 0) < 30:
+            return False
         if not force and (now - previous.get('at', -100) < 60 or previous.get('attempts', 0) >= 3):
             return False
-        from traodoi_bridge import write_mapping_atomic
         write_mapping_atomic(store._path('worker-launch'), {'at': now,
             'attempts': 1 if force else previous.get('attempts', 0) + 1})
         compiled = bool(getattr(core, '__compiled__', False))

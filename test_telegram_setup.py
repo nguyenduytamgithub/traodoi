@@ -88,6 +88,35 @@ class TelegramSetupTests(unittest.TestCase):
         self.assertEqual(3, spawn.call_count)
         self.assertNotIn(TOKEN, repr(spawn.call_args_list))
 
+    def test_successful_worker_heartbeat_resets_exhausted_launch_budget(self):
+        setup = self.actions()
+        setup.verify_token(TOKEN)
+        setup.begin_pairing()
+        self.store.write('worker-launch', {'at': 100, 'attempts': 3})
+        self.store.write('worker-status', {'at': 120, 'state': 'running', 'pid': 123})
+        spawn = Mock()
+        self.assertFalse(ui.ensure_worker(core, self.store, spawn=spawn, now=130))
+        self.assertEqual({'at': 100, 'attempts': 0}, self.store.read('worker-launch'))
+        spawn.assert_not_called()
+        self.assertTrue(ui.ensure_worker(core, self.store, spawn=spawn, now=200))
+        self.assertEqual(1, spawn.call_count)
+        self.assertEqual({'at': 200, 'attempts': 1}, self.store.read('worker-launch'))
+        self.assertNotIn(TOKEN, repr(spawn.call_args_list))
+
+    def test_three_failed_launches_remain_capped_and_force_starts_new_budget(self):
+        setup = self.actions()
+        setup.verify_token(TOKEN)
+        setup.begin_pairing()
+        self.store.write('worker-launch', {'at': 100, 'attempts': 3})
+        self.store.write('worker-status', {'at': 120, 'state': 'connecting', 'pid': 123})
+        spawn = Mock()
+        self.assertFalse(ui.ensure_worker(core, self.store, spawn=spawn, now=200))
+        spawn.assert_not_called()
+        self.assertEqual({'at': 100, 'attempts': 3}, self.store.read('worker-launch'))
+        self.assertTrue(ui.ensure_worker(core, self.store, force=True, spawn=spawn, now=200))
+        self.assertEqual(1, spawn.call_count)
+        self.assertEqual({'at': 200, 'attempts': 1}, self.store.read('worker-launch'))
+
     def test_worker_cli_is_explicit_and_uses_selected_home(self):
         args = core.build_parser().parse_args(['--home', str(self.store.home), 'telegram-worker'])
         self.assertEqual('telegram-worker', args.cmd)
