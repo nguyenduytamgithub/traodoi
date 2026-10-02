@@ -75,6 +75,24 @@ class ControllerFixture(unittest.TestCase):
 
 
 class Actions(ControllerFixture):
+    def test_suffix_save_retains_pending_job_until_matching_receipt(self):
+        self.select()
+        self.button('Hậu tố CHỐT')
+        self.button('Lưu hậu tố')
+        job = self.jobs()[0]
+        self.assertEqual(job['id'], self.store.read('session')['draft'].get('pending_job'))
+        self.store.write('result-' + job['id'], {'id': job['id'], 'project': job['project'], 'status': 'saved', 'message': 'Saved'})
+        self.controller.sync_events(now=100)
+        self.assertIsNone(self.store.read('session').get('draft'))
+
+    def test_job_order_is_monotonic_for_same_timestamp_batch(self):
+        self.select()
+        self.text('First')
+        self.text('Second')
+        jobs = sorted(self.jobs(), key=lambda j: j['payload']['request']['payload']['text'])
+        self.assertIn('order', jobs[0])
+        self.assertLess(jobs[0]['order'], jobs[1]['order'])
+
     def test_chat_queue_execute_and_duplicate_input(self):
         self.select()
         update = self.text('Hello /exec harmless')
@@ -141,7 +159,7 @@ class Actions(ControllerFixture):
         self.text('/projects')
         self.button(canonical_project(other))
         self.button('Xem trước')
-        self.assertFalse(any('Original scope' in v['parameters']['text'] and
+        self.assertFalse(any('Original scope' in v['parameters'].get('text', '') and
             'Xác nhận' in str(v['parameters'].get('reply_markup')) for _, v in self.store.records('out-')))
         self.assertEqual([], self.jobs())
 

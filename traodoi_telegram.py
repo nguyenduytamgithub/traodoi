@@ -88,6 +88,18 @@ class TelegramController:
         return self.store.mutate('session', lambda s: {**s, **changes,
             'intent_revision': s.get('intent_revision', 0) + (1 if 'draft' in changes else 0)})
 
+    def _answer_callback(self, callback):
+        callback_id = callback.get('id')
+        if not isinstance(callback_id, str) or not callback_id:
+            return
+        name = 'out-' + _id(self.identity, 'answerCallbackQuery', callback_id)
+        if self.store.read(name):
+            return
+        sequence = self.store.mutate('sequence', lambda s: {'value': s.get('value', 0) + 1})['value']
+        self.store.write(name, {'method': 'answerCallbackQuery',
+            'parameters': {'callback_query_id': callback_id}, 'identity': self.identity,
+            'status': 'pending', 'order': sequence, 'created_at': self.now})
+
     def _projects(self):
         self._emit('Chọn dự án đang kết nối:', [(p, 'project', p) for p in self.store.settings()['projects']])
 
@@ -113,9 +125,10 @@ class TelegramController:
         cfg = self.store.settings()
         name = 'job-' + ident
         if not self.store.read(name):
+            order = self.store.mutate('sequence', lambda s: {'value': s.get('value', 0) + 1})['value']
             self.store.write(name, dict(id=ident, project=context['project'], bot_id=cfg['bot_id'],
                 user_id=cfg['owner_user_id'], chat_id=cfg['chat_id'], instance_id=context['instance_id'],
-                selection=context['selection'], created_at=self.now, op=op, payload=payload))
+                selection=context['selection'], created_at=self.now, order=order, op=op, payload=payload))
         if op in ('owner', 'suffix_save'):
             draft = self.store.read('session').get('draft')
             if draft:
@@ -218,6 +231,7 @@ class TelegramController:
                 d['value'] = {'enabled': True, 'text': self.core.DISCUSSION_REQUIREMENTS}
             elif action == 'suffix_save':
                 self._job('suffix_save', {'kind': d['suffix_kind'], 'value': d['value'], 'expected': d['expected']})
+                return
             self._session(draft=d)
             self._emit(f"Bản nháp hậu tố; bật={d['value']['enabled']}\n{d['value']['text']}", [
                 ('Bật/tắt', 'suffix_toggle', None), ('Sửa nội dung', 'suffix_edit', None),
@@ -257,11 +271,14 @@ class TelegramController:
             return
         if not self.store.authorized(update):
             m = update.get('message', {})
+            if not isinstance(m, dict):
+                return
             text = m.get('text', '')
-            if (not self.store.settings()['enabled'] and text.startswith('/start ')
-                    and m.get('from', {}).get('is_bot') is False):
-                if self.store.offer_pairing(text[7:].strip(), m.get('from', {}).get('id'), m.get('chat', {}).get('id'),
-                        private=m.get('chat', {}).get('type') == 'private', now=self.now):
+            sender, chat = m.get('from'), m.get('chat')
+            if (not self.store.settings()['enabled'] and isinstance(text, str) and text.startswith('/start ')
+                    and isinstance(sender, dict) and isinstance(chat, dict) and sender.get('is_bot') is False):
+                if self.store.offer_pairing(text[7:].strip(), sender.get('id'), chat.get('id'),
+                        private=chat.get('type') == 'private', now=self.now):
                     self._emit('Chờ xác nhận ghép đôi trên PC.', chat_id=m['chat']['id'])
             return
         callback = update.get('callback_query')
@@ -274,6 +291,7 @@ class TelegramController:
             if not b or b.get('identity') != self.identity or b.get('owner') != self.store.settings()['owner_user_id'] or self.now > b['expires_at']:
                 raise ValueError('Nút đã hết hạn. Mở menu mới.')
             if b.get('consumed'):
+                self._answer_callback(callback)
                 self._emit('Nút đã được dùng; kiểm tra trạng thái yêu cầu, không gửi lại.')
                 return
             if (b['action'] in ('preview', 'plan', 'assignee', 'new_mode', 'confirm', 'open_confirm')
@@ -284,6 +302,7 @@ class TelegramController:
                 raise ValueError('Nút thuộc lựa chọn cũ. Mở menu mới.')
             if b.get('context') and b['action'] not in ('project', 'projects', 'help', 'cancel'):
                 self._context()
+            self._answer_callback(callback)
             self.store.write(name, {**b, 'consumed': True})
             self._action(b['action'], b['payload'])
             return
@@ -366,9 +385,31 @@ class TelegramController:
         c = self._context()
         state = self.core.fold(self.core._read_events(c['thread']) or []) if c['thread'] else {}
         connections = {agent: listener_status(RuntimePaths(self.store.home), agent, c['project']) for agent in ('claude', 'codex')}
-        self._emit(f"TraoDoi {getattr(self.core, 'VERSION', '')}\nBuild: {release_info().get('build_id')}\n{c['project']}\n{c['thread']}\nGUI live\n"
-            + json.dumps({'connections': connections, 'workflow': self.core.iterative_state(state.get('events', [])),
-                'last_confirmed': self.store.read('last-confirmed')}, ensure_ascii=False, default=str))
+        workflow = self.core.iterative_state(state.get('events', []))
+        lines = [f"TraoDoi {getattr(self.core, 'VERSION', '')}", f"Mã build: {release_info().get('build_id')}",
+            f"Dự án: {c['project']}", f"Công việc: {c['thread'] or 'Chưa chọn'}",
+            'Giao diện PC: đang kết nối',
+            f"Claude: {connections['claude']}", f"Codex: {connections['codex']}",
+            'Kết nối không chứng minh agent đã thực hiện hoặc hoàn thành công việc.']
+        if workflow:
+            labels = {'execution': 'Chờ báo cáo thực hiện', 'review': 'Chờ review',
+                'needs_user': 'Cần chủ dự án xử lý', 'complete': 'Đã có đủ báo cáo thực hiện và review đạt',
+                'cancelled': 'Vòng thực hiện đã dừng do đóng hoặc đổi điều phối'}
+            phase = workflow['phase']
+            lines.extend([f"Vòng: {workflow['cycle']}", 'Tiến độ theo lịch sử: ' + labels.get(phase, phase)])
+            if phase in ('execution', 'review'):
+                agents = workflow['assignees' if phase == 'execution' else 'reviewers']
+                done = workflow['executions' if phase == 'execution' else 'reviews']
+                waiting = [agent.capitalize() for agent in agents if agent not in done]
+                lines.append('Đang chờ: ' + ', '.join(waiting))
+        else:
+            lines.append('Chưa có CHỐT giao việc đang theo dõi thực hiện và review.')
+        receipt = self.store.read('last-confirmed')
+        if receipt:
+            lines.append(f"Biên nhận lưu gần nhất: {receipt.get('thread', '')} #{receipt.get('event_index', '-')} — {receipt.get('message', '')}")
+        else:
+            lines.append('Chưa có biên nhận lưu từ điện thoại.')
+        self._emit('\n'.join(lines))
 
     def sync_events(self, *, now=None):
         with self.lock:
@@ -394,6 +435,8 @@ class TelegramController:
                         key=_id('baseline', project))
                 self.store.write(name, {'tails': updated})
             for name, result in self.store.records('result-'):
+                if result.get('status') not in ('saved', 'rejected', 'uncertain', 'needs_confirmation'):
+                    continue
                 if result.get('notified') or result.get('project') not in cfg['projects']:
                     continue
                 ident = result.get('id')
@@ -409,10 +452,14 @@ class TelegramController:
                     if draft and draft.get('pending_job') == ident:
                         self.store.write('draft-saved-' + str(ident), draft)
                         self._session(draft=None)
-                    if job['op'] == 'select':
+                    owner_request = job.get('payload', {}).get('request', {})
+                    target = (job['payload']['thread'] if job['op'] == 'select' else
+                        owner_request.get('thread') if job['op'] == 'owner' and owner_request.get('action') in ('new', 'reopen') else None)
+                    context = self.store.read('session').get('context') or {}
+                    if target and all(context.get(k) == job.get(k) for k in ('project', 'instance_id', 'selection')):
                         try:
                             view = self._view(job['project'])
-                            if view['thread'] == job['payload']['thread']:
+                            if view['thread'] == target and view['instance_id'] == job['instance_id']:
                                 self._session(context=view)
                         except ValueError:
                             pass
@@ -424,7 +471,8 @@ class TelegramController:
     def flush_outbox(self, *, now=None):
         with self.lock:
             now = time.time() if now is None else now
-            rows = sorted(self.store.records('out-'), key=lambda item: item[1].get('order', 0))
+            rows = sorted(self.store.records('out-'), key=lambda item:
+                (item[1].get('method') != 'answerCallbackQuery', item[1].get('order', 0)))
             for name, record in rows:
                 if record.get('status') != 'pending':
                     continue
@@ -436,6 +484,8 @@ class TelegramController:
                     self.store.write(name, {**record, 'status': 'rejected', 'reason': 'Owner configuration changed'})
                     continue
                 if record.get('retry_at', 0) > now:
+                    if record['method'] == 'answerCallbackQuery':
+                        continue
                     return False
                 chat = str(record['parameters'].get('chat_id', 'callback'))
                 throttle = self.store.read('throttle')
@@ -460,8 +510,15 @@ class TelegramController:
     def _worker_status(self, state, message):
         self.store.write('worker-status', {'pid': os.getpid(), 'at': time.time(), 'state': state, 'message': message})
 
+    def _heartbeat(self, *, now=None):
+        now = time.time() if now is None else now
+        self.store.mutate('worker-status', lambda s: {**s, 'pid': os.getpid(), 'at': now})
+
     def poll_once(self):
         if self.store.read('worker-status').get('state') == 'paused':
+            return False
+        if self._identity() != self.identity:
+            self._worker_status('paused', 'Ghép đôi đã đổi; chờ worker cho chủ hiện tại.')
             return False
         try:
             if not getattr(self, '_webhook_checked', False):
@@ -477,6 +534,9 @@ class TelegramController:
             offset = self.store.read('poll').get('offset', 0)
             updates = self.api.request('getUpdates', {'offset': offset, 'timeout': 25,
                 'allowed_updates': ['message', 'callback_query']})
+            if self._identity() != self.identity:
+                self._worker_status('paused', 'Ghép đôi đã đổi khi chờ Telegram; chưa ghi nhận mốc cập nhật.')
+                return False
             if not isinstance(updates, list):
                 raise TelegramError('Invalid updates response')
             with self.lock:
@@ -492,6 +552,8 @@ class TelegramController:
                     self.store.write('poll', {'offset': max(offset, max(u['update_id'] for u in updates) + 1)})
             for update in updates:
                 self.handle_update(update)
+            if self.store.read('worker-status').get('state') != 'paused':
+                self._worker_status('running', 'Đã nhận phản hồi Telegram; GUI thực hiện yêu cầu chủ.')
             return True
         except TelegramError as exc:
             state = 'paused' if exc.code in (401, 403, 409) else 'error'
@@ -514,7 +576,7 @@ def run_worker(core, home):
         if not token:
             return False
         controller = TelegramController(core, store, BotAPI(token))
-        controller._worker_status('running', 'Telegram worker started')
+        controller._worker_status('connecting', 'Đang kiểm tra kết nối Telegram.')
         def poll():
             while not stop.is_set():
                 try:
@@ -544,8 +606,7 @@ def run_worker(core, home):
                 break
             controller.sync_events(now=now)
             controller.flush_outbox(now=now)
-            if store.read('worker-status').get('state') != 'paused':
-                controller._worker_status('running', 'Đang quan sát; GUI thực hiện yêu cầu chủ.')
+            controller._heartbeat(now=now)
         stop.set()
         # Retain the lock until an in-flight poll finishes: never two poll owners.
         worker.join(timeout=40)

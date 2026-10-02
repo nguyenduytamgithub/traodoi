@@ -6,6 +6,102 @@ import io
 
 
 class Sync(ControllerFixture):
+    def test_saved_new_thread_receipt_refreshes_only_matching_session(self):
+        from traodoi_telegram_ui import DesktopBridge
+        selected = ['test']
+        bridge = DesktopBridge(core, self.store, str(self.project), 'window', get_thread=lambda: selected[0],
+            select_thread=lambda thread: selected.__setitem__(0, thread), launch_project=lambda _: None)
+        bridge.publish(now=100)
+        self.select()
+        self.button('Việc mới')
+        self.text('New task')
+        self.button('Xem trước')
+        self.button('Gửi')
+        self.button('Xác nhận')
+        job = self.jobs()[0]
+        bridge.process_jobs(now=100)
+        bridge.publish(now=100)  # Keep the fixture clock aligned after GUI selection.
+        self.controller.sync_events(now=100)
+        self.assertEqual(job['payload']['request']['thread'], self.store.read('session')['context']['thread'])
+        self.text('Follow up')
+        self.assertEqual(2, len(self.jobs()))
+        current = self.store.read('session')['context']
+        changed = {**current, 'selection': 'owner-switched-again'}
+        self.store.mutate('session', lambda s: {**s, 'context': changed})
+        receipt_name = 'result-' + job['id']
+        self.store.mutate(receipt_name, lambda r: {**r, 'notified': False})
+        self.controller.sync_events(now=100)
+        self.assertEqual(changed, self.store.read('session')['context'])
+
+    def test_applying_receipt_does_not_consume_terminal_notification(self):
+        self.select()
+        self.text('Queued')
+        job = self.jobs()[0]
+        name = 'result-' + job['id']
+        self.store.write(name, {'id': job['id'], 'project': job['project'], 'status': 'applying', 'message': 'Working'})
+        self.controller.sync_events(now=100)
+        self.assertFalse(self.store.read(name).get('notified'))
+        self.store.write(name, {'id': job['id'], 'project': job['project'], 'status': 'saved', 'message': 'Final receipt'})
+        self.controller.sync_events(now=100)
+        texts = [v['parameters'].get('text', '') for _, v in self.store.records('out-')]
+        self.assertEqual(1, sum('Final receipt' in t for t in texts))
+
+    def test_callback_answer_bypasses_throttled_text_without_replaying_action(self):
+        self.select()
+        self.store.write('throttle', {'9': 100})
+        self.controller.flush_outbox(now=100)
+        self.assertTrue(self.api.calls, 'Callback answer must bypass text throttle')
+        self.assertEqual('answerCallbackQuery', self.api.calls[0][0])
+        self.assertTrue(any(v['method'] == 'answerCallbackQuery' and v['status'] == 'sent' for _, v in self.store.records('out-')))
+        self.button('Thảo luận')
+        self.text('Scope')
+        self.button('Xem trước')
+        update = self.button('Xác nhận')
+        update['update_id'] = 999
+        update['callback_query']['id'] = '999'
+        self.controller.handle_update(update, now=100)
+        self.assertEqual(1, len(self.jobs()))
+
+    def test_status_uses_readable_execution_review_and_complete(self):
+        self.select()
+        req = OwnerActions(core).prepare(str(self.project), 'test', 'decision', body='Do work')
+        OwnerActions(core).execute(req, confirmation=req['confirmation'])
+        def status():
+            self.text('/status')
+            return max((v for _, v in self.store.records('out-') if v['method'] == 'sendMessage'), key=lambda v: v['order'])['parameters']['text']
+        self.assertIn('Chờ báo cáo thực hiện', status())
+        body = 'KẾT QUẢ: Đã kiểm\nBẰNG CHỨNG: Kiểm thử\nCÒN VƯỚNG: Không'
+        with redirect_stdout(io.StringIO()):
+            core.cmd_report(argparse.Namespace(thread='test', sender='codex', status='done', decision_index=2,
+                review=False, cycle=1, verdict=None, text=body, file=None))
+        self.assertIn('Chờ review', status())
+        with redirect_stdout(io.StringIO()):
+            core.cmd_report(argparse.Namespace(thread='test', sender='claude', status='done', decision_index=2,
+                review=True, cycle=1, verdict='pass', text=body, file=None))
+        output = status()
+        self.assertIn('Đã có đủ báo cáo thực hiện và review đạt', output)
+        self.assertIn('Vòng: 1', output)
+        self.assertNotIn('{', output)
+
+    def test_real_desktop_consumes_controller_chat_and_chot(self):
+        from traodoi_telegram_ui import DesktopBridge
+        bridge = DesktopBridge(core, self.store, str(self.project), 'window', get_thread=lambda: 'test',
+            select_thread=lambda _: None, launch_project=lambda _: None)
+        bridge.publish(now=100)
+        self.select()
+        self.text('Desktop chat')
+        bridge.process_jobs(now=100)
+        self.assertEqual('Desktop chat', core._read_events('test')[-1]['text'])
+        self.button('CHỐT')
+        self.text('Desktop decision')
+        self.button('Xem trước')
+        self.button('Codex')
+        self.button('Cả hai')
+        self.button('Xác nhận CHỐT')
+        bridge.process_jobs(now=100)
+        self.assertEqual('decision', core._read_events('test')[-1]['kind'])
+        self.assertEqual('both', core._read_events('test')[-1]['assignee'])
+
     def test_execution_and_review_report_mirror_once_with_cycle_verdict(self):
         self.select()
         req = OwnerActions(core).prepare(str(self.project), 'test', 'decision', body='Do work')
@@ -18,7 +114,7 @@ class Sync(ControllerFixture):
                     decision_index=2, review=review, cycle=1, verdict=verdict, text=body, file=None))
         self.controller.sync_events(now=100)
         self.controller.sync_events(now=100)
-        texts = [v['parameters']['text'] for _, v in self.store.records('out-')]
+        texts = [v['parameters'].get('text', '') for _, v in self.store.records('out-')]
         self.assertEqual(2, sum('| report |' in t for t in texts))
         self.assertEqual(1, sum('verdict=pass' in t for t in texts))
 
@@ -34,7 +130,7 @@ class Sync(ControllerFixture):
         before = self.store.records('out-')
         self.controller.sync_events(now=100)
         self.assertEqual(before, self.store.records('out-'))
-        texts = [v['parameters']['text'] for _, v in before]
+        texts = [v['parameters'].get('text', '') for _, v in before]
         self.assertEqual(1, sum('Real event' in t and '| #' in t for t in texts))
         self.assertTrue(any('saved' in t for t in texts))
     def test_long_unicode_exact_parts_and_throttle(self):
@@ -42,8 +138,8 @@ class Sync(ControllerFixture):
         body = '🙂a\n' * 5000
         self.controller._emit(body, key='long')
         records = sorted((v for _, v in self.store.records('out-')), key=lambda v: v['order'])
-        self.assertEqual(body, ''.join(v['parameters']['text'].split('\n', 1)[1] for v in records))
-        self.assertTrue(all(len(v['parameters']['text'].encode('utf-16-le')) // 2 <= 4000 for v in records))
+        self.assertEqual(body, ''.join(v['parameters'].get('text', '').split('\n', 1)[1] for v in records))
+        self.assertTrue(all(len(v['parameters'].get('text', '').encode('utf-16-le')) // 2 <= 4000 for v in records))
         self.controller.flush_outbox(now=100)
         self.controller.flush_outbox(now=100)
         self.assertEqual(1, len(self.api.calls))
