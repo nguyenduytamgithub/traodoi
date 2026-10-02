@@ -1,5 +1,11 @@
 # Thay đổi phiên bản
 
+## 2.0.2 — 2026-10-03
+
+- Sửa lỗi bộ đếm khởi động Telegram cộng dồn cả lần đã chạy thành công: nay một heartbeat chạy thành công sau lần khởi động cũ cho phép mở app/kết nối lại bình thường.
+- Giữ thời gian chờ giữa hai lần thử, khóa một worker và giới hạn ba lần khởi động lỗi liên tiếp; không tự bỏ giới hạn hoặc đổi token khi lỗi.
+- Bao gồm đầy đủ giao diện nút bấm và tên người gửi của 2.0.1. Phát hiện khi kiểm chạy thật sau nâng cấp; không yêu cầu người dùng xóa cấu hình hay ghép lại.
+
 ## 2.0.1 — 2026-10-03
 
 - Telegram có sáu nút chính cố định dưới ô nhập. Gửi văn bản là Chat; các cấu hình ít dùng nằm trong một menu riêng.

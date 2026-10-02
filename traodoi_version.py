@@ -5,9 +5,10 @@ import re
 import sys
 from traodoi_brand import DISPLAY_NAME
 
-VERSION = "2.0.1"
+VERSION = "2.0.2"
 RELEASE_DATE = "2026-10-03"
 RELEASE_NOTES = (
+    'Telegram tự kết nối lại khi mở app sau các lần chạy thành công; chỉ giới hạn những lần khởi động lỗi liên tiếp.',
     'Telegram có bàn phím chính cố định: Thảo luận, CHỐT, Việc mới, Công việc, Hội thoại và Cấu hình; không cần gõ lệnh để sử dụng.',
     'Tự mở hội thoại gần nhất của dự án duy nhất đang kết nối; lịch sử mới nhất hiện trước, tùy chọn ít dùng đặt trong Cấu hình.',
     'Tin nhắn ghi rõ Bạn, Claude hoặc Codex; báo cáo phân biệt thực hiện/review, tin dài giữ tên người gửi trên từng phần.',

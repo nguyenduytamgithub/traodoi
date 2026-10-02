@@ -79,6 +79,10 @@ def main():
     store = TelegramStore(gui_paths['home'])
     store.set_token('123456:' + 'A' * 35)
     store.begin_pairing()
+    # Persisted successful runs must not exhaust the failed-launch budget.
+    old_launch = time.time() - 120
+    store.write('worker-launch', {'at': old_launch, 'attempts': 3})
+    store.write('worker-status', {'pid': 1, 'at': old_launch + 10, 'state': 'running'})
     requests = []
 
     class RejectProxy(socketserver.BaseRequestHandler):

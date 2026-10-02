@@ -1,4 +1,4 @@
-# Telegram 2.0.1 — thao tác như app
+# Telegram 2.0.1 → 2.0.2 — thao tác như app
 
 > Thực hiện inline với executing-plans, TDD và một lượt review độc lập sau sửa. Chủ đã yêu cầu triển khai trải nghiệm dễ dùng và cho phép nâng cấp để dùng thử; không hỏi lại lựa chọn triển khai.
 
@@ -21,10 +21,10 @@
 
 ## Phạm vi và trình tự
 
-- [ ] TDD: test mới `test_telegram_usability.py` dùng home tạm và fake duy nhất HTTP boundary. RED cho auto mở sole view + lịch sử, menu ít nút/config riêng, không slash, PC đổi việc/draft, nút không gửi vào lịch sử, history mới nhất và chống gửi trùng.
-- [ ] Sửa `traodoi_telegram.py` có giới hạn: markup bàn phím, điều hướng, sync view và nội dung hiển thị. Điều chỉnh test fixture/menu cũ khi cần, không làm yếu kiểm quyền/snapshot.
-- [ ] Chạy nhóm Telegram/owner/suffix; review độc lập các thay đổi context/confirm/nonce. Sửa lỗi có chứng cứ.
-- [ ] Tăng `traodoi_version.py` thành 2.0.1, cập nhật README/CHANGELOG/hướng dẫn. Full suite, build pinned toolchain, Setup cô lập và EXE guards; không thêm test không liên quan.
+- [x] TDD: test mới `test_telegram_usability.py` dùng home tạm và fake duy nhất HTTP boundary. RED cho auto mở sole view + lịch sử, menu ít nút/config riêng, không slash, PC đổi việc/draft, nút không gửi vào lịch sử, history mới nhất và chống gửi trùng.
+- [x] Sửa `traodoi_telegram.py` có giới hạn: markup bàn phím, điều hướng, sync view và nội dung hiển thị. Điều chỉnh test fixture/menu cũ khi cần, không làm yếu kiểm quyền/snapshot.
+- [x] Nhóm controller/đồng bộ/usability 46 test đạt. Review độc lập context/confirm/nonce khép hai lỗi F1/F2 sau một lượt vá; owner/suffix nằm trong full suite cuối.
+- [x] Tăng `traodoi_version.py` thành 2.0.1, cập nhật README/CHANGELOG/hướng dẫn. Full suite 598 tests OK (skip 1), build pinned toolchain, Setup cô lập và EXE guards 13 tests đạt.
 - [ ] Sao lưu runtime/config/home 2.0.0; cài 2.0.1 theo quyền nâng cấp dùng thử. Giữ bot/owner/quyền đã ghép, không yêu cầu nhập token lại. Kiểm manifest/hash/lịch sử và worker thật.
 - [ ] Kiểm biên nhận Telegram đã gửi bàn phím/hội thoại mới; hướng dẫn người dùng bấm nút để nghiệm thu thật. Chưa có hành vi thật thì ghi rõ, không dùng test xanh thay cho thao tác điện thoại/AI.
 - [ ] Commit có Co-Authored-By và push private nhánh hiện tại. Ghi biên nhận nguồn/test/build/cài/API riêng.
@@ -43,3 +43,13 @@ Phương án chọn: native reply keyboard + inline xác nhận. Chỉ inline d�
 ### Task 1: Telegram controller and interaction tests
 
 Implement the design and acceptance criteria above in `traodoi_telegram.py`. Own controller and `test_telegram_actions.py`, `test_telegram_sync.py`, `test_telegram_usability.py` only. The eight usability regression tests have already failed by assertion against unchanged production source; RED evidence: `.local-test/telegram-v2/usability-red-2.log`. Preserve all existing authentication, frozen context/request, stale nonce, draft revision, duplicate update, uncertain-send and dispatcher guards. Adjust old UI fixture/tests only for the deliberate menu change, never remove their safety assertions. Add focused real-core regression coverage if implementation reveals a gap. Do not build/install, touch real home, call Telegram or post TraoDoi. Root handles docs/version/build/install in parallel. Python: `D:\TraoDoi-Build-20260911\Python314\python.exe -B -m unittest test_telegram_actions test_telegram_sync test_telegram_usability`. Commit only owned files with `Co-Authored-By: OpenAI Codex <codex@openai.com>`; report tests and remaining limitations in the assigned report file.
+
+### Task 2: Successful worker starts must not exhaust failure budget
+
+Live validation after installing 2.0.1 found `worker-launch.at=1790960104.453951, attempts=3`, followed by successful `worker-status.at=1790962782.6629322, state=running`. Closing and reopening GUI left no worker because ensure_worker caps total launches permanently. This is a pre-existing launch-budget bug exposed by the actual upgrade.
+
+- [ ] TDD and minimal repair in `traodoi_telegram_ui.py` / `test_telegram_setup.py`: count consecutive failed starts; a later running heartbeat proves the previous start succeeded. Preserve freshness, cooldown, launch lock, three failed-attempt cap and force behavior. No new scheduler/framework or process polling.
+- [ ] Focused independent review, final tests, build 2.0.2. Extend compiled acceptance fixture with persisted attempts=3 and a later successful heartbeat; real compiled GUI must start worker.
+- [ ] Back up current runtime/config and upgrade through the tested Setup. Verify automatic GUI child worker without manual launch, keyboard/event delivery, preserved pairing/history, then private Git push.
+
+Temporary recovery during this repair used the installed `TraoDoi-GUI.exe --home ... telegram-worker` in a hidden process, retaining the existing holder lock and real GUI lifecycle. This is not the final acceptance of automatic restart. Version 2.0.1 bytes remain identified by their recorded hash; the source repair is 2.0.2.
