@@ -1,7 +1,11 @@
 import io
 import json
 import unittest
+import urllib.request
+from email.message import Message
+from unittest.mock import patch
 from urllib.error import HTTPError, URLError
+from urllib.response import addinfourl
 
 from traodoi_telegram_api import BotAPI, TelegramError, split_text
 
@@ -32,6 +36,15 @@ class FakeOpener:
 
 def ok(result):
     return Response(json.dumps({"ok": True, "result": result}).encode())
+
+
+def wire_response(data, headers, url, status):
+    message = Message()
+    for name, value in headers.items():
+        message[name] = value
+    response = addinfourl(io.BytesIO(data), message, url, code=status)
+    response.msg = "fixture"
+    return response
 
 
 class BotAPITests(unittest.TestCase):
@@ -106,6 +119,40 @@ class BotAPITests(unittest.TestCase):
         with self.assertRaises(TelegramError):
             BotAPI(TOKEN, opener=fake).download_text("id", max_bytes=3)
         self.assertEqual(1, len(fake.requests))
+
+    def test_default_opener_rejects_api_redirect_without_second_request(self):
+        seen = []
+
+        def redirect(handler, request):
+            seen.append(request.full_url)
+            return wire_response(b"", {"Location": "https://evil.example/steal"},
+                                 request.full_url, 302)
+
+        with patch.object(urllib.request, "_opener", None), patch.object(urllib.request.HTTPSHandler, "https_open", redirect):
+            with self.assertRaises(TelegramError) as caught:
+                BotAPI(TOKEN).send_text(7, "hi")
+        self.assertEqual(1, len(seen))
+        self.assertTrue(caught.exception.uncertain)
+        self.assertIsNone(caught.exception.__cause__)
+        self.assertNotIn(TOKEN, str(caught.exception))
+
+    def test_default_opener_rejects_file_redirect_without_second_request(self):
+        seen = []
+
+        def respond(handler, request):
+            seen.append(request.full_url)
+            if len(seen) == 1:
+                return wire_response(b'{"ok":true,"result":{"file_path":"a.txt"}}',
+                                     {}, request.full_url, 200)
+            return wire_response(b"", {"Location": "https://evil.example/steal"},
+                                 request.full_url, 302)
+
+        with patch.object(urllib.request, "_opener", None), patch.object(urllib.request.HTTPSHandler, "https_open", respond):
+            with self.assertRaises(TelegramError) as caught:
+                BotAPI(TOKEN).download_text("id")
+        self.assertEqual(2, len(seen))
+        self.assertIsNone(caught.exception.__cause__)
+        self.assertNotIn(TOKEN, str(caught.exception))
 
     def test_network_error_is_uncertain_only_for_write_and_does_not_retry(self):
         for method, uncertain in (("getMe", False), ("sendMessage", True)):

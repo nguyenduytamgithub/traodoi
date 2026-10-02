@@ -6,7 +6,7 @@ import re
 import secrets
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 
 _TOKEN = re.compile(r"\A[0-9]{5,12}:[A-Za-z0-9_-]{30,}\Z")
@@ -15,6 +15,11 @@ _METHODS = frozenset({
     "getFile", "answerCallbackQuery", "editMessageText", "editMessageReplyMarkup",
 })
 _READS = frozenset({"getMe", "getWebhookInfo", "getUpdates", "getFile"})
+
+
+class _RejectRedirects(HTTPRedirectHandler):
+    def redirect_request(self, request, response, code, message, headers, new_url):
+        return None
 
 
 class TelegramError(Exception):
@@ -67,7 +72,7 @@ class BotAPI:
         if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("Invalid timeout")
         self._token = token
-        self._opener = opener or urlopen
+        self._opener = opener if opener is not None else build_opener(_RejectRedirects()).open
         self._timeout = timeout
 
     def _open(self, request, *, method, timeout):
@@ -81,6 +86,8 @@ class BotAPI:
                 body = exc.read()
             except OSError:
                 body = b""
+            finally:
+                exc.close()
             return body, status
         except (URLError, OSError, TimeoutError):
             raise TelegramError("Telegram connection failed", uncertain=uncertain) from None
@@ -176,7 +183,10 @@ class BotAPI:
         try:
             with self._opener(Request(url, method="GET"), timeout=self._timeout) as response:
                 content = response.read(max_bytes + 1)
-        except (HTTPError, URLError, OSError, TimeoutError):
+        except HTTPError as exc:
+            exc.close()
+            raise TelegramError("Telegram file download failed") from None
+        except (URLError, OSError, TimeoutError):
             raise TelegramError("Telegram file download failed") from None
         if len(content) > max_bytes:
             raise TelegramError("Telegram file exceeds download limit")
