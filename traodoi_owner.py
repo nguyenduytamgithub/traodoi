@@ -1,0 +1,239 @@
+"""Owner actions shared by desktop and the authenticated Telegram adapter.
+
+This is not a remote authentication endpoint. Only the desktop dispatcher may
+apply queued requests after checking the live window and paired Telegram owner.
+"""
+from contextlib import contextmanager, redirect_stdout
+from contextvars import ContextVar
+import hashlib
+import io
+import json
+from pathlib import Path
+import re
+import secrets
+from types import SimpleNamespace
+
+from traodoi_bridge import canonical_project, read_mapping, write_mapping_atomic
+from traodoi_suffixes import append_suffix, load_setting
+
+PLANS = ('Codex', 'Claude', 'Kết hợp cả hai', 'Tôi tự quyết')
+ASSIGNEES = {'Codex': 'codex', 'Claude': 'claude', 'Cả hai': 'both',
+             'Chưa giao - chỉ ghi nhận': 'none'}
+ACTIONS = frozenset(('chat', 'discussion', 'decision', 'new', 'close', 'reopen', 'allow', 'extend'))
+_STAMP = ContextVar('traodoi_owner_action', default=None)
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
+                                    separators=(',', ':')).encode('utf-8')).hexdigest()
+
+
+def stamp_event(path, record):
+    """Stamp the persisted event itself, so lost output cannot replay an action."""
+    stamp = _STAMP.get()
+    return {**record, **stamp} if stamp else record
+
+
+def chat_payload(body, *, discussion=False, setting=None):
+    if not isinstance(body, str) or not body.strip():
+        raise ValueError('Nhập nội dung trước khi gửi.')
+    if not discussion:
+        return body.strip()
+    for prefix in ('[THẢO LUẬN]\r\n', '[THẢO LUẬN]\n', '[THẢO LUẬN] ', '[THẢO LUẬN]'):
+        if body.startswith(prefix):
+            body = body[len(prefix):]
+            break
+    setting = setting or {'text': '', 'enabled': False}
+    return '[THẢO LUẬN]\n' + append_suffix(body, setting['text'], enabled=setting['enabled'])
+
+
+def decision_payload(body, plan, assignee, setting):
+    if plan not in PLANS or assignee not in ASSIGNEES:
+        raise ValueError('Phương án hoặc người được giao không hợp lệ.')
+    if not isinstance(body, str) or not body.strip():
+        raise ValueError('Nhập lý do / phạm vi trước khi chốt.')
+    return ('LÀM THEO: phương án của ' + plan + '\nGIAO CHO: ' + assignee + '\n\n'
+            + append_suffix(body, setting['text'], enabled=setting['enabled']))
+
+
+def control_revision(events):
+    # Agent replies/reports must not invalidate an owner's pending chat.
+    controls = [e for e in events or [] if e.get('kind') in ('meta', 'meta_update', 'decision')]
+    intent = next((e.get('owner_intent', 'chat') for e in reversed(events or [])
+                   if e.get('kind') == 'message' and e.get('from') == 'user'), 'chat')
+    return digest([controls, intent])
+
+
+class OwnerActions:
+    def __init__(self, core):
+        self.core = core
+
+    def _state(self, project, thread):
+        if not isinstance(thread, str) or not re.fullmatch(r'[\w-]{1,180}', thread):
+            raise ValueError('Mã công việc không hợp lệ.')
+        events = self.core._read_events(thread)
+        if events is None:
+            raise ValueError('Không tìm thấy công việc.')
+        state = self.core.fold(events)
+        if canonical_project(state['project']) != project:
+            raise ValueError('Công việc thuộc dự án khác; hãy chọn lại.')
+        return state
+
+    def prepare(self, project, thread, action, *, body='', plan='Codex', assignee='Codex',
+                on=True, discussion=False, action_id=None):
+        if action not in ACTIONS:
+            raise ValueError('Thao tác không được hỗ trợ.')
+        project = canonical_project(project)
+        action_id = action_id or secrets.token_hex(16)
+        if not isinstance(action_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', action_id):
+            raise ValueError('Mã thao tác không hợp lệ.')
+        req = dict(action_id=action_id, action=action, project=project, thread=thread,
+                   payload={}, expected={}, confirmation='', requires_confirmation=False)
+        if action == 'new':
+            req['thread'] = 'remote-' + digest([project, action_id])[:24]
+            self._capture_replacing(req)
+        else:
+            state = self._state(project, thread)
+            req['expected'][thread] = control_revision(state['events'])
+            if action == 'reopen':
+                self._capture_replacing(req)
+        kind = ('discussion' if action == 'discussion' or (action == 'new' and discussion)
+                else 'decision' if action == 'decision' else None)
+        setting = load_setting(self.core.BUS, kind, self.core.DISCUSSION_REQUIREMENTS) if kind else None
+        if kind:
+            req['suffix'] = {'kind': kind, 'revision': digest(setting)}
+        if action in ('chat', 'discussion', 'new'):
+            req['payload'] = dict(text=chat_payload(body, discussion=kind == 'discussion', setting=setting),
+                                  discussion=kind == 'discussion', title=body[:48])
+        elif action == 'decision':
+            req['payload'] = dict(text=decision_payload(body, plan, assignee, setting),
+                                  assignee=ASSIGNEES[assignee], plan=plan, doer=assignee)
+            req['requires_confirmation'] = True
+        elif action == 'allow':
+            if type(on) is not bool:
+                raise ValueError('Trạng thái trao đổi không hợp lệ.')
+            req['payload'] = {'on': on}
+        elif action == 'close':
+            req['requires_confirmation'] = bool(self.core.pending_report_agents(state))
+        req['confirmation'] = secrets.token_hex(16)
+        req['fingerprint'] = self._fingerprint(req)
+        return req
+
+    @staticmethod
+    def _fingerprint(req):
+        return digest({k: v for k, v in req.items() if k not in ('fingerprint', 'confirmation')})
+
+    def _capture_replacing(self, req):
+        ids = self.core.active_thread_ids(req['project'], exclude=req['thread'])
+        req['replacing'] = ids
+        for thread in ids:
+            req['expected'][thread] = control_revision(self._state(req['project'], thread)['events'])
+        req['requires_confirmation'] = bool(ids)
+
+    def _check(self, req):
+        for thread, revision in req['expected'].items():
+            state = self._state(req['project'], thread)
+            if control_revision(state['events']) != revision:
+                raise ValueError('Điều phối đã thay đổi; giữ bản nháp và chọn/xem trước lại.')
+        suffix = req.get('suffix')
+        if suffix and digest(load_setting(self.core.BUS, suffix['kind'], self.core.DISCUSSION_REQUIREMENTS)) != suffix['revision']:
+            raise ValueError('Hậu tố đã thay đổi; hãy xem trước lại nội dung sẽ gửi.')
+        if req['action'] != 'new':
+            state = self._state(req['project'], req['thread'])
+            if state['status'] == 'closed' and req['action'] != 'reopen':
+                raise ValueError('Việc đã đóng; hãy mở lại trước khi thao tác.')
+            if req['action'] == 'extend' and self.core.discussion_active(state):
+                raise ValueError('Thảo luận đang không giới hạn, không cần thêm lượt.')
+
+    def _receipt(self, req):
+        events = self.core._read_events(req['thread']) or []
+        action = req['action']
+        for index, event in enumerate(events, 1):
+            if event.get('owner_action_id') != req['action_id']:
+                continue
+            if event.get('owner_action_hash') != req['fingerprint']:
+                raise ValueError('Mã thao tác đã dùng với nội dung khác.')
+            kind = event.get('kind')
+            primary = ((action in ('chat', 'discussion', 'new') and kind == 'message' and event.get('from') == 'user')
+                or (action == 'decision' and kind == 'decision' and event.get('from') == 'user')
+                or (kind == 'meta_update' and (
+                    (action == 'close' and event.get('status') == 'closed')
+                    or (action == 'reopen' and event.get('status') == 'open')
+                    or (action == 'allow' and 'debate_allowed' in event)
+                    or (action == 'extend' and 'max_rounds' in event))))
+            if primary:
+                return dict(status='saved', action_id=req['action_id'], thread=req['thread'],
+                            event_index=index, message='Đã lưu vào công việc.')
+        return None
+
+    def execute(self, req, *, confirmation=None):
+        base = dict(action_id=req.get('action_id'), thread=req.get('thread'))
+        def result(status, message):
+            return dict(base, status=status, message=message)
+        if req.get('action') not in ACTIONS or req.get('fingerprint') != self._fingerprint(req):
+            return result('rejected', 'Nội dung thao tác đã thay đổi; hãy xem trước lại.')
+        if req.get('requires_confirmation') and not secrets.compare_digest(str(confirmation or ''), req['confirmation']):
+            return result('needs_confirmation', 'Kiểm tra nội dung và xác nhận thao tác.')
+        journal = Path(self.core.BUS) / 'owner_actions' / (digest(req['action_id']) + '.json')
+        with self.core._history_write_lock('owner-action:' + req['action_id']):
+            try:
+                old = read_mapping(journal)
+                if old and old.get('fingerprint') != req['fingerprint']:
+                    return result('rejected', 'Mã thao tác đã dùng với nội dung khác.')
+                receipt = self._receipt(req)
+                if receipt:
+                    return receipt
+                if old:
+                    return old.get('result') or result('uncertain', 'Thao tác trước chưa có biên nhận; cần đối chiếu, không tự gửi lại.')
+                self._check(req)
+            except (ValueError, SystemExit) as exc:
+                return result('rejected', str(exc))
+            except OSError:
+                return result('uncertain', 'Không đọc được trạng thái thao tác; chưa gửi lại.')
+            write_mapping_atomic(journal, {'fingerprint': req['fingerprint'], 'state': 'applying'})
+            token = _STAMP.set({'owner_action_id': req['action_id'], 'owner_action_hash': req['fingerprint']})
+            try:
+                with redirect_stdout(io.StringIO()):
+                    self._apply(req)
+                answer = self._receipt(req) or result('uncertain', 'Chưa tìm được biên nhận lưu; cần đối chiếu.')
+            except (OSError, ValueError, SystemExit) as exc:
+                try:
+                    answer = self._receipt(req)
+                except (OSError, ValueError):
+                    answer = None
+                if answer is None:
+                    answer = result('uncertain' if isinstance(exc, OSError) else 'rejected', str(exc))
+            finally:
+                _STAMP.reset(token)
+            try:
+                write_mapping_atomic(journal, {'fingerprint': req['fingerprint'], 'state': 'finished', 'result': answer})
+            except OSError:
+                pass  # The actual event receipt remains authoritative.
+            return answer
+
+    def _apply(self, req):
+        c, p, action = self.core, req['payload'], req['action']
+        args = SimpleNamespace(thread=req['thread'], by='user', sender='user', file=None,
+                               _owner_guard=lambda: self._check(req))
+        if action in ('chat', 'discussion'):
+            args.text, args.agree, args.discussion = p['text'], False, p['discussion']
+            c.cmd_post(args)
+        elif action == 'decision':
+            args.text, args.assignee, args.review_until_done = p['text'], p['assignee'], True
+            c.cmd_decide(args)
+        elif action == 'new':
+            args.title, args.id, args.text = p['title'], req['thread'], p['text']
+            args.max_rounds = args.decider = None
+            args.debate, args.project, args.from_gui = False, req['project'], True
+            args.discussion = p['discussion']
+            c.cmd_new(args, replacing=req['replacing'])
+        elif action == 'reopen':
+            c.cmd_reopen(args, replacing=req['replacing'])
+        elif action == 'close':
+            c.cmd_close(args)
+        elif action == 'allow':
+            args.on = p['on']
+            c.cmd_allow(args)
+        elif action == 'extend':
+            args.rounds = 3
+            c.cmd_extend(args)

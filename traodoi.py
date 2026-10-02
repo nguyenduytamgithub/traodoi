@@ -592,7 +592,8 @@ def _thread_path(thread_id):
 
 def _append(path, record):
     """Ghi mot dong JSON. Mo che do 'a' nen kernel noi duoi file, khong dap."""
-    line = json.dumps(record, ensure_ascii=False) + "\n"
+    from traodoi_owner import stamp_event
+    line = json.dumps(stamp_event(path, record), ensure_ascii=False) + "\n"
     with open(path, "a", encoding="utf-8", newline="\n") as handle:
         handle.write(line)
         handle.flush()
@@ -963,6 +964,9 @@ def _locked_thread_command(function):
     @wraps(function)
     def execute(args, **kwargs):
         with _thread_write_transaction(args.thread):
+            guard = getattr(args, '_owner_guard', None)
+            if guard is not None:
+                guard()
             return function(args, **kwargs)
     return execute
 
@@ -1019,7 +1023,7 @@ def _require_operator(args):
 
 
 @contextmanager
-def _replace_active_work(project, target_id, replacing=(), *, new=False):
+def _replace_active_work(project, target_id, replacing=(), *, new=False, check=None):
     """Undo only this operation's append-only tails while all writers are excluded.
 
     Lock order is project, then sorted thread paths. This is handled-failure
@@ -1052,6 +1056,8 @@ def _replace_active_work(project, target_id, replacing=(), *, new=False):
             if state["status"] != "closed":
                 yield state
                 return
+        if check is not None:
+            check()
         # Handles and recovery offsets are prepared before changing any history.
         # No cooperating writer can append until commit or rollback is complete.
         originals = {}
@@ -1137,7 +1143,8 @@ def cmd_new(args, *, replacing=()):
         "project": project, "context": _repo_context(project),
         "debate_allowed": bool(getattr(args, "debate", False)),
     }
-    with _replace_active_work(project, thread_id, replacing, new=True):
+    with _replace_active_work(project, thread_id, replacing, new=True,
+                              check=getattr(args, '_owner_guard', None)):
         _append(path, meta)
         _append(path, {
             "kind": "message", "from": args.sender, "at": created,
@@ -1492,7 +1499,8 @@ def cmd_reopen(args, *, replacing=()):
     if events is None:
         raise SystemExit(f"Không tìm thấy thread: {args.thread}")
     state = fold(events)
-    with _replace_active_work(state["project"], args.thread, replacing) as current:
+    with _replace_active_work(state["project"], args.thread, replacing,
+                              check=getattr(args, '_owner_guard', None)) as current:
         if current["status"] != "closed":
             print("Việc đang mở.")
             return 0
