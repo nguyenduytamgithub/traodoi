@@ -5,7 +5,7 @@ import argparse
 import io
 
 from test_telegram_actions import ControllerFixture, core, OwnerActions
-from traodoi_telegram import TelegramController, project_key
+from traodoi_telegram import TelegramController, _id, project_key
 from traodoi_bridge import canonical_project
 
 
@@ -45,6 +45,39 @@ class Usability(ControllerFixture):
         self.controller.sync_events(now=100)
         self.assertEqual('test', self.store.read('session')['context']['thread'])
         self.assertTrue(self.keyboard().get('is_persistent'))
+
+    def test_upgrade_existing_matching_context_opens_keyboard_and_recent_history_once(self):
+        context = {k: self.view[k] for k in ('project', 'thread', 'instance_id', 'selection')}
+        draft = {'kind': 'discussion', 'parts': ['Chưa gửi'], 'context': context}
+        self.store.write('session', {'context': context, 'intent_revision': 4, 'draft': draft})
+        self.store.write('mirror-' + _id(self.controller.identity, project_key(context['project'])),
+                         {'tails': {'test': len(core._read_events('test'))}})
+        before = core._read_events('test')
+        self.controller.sync_events(now=100)
+        self.assertTrue(self.keyboard().get('is_persistent'))
+        self.assertTrue(any('Start' in r['parameters']['text'] for r in self.outputs()))
+        self.assertEqual(draft, self.store.read('session')['draft'])
+        self.assertEqual(4, self.store.read('session')['intent_revision'])
+        self.assertEqual([], self.jobs())
+        self.assertEqual(before, core._read_events('test'))
+        out_before = self.store.records('out-')
+        self.controller.sync_events(now=100)
+        TelegramController(core, self.store, self.api).sync_events(now=100)
+        self.assertEqual(out_before, self.store.records('out-'))
+
+    def test_conversation_button_reopens_recent_history_and_older_controls(self):
+        self.controller.sync_events(now=100)
+        for i in range(12):
+            request = OwnerActions(core).prepare(str(self.project), 'test', 'chat', body=f'Bài {i:02}')
+            OwnerActions(core).execute(request)
+        prior = len(self.outputs())
+        self.text('Hội thoại')
+        opened = self.outputs()[prior:]
+        self.assertTrue(any('Bài 11' in r['parameters']['text'] for r in opened))
+        self.assertFalse(any('Bài 00' in r['parameters']['text'] for r in opened))
+        self.assertIn('Cũ hơn', str(opened[-1]['parameters'].get('reply_markup')))
+        self.assertIn('Tải toàn bộ lịch sử', str(opened[-1]['parameters'].get('reply_markup')))
+        self.assertEqual([], self.jobs())
 
     def test_config_is_separate_and_keyboard_labels_never_become_owner_chat(self):
         self.controller.sync_events(now=100)

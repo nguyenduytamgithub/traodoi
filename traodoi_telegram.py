@@ -136,7 +136,7 @@ class TelegramController:
             *extend, ('Đóng việc', 'control', ['close', True]),
             ('Mở lại', 'control', ['reopen', True]), ('Hậu tố thảo luận', 'suffix', 'discussion'),
             ('Hậu tố CHỐT', 'suffix', 'decision'), ('Mở thư mục dự án', 'open_draft', None),
-            ('Trợ giúp', 'help', None), ('Hội thoại', 'menu', None)])
+            ('Trợ giúp', 'help', None), ('Hội thoại', 'conversation', None)])
 
     def _job(self, op, payload, *, intent=None):
         context = self._context()
@@ -189,12 +189,18 @@ class TelegramController:
             if payload not in self.store.settings()['projects']:
                 raise ValueError('Dự án chưa được cho phép.')
             view = self._view(payload)
-            self._session(context=view, last_view=view)
+            self._session(context=view, last_view=view, ui_ready=True)
             self._panel()
             if self.store.read('session')['context']['thread']:
                 self._history(0)
         elif action in ('menu', 'status'):
             self._panel() if action == 'menu' else self._status()
+        elif action == 'conversation':
+            self._panel()
+            context = self.store.read('session')['context']
+            self._session(ui_ready=True, last_view=context)
+            if context['thread']:
+                self._history(0)
         elif action == 'config':
             self._config()
         elif action == 'projects':
@@ -223,12 +229,12 @@ class TelegramController:
             self._prepare(payload[0], on=payload[1])
         elif action == 'cancel':
             self._session(draft=None, pending_view=None)
-            self._emit('Đã hủy bản nháp; lịch sử không thay đổi.', [('Hội thoại', 'menu', None)])
+            self._emit('Đã hủy bản nháp; lịch sử không thay đổi.', [('Hội thoại', 'conversation', None)])
         elif action == 'follow_pc':
             current = self.store.read('session').get('context') or {}
             if not current or self._view(current['project']) != payload:
                 raise ValueError('Lựa chọn trên PC lại đổi. Hãy mở Hội thoại để xem đích mới.')
-            self._session(context=payload, last_view=payload, draft=None,
+            self._session(context=payload, last_view=payload, ui_ready=True, draft=None,
                 confirm_next_chat=True, pending_view=None)
             self._panel()
             if payload['thread']:
@@ -241,7 +247,7 @@ class TelegramController:
                     draft.get('context') != context or session.get('pending_view') != payload or
                     self._view(context['project']) != payload):
                 raise ValueError('Đích hoặc bản nháp đã đổi. Hãy xem lại trước khi gửi.')
-            self._session(context=payload, last_view=payload,
+            self._session(context=payload, last_view=payload, ui_ready=True,
                 draft={**draft, 'context': payload}, pending_view=None, confirm_next_chat=False)
             self._prepare('chat', body='\n'.join(draft['parts']), force_confirmation=True)
         elif action == 'threads':
@@ -257,7 +263,7 @@ class TelegramController:
             self._history_export()
         elif action == 'help':
             from traodoi_help import HELP_TEXT
-            self._emit(HELP_TEXT, [('Hội thoại', 'menu', None), ('Cấu hình', 'config', None)])
+            self._emit(HELP_TEXT, [('Hội thoại', 'conversation', None), ('Cấu hình', 'config', None)])
         elif action == 'suffix':
             self._context()
             if self.store.read('session').get('draft'):
@@ -371,7 +377,7 @@ class TelegramController:
             return
         navigation = {'Thảo luận': ('draft', 'discussion'), 'CHỐT': ('draft', 'decision'),
             'Việc mới': ('draft', 'new'), 'Công việc': ('threads', ['open', 0]),
-            'Hội thoại': ('menu', None), 'Cấu hình': ('config', None)}
+            'Hội thoại': ('conversation', None), 'Cấu hình': ('config', None)}
         if (isinstance(text, str) and text in navigation and not m.get('document')
                 and not any(k in m for k in ('forward_origin', 'forward_from', 'forward_date',
                     'is_automatic_forward', 'reply_to_message', 'external_reply', 'quote'))):
@@ -458,7 +464,7 @@ class TelegramController:
             buttons.append(('Trang trước', 'threads', [mode, page - 1]))
         if len(ids) > (page + 1) * 8:
             buttons.append(('Trang sau', 'threads', [mode, page + 1]))
-        buttons.append(('Hội thoại', 'menu', None))
+        buttons.append(('Hội thoại', 'conversation', None))
         self._emit(f'Công việc {labels[mode].lower()}; trang {page + 1}', buttons)
 
     def _event_heading(self, thread, index, event):
@@ -503,7 +509,7 @@ class TelegramController:
             buttons.append(('Mới hơn', 'history', page - 1))
         if start:
             buttons.append(('Cũ hơn', 'history', page + 1))
-        buttons.append(('Hội thoại', 'menu', None))
+        buttons.append(('Hội thoại', 'conversation', None))
         self._emit(f'Lịch sử gần nhất · trang {page + 1}', buttons)
 
     def _history_export(self):
@@ -583,7 +589,13 @@ class TelegramController:
                     view = self._view(context['project'])
                 except ValueError:
                     view = None
-                if view and view != context and view != session.get('last_view') and view != session.get('pending_view'):
+                if view and view == context and not session.get('ui_ready'):
+                    self.source, self.serial = 'upgrade-ui-' + _id(view), 0
+                    self._session(ui_ready=True, last_view=view)
+                    self._panel()
+                    if view['thread']:
+                        self._history(0)
+                elif view and view != context and view != session.get('last_view') and view != session.get('pending_view'):
                     self.source, self.serial = 'view-' + _id(view), 0
                     if session.get('draft'):
                         self._session(pending_view=view)
@@ -591,7 +603,7 @@ class TelegramController:
                             'hủy soạn nếu muốn theo việc mới.',
                             [('Hủy soạn và theo PC', 'follow_pc', view)])
                     else:
-                        self._session(context=view, last_view=view,
+                        self._session(context=view, last_view=view, ui_ready=True,
                             confirm_next_chat=True, pending_view=None)
                         self._panel()
                         if view['thread']:
@@ -625,7 +637,7 @@ class TelegramController:
                 self._emit(f"{Path(result['project']).name}\n{self._thread_title(result['thread']) if result.get('thread') else ''}\n"
                     f"{labels[result['status']]}: {result.get('message', '')}\n"
                     'Biên nhận lưu không phải báo cáo hoàn thành của agent.',
-                    [('Hội thoại', 'menu', None), ('Trạng thái', 'status', None)], key=_id('result', ident))
+                    [('Hội thoại', 'conversation', None), ('Trạng thái', 'status', None)], key=_id('result', ident))
                 if result.get('status') == 'saved':
                     self.store.write('last-confirmed', result)
                     draft = self.store.read('session').get('draft')
