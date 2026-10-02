@@ -10,7 +10,7 @@
 
 ## Thiết kế đã đối chiếu yêu cầu
 
-- Hàng nút cố định: Thảo luận / CHỐT; Việc mới / Công việc; Hội thoại / Cấu hình. Gõ văn bản và bấm gửi Telegram là Chat mặc định. Không thêm nút Gửi giả có thể nhầm với gửi bản nháp.
+- Hàng nút cố định cuối theo góp ý tiếp của chủ: Chat / Thảo luận / CHỐT; Việc mới / Danh sách việc; Xem tin nhắn / Cấu hình. Gõ văn bản và bấm gửi Telegram là Chat mặc định khi không có bản nháp. Nút Chat chỉ chuyển chế độ, không gửi nội dung; nháp đang có phải được giữ hoặc hủy rõ ràng. Tên Công việc / Hội thoại của 2.0.1 vẫn nhận để tương thích bàn phím cũ.
 - Cấu hình chứa đổi dự án, hậu tố, cho/dừng trao đổi, thêm lượt khi hợp lệ, đóng/mở lại, trạng thái và trợ giúp. Các bước soạn/xác nhận tiếp tục dùng nút inline, luôn có Hủy.
 - Lần ghép đầu hoặc nâng cấp UI: khi đúng một dự án được phép và đang mở, lấy ngay view PC, đưa hội thoại gần nhất và bàn phím chính. Nhiều dự án chưa chọn phải hiện nút chọn tên dự án; không yêu cầu gõ lệnh.
 - Tiếp tục mirror message/decision/report tự động. Lịch sử bắt đầu từ phần mới nhất, có nút đọc cũ hơn; không bắt đọc từ trang đầu nhiều ngày trước. Hiển thị tên việc và nhãn tiếng Việt thay cho enum/đường dẫn dài trong luồng chính.
@@ -25,7 +25,7 @@
 - [x] Sửa `traodoi_telegram.py` có giới hạn: markup bàn phím, điều hướng, sync view và nội dung hiển thị. Điều chỉnh test fixture/menu cũ khi cần, không làm yếu kiểm quyền/snapshot.
 - [x] Nhóm controller/đồng bộ/usability 46 test đạt. Review độc lập context/confirm/nonce khép hai lỗi F1/F2 sau một lượt vá; owner/suffix nằm trong full suite cuối.
 - [x] Tăng `traodoi_version.py` thành 2.0.1, cập nhật README/CHANGELOG/hướng dẫn. Full suite 598 tests OK (skip 1), build pinned toolchain, Setup cô lập và EXE guards 13 tests đạt.
-- [ ] Sao lưu runtime/config/home 2.0.0; cài 2.0.1 theo quyền nâng cấp dùng thử. Giữ bot/owner/quyền đã ghép, không yêu cầu nhập token lại. Kiểm manifest/hash/lịch sử và worker thật.
+- [x] Sao lưu runtime/config/home 2.0.0 và cài 2.0.1; manifest đúng, 15 tệp lịch sử/tùy chọn/token/cấu hình ghép không đổi. Kiểm thật phát hiện lỗi bộ đếm worker; Task 2 xử lý cho 2.0.2.
 - [ ] Kiểm biên nhận Telegram đã gửi bàn phím/hội thoại mới; hướng dẫn người dùng bấm nút để nghiệm thu thật. Chưa có hành vi thật thì ghi rõ, không dùng test xanh thay cho thao tác điện thoại/AI.
 - [ ] Commit có Co-Authored-By và push private nhánh hiện tại. Ghi biên nhận nguồn/test/build/cài/API riêng.
 
@@ -48,7 +48,7 @@ Implement the design and acceptance criteria above in `traodoi_telegram.py`. Own
 
 Live validation after installing 2.0.1 found `worker-launch.at=1790960104.453951, attempts=3`, followed by successful `worker-status.at=1790962782.6629322, state=running`. Closing and reopening GUI left no worker because ensure_worker caps total launches permanently. This is a pre-existing launch-budget bug exposed by the actual upgrade.
 
-- [ ] TDD and minimal repair in `traodoi_telegram_ui.py` / `test_telegram_setup.py`: count consecutive failed starts; a later running heartbeat proves the previous start succeeded. Preserve freshness, cooldown, launch lock, three failed-attempt cap and force behavior. No new scheduler/framework or process polling.
+- [x] TDD and minimal repair in `traodoi_telegram_ui.py` / `test_telegram_setup.py`: count consecutive failed starts; a later running heartbeat proves the previous start succeeded. Preserve freshness, cooldown, launch lock, three failed-attempt cap and force behavior. No new scheduler/framework or process polling. Commit 4af6ee6; independent review passed 11 tests and boundary probes.
 - [ ] Focused independent review, final tests, build 2.0.2. Extend compiled acceptance fixture with persisted attempts=3 and a later successful heartbeat; real compiled GUI must start worker.
 - [ ] Back up current runtime/config and upgrade through the tested Setup. Verify automatic GUI child worker without manual launch, keyboard/event delivery, preserved pairing/history, then private Git push.
 

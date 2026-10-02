@@ -4,7 +4,7 @@ Ngày 03/10/2026. Theo yêu cầu đơn giản hóa thao tác và quyền nâng 
 
 ## Phạm vi nguồn
 
-- Sáu nút chính cố định: Thảo luận / CHỐT; Việc mới / Công việc; Hội thoại / Cấu hình.
+- Bảy nút chính cuối theo góp ý tiếp của chủ: Chat / Thảo luận / CHỐT; Việc mới / Danh sách việc; Xem tin nhắn / Cấu hình. 2.0.1 có sáu nút; 2.0.2 thêm Chat và đổi tên hai nút khó hiểu. Nhãn cũ vẫn nhận để bàn phím đã gửi tiếp tục hoạt động.
 - Tự mở dự án duy nhất đang cho phép và hội thoại hiện tại; đọc từ tin mới nhất. Cấu hình ít dùng đưa vào menu riêng.
 - Theo góp ý tiếp của chủ, đưa Bạn / Claude / Codex lên đầu mỗi tin, giữ nhãn ở mọi phần khi chia tin dài; phân biệt báo cáo thực hiện/review.
 - Giữ bản nháp khi PC đổi việc; Chat sau đổi đích phải xác nhận. Nút cũ, phiên cũ, xác nhận đã dùng và gửi chưa rõ kết quả vẫn bị chặn như trước.

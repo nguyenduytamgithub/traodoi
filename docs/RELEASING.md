@@ -4,7 +4,8 @@
 
 `2.x.x` tiếp tục thuộc kênh CHÍNH THỨC private như `1.x.x`; không cập nhật kho public DEMO.
 Nhánh `codex/telegram-v2` đã cài `2.0.0` dùng thử theo yêu cầu chủ; `2.0.1` cải thiện
-giao diện nút bấm. Biên nhận từng lần cài nằm trong `docs/receipts`. Chỉ build vào
+giao diện nút bấm; `2.0.2` thêm Chat, tên nút rõ hơn và sửa bộ đếm khởi động worker.
+Biên nhận từng lần cài nằm trong `docs/receipts`. Chỉ build vào
 workspace ứng viên; chưa chạy publisher thay `current` hoặc đẩy gói lên GitHub.
 Hồ sơ thử dùng home và dự án riêng; không lấy việc thật làm fixture.
 Lưu runtime/manifest hiện đang cài, token mã hóa và cấu hình ghép đã xác minh trước
