@@ -143,7 +143,8 @@ class TelegramController:
             self._job('owner', {'request': request, 'confirmation': None})
         else:
             label = 'Xác nhận CHỐT' if action == 'decision' else 'Xác nhận'
-            preview = request['payload'].get('text', action)
+            preview = (f"Dự án: {request['project']}\nCông việc: {request['thread']}\n\n"
+                + request['payload'].get('text', action))
             if request.get('replacing'):
                 preview += '\n\nSẽ thay thế: ' + ', '.join(request['replacing'])
             self._emit(preview, [(label, 'confirm', request), ('Hủy', 'cancel', None)])

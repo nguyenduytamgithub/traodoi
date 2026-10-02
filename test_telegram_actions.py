@@ -93,6 +93,10 @@ class Actions(ControllerFixture):
         self.controller.handle_update(update, now=800)
         self.assertEqual([], self.jobs())
         self.assertEqual(['Old exact body\nsecond line'], self.store.read('session')['draft']['parts'])
+        previews = [v['parameters'].get('text', '') for _, v in self.store.records('out-')
+            if 'Xác nhận' in str(v['parameters'].get('reply_markup', {}))]
+        self.assertTrue(any('Dự án: ' + canonical_project(self.project) in text
+            and 'Công việc: test' in text and 'Old exact body\nsecond line' in text for text in previews))
         self.controller.handle_update(update, now=800)
         self.assertEqual([], self.jobs())
         confirm = self.button('Xác nhận', now=800)
