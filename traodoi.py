@@ -39,6 +39,7 @@ from pathlib import Path
 from traodoi_version import VERSION, window_title
 from traodoi_review import ITERATIVE_GUIDANCE, iterative_pending, iterative_state, review_pending
 from traodoi_suffixes import SuffixControls, append_suffix
+from traodoi_owner import chat_payload, decision_payload
 from traodoi_bridge import (InvalidStateError, QueueResult, RuntimePaths,
     acknowledge_project_focus, active_channel, bind_session, bound_channel, canonical_project,
     channel_message_count, claude_wake_baseline, cleanup_project_focus_acks,
@@ -2750,9 +2751,8 @@ def cmd_view(args):
             body_text = body_text.strip()
         if not body_text.strip():
             return "break"
-        payload = (discussion_payload(body_text, discussion_suffix.text,
-                                      enabled=discussion_suffix.enabled.get())
-                   if discussion else body_text)
+        payload = chat_payload(body_text, discussion=discussion,
+                               setting={'text': discussion_suffix.text, 'enabled': discussion_suffix.enabled.get()})
         # Xoa o nhap NGAY lap tuc: nguoi dung thay phan hoi truoc khi ghi dia,
         # khong co cam giac "do".
         say.delete("1.0", "end")
@@ -2832,6 +2832,8 @@ def cmd_view(args):
     tk.Label(chat, text="THẢO LUẬN: không giới hạn lượt, chỉ bạn dừng/chốt/đóng. "
              "GỬI dừng chế độ; THẢO LUẬN bật lại.", anchor="w").pack(fill="x", padx=6)
     def arm_new():
+        if state_ref.get('switch_draft'):
+            state_ref['switch_draft']((state_ref.get('current'), True))
         state_ref["pending_new"] = True
         state_ref["sig"] = None
         say.configure(state="normal")
@@ -2844,6 +2846,8 @@ def cmd_view(args):
 
     def toggle_new():
         if state_ref.get("pending_new"):
+            if state_ref.get('switch_draft'):
+                state_ref['switch_draft']((state_ref.get('current'), False))
             state_ref["pending_new"] = False
             state_ref["sig"] = None
             chat_msg.configure(fg="#157a3a")
@@ -2900,12 +2904,8 @@ def cmd_view(args):
         if not body_text.strip():
             msg_var.set("Nhập lý do / phạm vi trước khi chốt.")
             return
-        body_text = append_suffix(body_text, decision_suffix.text, enabled=decision_suffix.enabled.get())
-        full = (
-            "LÀM THEO: phương án của " + plan.get() + chr(10)
-            + "GIAO CHO: " + doer.get() + chr(10)
-            + chr(10) + body_text
-        )
+        full = decision_payload(body_text, plan.get(), doer.get(),
+                                {'text': decision_suffix.text, 'enabled': decision_suffix.enabled.get()})
         try:
             # Nguoi bam nut nay LA chu du an, nen luon ghi by="user".
             cmd_decide(argparse.Namespace(
@@ -3045,9 +3045,51 @@ def cmd_view(args):
         if not chosen:
             return
         try:
-            subprocess.Popen(project_view_command(chosen), cwd=canonical_project(chosen))
+            launch_project(chosen)
         except (InvalidStateError, OSError, json.JSONDecodeError) as exc:
             status_var.set(f"LỖI: {exc}")
+
+    from traodoi_telegram_state import TelegramStore
+    from traodoi_telegram_ui import DesktopBridge, DraftBook, TelegramSettings, ensure_worker
+    telegram_store = TelegramStore(BUS)
+    drafts = DraftBook(say, entry, plan, doer, (state_ref['current'], state_ref['pending_new']))
+    state_ref['switch_draft'] = drafts.switch
+    telegram_dialog = [None]
+    telegram_status = tk.StringVar(value='Telegram: tắt')
+
+    def launch_project(chosen):
+        subprocess.Popen(project_view_command(chosen), cwd=canonical_project(chosen),
+                         creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+
+    def select_remote_thread(thread_id):
+        drafts.switch((thread_id, False))
+        state_ref.update(current=thread_id, pending_new=False, sig=None)
+        filter_mode.set('all')
+        ids = filtered_thread_ids(state_ref['project'], 'all')
+        state_ref['ids'] = ids
+        listbox.delete(0, 'end')
+        for item in ids:
+            st = fold(_read_events(item))
+            listbox.insert('end', f"[{work_item_mark(st)}] {st['title'][:30]}")
+        if thread_id in ids:
+            listbox.selection_set(ids.index(thread_id))
+        chat_msg_var.set('Đã đổi việc từ Telegram; bản nháp của việc trước được giữ riêng.')
+
+    telegram_bridge = DesktopBridge(sys.modules[__name__], telegram_store, project,
+        state_ref['window_instance'],
+        get_thread=lambda: None if state_ref['pending_new'] else state_ref['current'],
+        select_thread=select_remote_thread, launch_project=launch_project)
+
+    def show_telegram():
+        dialog = telegram_dialog[0]
+        if dialog and not dialog.closed:
+            dialog.window.lift()
+            return
+        telegram_dialog[0] = TelegramSettings(root, sys.modules[__name__], telegram_store, project,
+            restart=lambda: ensure_worker(sys.modules[__name__], telegram_store, force=True))
+
+    tk.Button(version_header, text='TELEGRAM', command=show_telegram).pack(side='right', padx=5)
+    tk.Label(version_header, textvariable=telegram_status).pack(side='right', padx=5)
 
     def apply_item_controls(state):
         controls = work_item_controls(
@@ -3151,6 +3193,19 @@ def cmd_view(args):
                 listbox.selection_set(0)
             except tk.TclError:
                 pass
+        drafts.switch((state_ref['current'], state_ref['pending_new']))
+        try:
+            telegram_bridge.process_jobs()
+            ensure_worker(sys.modules[__name__], telegram_store)
+            cfg = telegram_store.settings()
+            worker = telegram_store.read('worker-status')
+            telegram_status.set('Telegram: ' + ('tắt' if not cfg['enabled'] else
+                ('đã kết nối' if time.time() - worker.get('at', 0) < 30 and worker.get('state') == 'running'
+                 else 'đang chờ / cần kiểm tra')))
+            discussion_suffix.refresh()
+            decision_suffix.refresh()
+        except (ValueError, OSError):
+            telegram_status.set('Telegram: cần kiểm tra cấu hình')
         selected_state = (
             fold(_read_events(state_ref["current"]))
             if state_ref.get("current") else None
@@ -3316,6 +3371,12 @@ def cmd_view(args):
 
     def close_view():
         try:
+            telegram_bridge.close()
+            if telegram_dialog[0] and not telegram_dialog[0].closed:
+                telegram_dialog[0].close()
+        except (ValueError, OSError):
+            pass
+        try:
             touch_app(bridge_paths, state_ref["project"],
                       state_ref["current"] or "", pid=os.getpid(), now=0)
         except Exception: pass
@@ -3334,6 +3395,11 @@ def cmd_view(args):
     safe_refresh()
     root.mainloop()
     return 0
+
+
+def cmd_telegram_worker(args):
+    from traodoi_telegram import run_worker
+    return run_worker(sys.modules[__name__], BUS)
 
 
 def cmd_config(args):
@@ -3509,6 +3575,9 @@ def build_parser():
     v.add_argument("--interval", type=int, default=2)
     v.add_argument("--project")
     v.set_defaults(func=cmd_view)
+
+    telegram = sub.add_parser('telegram-worker', help='Kênh Telegram tùy chọn của cửa sổ đang mở')
+    telegram.set_defaults(func=cmd_telegram_worker)
 
     m = sub.add_parser("migrate", help="Gắn project tường minh cho việc legacy")
     m.add_argument("--project", required=True)

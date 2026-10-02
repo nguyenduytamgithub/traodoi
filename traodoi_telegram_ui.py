@@ -1,0 +1,394 @@
+"""Desktop side of Telegram: authenticate again, then use existing owner commands."""
+import hashlib
+import math
+import os
+import re
+import secrets
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from traodoi_bridge import canonical_project
+from traodoi_owner import OwnerActions
+from traodoi_suffixes import save_setting
+from traodoi_telegram_api import BotAPI
+
+
+class SetupActions:
+    def __init__(self, store, project, *, api_factory=BotAPI):
+        self.store, self.project, self.api_factory = store, canonical_project(project), api_factory
+
+    def verify_token(self, token):
+        api = self.api_factory(token)
+        who = api.request('getMe')
+        if not isinstance(who, dict) or who.get('is_bot') is not True or type(who.get('id')) is not int:
+            raise ValueError('Telegram chưa xác nhận được bot.')
+        webhook = api.request('getWebhookInfo')
+        if not isinstance(webhook, dict) or webhook.get('url') != '':
+            raise ValueError('Bot đang dùng webhook ở nơi khác. Hãy tạo bot riêng; app không tự gỡ kết nối cũ.')
+        cfg = self.store.settings()
+        cfg['enabled'] = False
+        if cfg['bot_id'] != who['id']:
+            cfg.update(owner_user_id=None, chat_id=None)
+        cfg['bot_id'] = who['id']
+        self.store.save_settings(cfg)
+        self.store.cancel_pairing()
+        self.store.set_token(token)
+        self.store.write('bot-info', {'username': str(who.get('username', '')), 'id': who['id']})
+        return str(who.get('username', ''))
+
+    def begin_pairing(self):
+        if not self.store.get_token() or not self.store.settings()['bot_id']:
+            raise ValueError('Kiểm tra và lưu token trước khi ghép tài khoản.')
+        cfg = self.store.settings()
+        cfg['enabled'] = False
+        self.store.save_settings(cfg)
+        return self.store.begin_pairing()
+
+    def confirm_pairing(self, user_id, chat_id):
+        cfg = self.store.confirm_pairing(user_id, chat_id)
+        if self.project not in cfg['projects']:
+            cfg['projects'].append(self.project)
+        cfg['enabled'] = True
+        self.store.save_settings(cfg)
+
+    def enable(self):
+        cfg = self.store.settings()
+        cfg['enabled'] = True
+        self.store.save_settings(cfg)
+
+    def disable(self):
+        cfg = self.store.settings()
+        cfg['enabled'] = False
+        self.store.save_settings(cfg)
+        self.store.cancel_pairing()
+
+
+def ensure_worker(core, store, *, force=False, now=None, spawn=None):
+    """Start only the optional app child; never install a service or change startup."""
+    now = time.time() if now is None else now
+    cfg = store.settings()
+    pairing = store.read('pairing')
+    if not cfg['enabled'] and pairing.get('expires_at', 0) <= time.time():
+        return False
+    if not store.get_token():
+        return False
+    status = store.read('worker-status')
+    if not force and 0 <= now - status.get('at', 0) < 30:
+        return False
+    with store._locked('worker-launch'):
+        previous = store.read('worker-launch')
+        if not force and (now - previous.get('at', -100) < 60 or previous.get('attempts', 0) >= 3):
+            return False
+        from traodoi_bridge import write_mapping_atomic
+        write_mapping_atomic(store._path('worker-launch'), {'at': now,
+            'attempts': 1 if force else previous.get('attempts', 0) + 1})
+        command = [sys.executable]
+        if not getattr(sys, 'frozen', False):
+            command.append(str(Path(core.__file__).resolve()))
+        command.extend(['--home', str(store.home.resolve()), 'telegram-worker'])
+        (spawn or subprocess.Popen)(command, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return True
+
+
+class DraftBook:
+    """Keep unsent widget text attached to its original work item."""
+    def __init__(self, chat, decision, plan, doer, initial):
+        self.chat, self.decision, self.plan, self.doer = chat, decision, plan, doer
+        self.key, self.saved = initial, {}
+
+    def switch(self, key):
+        if key == self.key:
+            return
+        self.saved[self.key] = (self.chat.get('1.0', 'end-1c'), self.decision.get('1.0', 'end-1c'),
+                                self.plan.get(), self.doer.get())
+        chat, decision, plan, doer = self.saved.get(key, ('', '', 'Codex', 'Codex'))
+        for widget, value in ((self.chat, chat), (self.decision, decision)):
+            state = widget.cget('state')
+            widget.configure(state='normal')
+            widget.delete('1.0', 'end')
+            widget.insert('1.0', value)
+            widget.configure(state=state)
+        self.plan.set(plan)
+        self.doer.set(doer)
+        self.key = key
+
+
+class TelegramSettings:
+    def __init__(self, parent, core, store, project, *, restart):
+        import tkinter as tk
+        from tkinter import ttk, filedialog
+        import queue
+        self.store, self.restart = store, restart
+        self.actions = SetupActions(store, project)
+        self.window = tk.Toplevel(parent)
+        self.window.title('Telegram — ClaudeGPT')
+        self.window.geometry('740x620')
+        self.window.transient(parent)
+        self.closed, self.busy, self.timer, self.pending = False, False, None, None
+        self.results = queue.Queue()
+        self.token = tk.StringVar(self.window)
+        self.code = tk.StringVar(self.window)
+        self.pending_text = tk.StringVar(self.window)
+        self.status = tk.StringVar(self.window)
+        self.connection = tk.StringVar(self.window)
+        panel = ttk.Frame(self.window, padding=14)
+        panel.pack(fill='both', expand=True)
+        ttk.Label(panel, text='1. Tạo bot riêng bằng @BotFather trên Telegram, rồi nhập token tại đây.\n'
+                  'Token được mã hóa cho tài khoản Windows này; không gửi token vào cuộc trò chuyện.',
+                  wraplength=695).pack(anchor='w')
+        self.token_entry = ttk.Entry(panel, textvariable=self.token, show='*')
+        self.token_entry.pack(fill='x', pady=6)
+        ttk.Button(panel, text='Kiểm tra và lưu token', command=self.check_token).pack(anchor='w')
+        ttk.Separator(panel).pack(fill='x', pady=10)
+        ttk.Label(panel, text='2. Tạo mã, mở cuộc trò chuyện riêng với bot và gửi đúng lệnh bên dưới.\n'
+                  'Mã có hiệu lực 5 phút. Sau đó xác nhận tài khoản ngay trên máy này.', wraplength=695).pack(anchor='w')
+        ttk.Button(panel, text='Tạo mã ghép tài khoản', command=self.start_pairing).pack(anchor='w', pady=6)
+        ttk.Entry(panel, textvariable=self.code, state='readonly').pack(fill='x')
+        ttk.Label(panel, textvariable=self.pending_text, wraplength=690).pack(anchor='w', pady=6)
+        self.confirm_button = ttk.Button(panel, text='Xác nhận tài khoản hiển thị và bật Telegram', command=self.confirm_pending)
+        self.confirm_button.pack(anchor='w')
+        ttk.Separator(panel).pack(fill='x', pady=10)
+        ttk.Label(panel, text='3. Dự án cho phép điều khiển từ xa:').pack(anchor='w')
+        self.projects = tk.Listbox(panel, height=4, exportselection=False)
+        self.projects.pack(fill='x', pady=4)
+        row = ttk.Frame(panel)
+        row.pack(fill='x')
+        def add_project():
+            path = filedialog.askdirectory(parent=self.window, title='Cho phép dự án dùng Telegram')
+            if path:
+                try:
+                    cfg = store.settings()
+                    path = canonical_project(path)
+                    if path not in cfg['projects']:
+                        cfg['projects'].append(path)
+                        store.save_settings(cfg)
+                    self.refresh_projects()
+                except (ValueError, OSError):
+                    self.status.set('Chưa lưu được danh sách dự án.')
+        def remove_project():
+            selected = self.projects.curselection()
+            if selected:
+                cfg = store.settings()
+                cfg['projects'].remove(self.projects.get(selected[0]))
+                store.save_settings(cfg)
+                self.refresh_projects()
+        ttk.Button(row, text='Thêm dự án…', command=add_project).pack(side='left')
+        ttk.Button(row, text='Bỏ dự án đã chọn', command=remove_project).pack(side='left', padx=6)
+        row = ttk.Frame(panel)
+        row.pack(fill='x', pady=10)
+        ttk.Button(row, text='Bật / kết nối lại', command=self.enable).pack(side='left')
+        ttk.Button(row, text='Tắt Telegram', command=self.disable).pack(side='left', padx=6)
+        ttk.Button(row, text='Đóng', command=self.close).pack(side='right')
+        ttk.Label(panel, textvariable=self.connection, wraplength=690).pack(anchor='w')
+        ttk.Label(panel, textvariable=self.status, wraplength=690, foreground='#9c2600').pack(anchor='w', pady=5)
+        ttk.Label(panel, text='Máy và cửa sổ ClaudeGPT phải đang chạy; có thể thu nhỏ.\n'
+                  'Máy ngủ/tắt hoặc mất mạng thì lệnh chưa thực hiện. Không có dịch vụ tự khởi động.',
+                  wraplength=690).pack(anchor='w')
+        self.refresh_projects()
+        self.window.protocol('WM_DELETE_WINDOW', self.close)
+        self.refresh()
+
+    def refresh_projects(self):
+        self.projects.delete(0, 'end')
+        for project in self.store.settings()['projects']:
+            self.projects.insert('end', project)
+
+    def check_token(self):
+        if self.busy:
+            return
+        import threading
+        token = self.token.get().strip()
+        self.token.set('')
+        self.busy = True
+        self.status.set('Đang kiểm tra bot…')
+        def check():
+            try:
+                username = self.actions.verify_token(token)
+                self.results.put((True, 'Đã lưu bot @' + username + '. Tiếp theo: tạo mã ghép tài khoản.'))
+            except Exception:
+                # Never display exception chains containing a URL or input token.
+                self.results.put((False, 'Chưa xác minh được bot. Kiểm tra token, mạng và bảo đảm bot riêng không dùng webhook.'))
+        threading.Thread(target=check, daemon=True, name='telegram-setup').start()
+
+    def start_pairing(self):
+        if self.busy:
+            return
+        try:
+            code = self.actions.begin_pairing()
+            self.code.set('/start ' + code)
+            self.status.set('Gửi lệnh vào bot @' + self.store.read('bot-info').get('username', '') + ', rồi xác nhận tài khoản ở đây.')
+            self.restart()
+        except (ValueError, OSError) as exc:
+            self.status.set(str(exc))
+
+    def confirm_pending(self):
+        if not self.pending or self.busy:
+            return
+        try:
+            self.actions.confirm_pairing(self.pending['user_id'], self.pending['chat_id'])
+            self.pending = None
+            self.code.set('')
+            self.status.set('Đã ghép đúng tài khoản. Mở bot và gửi /menu để chọn dự án.')
+            self.refresh_projects()
+            self.restart()
+        except (ValueError, OSError) as exc:
+            self.status.set(str(exc))
+
+    def enable(self):
+        if self.busy:
+            return
+        try:
+            self.actions.enable()
+            self.restart()
+            self.status.set('Đã yêu cầu kết nối; xem trạng thái bên dưới.')
+        except (ValueError, OSError):
+            self.status.set('Chưa đủ cấu hình. Hãy kiểm tra token và ghép tài khoản trước.')
+
+    def disable(self):
+        self.actions.disable()
+        self.code.set('')
+        self.status.set('Đã tắt điều khiển Telegram. Các nút/lệnh cũ sẽ được kiểm tra lại trước khi áp dụng.')
+
+    def refresh(self):
+        if self.closed:
+            return
+        if self.timer:
+            self.window.after_cancel(self.timer)
+        try:
+            while not self.results.empty():
+                _, message = self.results.get_nowait()
+                self.busy = False
+                self.status.set(message)
+            self.pending = self.store.pairing_candidate()
+            self.pending_text.set(('Yêu cầu ghép: tài khoản ' + str(self.pending['user_id']) +
+                                   ', cuộc trò chuyện riêng ' + str(self.pending['chat_id']) +
+                                   '. Chỉ xác nhận nếu chính bạn vừa gửi mã.') if self.pending else 'Chưa có tài khoản chờ xác nhận.')
+            self.confirm_button.configure(state='normal' if self.pending else 'disabled')
+            state = self.store.read('worker-status')
+            cfg = self.store.settings()
+            live = time.time() - state.get('at', 0) < 30
+            self.connection.set(('Telegram đang bật. ' if cfg['enabled'] else 'Telegram đang tắt. ')
+                                + (str(state.get('message', 'Đang kết nối.')) if live else 'Chưa có worker kết nối.'))
+        except (ValueError, OSError):
+            self.connection.set('Chưa đọc được trạng thái Telegram; dữ liệu desktop vẫn giữ nguyên.')
+        self.timer = self.window.after(1000, self.refresh)
+
+    def close(self):
+        self.closed = True
+        self.token.set('')
+        if self.timer:
+            self.window.after_cancel(self.timer)
+        self.window.destroy()
+
+
+class DesktopBridge:
+    def __init__(self, core, store, project, instance_id, *, get_thread, select_thread, launch_project):
+        self.core, self.store = core, store
+        self.project = canonical_project(project)
+        self.instance_id = instance_id
+        self.get_thread, self.select_thread, self.launch_project = get_thread, select_thread, launch_project
+        self.view_name = 'view-' + hashlib.sha256(self.project.encode()).hexdigest()[:24]
+        self._thread = object()
+        self.selection = secrets.token_hex(16)
+
+    def publish(self, now=None):
+        thread = self.get_thread()
+        if thread != self._thread:
+            self._thread = thread
+            self.selection = secrets.token_hex(16)
+        view = dict(project=self.project, instance_id=self.instance_id, pid=os.getpid(),
+                    at=time.time() if now is None else now, thread=thread, selection=self.selection)
+        self.store.write(self.view_name, view)
+        return view
+
+    def _validate(self, job, now):
+        cfg = self.store.settings()
+        if not cfg['enabled'] or self.project not in cfg['projects']:
+            raise ValueError('Telegram đã tắt hoặc dự án chưa được cho phép.')
+        for field, setting in (('bot_id', 'bot_id'), ('user_id', 'owner_user_id'), ('chat_id', 'chat_id')):
+            if type(job.get(field)) is not int or job[field] != cfg[setting]:
+                raise ValueError('Tài khoản Telegram đã thay đổi; lệnh cũ bị từ chối.')
+        if job.get('instance_id') != self.instance_id or job.get('selection') != self.selection:
+            raise ValueError('Cửa sổ/công việc đã đổi; hãy chọn lại trên Telegram. Bản nháp vẫn được giữ.')
+        at = job.get('created_at')
+        if type(at) not in (float, int) or not math.isfinite(at) or not 0 <= now - at <= 600:
+            raise ValueError('Lệnh đã hết hạn; hãy xem lại và xác nhận mới.')
+        if not isinstance(job.get('payload'), dict):
+            raise ValueError('Nội dung lệnh không hợp lệ.')
+
+    def _apply(self, job):
+        op, payload = job['op'], job['payload']
+        thread = self.get_thread()
+        if op == 'owner':
+            req = payload.get('request')
+            if (not isinstance(req, dict) or req.get('project') != self.project
+                    or (req.get('action') != 'new' and req.get('thread') != thread)):
+                raise ValueError('Lệnh không thuộc dự án/công việc đang chọn.')
+            answer = OwnerActions(self.core).execute(req, confirmation=payload.get('confirmation'))
+            if answer['status'] == 'saved' and req['action'] in ('new', 'reopen'):
+                self.select_thread(req['thread'])
+                self.publish()
+            return answer
+        if op == 'select':
+            thread = payload.get('thread')
+            OwnerActions(self.core)._state(self.project, thread)
+            self.select_thread(thread)
+            self.publish()
+        elif op == 'suffix_save':
+            if payload.get('kind') not in ('discussion', 'decision') or not isinstance(payload.get('expected'), str):
+                raise ValueError('Cấu hình hậu tố không hợp lệ.')
+            save_setting(self.core.BUS, payload['kind'], payload.get('value'),
+                         expected=payload['expected'], default=self.core.DISCUSSION_REQUIREMENTS)
+        elif op == 'open_project':
+            project = canonical_project(payload['path'])
+            cfg = self.store.settings()
+            # Caller holds the settings lock; no nested save_settings lock.
+            from traodoi_bridge import write_mapping_atomic
+            if project not in cfg['projects']:
+                cfg['projects'].append(project)
+                write_mapping_atomic(self.store._path('settings'), cfg)
+            self.launch_project(project)
+        else:
+            raise ValueError('Thao tác Telegram không được hỗ trợ.')
+        return dict(status='saved', message='Đã áp dụng trên máy tính.', thread=thread)
+
+    def process_jobs(self, now=None):
+        now = time.time() if now is None else now
+        self.publish(now=now)
+        for name, job in self.store.records('job-'):
+            if job.get('project') != self.project:
+                continue
+            ident = job.get('id')
+            if not isinstance(ident, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', ident) or name != 'job-' + ident:
+                continue
+            result_name = 'result-' + ident
+            with self.store._locked('dispatch-' + ident):
+                old = self.store.read(result_name)
+                if old:
+                    if old.get('status') == 'applying':
+                        self.store.write(result_name, {**old, 'status': 'uncertain',
+                            'message': 'Lượt trước bị ngắt; cần đối chiếu, không tự gửi lại.'})
+                    continue
+                result = dict(id=ident, project=self.project, thread=self.get_thread())
+                started = False
+                try:
+                    # Serialize revocation with execution; old queued IDs cannot outlive a revocation.
+                    with self.store._locked('settings'):
+                        self._validate(job, now)
+                        self.store.write(result_name, {**result, 'status': 'applying', 'message': 'Đang áp dụng.'})
+                        started = True
+                        result.update(self._apply(job))
+                except ValueError as exc:
+                    result.update(status='rejected', message=str(exc))
+                except (OSError, KeyError, TypeError, SystemExit):
+                    result.update(status='uncertain' if started else 'rejected',
+                                  message='Không xác nhận được kết quả; giữ bản nháp và đối chiếu trước khi gửi lại.')
+                self.store.write(result_name, result)
+
+    def close(self):
+        with self.store._locked(self.view_name):
+            if self.store.read(self.view_name).get('instance_id') == self.instance_id:
+                self.store._path(self.view_name).unlink(missing_ok=True)

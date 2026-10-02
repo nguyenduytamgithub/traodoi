@@ -146,12 +146,17 @@ class TelegramStateTests(unittest.TestCase):
     def test_authorization_uses_actual_private_sender(self):
         self.store.set_token(TOKEN)
         self.store.save_settings({"enabled": True, "bot_id": 123, "owner_user_id": 5, "chat_id": 8, "projects": []})
-        message = {"message": {"from": {"id": 5}, "chat": {"id": 8, "type": "private"}, "text": "x"}}
+        message = {"message": {"from": {"id": 5, "is_bot": False}, "chat": {"id": 8, "type": "private"}, "text": "x"}}
         self.assertTrue(self.store.authorized(message))
+        self.assertFalse(self.store.authorized({'message': {**message['message'], 'from': {'id': 5}}}))
+        for value in (True, 1, 'true', 0, None):
+            with self.subTest(is_bot=value):
+                self.assertFalse(self.store.authorized({'message': {**message['message'],
+                    'from': {'id': 5, 'is_bot': value}}}))
         self.assertFalse(self.store.authorized({"message": {**message["message"], "from": {"id": True}}}))
         self.assertFalse(self.store.authorized({"message": {**message["message"], "chat": {"id": 8, "type": "group"}}}))
         self.assertFalse(self.store.authorized({"message": {**message["message"], "from": {"id": 9}, "forward_origin": {"sender_user": {"id": 5}}}}))
-        self.assertTrue(self.store.authorized({"callback_query": {"from": {"id": 5}, "message": message["message"]}}))
+        self.assertTrue(self.store.authorized({"callback_query": {"from": {"id": 5, "is_bot": False}, "message": message["message"]}}))
         self.assertFalse(self.store.authorized({"callback_query": {"from": {"id": 5}, "inline_message_id": "x"}}))
 
 

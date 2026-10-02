@@ -277,7 +277,7 @@ class TelegramStore:
         if not isinstance(sender, dict) or not isinstance(message, dict):
             return False
         chat = message.get("chat")
-        return (sender.get("is_bot") is not True and _positive_id(sender.get("id"))
+        return (sender.get("is_bot") is False and _positive_id(sender.get("id"))
                 and sender["id"] == settings["owner_user_id"]
                 and isinstance(chat, dict) and chat.get("type") == "private"
                 and _positive_id(chat.get("id")) and chat["id"] == settings["chat_id"])
