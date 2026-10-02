@@ -14,7 +14,7 @@ tiếp tục theo định dạng cũ. Không chạy đồng thời hai phiên b�
 ## Quyền truy cập — yêu cầu hiện hành ngày 16/09/2026
 
 - Mã nguồn `nguyenduytamgithub/traodoi`, bao gồm cả hai nhánh, luôn **private**.
-- Bộ cài CHÍNH THỨC `1.x.x` trong `nguyenduytamgithub/traodoi-download` luôn **private**; chỉ chủ dự án hoặc người được cấp quyền mới tải được.
+- Bộ cài CHÍNH THỨC (major >= 1, gồm `1.x.x` và `2.x.x`) trong `nguyenduytamgithub/traodoi-download` luôn **private**; chỉ chủ dự án hoặc người được cấp quyền mới tải được.
 - Kho DEMO Releases cũ `nguyenduytamgithub/traodoi-demo-download` cũng **private**, giữ nguyên lịch sử và tài liệu nội bộ.
 - Kho duy nhất được **public** là `nguyenduytamgithub/claudegpt-demo-exe`, chỉ chứa đúng `TraoDoi-Demo-Setup.exe` của kênh `0.x.x`. Không đưa README, tài liệu, metadata, checksum, mã nguồn, workflow hoặc file khác vào kho này; không tạo GitHub Release để tránh các mục Source code tự sinh.
 - Quy định này thay thế mô tả công khai kênh 1.x trong kế hoạch và biên nhận lịch sử. Không tự đổi visibility để làm link tải hoạt động.
@@ -31,8 +31,8 @@ Một phiên bản đã phát hành phải giữ nguyên cả EXE và metadata. 
 
 | | DEMO | CHÍNH THỨC |
 |---|---|---|
-| Phiên bản | `0.x.x`, bắt đầu `0.0.3` | `1.x.x`, hiện tại `1.0.3` |
-| Nhánh nguồn private | `codex/traodoi-demo` | `codex/traodoi-thin-v1` |
+| Phiên bản | `0.x.x`, bắt đầu `0.0.3` | Major >= 1; bản đang cài `1.0.15`, ứng viên `2.0.0` |
+| Nhánh nguồn private | `codex/traodoi-demo` | `codex/iterative-decision-review` (1.x); `codex/telegram-v2` (ứng viên 2.x) |
 | Kho tải | `nguyenduytamgithub/claudegpt-demo-exe` — **public, chỉ EXE** | `nguyenduytamgithub/traodoi-download` — **private** |
 | File gửi người dùng | `TraoDoi-Demo-Setup.exe` | `TraoDoi-Setup.exe` |
 | Thư mục phát hành trên máy | `D:\TraoDoi-PhatHanh\demo` | `D:\TraoDoi-PhatHanh` |
@@ -85,6 +85,6 @@ Setup từ 1.0.1 chặn hạ bản dựa trên runtime hiện tại đã xác mi
 
 Tên hiển thị lấy từ `traodoi_brand.py`; không đổi tên file, manifest product hoặc đường dẫn kỹ thuật TraoDoi. Tài liệu khách hàng chỉ gồm `CAI-DAT.md`, `HUONG-DAN.md`, `THIRD-PARTY-NOTICES.txt`; kiểm tra mã build mới bao gồm các file này. Giới thiệu/Hướng dẫn độc lập với runtime kết nối và không nhập mô-đun dùng thử.
 
-Kho private `nguyenduytamgithub/traodoi-download` chỉ nhận README/tài liệu khách hàng và Release assets của kênh 1.x. Không đẩy nhánh nguồn, báo cáo build, kế hoạch nội bộ hoặc dữ liệu người dùng vào kho đó. Mỗi Release dùng tag `v<version>` với `TraoDoi-Setup.exe`, `SHA256SUMS.txt`, `release.json`. Tải lại asset bằng tài khoản có quyền và so SHA-256 với gói đã nghiệm thu; đường dẫn `/releases/latest/download/TraoDoi-Setup.exe` giữ ổn định nhưng không cho tải ẩn danh.
+Kho private `nguyenduytamgithub/traodoi-download` chỉ nhận README/tài liệu khách hàng và Release assets của kênh chính thức (major >= 1). Không đẩy nhánh nguồn, báo cáo build, kế hoạch nội bộ hoặc dữ liệu người dùng vào kho đó. Mỗi Release dùng tag `v<version>` với `TraoDoi-Setup.exe`, `SHA256SUMS.txt`, `release.json`. Tải lại asset bằng tài khoản có quyền và so SHA-256 với gói đã nghiệm thu; đường dẫn `/releases/latest/download/TraoDoi-Setup.exe` giữ ổn định nhưng không cho tải ẩn danh.
 
 Commit nguồn, test và tài liệu trên nhánh làm việc; push bình thường, không force. `build/`, `dist/`, archive máy và dữ liệu hội thoại không được thêm vào Git. Kiểm tra SHA remote bằng với HEAD sau push. Bàn giao một đường dẫn bộ cài và ghi rõ trạng thái kiểm tra; cài đặt thành công không thay cho lượt đối đáp thật của Claude/Codex.
