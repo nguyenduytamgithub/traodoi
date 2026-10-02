@@ -7,6 +7,7 @@ from pathlib import Path
 import tkinter as tk
 import unittest
 from unittest.mock import Mock
+from unittest.mock import patch
 
 import traodoi as core
 import traodoi_telegram_ui as ui
@@ -91,6 +92,24 @@ class TelegramSetupTests(unittest.TestCase):
         args = core.build_parser().parse_args(['--home', str(self.store.home), 'telegram-worker'])
         self.assertEqual('telegram-worker', args.cmd)
         self.assertTrue(callable(args.func))
+
+    def test_nuitka_launchers_do_not_append_a_missing_python_script(self):
+        setup = self.actions()
+        setup.verify_token(TOKEN)
+        setup.begin_pairing()
+        spawn = Mock()
+        with patch.object(core, '__compiled__', object(), create=True), \
+                patch.object(sys, 'frozen', False, create=True), \
+                patch.object(sys, 'executable', 'C:/Runtime/python.exe'), \
+                patch.object(sys, 'argv', ['C:/Runtime/TraoDoi-GUI.exe']):
+            ui.ensure_worker(core, self.store, spawn=spawn, now=100)
+            view = core.project_view_command(self.project)
+        launcher = str(Path('C:/Runtime/TraoDoi-GUI.exe').resolve())
+        self.assertEqual(launcher, view[0])
+        self.assertEqual(launcher, spawn.call_args.args[0][0])
+        self.assertEqual('--home', view[1])
+        self.assertEqual('--home', spawn.call_args.args[0][1])
+        self.assertFalse(any(str(item).endswith('.py') for item in spawn.call_args.args[0]))
 
     def test_source_installer_bundle_can_start_optional_worker_without_token(self):
         import install

@@ -1018,14 +1018,15 @@ class TraoDoiGovernanceTests(unittest.TestCase):
 
     def test_user_visible_copy_uses_vietnamese_diacritics(self):
         tree = ast.parse(self.script.read_text(encoding="utf-8"))
+        owner_tree = ast.parse((self.script.parent / 'traodoi_owner.py').read_text(encoding='utf-8'))
         functions = {
-            node.name: node for node in tree.body
+            node.name: node for node in [*tree.body, *owner_tree.body]
             if isinstance(node, ast.FunctionDef)
         }
         visible_copy = "\n".join(
             node.value
             for function_name in (
-                "cmd_view", "cmd_join", "work_item_mark", "replacement_warning", "round_limit_label",
+                "cmd_view", "cmd_join", "work_item_mark", "replacement_warning", "round_limit_label", "decision_payload",
             )
             for node in ast.walk(functions[function_name])
             if isinstance(node, ast.Constant) and isinstance(node.value, str)

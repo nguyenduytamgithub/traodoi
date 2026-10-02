@@ -2409,8 +2409,10 @@ def resolve_view_project(paths, requested, chooser):
 
 
 def project_view_command(project):
-    command = [sys.executable]
-    if not getattr(sys, "frozen", False):
+    compiled = bool(globals().get('__compiled__'))
+    # Nuitka's sys.executable points at python.exe, absent from the standalone bundle.
+    command = [str(Path(sys.argv[0]).resolve()) if compiled else sys.executable]
+    if not (compiled or getattr(sys, "frozen", False)):
         command.append(str(Path(__file__).resolve()))
     command.extend([
         "--home", str(Path(BUS).resolve()), "view", "--project",

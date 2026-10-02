@@ -84,8 +84,10 @@ def ensure_worker(core, store, *, force=False, now=None, spawn=None):
         from traodoi_bridge import write_mapping_atomic
         write_mapping_atomic(store._path('worker-launch'), {'at': now,
             'attempts': 1 if force else previous.get('attempts', 0) + 1})
-        command = [sys.executable]
-        if not getattr(sys, 'frozen', False):
+        compiled = bool(getattr(core, '__compiled__', False))
+        # Standalone Nuitka keeps a CPython sys.executable that is not shipped.
+        command = [str(Path(sys.argv[0]).resolve()) if compiled else sys.executable]
+        if not (compiled or getattr(sys, 'frozen', False)):
             command.append(str(Path(core.__file__).resolve()))
         command.extend(['--home', str(store.home.resolve()), 'telegram-worker'])
         (spawn or subprocess.Popen)(command, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
