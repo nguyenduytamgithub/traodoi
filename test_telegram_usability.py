@@ -255,6 +255,57 @@ class Usability(ControllerFixture):
         self.assertEqual(pending, self.store.read('session')['draft']['pending_job'])
         self.assertEqual(1, len(self.jobs()))
 
+    def test_real_expired_gui_rejection_allows_local_discard_then_new_chat(self):
+        from traodoi_telegram_ui import DesktopBridge
+        bridge = DesktopBridge(core, self.store, str(self.project), 'window',
+            get_thread=lambda: 'test', select_thread=lambda _: None, launch_project=lambda _: None)
+        bridge.publish(now=100)
+        self.controller.sync_events(now=100)
+        self.text('Thảo luận')
+        self.text('Expired scope')
+        self.button('Xem trước')
+        self.button('Xác nhận')
+        job = self.jobs()[0]
+        before = core._read_events('test')
+        bridge.process_jobs(now=701)
+        receipt_name = 'result-' + job['id']
+        self.assertEqual('rejected', self.store.read(receipt_name)['status'])
+        self.controller.sync_events(now=701)
+        self.assertTrue(self.store.read(receipt_name)['notified'])
+        self.text('Chat', now=701)
+        self.assertIn('Hủy bản nháp, về Chat', str(self.outputs()[-1]['parameters'].get('reply_markup')))
+        self.button('Hủy bản nháp, về Chat', now=701)
+        self.assertIsNone(self.store.read('session').get('draft'))
+        self.assertEqual('rejected', self.store.read(receipt_name)['status'])
+        self.assertEqual(job, self.store.read('job-' + job['id']))
+        self.assertEqual(before, core._read_events('test'))
+        self.text('Tin mới sau từ chối', now=701)
+        self.assertEqual(2, len(self.jobs()))
+        self.assertEqual('Tin mới sau từ chối',
+                         next(j for j in self.jobs() if j['id'] != job['id'])['payload']['request']['payload']['text'])
+
+    def test_untrusted_or_nonterminal_receipt_cannot_unlock_queued_draft(self):
+        self.controller.sync_events(now=100)
+        self.text('Thảo luận')
+        self.text('Giữ nguyên')
+        self.button('Xem trước')
+        self.button('Xác nhận')
+        job = self.jobs()[0]
+        receipt_name = 'result-' + job['id']
+        cases = [('applying', job['id'], job['project']),
+                 ('uncertain', job['id'], job['project']),
+                 ('rejected', 'wrong-id', job['project']),
+                 ('rejected', job['id'], 'wrong-project')]
+        for status, ident, project in cases:
+            self.store.write(receipt_name, {'id': ident, 'project': project,
+                'thread': 'test', 'status': status, 'notified': True, 'message': 'Test'})
+            self.text('Chat')
+            self.assertNotIn('Hủy bản nháp, về Chat',
+                             str(self.outputs()[-1]['parameters'].get('reply_markup')))
+            self.text('/cancel')
+            self.assertEqual(job['id'], self.store.read('session')['draft']['pending_job'])
+        self.assertEqual(1, len(self.jobs()))
+
     def test_repeated_keyboard_update_still_produces_only_one_draft_intent(self):
         self.controller.sync_events(now=100)
         update = self.text('CHỐT')

@@ -58,10 +58,10 @@ class ControllerFixture(unittest.TestCase):
         self.api = API()
         self.controller = TelegramController(core, self.store, self.api)
         self.index = 0
-    def text(self, body, **extra):
+    def text(self, body, *, now=100, **extra):
         self.index += 1
-        update = {'update_id': self.index, 'message': {'from': {'id': 9, 'is_bot': False}, 'chat': {'id': 9, 'type': 'private'}, 'date': 100, 'text': body, **extra}}
-        self.controller.handle_update(update, now=100)
+        update = {'update_id': self.index, 'message': {'from': {'id': 9, 'is_bot': False}, 'chat': {'id': 9, 'type': 'private'}, 'date': now, 'text': body, **extra}}
+        self.controller.handle_update(update, now=now)
         return update
     def button(self, label, *, now=100):
         if label in ('Chat', 'Thảo luận', 'CHỐT', 'Việc mới', 'Danh sách việc',

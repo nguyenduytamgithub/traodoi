@@ -96,6 +96,22 @@ class TelegramController:
         return self.store.mutate('session', lambda s: {**s, **changes,
             'intent_revision': s.get('intent_revision', 0) + (1 if 'draft' in changes else 0)})
 
+    def _rejected_job_for_draft(self, draft):
+        ident = draft.get('pending_job')
+        if not isinstance(ident, str) or not ident:
+            return False
+        job = self.store.read('job-' + ident)
+        result = self.store.read('result-' + ident)
+        context = draft.get('context') or {}
+        cfg = self.store.settings()
+        return (job.get('id') == ident and result.get('id') == ident
+            and result.get('status') == 'rejected' and result.get('notified') is True
+            and result.get('project') == job.get('project') == context.get('project')
+            and job.get('op') in ('owner', 'suffix_save')
+            and all(job.get(k) == context.get(k) for k in ('instance_id', 'selection'))
+            and all(job.get(k) == cfg.get(v) for k, v in
+                (('bot_id', 'bot_id'), ('user_id', 'owner_user_id'), ('chat_id', 'chat_id'))))
+
     def _answer_callback(self, callback):
         callback_id = callback.get('id')
         if not isinstance(callback_id, str) or not callback_id:
@@ -207,8 +223,14 @@ class TelegramController:
             draft = session.get('draft')
             if draft:
                 if draft.get('pending_job'):
-                    self._emit('Yêu cầu đã xếp hàng chờ GUI. Chat mới cần chờ biên nhận; '
-                        'hủy bản nháp trên điện thoại không hủy yêu cầu đã xếp.')
+                    if self._rejected_job_for_draft(draft):
+                        self._emit('GUI đã từ chối yêu cầu. Bản nháp vẫn ở điện thoại; '
+                            'xem lại hoặc hủy để về Chat. Yêu cầu cũ không được gửi lại.',
+                            [('Xem bản nháp', 'resume_draft', None),
+                             ('Hủy bản nháp, về Chat', 'cancel_draft_chat', None)])
+                    else:
+                        self._emit('Yêu cầu đã xếp hàng chờ GUI. Chat mới cần chờ biên nhận; '
+                            'hủy bản nháp trên điện thoại không hủy yêu cầu đã xếp.')
                 else:
                     self._emit('Bản nháp đang được giữ nguyên. Tiếp tục soạn hoặc hủy bản nháp '
                         'rồi trở về Chat.', [('Tiếp tục soạn', 'resume_draft', None),
@@ -221,10 +243,16 @@ class TelegramController:
                     'Gõ nội dung rồi bấm gửi Telegram để Chat vào việc đang chọn.', persistent=True)
         elif action == 'resume_draft':
             draft = self.store.read('session').get('draft') or {}
-            if not draft or draft.get('pending_job'):
+            if not draft:
                 raise ValueError('Bản nháp đã đổi hoặc yêu cầu đã xếp hàng; hãy xem biên nhận.')
             self._context()
-            if draft['kind'] == 'suffix':
+            if draft.get('pending_job'):
+                if not self._rejected_job_for_draft(draft):
+                    raise ValueError('Yêu cầu đã xếp hàng; hãy chờ biên nhận trước khi sửa.')
+                self._emit('Bản nháp bị từ chối; chỉ xem nội dung, không gửi lại:\n'
+                    + '\n'.join(draft.get('parts', [])),
+                    [('Hủy bản nháp, về Chat', 'cancel_draft_chat', None)])
+            elif draft['kind'] == 'suffix':
                 self._emit('Tiếp tục sửa hậu tố. Bản nháp vẫn giữ nguyên.', [
                     ('Bật/tắt', 'suffix_toggle', None), ('Sửa nội dung', 'suffix_edit', None),
                     ('Khôi phục mặc định', 'suffix_reset', None), ('Lưu hậu tố', 'suffix_save', None),
@@ -263,13 +291,13 @@ class TelegramController:
             self._prepare(payload[0], on=payload[1])
         elif action == 'cancel':
             draft = self.store.read('session').get('draft') or {}
-            if draft.get('pending_job'):
+            if draft.get('pending_job') and not self._rejected_job_for_draft(draft):
                 raise ValueError('Yêu cầu đã xếp hàng; hủy bản nháp không hủy yêu cầu. Hãy chờ biên nhận.')
             self._session(draft=None, pending_view=None)
             self._emit('Đã hủy bản nháp; lịch sử không thay đổi.', [('Xem tin nhắn', 'conversation', None)])
         elif action == 'cancel_draft_chat':
             draft = self.store.read('session').get('draft') or {}
-            if not draft or draft.get('pending_job'):
+            if not draft or (draft.get('pending_job') and not self._rejected_job_for_draft(draft)):
                 raise ValueError('Bản nháp đã đổi hoặc yêu cầu đã xếp hàng; không hủy yêu cầu.')
             self._context()
             self._session(draft=None, pending_view=None)
