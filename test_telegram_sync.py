@@ -179,8 +179,59 @@ class Sync(ControllerFixture):
         self.controller.sync_events(now=100)
         self.controller.sync_events(now=100)
         texts = [v['parameters'].get('text', '') for _, v in self.store.records('out-')]
-        self.assertEqual(2, sum('| report |' in t for t in texts))
-        self.assertEqual(1, sum('verdict=pass' in t for t in texts))
+        self.assertEqual(2, sum('| Báo cáo' in t for t in texts))
+        self.assertEqual(1, sum('Đánh giá: đạt' in t for t in texts))
+
+    def test_real_user_agent_and_report_events_name_the_sender_in_mirror_and_history(self):
+        self.select()
+        self.controller.sync_events(now=100)
+        owner = OwnerActions(core)
+        owner.execute(owner.prepare(str(self.project), 'test', 'chat', body='Lời của chủ'))
+        through = len(core.fold(core._read_events('test'))['messages'])
+        with redirect_stdout(io.StringIO()):
+            core.cmd_post(argparse.Namespace(thread='test', sender='codex', agree=False,
+                discussion=False, text='Lời của Codex', file=None, reply_through=through))
+        owner.execute(owner.prepare(str(self.project), 'test', 'chat', body='Lời chủ tiếp'))
+        through = len(core.fold(core._read_events('test'))['messages'])
+        with redirect_stdout(io.StringIO()):
+            core.cmd_post(argparse.Namespace(thread='test', sender='claude', agree=False,
+                discussion=False, text='Lời của Claude', file=None, reply_through=through))
+        decision = owner.prepare(str(self.project), 'test', 'decision', body='Kiểm tra việc')
+        owner.execute(decision, confirmation=decision['confirmation'])
+        decision_index = len(core.fold(core._read_events('test'))['messages'])
+        body = 'KẾT QUẢ: Đã kiểm\nBẰNG CHỨNG: Sự kiện thật\nCÒN VƯỚNG: Không'
+        with redirect_stdout(io.StringIO()):
+            core.cmd_report(argparse.Namespace(thread='test', sender='codex', status='done',
+                decision_index=decision_index, review=False, cycle=1, verdict=None,
+                text='Codex report\n' + body, file=None))
+            core.cmd_report(argparse.Namespace(thread='test', sender='claude', status='done',
+                decision_index=decision_index, review=True, cycle=1, verdict='pass',
+                text='Claude review\n' + body, file=None))
+        self.controller.sync_events(now=100)
+        mirror = [v['parameters']['text'] for _, v in self.store.records('out-')
+                  if v['method'] == 'sendMessage']
+        for sender, marker in [('Bạn', 'Lời của chủ'), ('Codex', 'Lời của Codex'),
+                               ('Claude', 'Lời của Claude'), ('Codex', 'Codex report'),
+                               ('Claude', 'Claude review')]:
+            self.assertTrue(any(t.startswith(sender + ' |') and marker in t for t in mirror),
+                            (sender, marker))
+        self.text('/history')
+        history = [v['parameters']['text'] for _, v in self.store.records('out-')
+                   if v['method'] == 'sendMessage']
+        self.assertTrue(any(t.startswith('Claude | Báo cáo') and 'Claude review' in t for t in history))
+
+    def test_every_bubble_of_a_long_mirrored_event_repeats_its_sender(self):
+        self.select()
+        self.controller.sync_events(now=100)
+        body = '🙂' * 5000
+        owner = OwnerActions(core)
+        owner.execute(owner.prepare(str(self.project), 'test', 'chat', body=body))
+        index = len(core._read_events('test'))
+        self.controller.sync_events(now=100)
+        bubbles = [v['parameters']['text'] for _, v in self.store.records('out-')
+                   if v['method'] == 'sendMessage' and f'| #{index}' in v['parameters']['text']]
+        self.assertGreater(len(bubbles), 1)
+        self.assertTrue(all(t.startswith('Bạn | Tin nhắn') for t in bubbles))
 
     def test_mirror_baseline_new_event_and_result_once(self):
         self.assertTrue(hasattr(self.controller, 'sync_events'), 'Mirror missing')
@@ -196,7 +247,7 @@ class Sync(ControllerFixture):
         self.assertEqual(before, self.store.records('out-'))
         texts = [v['parameters'].get('text', '') for _, v in before]
         self.assertEqual(1, sum('Real event' in t and '| #' in t for t in texts))
-        self.assertTrue(any('saved' in t for t in texts))
+        self.assertTrue(any('Đã lưu' in t for t in texts))
     def test_long_unicode_exact_parts_and_throttle(self):
         self.assertTrue(hasattr(self.controller, 'flush_outbox'), 'Outbox missing')
         body = '🙂a\n' * 5000
@@ -220,6 +271,7 @@ class Sync(ControllerFixture):
     def test_suffix_revision_queue_has_no_direct_write(self):
         from traodoi_suffixes import load_setting, setting_revision
         self.select()
+        self.text('Cấu hình')
         before = load_setting(core.BUS, 'decision', core.DISCUSSION_REQUIREMENTS)
         self.button('Hậu tố CHỐT')
         self.button('Sửa nội dung')

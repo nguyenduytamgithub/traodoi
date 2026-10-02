@@ -21,6 +21,9 @@ def project_key(project):
     return hashlib.sha256(canonical_project(project).encode()).hexdigest()[:24]
 
 
+MAIN_KEYBOARD = (('Thảo luận', 'CHỐT'), ('Việc mới', 'Công việc'), ('Hội thoại', 'Cấu hình'))
+
+
 class TelegramController:
     def __init__(self, core, store, api):
         self.core, self.store, self.api = core, store, api
@@ -54,10 +57,10 @@ class TelegramController:
         if not context or context['project'] not in self.store.settings()['projects']:
             raise ValueError('Hãy chọn dự án và công việc trước.')
         if self._view(context['project']) != context:
-            raise ValueError('Lựa chọn trên PC đã đổi. Giữ bản nháp; mở /projects để chọn lại.')
+            raise ValueError('Lựa chọn trên PC đã đổi. Bản nháp được giữ lại; dùng nút Hủy soạn và theo PC để đổi đích.')
         return context
 
-    def _emit(self, text, buttons=(), *, key=None, chat_id=None):
+    def _emit(self, text, buttons=(), *, key=None, chat_id=None, persistent=False):
         self.serial += 1
         key = _id(self.identity, key or _id(self.source, self.serial))
         context = self.store.read('session').get('context')
@@ -80,6 +83,10 @@ class TelegramController:
                 'text': (f'[{index + 1}/{len(chunks)}]\n' if len(chunks) > 1 else '') + chunk}
             if index == len(chunks) - 1 and keyboard:
                 parameters['reply_markup'] = {'inline_keyboard': keyboard}
+            elif index == len(chunks) - 1 and persistent and chat_id is None:
+                parameters['reply_markup'] = {'keyboard': [[{'text': label} for label in row]
+                    for row in MAIN_KEYBOARD], 'resize_keyboard': True,
+                    'is_persistent': True, 'one_time_keyboard': False}
             self.store.write(record_name, dict(method='sendMessage', parameters=parameters,
                 status='pending', order=sequence, created_at=self.now, identity=self.identity,
                 pairing=chat_id is not None))
@@ -101,23 +108,35 @@ class TelegramController:
             'status': 'pending', 'order': sequence, 'created_at': self.now})
 
     def _projects(self):
-        self._emit('Chọn dự án đang kết nối:', [(p, 'project', p) for p in self.store.settings()['projects']])
+        projects = self.store.settings()['projects']
+        names = [Path(p).name for p in projects]
+        self._emit('Chọn dự án đang kết nối:', [
+            (name if names.count(name) == 1 else str(Path(p).parent.name + ' / ' + name), 'project', p)
+            for p, name in zip(projects, names)])
 
     def _panel(self):
+        context = self._context()
+        title = self._thread_title(context['thread']) if context['thread'] else '(chưa chọn)'
+        self._emit(f"Dự án: {Path(context['project']).name}\nViệc: {title}\n"
+            'Gửi tin nhắn để Chat. Chọn nút bên dưới để thao tác.', persistent=True)
+
+    def _thread_title(self, thread):
+        events = self.core._read_events(thread) or []
+        return self.core.fold(events).get('title') or thread
+
+    def _config(self):
         context = self._context()
         state = self.core.fold(self.core._read_events(context['thread']) or []) if context['thread'] else {}
         extend = ([('Thêm 3 lượt', 'control', ['extend', True])]
             if state and state.get('status') != 'closed' and not self.core.discussion_active(state) else [])
-        self._emit(f"Dự án: {context['project']}\nViệc: {context['thread'] or '(chưa chọn)'}", [
+        self._emit('Cấu hình · ' + Path(context['project']).name, [
             ('Dự án', 'projects', None),
-            ('Trạng thái', 'status', None), ('Công việc', 'threads', ['open', 0]),
-            ('Lịch sử', 'history', 0), ('Thảo luận', 'draft', 'discussion'),
-            ('Việc mới', 'draft', 'new'), ('CHỐT', 'draft', 'decision'),
+            ('Trạng thái', 'status', None),
             ('Cho trao đổi', 'control', ['allow', True]), ('Dừng trao đổi', 'control', ['allow', False]),
             *extend, ('Đóng việc', 'control', ['close', True]),
             ('Mở lại', 'control', ['reopen', True]), ('Hậu tố thảo luận', 'suffix', 'discussion'),
             ('Hậu tố CHỐT', 'suffix', 'decision'), ('Mở thư mục dự án', 'open_draft', None),
-            ('Trợ giúp', 'help', None), ('Hủy', 'cancel', None)])
+            ('Trợ giúp', 'help', None), ('Hội thoại', 'menu', None)])
 
     def _job(self, op, payload, *, intent=None):
         context = self._context()
@@ -169,14 +188,21 @@ class TelegramController:
         if action == 'project':
             if payload not in self.store.settings()['projects']:
                 raise ValueError('Dự án chưa được cho phép.')
-            self._session(context=self._view(payload))
+            view = self._view(payload)
+            self._session(context=view, last_view=view)
             self._panel()
+            if self.store.read('session')['context']['thread']:
+                self._history(0)
         elif action in ('menu', 'status'):
             self._panel() if action == 'menu' else self._status()
+        elif action == 'config':
+            self._config()
         elif action == 'projects':
             self._projects()
         elif action == 'draft':
             self._context()
+            if self.store.read('session').get('draft'):
+                raise ValueError('Đang có bản nháp. Hãy xem trước hoặc hủy trước khi soạn việc khác.')
             self._session(draft={'kind': payload, 'parts': [], 'context': self._context()})
             self._emit('Soạn nhiều phần hoặc gửi tệp UTF-8 .txt. Bấm Xem trước khi hoàn tất.', [('Xem trước', 'preview', None), ('Hủy', 'cancel', None)])
         elif action == 'preview':
@@ -196,8 +222,28 @@ class TelegramController:
         elif action == 'control':
             self._prepare(payload[0], on=payload[1])
         elif action == 'cancel':
-            self._session(draft=None)
-            self._emit('Đã hủy bản nháp; lịch sử không thay đổi.')
+            self._session(draft=None, pending_view=None)
+            self._emit('Đã hủy bản nháp; lịch sử không thay đổi.', [('Hội thoại', 'menu', None)])
+        elif action == 'follow_pc':
+            current = self.store.read('session').get('context') or {}
+            if not current or self._view(current['project']) != payload:
+                raise ValueError('Lựa chọn trên PC lại đổi. Hãy mở Hội thoại để xem đích mới.')
+            self._session(context=payload, last_view=payload, draft=None,
+                confirm_next_chat=True, pending_view=None)
+            self._panel()
+            if payload['thread']:
+                self._history(0)
+        elif action == 'retarget_chat':
+            session = self.store.read('session')
+            draft = session.get('draft') or {}
+            context = session.get('context') or {}
+            if (draft.get('kind') != 'chat' or not draft.get('parts') or
+                    draft.get('context') != context or session.get('pending_view') != payload or
+                    self._view(context['project']) != payload):
+                raise ValueError('Đích hoặc bản nháp đã đổi. Hãy xem lại trước khi gửi.')
+            self._session(context=payload, last_view=payload,
+                draft={**draft, 'context': payload}, pending_view=None, confirm_next_chat=False)
+            self._prepare('chat', body='\n'.join(draft['parts']), force_confirmation=True)
         elif action == 'threads':
             self._threads(*(payload or ['open', 0]))
         elif action == 'select':
@@ -211,9 +257,11 @@ class TelegramController:
             self._history_export()
         elif action == 'help':
             from traodoi_help import HELP_TEXT
-            self._emit(HELP_TEXT)
+            self._emit(HELP_TEXT, [('Hội thoại', 'menu', None), ('Cấu hình', 'config', None)])
         elif action == 'suffix':
             self._context()
+            if self.store.read('session').get('draft'):
+                raise ValueError('Đang có bản nháp. Hãy xem trước hoặc hủy trước khi sửa hậu tố.')
             value = load_setting(self.core.BUS, payload, self.core.DISCUSSION_REQUIREMENTS)
             self._session(draft={'kind': 'suffix', 'suffix_kind': payload, 'value': value,
                 'expected': setting_revision(value), 'parts': [], 'context': self._context()})
@@ -241,6 +289,8 @@ class TelegramController:
                 ('Khôi phục mặc định', 'suffix_reset', None), ('Lưu hậu tố', 'suffix_save', None), ('Hủy', 'cancel', None)])
         elif action == 'open_draft':
             self._context()
+            if self.store.read('session').get('draft'):
+                raise ValueError('Đang có bản nháp. Hãy xem trước hoặc hủy trước khi mở dự án.')
             self._session(draft={'kind': 'open_project', 'parts': [], 'context': self._context()})
             self._emit('Gửi đường dẫn thư mục dự án hiện có trên máy.')
         elif action == 'open_confirm':
@@ -297,13 +347,13 @@ class TelegramController:
                 self._answer_callback(callback)
                 self._emit('Nút đã được dùng; kiểm tra trạng thái yêu cầu, không gửi lại.')
                 return
-            if (b['action'] in ('preview', 'plan', 'assignee', 'new_mode', 'confirm', 'open_confirm')
+            if (b['action'] in ('preview', 'plan', 'assignee', 'new_mode', 'confirm', 'open_confirm', 'retarget_chat')
                     or b['action'].startswith('suffix_')):
                 if b.get('intent_revision') != self.store.read('session').get('intent_revision', 0):
                     raise ValueError('Bản nháp đã sửa hoặc hủy. Hãy xem trước lại.')
             if b['action'] != 'project' and b.get('context') != self.store.read('session').get('context'):
                 raise ValueError('Nút thuộc lựa chọn cũ. Mở menu mới.')
-            if b.get('context') and b['action'] not in ('project', 'projects', 'help', 'cancel'):
+            if b.get('context') and b['action'] not in ('project', 'projects', 'help', 'cancel', 'follow_pc', 'retarget_chat'):
                 self._context()
             self._answer_callback(callback)
             self.store.write(name, {**b, 'consumed': True})
@@ -313,12 +363,45 @@ class TelegramController:
         text = m.get('text', '')
         commands = {'/start': 'menu', '/menu': 'menu', '/projects': 'projects', '/status': 'status',
                     '/threads': 'threads', '/history': 'history', '/help': 'help', '/cancel': 'cancel'}
-        if text.strip() in commands:
+        if isinstance(text, str) and text.strip() in commands:
             if commands[text.strip()] == 'menu' and not self.store.read('session').get('context'):
                 self._projects()
                 return
             self._action(commands[text.strip()], None)
             return
+        navigation = {'Thảo luận': ('draft', 'discussion'), 'CHỐT': ('draft', 'decision'),
+            'Việc mới': ('draft', 'new'), 'Công việc': ('threads', ['open', 0]),
+            'Hội thoại': ('menu', None), 'Cấu hình': ('config', None)}
+        if (isinstance(text, str) and text in navigation and not m.get('document')
+                and not any(k in m for k in ('forward_origin', 'forward_from', 'forward_date',
+                    'is_automatic_forward', 'reply_to_message', 'external_reply', 'quote'))):
+            self._action(*navigation[text])
+            return
+        session = self.store.read('session')
+        old_context = session.get('context') or {}
+        pending_draft = session.get('draft') or {}
+        if (old_context and pending_draft.get('kind') == 'chat' and
+                pending_draft.get('context') == old_context and session.get('pending_view') and
+                isinstance(text, str) and text and not m.get('document')):
+            draft = {**pending_draft, 'parts': pending_draft['parts'] + [text]}
+            self._session(draft=draft)
+            self._emit('Đã giữ thêm nội dung trong bản nháp. Xem đích mới trước khi lưu.',
+                [('Xem đích mới', 'retarget_chat', session['pending_view']),
+                 ('Hủy soạn và theo PC', 'follow_pc', session['pending_view'])])
+            return
+        if old_context and not session.get('draft') and isinstance(text, str) and text and not m.get('document'):
+            try:
+                live_view = self._view(old_context['project'])
+            except ValueError:
+                live_view = None
+            if live_view and live_view != old_context:
+                self._session(draft={'kind': 'chat', 'parts': [text], 'context': old_context,
+                    'original_date': m.get('date')}, pending_view=live_view)
+                self._emit('PC đã đổi việc trước khi nhận tin. Nội dung vẫn ở bản nháp; '
+                    'chọn đích mới và xem lại trước khi lưu.',
+                    [('Xem đích mới', 'retarget_chat', live_view),
+                     ('Hủy soạn và theo PC', 'follow_pc', live_view)])
+                return
         context = self._context()
         draft = self.store.read('session').get('draft')
         if m.get('document'):
@@ -351,44 +434,77 @@ class TelegramController:
         elif context.get('thread'):
             sent_at = m.get('date')
             fresh = type(sent_at) is int and sent_at > 0 and 0 <= self.now - sent_at <= 600
-            if not fresh:
+            confirm_target = self.store.read('session').get('confirm_next_chat', False)
+            if not fresh or confirm_target:
                 self._session(draft={'kind': 'chat', 'parts': [text], 'context': context,
-                    'original_date': sent_at})
-                self._emit('Tin nhắn đến chậm quá 10 phút hoặc không xác minh được thời điểm gửi. '
-                    'Đã giữ bản nháp; hãy xem đầy đủ nội dung và xác nhận trước khi lưu vào công việc.')
-            self._prepare('chat', body=text, force_confirmation=not fresh)
+                    'original_date': sent_at}, confirm_next_chat=False)
+                if not fresh:
+                    self._emit('Tin nhắn đến chậm quá 10 phút hoặc không xác minh được thời điểm gửi. '
+                        'Đã giữ bản nháp; hãy xem đầy đủ nội dung và xác nhận trước khi lưu vào công việc.')
+                else:
+                    self._emit('PC đã đổi việc. Xem đúng đích và xác nhận trước khi lưu tin nhắn.')
+            self._prepare('chat', body=text, force_confirmation=not fresh or confirm_target)
         else:
             self._panel()
 
     def _threads(self, mode, page):
         c = self._context()
         ids = self.core.filtered_thread_ids(c['project'], mode)
-        buttons = [(t, 'select', t) for t in ids[page * 8:(page + 1) * 8]]
-        buttons += [(m, 'threads', [m, 0]) for m in ('open', 'closed', 'all')]
+        buttons = [(self._thread_title(t)[:45] + ' · ' + t[-6:], 'select', t)
+            for t in ids[page * 8:(page + 1) * 8]]
+        labels = {'open': 'Đang mở', 'closed': 'Đã đóng', 'all': 'Tất cả'}
+        buttons += [(labels[m], 'threads', [m, 0]) for m in ('open', 'closed', 'all')]
         if page:
             buttons.append(('Trang trước', 'threads', [mode, page - 1]))
         if len(ids) > (page + 1) * 8:
             buttons.append(('Trang sau', 'threads', [mode, page + 1]))
-        buttons.append(('Việc đang hoạt động', 'threads', ['open', 0]))
-        self._emit(f'Công việc {mode}; trang {page + 1}', buttons)
+        buttons.append(('Hội thoại', 'menu', None))
+        self._emit(f'Công việc {labels[mode].lower()}; trang {page + 1}', buttons)
+
+    def _event_heading(self, thread, index, event):
+        senders = {'user': 'Bạn', 'claude': 'Claude', 'codex': 'Codex'}
+        sender = event.get('from', event.get('by'))
+        actor = senders.get(sender, str(sender or 'Hệ thống'))
+        labels = {'message': 'Tin nhắn', 'decision': 'CHỐT', 'report':
+            'Báo cáo rà soát' if event.get('report_type') == 'review' else 'Báo cáo thực hiện'}
+        kind = event.get('kind')
+        extras = []
+        if event.get('cycle') is not None:
+            extras.append('Vòng ' + str(event['cycle']))
+        if event.get('verdict'):
+            extras.append('Đánh giá: ' + {'pass': 'đạt', 'changes_requested': 'cần sửa',
+                'needs_user': 'cần chủ dự án'}.get(event['verdict'], str(event['verdict'])))
+        return (f"{actor} | {labels.get(kind, kind)} | {self._thread_title(thread)[:60]} | #{index}"
+            + (' | ' + ' | '.join(extras) if extras else ''))
 
     def _event(self, project, thread, index, event):
-        return (f"{project}\n{thread} | {event.get('from', event.get('by', 'system'))} | #{index}"
-            f" | {event.get('kind')} | cycle={event.get('cycle', '-')} | verdict={event.get('verdict', '-')}\n"
+        return (self._event_heading(thread, index, event) + '\n'
             + event.get('text', json.dumps(event, ensure_ascii=False)))
+
+    def _emit_event(self, project, thread, index, event, *, key=None):
+        heading = self._event_heading(thread, index, event)
+        body = event.get('text', json.dumps(event, ensure_ascii=False))
+        parts = split_text(body, 3400) or ['']
+        for part_index, part in enumerate(parts):
+            suffix = f' · phần {part_index + 1}/{len(parts)}' if len(parts) > 1 else ''
+            self._emit(heading + suffix + '\n' + part,
+                key=_id(key, part_index) if key else None)
 
     def _history(self, page):
         c = self._context()
         events = [(i, e) for i, e in enumerate(self.core._read_events(c['thread']) or [], 1)
                   if e.get('kind') in ('message', 'decision', 'report')]
-        for index, event in events[page * 8:(page + 1) * 8]:
-            self._emit(self._event(c['project'], c['thread'], index, event))
+        end = max(0, len(events) - page * 8)
+        start = max(0, end - 8)
+        for index, event in events[start:end]:
+            self._emit_event(c['project'], c['thread'], index, event)
         buttons = [('Tải toàn bộ lịch sử (.txt)', 'history_export', None)]
         if page:
-            buttons.append(('Trang trước', 'history', page - 1))
-        if len(events) > (page + 1) * 8:
-            buttons.append(('Trang sau', 'history', page + 1))
-        self._emit(f'Lịch sử trang {page + 1}', buttons)
+            buttons.append(('Mới hơn', 'history', page - 1))
+        if start:
+            buttons.append(('Cũ hơn', 'history', page + 1))
+        buttons.append(('Hội thoại', 'menu', None))
+        self._emit(f'Lịch sử gần nhất · trang {page + 1}', buttons)
 
     def _history_export(self):
         context = self._context()
@@ -442,6 +558,44 @@ class TelegramController:
             cfg = self.store.settings()
             if not cfg['enabled']:
                 return
+            session = self.store.read('session')
+            context = session.get('context')
+            if not context and (len(cfg['projects']) == 1 or not session.get('ui_ready')):
+                if len(cfg['projects']) == 1:
+                    try:
+                        view = self._view(cfg['projects'][0])
+                    except ValueError:
+                        if not session.get('ui_ready'):
+                            self.source, self.serial = 'initial-ui-waiting', 0
+                            self._projects()
+                    else:
+                        self.source, self.serial = 'initial-ui-ready', 0
+                        self._session(context=view, last_view=view, ui_ready=True)
+                        self._panel()
+                        if view['thread']:
+                            self._history(0)
+                else:
+                    self.source, self.serial = 'initial-ui-projects', 0
+                    self._projects()
+                self._session(ui_ready=True)
+            elif context and context['project'] in cfg['projects']:
+                try:
+                    view = self._view(context['project'])
+                except ValueError:
+                    view = None
+                if view and view != context and view != session.get('last_view') and view != session.get('pending_view'):
+                    self.source, self.serial = 'view-' + _id(view), 0
+                    if session.get('draft'):
+                        self._session(pending_view=view)
+                        self._emit('PC đã đổi việc. Bản nháp giữ nguyên ở việc cũ; '
+                            'hủy soạn nếu muốn theo việc mới.',
+                            [('Hủy soạn và theo PC', 'follow_pc', view)])
+                    else:
+                        self._session(context=view, last_view=view,
+                            confirm_next_chat=True, pending_view=None)
+                        self._panel()
+                        if view['thread']:
+                            self._history(0)
             for project in cfg['projects']:
                 name = 'mirror-' + _id(self.identity, project_key(project))
                 checkpoint = self.store.read(name)
@@ -452,12 +606,9 @@ class TelegramController:
                     start = tails.get(thread, 0) if checkpoint else len(events)
                     for index, event in enumerate(events[start:], start + 1):
                         if event.get('kind') in ('message', 'decision', 'report'):
-                            self._emit(self._event(project, thread, index, event),
+                            self._emit_event(project, thread, index, event,
                                 key=_id('mirror', project, thread, index, event))
                     updated[thread] = len(events)
-                if not checkpoint:
-                    self._emit(f'Đã kết nối {project}; {len(updated)} công việc. Dùng /history để xem lịch sử.',
-                        key=_id('baseline', project))
                 self.store.write(name, {'tails': updated})
             for name, result in self.store.records('result-'):
                 if result.get('status') not in ('saved', 'rejected', 'uncertain', 'needs_confirmation'):
@@ -469,8 +620,12 @@ class TelegramController:
                 if not job or any(job.get(k) != cfg.get(v) for k, v in
                     [('bot_id', 'bot_id'), ('user_id', 'owner_user_id'), ('chat_id', 'chat_id')]):
                     continue
-                self._emit(f"{result['project']}\n{result.get('thread', '')}\n{result.get('status')}: {result.get('message', '')}\n"
-                    'Biên nhận lưu không phải báo cáo hoàn thành của agent.', key=_id('result', ident))
+                labels = {'saved': 'Đã lưu', 'rejected': 'Không lưu', 'uncertain': 'Chưa rõ kết quả',
+                    'needs_confirmation': 'Cần xác nhận'}
+                self._emit(f"{Path(result['project']).name}\n{self._thread_title(result['thread']) if result.get('thread') else ''}\n"
+                    f"{labels[result['status']]}: {result.get('message', '')}\n"
+                    'Biên nhận lưu không phải báo cáo hoàn thành của agent.',
+                    [('Hội thoại', 'menu', None), ('Trạng thái', 'status', None)], key=_id('result', ident))
                 if result.get('status') == 'saved':
                     self.store.write('last-confirmed', result)
                     draft = self.store.read('session').get('draft')
@@ -485,7 +640,7 @@ class TelegramController:
                         try:
                             view = self._view(job['project'])
                             if view['thread'] == target and view['instance_id'] == job['instance_id']:
-                                self._session(context=view)
+                                self._session(context=view, last_view=view)
                         except ValueError:
                             pass
                     if job['op'] == 'suffix_save':

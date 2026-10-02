@@ -64,6 +64,8 @@ class ControllerFixture(unittest.TestCase):
         self.controller.handle_update(update, now=100)
         return update
     def button(self, label, *, now=100):
+        if label in ('Thảo luận', 'CHỐT', 'Việc mới', 'Công việc', 'Hội thoại', 'Cấu hình'):
+            return self.text(label)
         rows = self.store.records('out-')
         choices = [(record.get('order', 0), b) for _, record in rows for row in record.get('parameters', {}).get('reply_markup', {}).get('inline_keyboard', []) for b in row if b['text'] == label]
         self.assertTrue(choices, label)
@@ -74,7 +76,7 @@ class ControllerFixture(unittest.TestCase):
         return update
     def select(self):
         self.text('/projects')
-        self.button(canonical_project(self.project))
+        self.button(self.project.name)
     def jobs(self):
         return [v for _, v in self.store.records('job-')]
 
@@ -119,6 +121,7 @@ class Actions(ControllerFixture):
 
     def test_suffix_save_retains_pending_job_until_matching_receipt(self):
         self.select()
+        self.text('Cấu hình')
         self.button('Hậu tố CHỐT')
         self.button('Lưu hậu tố')
         job = self.jobs()[0]
@@ -199,7 +202,7 @@ class Actions(ControllerFixture):
         self.store.write('settings', {**cfg, 'projects': cfg['projects'] + [canonical_project(other)]})
         self.store.write('view-' + project_key(other), {**self.view, 'project': canonical_project(other), 'thread': ''})
         self.text('/projects')
-        self.button(canonical_project(other))
+        self.button(other.name)
         self.button('Xem trước')
         self.assertFalse(any('Original scope' in v['parameters'].get('text', '') and
             'Xác nhận' in str(v['parameters'].get('reply_markup')) for _, v in self.store.records('out-')))
@@ -231,6 +234,7 @@ class Actions(ControllerFixture):
 
     def test_suffix_toggle_then_edit_preserves_both_changes(self):
         self.select()
+        self.text('Cấu hình')
         self.button('Hậu tố CHỐT')
         self.button('Bật/tắt')
         self.button('Sửa nội dung')
@@ -240,6 +244,7 @@ class Actions(ControllerFixture):
 
     def test_suffix_edit_then_toggle_preserves_text(self):
         self.select()
+        self.text('Cấu hình')
         self.button('Hậu tố CHỐT')
         self.button('Sửa nội dung')
         self.text('Adjusted')
@@ -251,7 +256,7 @@ class Actions(ControllerFixture):
         self.select()
         req = OwnerActions(core).prepare(str(self.project), 'test', 'discussion', body='Read only')
         self.assertEqual('saved', OwnerActions(core).execute(req)['status'])
-        self.text('/menu')
+        self.text('Cấu hình')
         latest = max((v for _, v in self.store.records('out-')), key=lambda v: v['order'])
         self.assertNotIn('Thêm 3 lượt', str(latest['parameters']))
 
