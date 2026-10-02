@@ -8,16 +8,25 @@ TELEGRAM — GIAO DIỆN TÙY CHỌN TỪ BẢN 2
 2. Bấm **Tạo mã ghép tài khoản**, gửi đúng lệnh `/start <mã>` vào bot trong
    chat riêng. Mã có hiệu lực 5 phút. Trên máy, đối chiếu tài khoản chờ rồi
    xác nhận; người gửi đầu tiên không tự có quyền điều khiển.
-3. Chỉ thêm các dự án cần điều khiển. Trên điện thoại gửi `/menu`, chọn dự án
-   và việc. Nội dung thường là Chat. Dùng nút **Thảo luận / Việc mới / CHỐT**
-   để soạn nhiều phần; có thể gửi tệp `.txt` UTF-8 tối đa 1 MB. Xem trước đầy
-   đủ và xác nhận CHỐT sau khi chọn phương án, người làm.
-4. Menu có lịch sử, trạng thái, hậu tố riêng, đóng/mở lại, cho/dừng trao đổi.
-   Lịch sử và trạng thái công việc dùng chung với GUI. Bản nháp chưa gửi được
-   giữ riêng; sửa hậu tố đồng thời có kiểm tra xung đột, không ghi đè im lặng.
-5. Khi đổi việc/cửa sổ trên PC, nút cũ có thể hết hiệu lực. Chọn lại đúng việc
-   trước khi thao tác; không gửi lặp khi chưa biết kết quả. **Đã lưu** là đã
-   vào lịch sử, không có nghĩa agent đã làm xong hoặc review đạt.
+3. Sau ghép, bot tự hiện công việc đang xem trên PC khi chỉ có một dự án
+   được phép và đang mở. Nếu có nhiều dự án, bấm tên dự án cần dùng.
+   Các nút chính nằm dưới ô nhập; nếu Telegram thu bàn phím, bấm biểu tượng
+   bàn phím cạnh ô nhập để mở lại. Không cần gõ lệnh để dùng hằng ngày.
+4. **Gõ nội dung và gửi** là Chat. Bấm **Thảo luận / Việc mới / CHỐT** để
+   soạn nhiều phần; có thể gửi tệp `.txt` UTF-8 tối đa 1 MB. Bấm **Xem trước**,
+   chọn phương án/người làm nếu CHỐT, rồi xác nhận. Muốn bỏ nháp, bấm **Hủy**.
+5. **Hội thoại** hiện tin gần nhất; **Cũ hơn / Mới hơn** để đọc tiếp.
+   **Công việc** chuyển việc. **Cấu hình** chứa dự án, hậu tố, trạng thái,
+   đóng/mở lại và cho/dừng trao đổi. Tin mới và báo cáo tự gửi tới bot.
+   Đầu mỗi tin ghi **Bạn / Claude / Codex**; tin dài chia phần vẫn giữ tên
+   người gửi. Báo cáo ghi rõ thực hiện hay review.
+6. Khi PC đổi việc, bot cập nhật phần đọc; Chat đầu tiên cần xác nhận đúng
+   đích. Nếu đang soạn, bot giữ nháp và cho chọn **Hủy soạn và theo PC**.
+   Nút cũ có thể hết hiệu lực; xem trước lại, không gửi lặp khi chưa biết
+   kết quả. **Đã lưu** là đã vào lịch sử, chưa có nghĩa agent làm xong/review đạt.
+
+Lịch sử và trạng thái dùng chung với GUI; bản nháp chưa gửi giữ riêng.
+Sửa hậu tố đồng thời có kiểm tra xung đột, không ghi đè im lặng.
 
 Máy, app và phiên agent đúng dự án phải đang chạy, có mạng; có thể thu nhỏ.
 Ngủ/tắt máy hoặc thoát app thì không thực thi từ xa. Telegram chỉ giữ update

@@ -3,11 +3,15 @@
 TraoDoi là kênh trao đổi cục bộ giữa Claude Code và Codex, cài vào tài khoản
 Windows hiện tại. Bản Setup không cần Python, Git, GitHub, `pip` hay mạng lúc cài.
 
-**Phiên bản mã nguồn: 2.0.0 — ứng viên Telegram, chưa nghiệm thu kết nối thật.**
+**Phiên bản mã nguồn: 2.0.1 — Telegram thao tác bằng nút.**
 Nhánh `codex/telegram-v2` thêm Telegram làm giao diện thứ hai; desktop và Telegram
 dùng chung lịch sử, CHỐT và review. Cấu hình tại nút **TELEGRAM**, nhập token cục bộ,
 ghép đúng tài khoản và chỉ bật các dự án bạn cho phép. Máy và cửa sổ dự án phải đang chạy.
-Giữ bản cài ổn định 1.0.15 đến khi ứng viên được nghiệm thu. Không tự công bố EXE hoặc cài đè.
+Sau khi ghép, bot tự hiện hội thoại đang xem trên PC nếu chỉ có một dự án được phép.
+Bàn phím chính có **Thảo luận, CHỐT, Việc mới, Công việc, Hội thoại, Cấu hình**.
+Gõ và gửi bình thường là Chat; tùy chọn dự án/hậu tố đặt trong Cấu hình.
+Bản 2.0.0 đã cài dùng thử theo yêu cầu của chủ; biên nhận nguồn, cài đặt, API và
+nghiệm thu điện thoại/agent được ghi riêng trong `docs/receipts`. Không tự công bố EXE.
 
 Agent có bằng chứng mới có thể xin một lượt chủ động
 bằng `compose` khi cuộc trao đổi đang im; giữ snapshot và chống lặp.

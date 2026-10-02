@@ -3,10 +3,12 @@
 ## Ứng viên Telegram 2.x
 
 `2.x.x` tiếp tục thuộc kênh CHÍNH THỨC private như `1.x.x`; không cập nhật kho public DEMO.
-Ứng viên đầu `2.0.0` nằm trên `codex/telegram-v2`. Chỉ build vào workspace ứng viên,
-chưa chạy publisher để thay `current`, chưa đẩy gói lên GitHub và chưa cài đè 1.0.15
-khi chưa có biên nhận nghiệm thu Telegram thật. Hồ sơ thử dùng home và dự án riêng.
-Lưu lại runtime/manifest 1.0.15 đã xác minh trước nâng cấp. Installer chặn hạ bản;
+Nhánh `codex/telegram-v2` đã cài `2.0.0` dùng thử theo yêu cầu chủ; `2.0.1` cải thiện
+giao diện nút bấm. Biên nhận từng lần cài nằm trong `docs/receipts`. Chỉ build vào
+workspace ứng viên; chưa chạy publisher thay `current` hoặc đẩy gói lên GitHub.
+Hồ sơ thử dùng home và dự án riêng; không lấy việc thật làm fixture.
+Lưu runtime/manifest hiện đang cài, token mã hóa và cấu hình ghép đã xác minh trước
+nâng cấp. Không ghép lại/reset Telegram khi nâng phiên bản. Installer chặn hạ bản;
 rollback phải phục hồi runtime đã xác minh và tắt Telegram, không khôi phục đè lịch sử
 bằng backup cũ. Dữ liệu Telegram nằm riêng trong `home/telegram`; sự kiện công việc
 tiếp tục theo định dạng cũ. Không chạy đồng thời hai phiên bản trên cùng một home.
@@ -31,7 +33,7 @@ Một phiên bản đã phát hành phải giữ nguyên cả EXE và metadata. 
 
 | | DEMO | CHÍNH THỨC |
 |---|---|---|
-| Phiên bản | `0.x.x`, bắt đầu `0.0.3` | Major >= 1; bản đang cài `1.0.15`, ứng viên `2.0.0` |
+| Phiên bản | `0.x.x`, bắt đầu `0.0.3` | Major >= 1; `1.0.15` dự phòng, `2.x.x` dùng thử Telegram |
 | Nhánh nguồn private | `codex/traodoi-demo` | `codex/iterative-decision-review` (1.x); `codex/telegram-v2` (ứng viên 2.x) |
 | Kho tải | `nguyenduytamgithub/claudegpt-demo-exe` — **public, chỉ EXE** | `nguyenduytamgithub/traodoi-download` — **private** |
 | File gửi người dùng | `TraoDoi-Demo-Setup.exe` | `TraoDoi-Setup.exe` |

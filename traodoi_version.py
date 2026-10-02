@@ -5,9 +5,13 @@ import re
 import sys
 from traodoi_brand import DISPLAY_NAME
 
-VERSION = "2.0.0"
-RELEASE_DATE = "2026-10-02"
+VERSION = "2.0.1"
+RELEASE_DATE = "2026-10-03"
 RELEASE_NOTES = (
+    'Telegram có bàn phím chính cố định: Thảo luận, CHỐT, Việc mới, Công việc, Hội thoại và Cấu hình; không cần gõ lệnh để sử dụng.',
+    'Tự mở hội thoại gần nhất của dự án duy nhất đang kết nối; lịch sử mới nhất hiện trước, tùy chọn ít dùng đặt trong Cấu hình.',
+    'Tin nhắn ghi rõ Bạn, Claude hoặc Codex; báo cáo phân biệt thực hiện/review, tin dài giữ tên người gửi trên từng phần.',
+    'Theo công việc đang xem trên PC, giữ bản nháp khi đổi việc và yêu cầu xác nhận đích trước khi gửi Chat sau chuyển việc.',
     'Telegram tùy chọn là giao diện thứ hai: chọn dự án/việc, Chat, Thảo luận, CHỐT, lịch sử và báo cáo cùng với GUI.',
     'Ghép tài khoản riêng bằng mã và xác nhận trên máy; token mã hóa theo người dùng Windows, không đưa vào lệnh hoặc nhật ký.',
     'CHỐT từ xa có xem trước đầy đủ và xác nhận; giữ người được giao, phạm vi, hậu tố và vòng review chéo hiện có.',

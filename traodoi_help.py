@@ -61,11 +61,19 @@ cấu hình, rồi bấm Kiểm tra và lưu. Token được mã hóa theo tài 
 không dán token vào chat hoặc gửi người khác.
 Tạo mã ghép, gửi đúng lệnh /start vào bot trong cuộc trò chuyện riêng. Quay lại
 máy, đối chiếu tài khoản đang chờ và xác nhận. Chỉ bật các dự án bạn cần dùng.
-Trên điện thoại gửi /menu, chọn dự án và việc. Tin thường là Chat; các nút
-Thảo luận, Việc mới, CHỐT mở bản nháp nhiều phần. Xem trước và xác nhận CHỐT
-sau khi chọn phương án/người làm. Có thể gửi tệp .txt UTF-8 trong bản nháp.
-Lịch sử, trạng thái, báo cáo và hậu tố dùng chung với GUI. Nút cũ sau khi đổi
-việc có thể bị từ chối: chọn lại đúng việc, không bấm gửi lặp.
+Sau ghép, bot tự hiện hội thoại đang xem trên PC nếu chỉ có một dự án được
+phép đang mở; nhiều dự án thì bấm tên cần dùng. Nút chính nằm dưới ô nhập:
+Thảo luận, CHỐT, Việc mới, Công việc, Hội thoại, Cấu hình. Nếu bị thu gọn,
+bấm biểu tượng bàn phím cạnh ô nhập để mở lại; không cần gõ lệnh hằng ngày.
+Gõ và gửi thường là Chat. Thảo luận/Việc mới/CHỐT mở bản nháp nhiều phần.
+Xem trước rồi xác nhận; CHỐT chọn phương án/người làm. Hủy để bỏ bản nháp.
+Có thể gửi tệp .txt UTF-8 trong bản nháp. Hội thoại hiện tin gần nhất,
+có Cũ hơn/Mới hơn. Công việc để chuyển việc; Cấu hình chứa dự án, hậu tố,
+trạng thái và các tùy chọn ít dùng. Tin mới và báo cáo tự hiện trong bot.
+Mỗi tin và mỗi phần tin dài ghi rõ Bạn / Claude / Codex, loại tin hoặc review.
+Khi PC đổi việc, bot cập nhật phần đọc và yêu cầu xác nhận đích Chat đầu.
+Nếu đang soạn, giữ bản nháp; bấm Hủy soạn và theo PC khi muốn bỏ nháp cũ.
+Nút cũ có thể bị từ chối; xem trước lại, không bấm gửi lặp.
 Máy, app và phiên agent phải đang chạy, có mạng; thu nhỏ được, ngủ/tắt máy
 thì chưa thực thi. Telegram giữ update chưa nhận tối đa 24 giờ. Nếu kết quả
 gửi chưa xác định, kiểm tra lịch sử và biên nhận trước khi gửi lại. Không có

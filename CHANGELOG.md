@@ -1,5 +1,14 @@
 # Thay đổi phiên bản
 
+## 2.0.1 — 2026-10-03
+
+- Telegram có sáu nút chính cố định dưới ô nhập. Gửi văn bản là Chat; các cấu hình ít dùng nằm trong một menu riêng.
+- Khi chỉ có một dự án được phép đang mở, tự lấy công việc PC và hiện hội thoại gần nhất sau ghép/nâng cấp; không yêu cầu chọn lại hoặc gõ lệnh slash.
+- Hội thoại mở từ tin mới nhất, có nút Cũ hơn/Mới hơn và tải toàn bộ lịch sử. Hiển thị tên dự án, việc và loại tin dễ đọc.
+- Ghi rõ Bạn / Claude / Codex ở đầu mỗi tin và mỗi phần của tin dài; phân biệt báo cáo thực hiện với review.
+- PC đổi việc thì cập nhật phần đọc; Chat đầu tiên cần xác nhận đích. Nếu đang soạn, giữ bản nháp và cung cấp nút hủy soạn/theo PC. Giữ hàng rào nút cũ, yêu cầu đã xếp hàng và chống gửi trùng.
+- Giữ token/tài khoản đã ghép, lịch sử và phạm vi CHỐT/review; không thêm service, framework hoặc cơ chế AI riêng. Mức nghiệm thu thực tế ghi trong biên nhận riêng.
+
 ## 2.0.0 — 2026-10-02 — ứng viên, chưa phát hành
 
 - Telegram là giao diện chủ dự án tùy chọn, dùng chung lịch sử và lệnh lõi với GUI; giữ nguyên bridge Claude/Codex và vòng review.

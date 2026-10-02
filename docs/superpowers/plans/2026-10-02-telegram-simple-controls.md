@@ -1,0 +1,45 @@
+# Telegram 2.0.1 — thao tác như app
+
+> Thực hiện inline với executing-plans, TDD và một lượt review độc lập sau sửa. Chủ đã yêu cầu triển khai trải nghiệm dễ dùng và cho phép nâng cấp để dùng thử; không hỏi lại lựa chọn triển khai.
+
+**Goal:** Mở bot thấy hội thoại hiện tại và nút thao tác chính, không cần gõ lệnh slash; chức năng ít dùng nằm trong Cấu hình.
+
+**Architecture:** Dùng controller/outbox/GUI dispatcher hiện có. Bàn phím Telegram cố định chỉ điều hướng hoặc bắt đầu soạn; mọi ghi lịch sử vẫn qua frozen OwnerActions và xác nhận hiện có. Không thêm Mini App/framework/service.
+
+**Tech Stack:** Python hiện tại và Telegram ReplyKeyboardMarkup/InlineKeyboardMarkup.
+
+## Thiết kế đã đối chiếu yêu cầu
+
+- Hàng nút cố định: Thảo luận / CHỐT; Việc mới / Công việc; Hội thoại / Cấu hình. Gõ văn bản và bấm gửi Telegram là Chat mặc định. Không thêm nút Gửi giả có thể nhầm với gửi bản nháp.
+- Cấu hình chứa đổi dự án, hậu tố, cho/dừng trao đổi, thêm lượt khi hợp lệ, đóng/mở lại, trạng thái và trợ giúp. Các bước soạn/xác nhận tiếp tục dùng nút inline, luôn có Hủy.
+- Lần ghép đầu hoặc nâng cấp UI: khi đúng một dự án được phép và đang mở, lấy ngay view PC, đưa hội thoại gần nhất và bàn phím chính. Nhiều dự án chưa chọn phải hiện nút chọn tên dự án; không yêu cầu gõ lệnh.
+- Tiếp tục mirror message/decision/report tự động. Lịch sử bắt đầu từ phần mới nhất, có nút đọc cũ hơn; không bắt đọc từ trang đầu nhiều ngày trước. Hiển thị tên việc và nhãn tiếng Việt thay cho enum/đường dẫn dài trong luồng chính.
+- PC đổi việc: tự cập nhật phần đọc nếu không có bản nháp. Lần Chat đầu sau đổi đích phải xem lại đích trước khi gửi; các lệnh/nút snapshot cũ vẫn bị chặn. Có bản nháp thì giữ nguyên, thông báo có nút hủy soạn và theo PC; không tự chuyển nội dung sang việc khác.
+- Kết quả lưu, lỗi và hướng dẫn có nút tiếp tục; không bắt gõ `/projects`, `/menu` hoặc `/history`. Giữ slash làm tương thích, không quảng bá trong luồng chính.
+- Bàn phím cố định gửi text từ chính tài khoản đã ghép; chỉ nhận chính xác các nhãn nút cho điều hướng/soạn, không cấp quyền thực thi từ văn bản. Forward/quote/suffix/body không thành callback; CHỐT vẫn cần xác nhận riêng.
+- Góp ý bổ sung của chủ: mỗi tin Telegram phải nhận ra người gửi. Đưa Bạn / Claude / Codex lên dòng đầu; phân biệt báo cáo thực hiện và review. Tin dài chia nhiều phần phải lặp nhãn người gửi ở từng phần; áp dụng cho tin mới, lịch sử và bản xuất.
+
+## Phạm vi và trình tự
+
+- [ ] TDD: test mới `test_telegram_usability.py` dùng home tạm và fake duy nhất HTTP boundary. RED cho auto mở sole view + lịch sử, menu ít nút/config riêng, không slash, PC đổi việc/draft, nút không gửi vào lịch sử, history mới nhất và chống gửi trùng.
+- [ ] Sửa `traodoi_telegram.py` có giới hạn: markup bàn phím, điều hướng, sync view và nội dung hiển thị. Điều chỉnh test fixture/menu cũ khi cần, không làm yếu kiểm quyền/snapshot.
+- [ ] Chạy nhóm Telegram/owner/suffix; review độc lập các thay đổi context/confirm/nonce. Sửa lỗi có chứng cứ.
+- [ ] Tăng `traodoi_version.py` thành 2.0.1, cập nhật README/CHANGELOG/hướng dẫn. Full suite, build pinned toolchain, Setup cô lập và EXE guards; không thêm test không liên quan.
+- [ ] Sao lưu runtime/config/home 2.0.0; cài 2.0.1 theo quyền nâng cấp dùng thử. Giữ bot/owner/quyền đã ghép, không yêu cầu nhập token lại. Kiểm manifest/hash/lịch sử và worker thật.
+- [ ] Kiểm biên nhận Telegram đã gửi bàn phím/hội thoại mới; hướng dẫn người dùng bấm nút để nghiệm thu thật. Chưa có hành vi thật thì ghi rõ, không dùng test xanh thay cho thao tác điện thoại/AI.
+- [ ] Commit có Co-Authored-By và push private nhánh hiện tại. Ghi biên nhận nguồn/test/build/cài/API riêng.
+
+## Nghiệm thu cụ thể
+
+1. Session trống + một live view + message cũ: sync tự đặt đúng context, gửi tin gần nhất và persistent keyboard, không sinh owner job hay tiêu thụ cursor.
+2. Bấm Thảo luận/CHỐT trên bàn phím tạo draft; body tiếng Việt giữ nguyên; xác nhận CHỐT trùng chỉ một event. Nhãn nút không thành Chat. Tin thường vẫn vào GUI một lần.
+3. Cấu hình xuất hiện riêng, trở lại Hội thoại bằng nút; suffix/allow/close vẫn có cùng hàng rào.
+4. Đổi thread PC khi nháp: không mất nháp, không post sang đích mới. Không nháp: cập nhật đọc, tin Chat đầu cần xác nhận đúng đích; button/queued job cũ không hồi sinh.
+5. Sync lặp/restart cùng view không xả lại lịch sử. REPORT/review mới vẫn xuất ra, không bỏ hoặc tự lặp khi timeout chưa rõ.
+6. API server chấp nhận reply markup thực tế sau cài; người dùng còn phải xác nhận bố cục và lượt thao tác trên thiết bị của họ.
+
+Phương án chọn: native reply keyboard + inline xác nhận. Chỉ inline dễ trôi khỏi màn hình khi có tin mới; Mini App phát sinh giao diện/web không cần thiết. Dùng API Telegram chính thức, không sửa quyền hệ thống.
+
+### Task 1: Telegram controller and interaction tests
+
+Implement the design and acceptance criteria above in `traodoi_telegram.py`. Own controller and `test_telegram_actions.py`, `test_telegram_sync.py`, `test_telegram_usability.py` only. The eight usability regression tests have already failed by assertion against unchanged production source; RED evidence: `.local-test/telegram-v2/usability-red-2.log`. Preserve all existing authentication, frozen context/request, stale nonce, draft revision, duplicate update, uncertain-send and dispatcher guards. Adjust old UI fixture/tests only for the deliberate menu change, never remove their safety assertions. Add focused real-core regression coverage if implementation reveals a gap. Do not build/install, touch real home, call Telegram or post TraoDoi. Root handles docs/version/build/install in parallel. Python: `D:\TraoDoi-Build-20260911\Python314\python.exe -B -m unittest test_telegram_actions test_telegram_sync test_telegram_usability`. Commit only owned files with `Co-Authored-By: OpenAI Codex <codex@openai.com>`; report tests and remaining limitations in the assigned report file.
