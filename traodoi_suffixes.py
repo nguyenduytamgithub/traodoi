@@ -1,9 +1,11 @@
 """Two independent optional requirement suffixes, using only stdlib and Tk."""
 import json
+import hashlib
 from pathlib import Path
 import re
+import time
 
-from traodoi_bridge import write_mapping_atomic
+from traodoi_bridge import RuntimePaths, session_lock, write_mapping_atomic
 
 
 def append_suffix(body, text, *, enabled=True):
@@ -37,8 +39,28 @@ def load_setting(home, kind, default):
     return _validate(value)
 
 
-def save_setting(home, kind, value):
-    write_mapping_atomic(setting_path(home, kind), _validate(value))
+def setting_revision(value):
+    return hashlib.sha256(json.dumps(_validate(value), ensure_ascii=False,
+                                    sort_keys=True).encode('utf-8')).hexdigest()
+
+
+def save_setting(home, kind, value, *, expected=None, default=''):
+    path = setting_path(home, kind)
+    _validate(value)
+    deadline = time.monotonic() + 3
+    while True:
+        holder = session_lock(RuntimePaths(Path(home)), 'suffix:' + kind)
+        if holder is not None:
+            break
+        if time.monotonic() >= deadline:
+            raise OSError('Thiết lập hậu tố đang bận; bản nháp được giữ lại.')
+        time.sleep(.025)
+    try:
+        if expected is not None and setting_revision(load_setting(home, kind, default)) != expected:
+            raise ValueError('Hậu tố đã được sửa ở nơi khác; giữ bản nháp, mở lại để đối chiếu trước khi lưu.')
+        write_mapping_atomic(path, value)
+    finally:
+        holder.close()
 
 
 class SuffixControls:
@@ -55,6 +77,7 @@ class SuffixControls:
             error = f'Không đọc được hậu tố; đang tắt. Bấm Sửa… để lưu lại. ({exc})'
         self.text = value['text']
         self.saved_enabled = value['enabled']
+        self.revision = setting_revision(value)
         self.frame = ttk.Frame(parent)
         self.frame.pack(fill='x', padx=6, pady=(2, 2))
         self.enabled = tk.BooleanVar(master=self.frame, value=value['enabled'])
@@ -66,14 +89,31 @@ class SuffixControls:
         ttk.Label(self.frame, textvariable=self.status, wraplength=450).pack(side='left', fill='x', expand=True)
         self.dialog = None
 
+    def refresh(self):
+        """Refresh saved controls only, never overwrite an open editor's draft."""
+        try:
+            value = load_setting(self.home, self.kind, self.default)
+            revision = setting_revision(value)
+        except (OSError, ValueError) as exc:
+            self.status.set(f'Chưa đọc được thiết lập: {exc}')
+            return
+        if revision != self.revision:
+            self.text = value['text']
+            self.saved_enabled = value['enabled']
+            self.enabled.set(value['enabled'])
+            self.revision = revision
+            self.status.set('Đã cập nhật thiết lập từ giao diện khác')
+
     def toggle(self):
         try:
-            save_setting(self.home, self.kind, {'enabled':self.enabled.get(), 'text':self.text})
+            value = {'enabled': self.enabled.get(), 'text': self.text}
+            save_setting(self.home, self.kind, value, expected=self.revision, default=self.default)
         except (OSError, ValueError) as exc:
             self.enabled.set(self.saved_enabled)
             self.status.set(f'Chưa lưu được: {exc}')
             return
         self.saved_enabled = self.enabled.get()
+        self.revision = setting_revision(value)
         self.status.set('Đã lưu')
 
     def edit(self):
@@ -103,16 +143,19 @@ class SuffixControls:
         editor.pack(fill='both', expand=True)
         preserve_unicode_wm_char(editor)
         editor.insert('1.0', self.text)
+        editor_revision = self.revision
 
         def save():
             text = editor.get('1.0', 'end-1c')
             try:
-                save_setting(self.home, self.kind, {'enabled':self.enabled.get(), 'text':text})
+                value = {'enabled': self.enabled.get(), 'text': text}
+                save_setting(self.home, self.kind, value, expected=editor_revision, default=self.default)
             except (OSError, ValueError) as exc:
                 error.set(f'Chưa lưu được; nội dung vẫn còn trong ô: {exc}')
                 return
             self.text = text
             self.saved_enabled = self.enabled.get()
+            self.revision = setting_revision(value)
             self.status.set('Đã lưu')
             dialog.destroy()
 

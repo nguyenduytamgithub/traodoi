@@ -162,6 +162,25 @@ class OwnerActionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.owner.prepare(str(other), 'test', 'chat', body='Sai dự án')
 
+    def test_failed_replacement_rollback_is_not_a_saved_receipt(self):
+        request = self.owner.prepare(str(self.project), None, 'new', body='Việc mới')
+        target = Path(core._thread_path(request['thread']))
+        log, unlink = core._log_event, Path.unlink
+        def failing_log(text):
+            if text.startswith('NEW '):
+                raise OSError('fixture failure after new append')
+            return log(text)
+        def failing_unlink(path, *args, **kw):
+            if path == target:
+                raise PermissionError('fixture cannot remove new target')
+            return unlink(path, *args, **kw)
+        with patch.object(core, '_log_event', side_effect=failing_log), patch.object(Path, 'unlink', failing_unlink):
+            result = self.owner.execute(request, confirmation=request['confirmation'])
+        self.assertEqual('uncertain', result['status'])
+        before = {p.name: p.read_bytes() for p in (self.home / 'threads').glob('*.jsonl')}
+        self.assertEqual('uncertain', self.owner.execute(request, confirmation=request['confirmation'])['status'])
+        self.assertEqual(before, {p.name: p.read_bytes() for p in (self.home / 'threads').glob('*.jsonl')})
+
     def test_owner_operations_do_not_advance_agent_cursors(self):
         core._save_cursor('claude', {'test': 1})
         core._save_cursor('codex', {'test': 0})

@@ -148,6 +148,18 @@ class OwnerActions:
     def _receipt(self, req):
         events = self.core._read_events(req['thread']) or []
         action = req['action']
+        if action in ('new', 'reopen'):
+            target = Path(self.core._thread_path(req['thread'])).resolve()
+            for recovery in Path(self.core.BUS).glob('replacement-recovery-*.json'):
+                value = read_mapping(recovery)
+                if Path(value.get('target', '')).resolve() == target:
+                    return None  # A surviving target is not proof rollback succeeded.
+            for replaced in req.get('replacing', []):
+                if not any(e.get('kind') == 'meta_update' and e.get('status') == 'closed'
+                           and e.get('owner_action_id') == req['action_id']
+                           and e.get('owner_action_hash') == req['fingerprint']
+                           for e in self.core._read_events(replaced) or []):
+                    return None
         for index, event in enumerate(events, 1):
             if event.get('owner_action_id') != req['action_id']:
                 continue
