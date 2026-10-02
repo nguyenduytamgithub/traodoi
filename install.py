@@ -16,7 +16,9 @@ from traodoi_brand import DISPLAY_NAME
 
 RUNTIME_FILES = ("traodoi.py", "traodoi_bridge.py", "traodoi_review.py", "install.py",
                  "traodoi_version.py", "traodoi_version_ui.py", "traodoi_input.py",
-                 "traodoi_brand.py", "traodoi_help.py", "traodoi_suffixes.py")
+                 "traodoi_brand.py", "traodoi_help.py", "traodoi_suffixes.py",
+                 "traodoi_owner.py", "traodoi_telegram.py", "traodoi_telegram_api.py",
+                 "traodoi_telegram_state.py", "traodoi_telegram_ui.py")
 CODEX_START = "<!-- TRAODOI_CONNECT_START -->"
 CODEX_END = "<!-- TRAODOI_CONNECT_END -->"
 

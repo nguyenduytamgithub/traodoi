@@ -1,5 +1,8 @@
 import argparse
 import tempfile
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 import tkinter as tk
 import unittest
@@ -88,6 +91,18 @@ class TelegramSetupTests(unittest.TestCase):
         args = core.build_parser().parse_args(['--home', str(self.store.home), 'telegram-worker'])
         self.assertEqual('telegram-worker', args.cmd)
         self.assertTrue(callable(args.func))
+
+    def test_source_installer_bundle_can_start_optional_worker_without_token(self):
+        import install
+        app = Path(self.temp.name) / 'installed-source'
+        app.mkdir()
+        for name in install.RUNTIME_FILES:
+            shutil.copy2(Path(core.__file__).parent / name, app / name)
+        result = subprocess.run([sys.executable, '-B', str(app / 'traodoi.py'),
+            '--home', str(self.store.home), 'telegram-worker'], cwd=app,
+            capture_output=True, text=True, timeout=15)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertFalse(self.store.settings()['enabled'])
 
     def test_drafts_survive_switch_away_and_back_without_cross_thread_send(self):
         self.assertTrue(hasattr(ui, 'DraftBook'), 'Chưa giữ bản nháp theo việc')
