@@ -28,6 +28,11 @@ class API:
         return {'message_id': len(self.calls)}
     def download_text(self, file_id, **kw):
         return 'File text'
+    def send_document(self, chat_id, filename, content, caption=''):
+        self.calls.append(('sendDocument', {'chat_id': chat_id, 'filename': filename, 'content': content, 'caption': caption}))
+        if self.error:
+            raise self.error
+        return {'message_id': len(self.calls)}
 
 
 class ControllerFixture(unittest.TestCase):
@@ -55,17 +60,17 @@ class ControllerFixture(unittest.TestCase):
         self.index = 0
     def text(self, body, **extra):
         self.index += 1
-        update = {'update_id': self.index, 'message': {'from': {'id': 9, 'is_bot': False}, 'chat': {'id': 9, 'type': 'private'}, 'text': body, **extra}}
+        update = {'update_id': self.index, 'message': {'from': {'id': 9, 'is_bot': False}, 'chat': {'id': 9, 'type': 'private'}, 'date': 100, 'text': body, **extra}}
         self.controller.handle_update(update, now=100)
         return update
-    def button(self, label):
+    def button(self, label, *, now=100):
         rows = self.store.records('out-')
         choices = [(record.get('order', 0), b) for _, record in rows for row in record.get('parameters', {}).get('reply_markup', {}).get('inline_keyboard', []) for b in row if b['text'] == label]
         self.assertTrue(choices, label)
         data = max(choices, key=lambda pair: pair[0])[1]['callback_data']
         self.index += 1
         update = {'update_id': self.index, 'callback_query': {'id': str(self.index), 'from': {'id': 9, 'is_bot': False}, 'message': {'chat': {'id': 9, 'type': 'private'}}, 'data': data}}
-        self.controller.handle_update(update, now=100)
+        self.controller.handle_update(update, now=now)
         return update
     def select(self):
         self.text('/projects')
@@ -75,6 +80,39 @@ class ControllerFixture(unittest.TestCase):
 
 
 class Actions(ControllerFixture):
+    def test_stale_chat_holds_exact_draft_until_fresh_confirmation(self):
+        from traodoi_telegram_ui import DesktopBridge
+        bridge = DesktopBridge(core, self.store, str(self.project), 'window', get_thread=lambda: 'test',
+            select_thread=lambda _: None, launch_project=lambda _: None)
+        bridge.publish(now=100)
+        self.select()
+        bridge.publish(now=800)
+        self.index += 1
+        update = {'update_id': self.index, 'message': {'from': {'id': 9, 'is_bot': False},
+            'chat': {'id': 9, 'type': 'private'}, 'date': 100, 'text': 'Old exact body\nsecond line'}}
+        self.controller.handle_update(update, now=800)
+        self.assertEqual([], self.jobs())
+        self.assertEqual(['Old exact body\nsecond line'], self.store.read('session')['draft']['parts'])
+        self.controller.handle_update(update, now=800)
+        self.assertEqual([], self.jobs())
+        confirm = self.button('Xác nhận', now=800)
+        bridge.process_jobs(now=800)
+        self.assertEqual('Old exact body\nsecond line', core._read_events('test')[-1]['text'])
+        before = core._read_events('test')
+        confirm['update_id'] = 999
+        self.controller.handle_update(confirm, now=800)
+        bridge.process_jobs(now=800)
+        self.assertEqual(before, core._read_events('test'))
+
+    def test_missing_date_chat_holds_and_cancel_preserves_history(self):
+        self.select()
+        before = core._read_events('test')
+        self.text('Undated chat', date=None)
+        self.assertEqual([], self.jobs())
+        self.assertEqual('chat', self.store.read('session')['draft']['kind'])
+        self.text('/cancel')
+        self.assertEqual(before, core._read_events('test'))
+
     def test_suffix_save_retains_pending_job_until_matching_receipt(self):
         self.select()
         self.button('Hậu tố CHỐT')

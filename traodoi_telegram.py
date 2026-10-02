@@ -135,11 +135,11 @@ class TelegramController:
                 self._session(draft={**draft, 'pending_job': ident})
         self._emit('Đã xếp yêu cầu chờ GUI xác nhận lưu. Chưa phải kết quả thực hiện của agent.')
 
-    def _prepare(self, action, *, body='', **kw):
+    def _prepare(self, action, *, body='', force_confirmation=False, **kw):
         context = self._context()
         request = self.owner.prepare(context['project'], context['thread'], action,
             body=body, action_id=_id(self.source, action), **kw)
-        if action == 'chat' and not request['requires_confirmation']:
+        if action == 'chat' and not request['requires_confirmation'] and not force_confirmation:
             self._job('owner', {'request': request, 'confirmation': None})
         else:
             label = 'Xác nhận CHỐT' if action == 'decision' else 'Xác nhận'
@@ -162,7 +162,7 @@ class TelegramController:
         elif draft['kind'] == 'new':
             self._emit(body, [('Gửi', 'new_mode', False), ('Thảo luận', 'new_mode', True)])
         else:
-            self._prepare(draft['kind'], body=body)
+            self._prepare(draft['kind'], body=body, force_confirmation=draft['kind'] == 'chat')
 
     def _action(self, action, payload):
         if action == 'project':
@@ -206,6 +206,8 @@ class TelegramController:
             self._job('select', {'thread': payload})
         elif action == 'history':
             self._history(payload or 0)
+        elif action == 'history_export':
+            self._history_export()
         elif action == 'help':
             from traodoi_help import HELP_TEXT
             self._emit(HELP_TEXT)
@@ -346,7 +348,14 @@ class TelegramController:
             self._session(draft=draft)
             self._emit(f"Bản nháp: {len(draft['parts'])} phần\n" + '\n'.join(draft['parts']), buttons + [('Hủy', 'cancel', None)])
         elif context.get('thread'):
-            self._prepare('chat', body=text)
+            sent_at = m.get('date')
+            fresh = type(sent_at) is int and sent_at > 0 and 0 <= self.now - sent_at <= 600
+            if not fresh:
+                self._session(draft={'kind': 'chat', 'parts': [text], 'context': context,
+                    'original_date': sent_at})
+                self._emit('Tin nhắn đến chậm quá 10 phút hoặc không xác minh được thời điểm gửi. '
+                    'Đã giữ bản nháp; hãy xem đầy đủ nội dung và xác nhận trước khi lưu vào công việc.')
+            self._prepare('chat', body=text, force_confirmation=not fresh)
         else:
             self._panel()
 
@@ -373,12 +382,27 @@ class TelegramController:
                   if e.get('kind') in ('message', 'decision', 'report')]
         for index, event in events[page * 8:(page + 1) * 8]:
             self._emit(self._event(c['project'], c['thread'], index, event))
-        buttons = []
+        buttons = [('Tải toàn bộ lịch sử (.txt)', 'history_export', None)]
         if page:
             buttons.append(('Trang trước', 'history', page - 1))
         if len(events) > (page + 1) * 8:
             buttons.append(('Trang sau', 'history', page + 1))
         self._emit(f'Lịch sử trang {page + 1}', buttons)
+
+    def _history_export(self):
+        context = self._context()
+        state = self.owner._state(context['project'], context['thread'])
+        events = state['events']
+        content = '\n\n'.join(self._event(context['project'], context['thread'], index, event)
+            for index, event in enumerate(events, 1))
+        name = 'out-' + _id(self.identity, self.source, 'history-export')
+        if not self.store.read(name):
+            sequence = self.store.mutate('sequence', lambda s: {'value': s.get('value', 0) + 1})['value']
+            self.store.write(name, {'method': 'sendDocument', 'parameters': {'chat_id': self.identity[2]},
+                'document': {'filename': 'traodoi-history.txt', 'text': content,
+                    'caption': f"Lịch sử công việc {context['thread']} — {len(events)} sự kiện."},
+                'project': context['project'], 'thread': context['thread'],
+                'status': 'pending', 'identity': self.identity, 'order': sequence, 'created_at': self.now})
 
     def _status(self):
         from traodoi_version import release_info
@@ -480,7 +504,8 @@ class TelegramController:
                 pairing = self.store.read('pairing')
                 pair_ok = (record.get('pairing') and pairing.get('expires_at', 0) > now
                     and (pairing.get('pending') or {}).get('chat_id') == record['parameters'].get('chat_id'))
-                if record.get('identity') != self._identity() or (not cfg['enabled'] and not pair_ok):
+                if (record.get('identity') != self._identity() or (not cfg['enabled'] and not pair_ok)
+                        or (record.get('project') and record['project'] not in cfg['projects'])):
                     self.store.write(name, {**record, 'status': 'rejected', 'reason': 'Owner configuration changed'})
                     continue
                 if record.get('retry_at', 0) > now:
@@ -494,7 +519,12 @@ class TelegramController:
                 self.store.write(name, {**record, 'status': 'sending'})
                 self.store.write('throttle', {**throttle, chat: now})
                 try:
-                    result = self.api.request(record['method'], record['parameters'])
+                    if record['method'] == 'sendDocument':
+                        document = record['document']
+                        result = self.api.send_document(record['parameters']['chat_id'], document['filename'],
+                            document['text'].encode('utf-8'), document.get('caption', ''))
+                    else:
+                        result = self.api.request(record['method'], record['parameters'])
                     record.update(status='sent', message_id=result.get('message_id') if isinstance(result, dict) else None)
                 except TelegramError as exc:
                     record['status'] = 'uncertain' if exc.uncertain else 'rejected'

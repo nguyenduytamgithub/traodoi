@@ -6,6 +6,70 @@ import io
 
 
 class Sync(ControllerFixture):
+    def export_history(self):
+        self.text('/history')
+        self.button('Tải toàn bộ lịch sử (.txt)')
+        return next((name, v) for name, v in self.store.records('out-') if v['method'] == 'sendDocument')
+
+    def test_history_export_is_full_utf8_snapshot_without_cursor_mutation(self):
+        self.select()
+        for index in range(9):
+            req = OwnerActions(core).prepare(str(self.project), 'test', 'chat', body=f'Entry {index} 🙂')
+            OwnerActions(core).execute(req)
+        req = OwnerActions(core).prepare(str(self.project), 'test', 'decision', body='Export decision')
+        OwnerActions(core).execute(req, confirmation=req['confirmation'])
+        with redirect_stdout(io.StringIO()):
+            for sender, review, verdict in [('codex', False, None), ('claude', True, 'pass')]:
+                core.cmd_report(argparse.Namespace(thread='test', sender=sender, status='done', decision_index=11,
+                    review=review, cycle=1, verdict=verdict,
+                    text=f'KẾT QUẢ: {sender}\nBẰNG CHỨNG: Kiểm thử\nCÒN VƯỚNG: Không', file=None))
+        before = core._read_events('test')
+        core._save_cursor('codex', {'test': 1})
+        core._save_cursor('claude', {'test': 2})
+        cursor_before = {str(p): p.read_bytes() for p in self.home.rglob('*') if p.is_file() and 'telegram' not in p.parts}
+        name, record = self.export_history()
+        snapshot = record['document']['text']
+        for event in before:
+            if event.get('text'):
+                self.assertIn(event['text'], snapshot)
+        self.assertEqual(len(before), snapshot.count(' | #'))
+        cursor_after = {str(p): p.read_bytes() for p in self.home.rglob('*') if p.is_file() and 'telegram' not in p.parts}
+        # Telegram lock files can be created; all pre-existing canonical files retain bytes.
+        self.assertTrue(all(cursor_after.get(p) == body for p, body in cursor_before.items()))
+        for other_name, value in self.store.records('out-'):
+            if other_name != name:
+                self.store.write(other_name, {**value, 'status': 'sent'})
+        self.controller.flush_outbox(now=100)
+        self.assertEqual('sendDocument', self.api.calls[-1][0])
+        self.assertEqual(snapshot, self.api.calls[-1][1]['content'].decode('utf-8'))
+        self.assertEqual('sent', self.store.read(name)['status'])
+        self.assertEqual(before, core._read_events('test'))
+
+    def test_uncertain_history_document_is_not_resent(self):
+        self.select()
+        name, record = self.export_history()
+        for other_name, value in self.store.records('out-'):
+            if other_name != name:
+                self.store.write(other_name, {**value, 'status': 'sent'})
+        self.api.error = TelegramError('Lost response', uncertain=True)
+        self.controller.flush_outbox(now=100)
+        from traodoi_telegram import TelegramController
+        TelegramController(core, self.store, self.api).flush_outbox(now=102)
+        self.assertEqual(1, len(self.api.calls))
+        self.assertEqual('uncertain', self.store.read(name)['status'])
+
+    def test_removed_project_cannot_deliver_pending_history_document(self):
+        self.select()
+        name, _ = self.export_history()
+        cfg = self.store.settings()
+        self.store.write('settings', {**cfg, 'projects': []})
+        for other_name, value in self.store.records('out-'):
+            if other_name != name:
+                self.store.write(other_name, {**value, 'status': 'sent'})
+        self.controller.flush_outbox(now=100)
+        self.assertEqual([], self.api.calls)
+        self.assertEqual('rejected', self.store.read(name)['status'])
+
     def test_saved_new_thread_receipt_refreshes_only_matching_session(self):
         from traodoi_telegram_ui import DesktopBridge
         selected = ['test']
