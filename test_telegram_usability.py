@@ -26,7 +26,8 @@ class Usability(ControllerFixture):
         markup = self.keyboard()
         self.assertTrue(markup.get('is_persistent'))
         self.assertFalse(markup.get('one_time_keyboard', False))
-        self.assertEqual([['Thảo luận', 'CHỐT'], ['Việc mới', 'Công việc'], ['Hội thoại', 'Cấu hình']],
+        self.assertEqual([['Chat', 'Thảo luận', 'CHỐT'], ['Việc mới', 'Danh sách việc'],
+                          ['Xem tin nhắn', 'Cấu hình']],
                          [[b['text'] for b in row] for row in markup['keyboard']])
         self.assertEqual([], self.jobs())
         self.assertEqual(before, core._read_events('test'))
@@ -71,7 +72,7 @@ class Usability(ControllerFixture):
             request = OwnerActions(core).prepare(str(self.project), 'test', 'chat', body=f'Bài {i:02}')
             OwnerActions(core).execute(request)
         prior = len(self.outputs())
-        self.text('Hội thoại')
+        self.text('Xem tin nhắn')
         opened = self.outputs()[prior:]
         self.assertTrue(any('Bài 11' in r['parameters']['text'] for r in opened))
         self.assertFalse(any('Bài 00' in r['parameters']['text'] for r in opened))
@@ -191,6 +192,68 @@ class Usability(ControllerFixture):
         self.assertEqual([], self.jobs())
         self.text('Hội thoại')
         self.assertEqual(['Nội dung đã soạn'], self.store.read('session')['draft']['parts'])
+
+    def test_chat_button_explains_plain_chat_without_posting_its_label(self):
+        self.controller.sync_events(now=100)
+        before = core._read_events('test')
+        self.text('Chat')
+        self.assertEqual([], self.jobs())
+        self.assertEqual(before, core._read_events('test'))
+        self.assertIn('Chat', self.outputs()[-1]['parameters']['text'])
+        self.assertIn('gõ', self.outputs()[-1]['parameters']['text'].lower())
+
+    def test_new_and_already_sent_list_labels_only_navigate(self):
+        self.controller.sync_events(now=100)
+        for label in ('Danh sách việc', 'Công việc'):
+            self.text(label)
+            self.assertIn('Đang mở', str(self.outputs()[-1]['parameters'].get('reply_markup')))
+        for label in ('Xem tin nhắn', 'Hội thoại'):
+            self.text(label)
+            self.assertIn('Tải toàn bộ lịch sử',
+                          str(self.outputs()[-1]['parameters'].get('reply_markup')))
+        self.assertEqual([], self.jobs())
+
+    def test_chat_button_keeps_draft_until_explicit_cancel_and_returns_to_chat(self):
+        self.controller.sync_events(now=100)
+        self.text('Thảo luận')
+        self.text('Nội dung chưa gửi')
+        before = core._read_events('test')
+        self.text('Chat')
+        self.assertEqual(['Nội dung chưa gửi'], self.store.read('session')['draft']['parts'])
+        self.assertIn('Tiếp tục soạn', str(self.outputs()[-1]['parameters'].get('reply_markup')))
+        self.assertIn('Hủy bản nháp, về Chat', str(self.outputs()[-1]['parameters'].get('reply_markup')))
+        self.assertEqual([], self.jobs())
+        self.button('Hủy bản nháp, về Chat')
+        self.assertIsNone(self.store.read('session').get('draft'))
+        self.assertEqual([], self.jobs())
+        self.assertEqual(before, core._read_events('test'))
+        self.assertIn('Chat', self.outputs()[-1]['parameters']['text'])
+
+    def test_stale_cancel_cannot_erase_a_newer_draft(self):
+        self.controller.sync_events(now=100)
+        self.text('Thảo luận')
+        self.text('Bản nháp cũ')
+        self.text('Chat')
+        self.text('/cancel')
+        self.text('Thảo luận')
+        self.text('Bản nháp mới')
+        self.button('Hủy bản nháp, về Chat')
+        self.assertEqual(['Bản nháp mới'], self.store.read('session')['draft']['parts'])
+        self.assertEqual([], self.jobs())
+
+    def test_pending_owner_request_cannot_be_cancelled_as_if_it_were_unsent(self):
+        self.controller.sync_events(now=100)
+        self.text('Thảo luận')
+        self.text('Yêu cầu đã xếp')
+        self.button('Xem trước')
+        self.button('Xác nhận')
+        pending = self.store.read('session')['draft']['pending_job']
+        self.text('Chat')
+        self.assertEqual(pending, self.store.read('session')['draft']['pending_job'])
+        self.assertNotIn('Hủy bản nháp, về Chat', str(self.outputs()[-1]['parameters'].get('reply_markup')))
+        self.text('/cancel')
+        self.assertEqual(pending, self.store.read('session')['draft']['pending_job'])
+        self.assertEqual(1, len(self.jobs()))
 
     def test_repeated_keyboard_update_still_produces_only_one_draft_intent(self):
         self.controller.sync_events(now=100)

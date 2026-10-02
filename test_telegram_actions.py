@@ -64,7 +64,8 @@ class ControllerFixture(unittest.TestCase):
         self.controller.handle_update(update, now=100)
         return update
     def button(self, label, *, now=100):
-        if label in ('Thảo luận', 'CHỐT', 'Việc mới', 'Công việc', 'Hội thoại', 'Cấu hình'):
+        if label in ('Chat', 'Thảo luận', 'CHỐT', 'Việc mới', 'Danh sách việc',
+                     'Công việc', 'Xem tin nhắn', 'Hội thoại', 'Cấu hình'):
             return self.text(label)
         rows = self.store.records('out-')
         choices = [(record.get('order', 0), b) for _, record in rows for row in record.get('parameters', {}).get('reply_markup', {}).get('inline_keyboard', []) for b in row if b['text'] == label]
