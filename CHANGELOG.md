@@ -1,5 +1,12 @@
 # Thay đổi phiên bản
 
+## 2.0.3 — 2026-10-04
+
+- `join` không còn nuốt lỗi quyền, I/O hoặc state hỏng thành exit 0: trả exit 2 và diagnostic stderr gồm bước lỗi, loại lỗi, home/đường dẫn khi có và mã hệ điều hành; không in nội dung state hoặc tin nhắn.
+- Không cấp metadata hành động hoặc advance cursor khi bước kết nối thất bại, kể cả khi chỉ một trong hai file binding ghi thành công. Trường hợp app không live/không có việc vẫn giữ chế độ yên lặng hợp lệ.
+- Giữ chính sách phiên mới `join --bind` thay receiver trong cùng dự án; phiên cũ đọc không bind và heartbeat không lấy lại quyền. Không thêm watcher, tự retry/elevation hoặc đổi quyền Windows.
+- Hướng dẫn do installer sinh phân biệt lỗi kết nối và không có tin; không cho báo đã chuyển phiên chỉ vì stdout trống. Quyền ghi bị nền tảng từ chối vẫn cần cơ chế cấp quyền phù hợp, không thể vượt qua bằng sửa mã.
+
 ## 2.0.2 — 2026-10-03
 
 - Thêm nút Chat để nhận biết rõ chế độ gửi tin thường; đang có nháp thì cho giữ hoặc hủy rõ ràng. Đổi Công việc thành Danh sách việc, Hội thoại thành Xem tin nhắn.

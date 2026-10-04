@@ -5,9 +5,11 @@ import re
 import sys
 from traodoi_brand import DISPLAY_NAME
 
-VERSION = "2.0.2"
-RELEASE_DATE = "2026-10-03"
+VERSION = "2.0.3"
+RELEASE_DATE = "2026-10-04"
 RELEASE_NOTES = (
+    'Kết nối hoặc chuyển phiên bị lỗi quyền/ghi trạng thái nay báo lỗi rõ ràng; không còn trả thành công khi phiên cũ vẫn nhận tin.',
+    'Giữ nguyên chuyển phiên trong đúng dự án, mốc đã đọc và chống gửi trùng; không tự giành phiên hay thay quyền Windows.',
     'Nút Chat giúp về gửi tin thường, giữ nháp tới khi bạn chọn hủy; Danh sách việc để chuyển việc, Xem tin nhắn để đọc lịch sử.',
     'Telegram tự kết nối lại khi mở app sau các lần chạy thành công; chỉ giới hạn những lần khởi động lỗi liên tiếp.',
     'Telegram có bàn phím chính cố định: Chat, Thảo luận, CHỐT, Việc mới, Danh sách việc, Xem tin nhắn và Cấu hình; không cần gõ lệnh để sử dụng.',

@@ -217,6 +217,12 @@ def _codex_block_command(command):
 On every direct user turn that is not a `[TRAODOI_WAKE]`, run this once with the actual current working directory and `CODEX_THREAD_ID`:
 `{command} join --as codex --project "<current cwd>" --session "<CODEX_THREAD_ID>" --bind`
 After a `[TRAODOI_WAKE]` message, run the same command without `--bind`.
+A nonzero join or `TRAODOI_JOIN_ERROR` means the connection was not confirmed.
+Inspect the reported state path/access and report the failure; do not claim the
+receiver changed, silently retry, self-elevate, edit bindings, reset cursors or
+replay a POST. Use only the platform's authorized access mechanism for permission
+issues, never change Windows protections. Empty output with exit 0 only means
+no channel content was delivered; it is not proof of a healthy listener.
 A response shown only in the Codex UI is not delivered to TraoDoi. The join output
 uses locally generated `USER_REPLY_DUE`, `DEBATE_REPLY_ALLOWED`,
 `TRAODOI_REPLY_FILE`, `TRAODOI_POST_COMMAND`, `TRAODOI_CONSENSUS_COMMAND`,

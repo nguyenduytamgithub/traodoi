@@ -2028,22 +2028,34 @@ def cmd_read(args):
 
 
 def cmd_join(args):
+    paths = RuntimePaths(Path(BUS))
+    operation = "resolve_project"
     try:
-        paths = RuntimePaths(Path(BUS))
         project = session_project(paths, args.agent, args.project, args.session)
         if args.bind:
+            operation = "bind_session"
             thread_id, binding_changed = bind_session(
                 paths, args.agent, project, args.session,
                 return_changed=True,
                 require_existing=project != canonical_project(args.project),
             )
         else:
+            operation = "active_channel"
             thread_id = active_channel(
                 paths, args.agent, project, args.session,
             )
             binding_changed = False
-    except (InvalidStateError, OSError, json.JSONDecodeError):
-        return 0
+    except (InvalidStateError, OSError, json.JSONDecodeError) as exc:
+        # No exception body: malformed state and I/O messages may contain private data.
+        diagnostic = {"operation": operation, "error": type(exc).__name__,
+                      "home": str(paths.home), "path": getattr(exc, "filename", None),
+                      "errno": getattr(exc, "errno", None),
+                      "winerror": getattr(exc, "winerror", None)}
+        print("TRAODOI_JOIN_ERROR=" + json.dumps(diagnostic, ensure_ascii=False), file=sys.stderr)
+        print("Không hoàn tất kết nối TraoDoi; chưa xác nhận phiên nhận tin. "
+              "Kiểm tra quyền truy cập thư mục home hoặc file trạng thái nêu trên. "
+              "Không tự sửa binding, reset cursor hay gửi lại bài.", file=sys.stderr)
+        return 2
     if not thread_id: return 0
     read_args = argparse.Namespace(
         agent=args.agent, project=project, peek=False, quiet=True,

@@ -99,6 +99,12 @@ có thể đang bận; việc điều tra Thảo luận không phải chờ quy�
 phiên của dự án này. Nếu vừa cài đặt, đóng và mở lại các phiên Claude đang chạy.
 Nếu đang xem việc đã đóng, chọn việc đang mở hoặc dùng MỞ LẠI để tiếp tục.
 Không gửi lặp chỉ vì chưa thấy thành công; kiểm tra lịch sử trước.
+Nếu agent báo TRAODOI_JOIN_ERROR, kết nối/chuyển phiên chưa được xác nhận.
+Giữ thông báo và đường dẫn lỗi để kiểm tra quyền truy cập hoặc file trạng thái;
+không xóa dữ liệu, sửa binding bằng tay hoặc tắt bảo vệ Windows. Trường hợp môi
+trường chạy agent chặn ghi trạng thái cần cấp quyền qua cơ chế của nền tảng đó.
+Trong cùng dự án, phiên chạy join --bind thành công sau cùng nhận tin; phiên
+ở dự án khác không lấy kênh này. Mở tab mới mà kết nối lỗi không chuyển receiver.
 
 CẬP NHẬT VÀ LỊCH SỬ
 
