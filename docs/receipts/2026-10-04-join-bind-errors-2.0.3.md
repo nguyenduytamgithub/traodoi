@@ -32,6 +32,19 @@ Báo cáo `traodoi-join-bind-investigation-20261004.md` của phiên `01a106e8-4
 
 Readback lúc 21:28:44+07:00: remembered binding và live registry của Salework đều trỏ phiên **Chào nhé** `01a106e8-418d-7482-9447-f519f81d3449`, kênh `20261004-1934-chao-nhe`, GUI PID 22912. Đây là ảnh chụp trạng thái, không phải chứng minh một lượt đối đáp AI mới.
 
-Máy thật vẫn cài **2.0.2**, build `8af2b0b45e5dc6ed051493fe`. Không cài 2.0.3 vào home thật, không sửa settings/hook/AGENTS live, không dừng GUI hay worker thật. Chưa nghiệm thu lượt Claude/Codex thật trên 2.0.3. Bản vá không cấp quyền vượt sandbox; nếu nền tảng chặn ghi home thì cần cơ chế cấp quyền phù hợp của nền tảng. Chưa thay chính sách cùng dự án: lần `join --bind` thành công sau cùng chọn receiver.
+Ở thời điểm hoàn tất build, máy thật còn cài **2.0.2**, build `8af2b0b45e5dc6ed051493fe`; chưa cài 2.0.3 hoặc sửa settings/hook/AGENTS live. Bản vá không cấp quyền vượt sandbox; nếu nền tảng chặn ghi home thì cần cơ chế cấp quyền phù hợp của nền tảng. Chưa thay chính sách cùng dự án: lần `join --bind` thành công sau cùng chọn receiver.
 
 Kho nguồn đã kiểm là PRIVATE. Chỉ lưu nguồn/test/biên nhận trên nhánh vá private; không công bố source hoặc EXE public, không chạy publisher/current.
+
+## Cài thật theo yêu cầu tiếp theo của chủ dự án
+
+Chủ yêu cầu “cài đi bạn”. Ngày 04/10/2026, đã đóng GUI bằng CloseMainWindow và chờ worker/hook cũ tự thoát. Có một lượt GUI được mở lại trước cài; kiểm tra phát hiện và dừng trước khi chạy Setup. Sau đóng lại, worker giữ khóa thêm thời gian để kết thúc poll rồi tự thoát; không taskkill hay sửa trạng thái Telegram.
+
+- Sao lưu cuối trước cài: `D:/TraoDoi-PhatHanh/backups/upgrade-2.0.3-20261004-233656`, runtime 2.0.2 đã xác minh toàn manifest và **1.041 tệp home** đã đối chiếu hash. Giữ thêm các bản sao lưu trước; không xóa hoặc ghi đè dữ liệu.
+- Chạy đúng Setup hash nêu trên với `/S`, PID 76668, **exit 0 lúc 23:37:14+07:00**. Không chạy publisher hoặc công bố bộ cài lên mạng.
+- Kiểm runtime tại `C:/Users/Admin/AppData/Local/TraoDoi/app`: **2.0.3**, build **546b6a17fa34ad15938def90**, manifest đạt; CLI tự kiểm runtime exit 0. Trước khi mở GUI mới, **16 tệp** lịch sử/tùy chọn/token mã hóa/cấu hình ghép giữ nguyên hash.
+- Mở GUI mới PID **53268**, tiêu đề `ClaudeGPT - MÃI LÀ ANH EM v2.0.3 — salework-auto`. GUI tự sinh worker PID **90488**, đúng parent/path, không mở worker thủ công. Lúc 23:38:49, worker có heartbeat mới, trạng thái **running** sau phản hồi Telegram.
+- Readback 23:39:21: remembered/live binding đồng nhất, Codex `01a106e8-418d-7482-9447-f519f81d3449`, Claude `d0a28865-2416-4802-9140-760637eeb7e4`, kênh `20261004-1934-chao-nhe`, live GUI PID 53268. Không rebind phiên Salework hoặc gửi tin thử vào công việc thật.
+- Chứng cứ riêng: `.local-test/telegram-v2/upgrade-2.0.3/{backup,setup,preservation,processes,bindings}.json`.
+
+Đã xác minh cài đặt, GUI, bảo toàn dữ liệu, trạng thái kết nối Telegram và mapping phiên. Chưa thực hiện một lượt đối đáp mới của Claude/Codex hay gửi nhận thử từ điện thoại trên 2.0.3; không coi heartbeat/mapping là bằng chứng thay thế lượt đó.
