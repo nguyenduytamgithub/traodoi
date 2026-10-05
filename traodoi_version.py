@@ -5,9 +5,13 @@ import re
 import sys
 from traodoi_brand import DISPLAY_NAME
 
-VERSION = "2.0.7"
+VERSION = "2.0.8"
 RELEASE_DATE = "2026-10-05"
 RELEASE_NOTES = (
+    'Listener Claude đã gắn chờ app mở lại trong thời hạn hook, kiểm lại đúng phiên và giữ biên nhận chống wake trùng.',
+    'Lời nhắn trực tiếp trên Claude Desktop được xác minh sau khi transcript ghi đúng lượt, trước tool đầu tiên hoặc tại Stop.',
+    'Hook cũ không lấy lại phiên từ lượt mới; tin nền, lịch, subagent và metadata thiếu không tự chuyển kết nối.',
+    'Log worktree và compose nêu đúng dự án gốc cùng lý do app vắng mặt hoặc heartbeat cũ.',
     'Tự kết nối Codex chỉ áp dụng khi app đúng dự án đang mở; dự án khác không bị báo lỗi TraoDoi hay đổi liên kết.',
     'Giữ kết nối ngay từ lời chào, chuyển phiên trong cùng repository và báo lỗi thật khi yêu cầu kết nối chủ động.',
     'Mỗi nhiệm vụ CHỐT/review chỉ đánh thức Claude một lần ở cùng mốc; tin mới và vòng sửa mới vẫn đánh thức.',

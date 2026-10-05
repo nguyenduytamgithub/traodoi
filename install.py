@@ -165,7 +165,7 @@ def merge_claude_command(raw, command, *, remove=False):
     hooks = data.setdefault("hooks", {})
     if not isinstance(hooks, dict):
         _fail("Cấu hình Claude có trường hooks sai kiểu", "đổi hooks thành JSON object")
-    for event in ("SessionStart", "Stop", "UserPromptSubmit"):
+    for event in ("SessionStart", "Stop", "UserPromptSubmit", "PreToolUse"):
         groups = hooks.get(event, [])
         if not isinstance(groups, list):
             _fail(f"Cấu hình Claude có hooks.{event} sai kiểu", "đổi mục này thành JSON array")

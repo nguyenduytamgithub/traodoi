@@ -1,5 +1,13 @@
 # Thay đổi phiên bản
 
+## 2.0.8 — 2026-10-05
+
+- Giữ listener Claude của đúng phiên đã gắn khi GUI mất heartbeat hoặc app state tạm vắng; chờ trong thời hạn hook, kiểm lại ownership và đọc tin khi app trở lại. Khôi phục biên nhận qua bước kênh rỗng khi GUI khởi động để không wake trùng.
+- Claude Desktop ghi user row sau UserPromptSubmit: lưu tạm identity không có body, rồi xác minh đúng session/prompt/transcript tại PreToolUse; Stop hỗ trợ lượt không gọi tool. Lượt mới vô hiệu hóa pending cũ; metadata nguồn vẫn là điều kiện bắt buộc.
+- Handover human theo thứ tự submit, kiểm trong transaction để hook cũ không vượt phiên mới hoặc explicit bind. Không đổi quyền CHỐT, review, snapshot, cursor hay quota POST.
+- Resolve dự án đã sở hữu cả khi app offline để log worktree và compose báo đúng app_missing/heartbeat_stale của dự án gốc. Không thêm bind hoặc tự chọn dự án khác.
+- Điều tra GUI ngừng heartbeat ngày 05/10 chưa đủ bằng chứng kết luận crash/đóng cưỡng bức/treo; bản này không tuyên bố đã sửa nguyên nhân GUI ngừng hoạt động.
+
 ## 2.0.7 — 2026-10-05
 
 - Tách `join --auto-bind` dùng cho lượt người dùng thường khỏi `join --bind` chủ động. Không có app phù hợp hoặc heartbeat đã cũ thì tự kiểm tra kết thúc yên lặng, không tạo state/lock hay đổi binding/cursor.

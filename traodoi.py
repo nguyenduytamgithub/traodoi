@@ -40,12 +40,12 @@ from traodoi_version import VERSION, window_title
 from traodoi_review import ITERATIVE_GUIDANCE, iterative_pending, iterative_state, review_pending
 from traodoi_suffixes import SuffixControls, append_suffix
 from traodoi_owner import chat_payload, decision_payload
-from traodoi_bridge import (InvalidStateError, QueueResult, RuntimePaths,
+from traodoi_bridge import (ClaudeWake, InvalidStateError, QueueResult, RuntimePaths,
     acknowledge_project_focus, active_channel, app_is_live, bind_session, bound_channel, canonical_project,
     channel_message_count, claude_wake_baseline, cleanup_project_focus_acks,
     clear_project_window_owner,
     consume_project_focus_requests,
-    listener_status, project_window_lock, queue_codex_once,
+    listener_status, owned_channel, project_window_lock, queue_codex_once,
     read_project_window_owner, remembered_project, report_cursor_key, request_project_focus,
     save_claude_wake, session_lock, session_project, touch_app, wait_for_project_focus_ack, wait_for_unread,
     unread_reports, write_mapping_atomic, write_project_window_owner)
@@ -903,6 +903,13 @@ def cmd_compose(args):
     project = session_project(paths, args.agent, args.project, args.session)
     thread = active_channel(paths, args.agent, project, args.session)
     if not thread:
+        unavailable = []
+        bound_channel(paths, args.agent, project, args.session,
+                      trace=lambda phase, **fields: unavailable.append(fields))
+        reason = unavailable[-1].get('reason') if unavailable else None
+        if reason in {'app_missing', 'heartbeat_stale'}:
+            raise SystemExit('Không xin được lượt chủ động: app đang không sống '
+                             f'({reason}); project={project}. Mở lại app đúng dự án rồi chạy join.')
         raise SystemExit('Không xin được lượt chủ động: app/phiên/dự án chưa kết nối đúng hoặc đã ngừng hoạt động.')
     with _thread_write_transaction(thread):
         state = fold(_read_events(thread))
@@ -2164,6 +2171,7 @@ def _hook_error_fields(exc):
 
 def cmd_hook(args):
     identity = {}
+    prompt_guard = ExitStack()
     wait_reason = "wait_ended"
     def trace(phase, **fields):
         nonlocal wait_reason
@@ -2188,6 +2196,10 @@ def cmd_hook(args):
         identity.update(project=project, session=session, event=event)
         trace("input", stop_hook_active=bool(payload.get("stop_hook_active")))
         paths = RuntimePaths(Path(BUS))
+        if payload.get('agent_id'):
+            return finish('subagent')
+        from traodoi_prompt import prompt_handover
+        handover = prompt_guard.enter_context(prompt_handover(paths, payload))
         if _is_scheduled_session(paths, project, session):
             return finish("scheduled")
         prompt = payload.get("prompt")
@@ -2198,8 +2210,7 @@ def cmd_hook(args):
                 return finish("scheduled")
             if prompt.lstrip().startswith(("<task-notification>", "[TRAODOI_WAKE]")):
                 return finish("background_prompt")
-            from traodoi_prompt import claude_prompt_origin
-            origin = claude_prompt_origin(payload)
+            origin = handover['origin'] if handover else 'unknown'
             trace("prompt_origin", origin=origin)
             if origin == "background":
                 return finish("background_prompt")
@@ -2207,38 +2218,52 @@ def cmd_hook(args):
                 print(json.dumps({"hookSpecificOutput": {
                     "hookEventName": "UserPromptSubmit",
                     "additionalContext": "TraoDoi chưa xác minh được nguồn của lượt này; "
-                    "chưa tự đổi phiên nhận tin. Không tự thêm --bind để bỏ qua kiểm tra. "
+                    "sẽ kiểm lại đúng lượt sau khi Claude ghi transcript, trước tool đầu tiên hoặc khi dừng. "
+                    "Chưa tự đổi phiên nhận tin. Không tự thêm --bind để bỏ qua kiểm tra. "
                     "Lệnh join --bind chỉ dùng khi chủ trực tiếp yêu cầu kết nối phiên."}},
                     ensure_ascii=False))
                 return finish("prompt_origin_unknown")
             direct_prompt = True
-        resolved = session_project(paths, "claude", project, session, for_bind=direct_prompt)
+        deferred = bool(handover and handover.get('deferred'))
+        if deferred:
+            trace('prompt_origin', origin=handover['origin'], deferred=True)
+            if handover['origin'] != 'human':
+                return finish('background_prompt')
+            direct_prompt = True
+        if event == 'PreToolUse' and not deferred:
+            return finish('no_pending_prompt')
+        resolved = (handover['project'] if direct_prompt and handover else
+                    session_project(paths, "claude", project, session, for_bind=direct_prompt))
         if resolved != canonical_project(project):
             original = project
             project = resolved
             identity["project"] = project
             trace("project_resolved", hook_cwd=original)
-        if event == "UserPromptSubmit":
-            if not isinstance(prompt, str) or not prompt.strip():
+        if event == "UserPromptSubmit" or deferred:
+            if not deferred and (not isinstance(prompt, str) or not prompt.strip()):
                 return finish("empty_prompt")
-            if prompt.lstrip().startswith("<scheduled-task "):
-                _remember_scheduled_session(paths, project, session)
-                return finish("scheduled")
             if _is_scheduled_session(paths, project, session):
                 return finish("scheduled")
             # Claude also invokes UserPromptSubmit for background completions and
             # Stop feedback. Those are not a human choosing this window again.
-            if prompt.lstrip().startswith(("<task-notification>", "[TRAODOI_WAKE]")):
+            if not deferred and prompt.lstrip().startswith(("<task-notification>", "[TRAODOI_WAKE]")):
                 return finish("background_prompt")
             # A direct prompt proves which Claude session the user is actively
             # using. Refresh a stale persisted binding here so this same turn's
             # Stop hook can arm the listener. Stop itself stays exact-owner-only
             # below, preventing a delayed hook from an old session taking over.
             channel, changed = bind_session(paths, "claude", project, session,
-                                           return_changed=True)
+                return_changed=True, **({'expected_owner': handover['expected_owner'],
+                                        'submitted_ns': handover['submitted_ns']} if handover else {}))
             if channel is None:
                 return finish("prompt_no_channel")
             trace("connected", channel=channel, changed=changed)
+            if deferred and event == 'Stop':
+                if channel:
+                    save_claude_wake(paths, project, session,
+                                    ClaudeWake(channel, channel_message_count(paths, channel)))
+                notify_join()
+                return finish('prompt_deferred_wake', 2)
             read_args = argparse.Namespace(
                 agent="claude", project=project, peek=True, quiet=True,
                 thread=channel, full=changed, advisory=True,
@@ -2261,11 +2286,12 @@ def cmd_hook(args):
                 )
             print(json.dumps({
                 "hookSpecificOutput": {
-                    "hookEventName": "UserPromptSubmit",
+                    "hookEventName": event,
                     "additionalContext": advisory,
                 }
             }, ensure_ascii=False))
             return finish("prompt_complete")
+        prompt_guard.close()  # Never hold the prompt lock during an idle listener wait.
         # The short synchronous SessionStart hook must not block task startup.
         # Its separately installed --listen peer owns the long async wait below.
         if event == "SessionStart" and not args.listen:
@@ -2276,8 +2302,11 @@ def cmd_hook(args):
         if _is_scheduled_session(paths, project, session):
             return finish("scheduled")
         channel = bound_channel(paths, "claude", project, session, trace=trace)
+        initially_unavailable = channel is None
         if channel is None:
-            return finish("unbound")
+            channel = owned_channel(paths, "claude", project, session)
+            if channel is None:
+                return finish("unbound")
         if event not in ("SessionStart", "Stop"):
             return finish("unsupported_event")
         active_stop = event == "Stop" and payload.get("stop_hook_active")
@@ -2288,7 +2317,7 @@ def cmd_hook(args):
         wake = wait_for_unread(paths, project, session, timeout=args.timeout, after=baseline,
                            exclusive=True, channel=channel,
                            should_continue=lambda: not _is_scheduled_session(paths, project, session),
-                           trace=trace)
+                           trace=trace, recover_baseline=bool(active_stop and initially_unavailable and not channel))
         if wake:
             if (_is_scheduled_session(paths, project, session)
                     or active_channel(paths, "claude", project, session) != wake.channel):
@@ -2309,6 +2338,8 @@ def cmd_hook(args):
             notify_join()
             return finish("exception", 2)
         return finish("exception")
+    finally:
+        prompt_guard.close()
     return finish(wait_reason)
 
 

@@ -71,7 +71,7 @@ class HookDiagnosticsTests(unittest.TestCase):
         binding = next(row for row in rows if row['phase'] == 'unbound')
         self.assertEqual('heartbeat_stale', binding['reason'])
         self.assertGreater(binding['heartbeat_age'], 30)
-        self.assertEqual('unbound', rows[-1]['reason'])
+        self.assertEqual('timeout', rows[-1]['reason'])
 
     def test_exception_from_wait_is_logged_without_exception_message(self):
         with patch.object(traodoi, 'wait_for_unread', side_effect=OSError(5, 'PRIVATE_ERROR_SENTINEL')):

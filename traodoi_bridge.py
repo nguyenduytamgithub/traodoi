@@ -126,22 +126,25 @@ def _git_common_dir(project):
 
 
 def session_project(paths, agent, project, session, *, for_bind=False):
-    """Resolve one live Git project; background reads require existing ownership."""
+    """Resolve one Git project; only direct binds may select a new live owner."""
     original = _current_project(project)
     if _app_live(_read_app(paths, original)):
         return original  # An explicitly opened worktree has its own project scope.
+    bindings = _read_bindings(paths)["projects"]
+    if not for_bind and original in bindings:
+        return original  # An offline exact project must not borrow another binding.
     common = _git_common_dir(original)
     if not common or agent not in {"claude", "codex"} or not session:
         return original
     candidates = []
-    for candidate, sessions in _read_bindings(paths)["projects"].items():
+    for candidate, sessions in bindings.items():
         if candidate == original or (not for_bind and sessions.get(f"{agent}_session") != session):
             continue
         try:
             candidate = _current_project(candidate)
-            live = (_app_live(_read_app(paths, candidate)) if for_bind else
-                    bound_channel(paths, agent, candidate, session) is not None)
-            if live and _git_common_dir(candidate) == common:
+            eligible = (_app_live(_read_app(paths, candidate)) if for_bind else
+                        owned_channel(paths, agent, candidate, session) is not None)
+            if eligible and _git_common_dir(candidate) == common:
                 candidates.append(candidate)
         except (InvalidStateError, OSError, ValueError):
             continue
@@ -243,7 +246,7 @@ def touch_app(paths, project, channel, *, pid=None, now=None):
 
 
 def bind_session(paths, agent, project, session, *, now=None, return_changed=False,
-                 require_existing=False, trace=None):
+                 require_existing=False, trace=None, expected_owner=..., submitted_ns=None):
     if agent not in {"claude", "codex"} or not session:
         return (None, False) if return_changed else None
     canonical = str(_project(project))
@@ -253,11 +256,33 @@ def bind_session(paths, agent, project, session, *, now=None, return_changed=Fal
             _notify_hook_trace(trace, "unbound", reason="heartbeat_stale" if state else "app_missing")
             return (None, False) if return_changed else None
         session_key = f"{agent}_session"
+        handover_file = paths.home / 'prompt_handovers' / paths.app_file(canonical).name
+        owner_matches = expected_owner is ... or state.get(session_key) == expected_owner
+        if submitted_ns is not None:
+            if agent != 'claude' or type(submitted_ns) is not int or submitted_ns <= 0:
+                return (None, False) if return_changed else None
+            previous = read_mapping(handover_file)
+            if (previous.get('session') == state.get(session_key)
+                    and type(previous.get('submitted_ns')) is int):
+                if submitted_ns <= previous['submitted_ns']:
+                    return (None, False) if return_changed else None
+                # A newer verified human may follow an older verified human,
+                # even if both captured the same owner before either completed.
+                if previous.get('kind') == 'human':
+                    owner_matches = True
+        if not owner_matches:
+            return (None, False) if return_changed else None
         if require_existing and state.get(session_key) != session:
             return (None, False) if return_changed else None
         changed = state.get(session_key) != session
         state["project"] = canonical
         state[session_key] = session
+        if agent == 'claude':
+            if submitted_ns is not None:
+                write_mapping_atomic(handover_file, dict(session=session, submitted_ns=submitted_ns, kind='human'))
+            else:
+                # Fence even same-session reconnects and owner A -> B -> A.
+                write_mapping_atomic(handover_file, dict(session=session, submitted_ns=time.time_ns(), kind='manual'))
         _remember_binding(paths, canonical, state.get("claude_session"), state.get("codex_session"))
         write_mapping_atomic(paths.app_file(canonical), state)
         channel = state["channel"]
@@ -277,6 +302,20 @@ def bound_channel(paths, agent, project, session, *, now=None, trace=None):
                                if state else None))
         return None
     return state["channel"]
+
+
+def owned_channel(paths, agent, project, session):
+    """Remembered listener scope, even offline; never authorizes delivery or bind."""
+    if agent not in {"claude", "codex"} or not session:
+        return None
+    canonical = _current_project(project)
+    sessions = _read_bindings(paths)["projects"].get(canonical, {})
+    if sessions.get(f"{agent}_session") != session:
+        return None
+    state = _read_app(paths, canonical)
+    if state and state.get(f"{agent}_session") != session:
+        return None
+    return state.get("channel", "")
 
 def active_channel(paths, agent, project, session, *, now=None):
     return bound_channel(paths, agent, project, session, now=now) or None
@@ -658,13 +697,20 @@ def _notify_hook_trace(trace, phase, **fields):
 
 def wait_for_unread(paths, project, session, *, timeout=32390, interval=2,
                     after=0, exclusive=False, channel=None,
-                    should_continue=None, trace=None):
+                    should_continue=None, trace=None, recover_baseline=False):
     holder = session_lock(paths, session) if exclusive else None
     if exclusive and holder is None:
         _notify_hook_trace(trace, "lock_busy")
         return False
     deadline = time.monotonic() + timeout
     read_failures = 0
+    unavailable = None
+    def availability_trace(phase, **fields):
+        nonlocal unavailable
+        signature = (phase, fields.get("reason"), fields.get("app_pid"))
+        if signature != unavailable:
+            _notify_hook_trace(trace, phase, **fields)
+        unavailable = signature
     try:
         if holder:
             _notify_hook_trace(trace, "lock_acquired")
@@ -674,13 +720,28 @@ def wait_for_unread(paths, project, session, *, timeout=32390, interval=2,
                 if should_continue is not None and not should_continue():
                     _notify_hook_trace(trace, "scheduled")
                     return False
-                current = bound_channel(paths, "claude", project, session, trace=trace)
+                current = bound_channel(paths, "claude", project, session, trace=availability_trace)
                 if current is None:
-                    return False
+                    if owned_channel(paths, "claude", project, session) is None:
+                        return False
+                    recover_baseline = True
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        _notify_hook_trace(trace, "timeout")
+                        return False
+                    time.sleep(min(interval, remaining))
+                    continue
+                if unavailable is not None:
+                    _notify_hook_trace(trace, "app_resumed", channel=current)
+                    unavailable = None
                 if channel is not None and current != channel:
                     _notify_hook_trace(trace, "channel_changed", channel=current)
                     after = 0
                 channel = current
+                if current and recover_baseline:
+                    after = max(after, claude_wake_baseline(paths, project, session, current,
+                        fallback=channel_message_count(paths, current), missing=0))
+                    recover_baseline = False
                 # Freeze the triggering revision before releasing the lock.
                 upto = _unread_upto(paths, "claude", current) if current else 0
                 pending = _pending_review(paths, "claude", current) if current else None
