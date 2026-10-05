@@ -57,11 +57,15 @@ class HookWorktreeTests(unittest.TestCase):
         self.assertIn('USER_REPLY_DUE=YES', output.getvalue())
         self.assertIn('Fixture', output.getvalue())
 
-    def test_new_session_in_same_worktree_cannot_take_parent_binding(self):
+    def test_new_session_in_worktree_requires_direct_prompt_to_take_parent(self):
         before = self.paths.bindings_file.read_bytes()
-        self.assertEqual((0, '', ''), self.hook(session='another-session', event='UserPromptSubmit', prompt='Hi'))
         self.assertEqual((0, '', ''), self.hook(session='another-session'))
         self.assertEqual(before, self.paths.bindings_file.read_bytes())
+        code, output, error = self.hook(session='another-session', event='UserPromptSubmit', prompt='Hi')
+        self.assertEqual((0, ''), (code, error))
+        self.assertIn('TRAODOI_CONNECTION=', output)
+        self.assertEqual('work', bridge.bound_channel(self.paths, 'claude', self.home, 'another-session'))
+        self.assertEqual((0, '', ''), self.hook(session='session'))
 
     def test_unrelated_nested_repo_cannot_reuse_same_session(self):
         other = self.home / 'unrelated'
@@ -98,11 +102,11 @@ class HookWorktreeTests(unittest.TestCase):
         bridge.bind_session(self.paths, 'claude', second, 'session')
         self.assertEqual((0, '', ''), self.hook())
 
-    def test_join_does_not_borrow_other_agent_binding(self):
+    def test_nonbinding_join_does_not_borrow_other_agent_binding(self):
         output = io.StringIO()
         with redirect_stdout(output):
             self.assertEqual(0, traodoi.main(['--home', str(self.home), 'join', '--as', 'codex',
-                '--project', str(self.worktree), '--session', 'session', '--bind']))
+                '--project', str(self.worktree), '--session', 'session']))
         self.assertEqual('', output.getvalue())
         bridge.bind_session(self.paths, 'codex', self.home, 'session')
         with redirect_stdout(output):
@@ -124,21 +128,21 @@ class HookWorktreeTests(unittest.TestCase):
             self.git('-C', str(self.home), 'worktree', 'add', '--detach', str(worktree))
             self.assertEqual(2, self.hook(project=worktree)[0])
 
-    def replace_owner_after_resolution(self, *args):
-        resolved = bridge.session_project(*args)
+    def replace_owner_after_resolution(self, *args, **kwargs):
+        resolved = bridge.session_project(*args, **kwargs)
         bridge.bind_session(self.paths, 'claude', self.home, 'new-owner')
         return resolved
 
-    def test_prompt_fallback_cannot_reclaim_owner_changed_during_resolution(self):
+    def test_stop_fallback_cannot_reclaim_owner_changed_during_resolution(self):
         with patch.object(traodoi, 'session_project', side_effect=self.replace_owner_after_resolution):
-            self.assertEqual((0, '', ''), self.hook(event='UserPromptSubmit', prompt='Hi'))
+            self.assertEqual((0, '', ''), self.hook())
         self.assertEqual('work', bridge.bound_channel(self.paths, 'claude', self.home, 'new-owner'))
 
-    def test_join_fallback_cannot_reclaim_owner_changed_during_resolution(self):
+    def test_nonbinding_join_cannot_reclaim_owner_changed_during_resolution(self):
         output = io.StringIO()
         with patch.object(traodoi, 'session_project', side_effect=self.replace_owner_after_resolution), redirect_stdout(output):
             self.assertEqual(0, traodoi.main(['--home', str(self.home), 'join', '--as', 'claude',
-                '--project', str(self.worktree), '--session', 'session', '--bind']))
+                '--project', str(self.worktree), '--session', 'session']))
         self.assertEqual('', output.getvalue())
         self.assertEqual('work', bridge.bound_channel(self.paths, 'claude', self.home, 'new-owner'))
 

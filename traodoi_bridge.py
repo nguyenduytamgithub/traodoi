@@ -125,8 +125,8 @@ def _git_common_dir(project):
     return None
 
 
-def session_project(paths, agent, project, session):
-    """Follow only a unique, already-owned live project across the same Git repo."""
+def session_project(paths, agent, project, session, *, for_bind=False):
+    """Resolve one live Git project; background reads require existing ownership."""
     original = _current_project(project)
     if _app_live(_read_app(paths, original)):
         return original  # An explicitly opened worktree has its own project scope.
@@ -135,11 +135,13 @@ def session_project(paths, agent, project, session):
         return original
     candidates = []
     for candidate, sessions in _read_bindings(paths)["projects"].items():
-        if candidate == original or sessions.get(f"{agent}_session") != session:
+        if candidate == original or (not for_bind and sessions.get(f"{agent}_session") != session):
             continue
         try:
-            if (bound_channel(paths, agent, candidate, session) is not None
-                    and _git_common_dir(candidate) == common):
+            candidate = _current_project(candidate)
+            live = (_app_live(_read_app(paths, candidate)) if for_bind else
+                    bound_channel(paths, agent, candidate, session) is not None)
+            if live and _git_common_dir(candidate) == common:
                 candidates.append(candidate)
         except (InvalidStateError, OSError, ValueError):
             continue

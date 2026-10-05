@@ -51,6 +51,9 @@ kết nối và đọc trao đổi đang chờ ngay trong lượt đó, không c
 Thông báo tác vụ nền ở phiên cũ không chuyển kết nối. Nếu bạn chủ động nhắn lại
 phiên cũ thì phiên đó nhận kết nối trở lại. Chuyển kết nối không tự hủy thao tác
 đang chạy ở cửa sổ cũ hoặc cho phép chạy lại CHỐT đã đọc.
+Nếu agent đang ở worktree cùng repository, lời chào cũng nối được với app duy nhất
+đang mở của repository đó. Nếu app mở ngay tại worktree, kết nối theo app đó;
+nếu có nhiều app cùng repository và không có đích chính xác, hệ thống không tự đoán.
 Quyền truy cập của Codex/Claude vẫn phải cho phép ghi thư mục dữ liệu TraoDoi.
 Nếu dùng Codex Full access, chọn chế độ đó trước lời chào đầu tiên; bộ cài không
 tự sửa chính sách quyền, sandbox hoặc bảo vệ Windows.

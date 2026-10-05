@@ -1,5 +1,11 @@
 # Thay đổi phiên bản
 
+## 2.0.5 — 2026-10-05
+
+- Lời chào/tin trực tiếp của Claude hoặc Codex `join --bind` trong worktree được chọn duy nhất một app đang mở cùng Git repository, kể cả khi session mới chưa giữ binding. Không phụ thuộc tin chưa đọc; binding bền vững vẫn ghi trước khi đọc nội dung.
+- App mở ngay tại worktree vẫn được ưu tiên. Nhiều đích cùng repository thì không đoán; repository khác hoặc app stale không nhận. Stop/SessionStart/compose/join không bind và thông báo nền vẫn chỉ theo session hiện đang sở hữu.
+- Giữ lịch sử, cursor, quyền CHỐT/review và chống gửi trùng. Không thêm registry, service hoặc thao tác thủ công để chọn lại phiên.
+
 ## 2.0.4 — 2026-10-05
 
 - Sửa Claude UserPromptSubmit nhận thông báo tác vụ nền/TRAODOI_WAKE như lời chủ: các thông báo này không còn bind lại phiên cũ. Lời chào thật trong cửa sổ mới hoặc cũ vẫn đổi receiver cùng dự án như trước.

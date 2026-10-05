@@ -5,9 +5,11 @@ import re
 import sys
 from traodoi_brand import DISPLAY_NAME
 
-VERSION = "2.0.4"
+VERSION = "2.0.5"
 RELEASE_DATE = "2026-10-05"
 RELEASE_NOTES = (
+    'Tin trực tiếp trong worktree kết nối ngay với app duy nhất cùng repository, kể cả khi phiên cũ đang giữ kết nối hoặc không có tin chưa đọc.',
+    'Thông báo nền chỉ theo phiên đã gắn; không tự chọn khi có nhiều dự án cùng repository đang mở, không lấy kết nối của repository khác.',
     'Chào một lần trong phiên mới cùng dự án để kết nối; xác nhận rõ phiên nhận tin và đọc trao đổi đang chờ ngay trong lượt đó.',
     'Thông báo tác vụ nền hoặc đánh thức ở phiên Claude cũ không còn giành lại kết nối; nhắn trực tiếp vào phiên cũ vẫn chuyển về như trước.',
     'Kết nối hoặc chuyển phiên bị lỗi quyền/ghi trạng thái nay báo lỗi rõ ràng; không còn trả thành công khi phiên cũ vẫn nhận tin.',
@@ -48,7 +50,7 @@ RELEASE_NOTES = (
     'Giữ nội dung trao đổi và người được giao việc; không tự chèn lặp hậu tố, không thêm khi tắt.',
 
     "Giữ liên kết của đúng phiên khi Claude chuyển vào worktree cùng repository; hook và join tiếp tục nhận việc của dự án đã ghép.",
-    "Không ghép phiên mới, repository khác hoặc nhiều dự án trùng quyền; cửa sổ dự án riêng vẫn được ưu tiên.",
+    "Không ghép repository khác hoặc tự chọn khi nhiều app cùng repository đang mở; cửa sổ dự án riêng vẫn được ưu tiên.",
     "Nhật ký vòng đời hook giúp xác định lý do ngừng chờ và lỗi phát sinh.",
     "Ghi thời điểm, tiến trình, khóa và lý do thoát; không ghi nội dung prompt hay trao đổi.",
     "Claude nhận tin đến giữa lượt ngay khi kết thúc, không phải chờ có thêm tin mới.",

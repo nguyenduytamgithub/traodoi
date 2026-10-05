@@ -8,7 +8,54 @@ import tempfile
 import time
 from datetime import datetime, timezone
 
-from traodoi_bridge import RuntimePaths, append_jsonl, read_mapping, session_lock, touch_app
+from traodoi_bridge import RuntimePaths, append_jsonl, bind_session, canonical_project, read_mapping, session_lock, touch_app
+
+
+def check_worktree_handover(executable, root):
+    project = root / 'git project'
+    worktree = root / 'linked worktree'
+    def git(*args):
+        subprocess.run(['git', *map(str, args)], check=True, capture_output=True,
+                       creationflags=subprocess.CREATE_NO_WINDOW)
+    git('init', project)
+    git('-C', project, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+        'commit', '--allow-empty', '-m', 'fixture')
+    git('-C', project, 'worktree', 'add', '--detach', worktree)
+    paths = RuntimePaths(root / 'worktree-bus')
+    touch_app(paths, project, '')
+    command = [str(executable), '--home', str(paths.home)]
+    def run(*args, payload=None):
+        result = subprocess.run([*command, *args], input=payload, capture_output=True,
+            encoding='utf-8', timeout=12, cwd=worktree, creationflags=subprocess.CREATE_NO_WINDOW)
+        assert result.returncode == 0, (result.returncode, result.stderr)
+        return result.stdout + result.stderr
+    results = []
+    for agent in ('claude', 'codex'):
+        bind_session(paths, agent, project, 'old')
+        if agent == 'claude':
+            out = run('hook', payload=json.dumps(dict(cwd=str(worktree), session_id='new',
+                       hook_event_name='UserPromptSubmit', prompt='chào nhé')))
+        else:
+            out = run('join', '--as', agent, '--project', str(worktree), '--session', 'new', '--bind')
+        assert 'TRAODOI_CONNECTION=' in out
+        for _ in range(3):
+            touch_app(paths, project, '')
+            assert read_mapping(paths.app_file(project))[agent + '_session'] == 'new'
+            assert read_mapping(paths.bindings_file)['projects'][canonical_project(project)][agent + '_session'] == 'new'
+        assert not run('join', '--as', agent, '--project', str(worktree), '--session', 'old')
+        results.append(dict(agent=agent, case='direct-worktree-no-unread-persistent', result='pass'))
+    before = paths.bindings_file.read_bytes()
+    assert not run('hook', payload=json.dumps(dict(cwd=str(worktree), session_id='old',
+        hook_event_name='UserPromptSubmit', prompt='<task-notification>finished</task-notification>')))
+    assert before == paths.bindings_file.read_bytes()
+    second = root / 'second live worktree'
+    git('-C', project, 'worktree', 'add', '--detach', second)
+    touch_app(paths, second, '')
+    before = paths.bindings_file.read_bytes()
+    assert not run('join', '--as', 'claude', '--project', str(worktree), '--session', 'other', '--bind')
+    assert before == paths.bindings_file.read_bytes()
+    results.append(dict(case='worktree-background-and-ambiguity-refused', result='pass'))
+    return results
 
 
 def check(executable, root):
@@ -126,6 +173,7 @@ def check(executable, root):
                 run('join', '--as', agent, '--project', str(project), '--session', session, '--bind')
             assert read_mapping(paths.app_file(project))[agent + '_session'] == session
             results.append(dict(agent=agent, first=first, case='handover-and-background', result='pass'))
+    results.extend(check_worktree_handover(executable, root))
     return dict(version=manifest['version'], build_id=manifest['build_id'], cases=results)
 
 

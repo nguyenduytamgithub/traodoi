@@ -2047,13 +2047,12 @@ def cmd_join(args):
     paths = RuntimePaths(Path(BUS))
     operation = "resolve_project"
     try:
-        project = session_project(paths, args.agent, args.project, args.session)
+        project = session_project(paths, args.agent, args.project, args.session, for_bind=args.bind)
         if args.bind:
             operation = "bind_session"
             thread_id, binding_changed = bind_session(
                 paths, args.agent, project, args.session,
                 return_changed=True,
-                require_existing=project != canonical_project(args.project),
             )
         else:
             operation = "active_channel"
@@ -2168,15 +2167,17 @@ def cmd_hook(args):
         paths = RuntimePaths(Path(BUS))
         if _is_scheduled_session(paths, project, session):
             return finish("scheduled")
-        resolved = session_project(paths, "claude", project, session)
-        require_existing = resolved != canonical_project(project)
-        if require_existing:
+        prompt = payload.get("prompt")
+        direct_prompt = (event == "UserPromptSubmit" and isinstance(prompt, str)
+                         and bool(prompt.strip()) and not prompt.lstrip().startswith(
+                             ("<scheduled-task ", "<task-notification>", "[TRAODOI_WAKE]")))
+        resolved = session_project(paths, "claude", project, session, for_bind=direct_prompt)
+        if resolved != canonical_project(project):
             original = project
             project = resolved
             identity["project"] = project
             trace("project_resolved", hook_cwd=original)
         if event == "UserPromptSubmit":
-            prompt = payload.get("prompt")
             if not isinstance(prompt, str) or not prompt.strip():
                 return finish("empty_prompt")
             if prompt.lstrip().startswith("<scheduled-task "):
@@ -2193,8 +2194,7 @@ def cmd_hook(args):
             # Stop hook can arm the listener. Stop itself stays exact-owner-only
             # below, preventing a delayed hook from an old session taking over.
             channel, changed = bind_session(paths, "claude", project, session,
-                                           return_changed=True,
-                                           require_existing=require_existing)
+                                           return_changed=True)
             if channel is None:
                 return finish("prompt_no_channel")
             trace("connected", channel=channel, changed=changed)
