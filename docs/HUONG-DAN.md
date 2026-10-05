@@ -46,6 +46,14 @@ phiên đó đã kết nối; hãy tương tác trực tiếp trong phiên đún
 Khi cửa sổ dự án trong app đang mở, bạn có thể chào Claude/Codex trước
 hoặc gửi tin đầu tiên trong app trước. App nhớ phiên và chờ công việc đầu tiên;
 không cần tạo một việc trống hoặc chào lại chỉ vì chưa có việc.
+Để đổi cửa sổ: mở phiên mới đúng dự án, gửi một lời chào. Phiên mới xác nhận
+kết nối và đọc trao đổi đang chờ ngay trong lượt đó, không cần chọn để phiên cũ làm.
+Thông báo tác vụ nền ở phiên cũ không chuyển kết nối. Nếu bạn chủ động nhắn lại
+phiên cũ thì phiên đó nhận kết nối trở lại. Chuyển kết nối không tự hủy thao tác
+đang chạy ở cửa sổ cũ hoặc cho phép chạy lại CHỐT đã đọc.
+Quyền truy cập của Codex/Claude vẫn phải cho phép ghi thư mục dữ liệu TraoDoi.
+Nếu dùng Codex Full access, chọn chế độ đó trước lời chào đầu tiên; bộ cài không
+tự sửa chính sách quyền, sandbox hoặc bảo vệ Windows.
 Mỗi dự án có một việc đang hoạt động; các việc đã đóng vẫn nằm trong lịch sử.
 
 GỬI YÊU CẦU VÀ THẢO LUẬN

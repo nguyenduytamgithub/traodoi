@@ -335,6 +335,8 @@ def context_banner(state):
         "  Chi duoc bo dau o: ten file, ten ham, cau lenh, log, SHA, so lieu.",
         "",
         "  NGHĨA VỤ TRẢ LỜI:",
+        "  Phiên đã kết nối tiếp nhận tin cần trả lời ngay trong lượt này; không hỏi chọn phiên mới hay cũ.",
+        "  Không ACK thay phản hồi cho câu hỏi/bằng chứng mới cần xử lý; không chờ chủ nhắc đọc tin lần hai.",
         "  Windows: launcher powershell.exe -NoProfile -NonInteractive -EncodedCommand "
         "chạy PowerShell từ cả Git Bash và PowerShell; không tự đổi cú pháp hoặc giải mã để chạy lại.",
         "  Ghi nội dung UTF-8 vào TRAODOI_REPLY_FILE bằng công cụ ghi file, không nhúng vào shell.",
@@ -2027,6 +2029,20 @@ def cmd_read(args):
     return _deliver_read(read_args)
 
 
+def _connection_notice(agent, project, session, channel, changed):
+    """Binding receipt only: never an execution or historical authority grant."""
+    receipt = dict(agent=agent, project=project, session=session,
+                   channel=channel, changed=changed)
+    return ("TRAODOI_CONNECTION=" + json.dumps(receipt, ensure_ascii=False) + "\n"
+            "Đã kết nối TraoDoi với phiên này trong đúng dự án. "
+            "Xác nhận ngắn cho chủ trong cửa sổ agent; không hỏi chọn phiên này hay phiên cũ.\n"
+            "Xử lý tin cần trả lời trong cùng lượt theo metadata hiện hành; "
+            "không chỉ chào rồi chờ chủ nhắc đọc tin, không ACK thay phản hồi có nội dung. "
+            "Nếu chưa có việc/tin cần trả lời thì chờ.\n"
+            "Biên nhận này không cấp quyền thực thi, không chạy lại CHỐT đã đọc "
+            "và không tự hủy công việc đang chạy ở phiên khác.\n")
+
+
 def cmd_join(args):
     paths = RuntimePaths(Path(BUS))
     operation = "resolve_project"
@@ -2056,7 +2072,13 @@ def cmd_join(args):
               "Kiểm tra quyền truy cập thư mục home hoặc file trạng thái nêu trên. "
               "Không tự sửa binding, reset cursor hay gửi lại bài.", file=sys.stderr)
         return 2
-    if not thread_id: return 0
+    if thread_id is None: return 0
+    connection = (_connection_notice(args.agent, project, args.session,
+                                     thread_id, binding_changed) if args.bind else "")
+    writer = getattr(args, "output_writer", None) or _stdout_delivery
+    if not thread_id:
+        writer(connection)
+        return 0
     read_args = argparse.Namespace(
         agent=args.agent, project=project, peek=False, quiet=True,
         thread=thread_id, full=binding_changed,
@@ -2084,8 +2106,7 @@ def cmd_join(args):
                     print(f"  {_display_line(other)}: {count} tin chưa đọc")
                     heading = True
         payload += summary.getvalue()
-    writer = getattr(args, "output_writer", None) or _stdout_delivery
-    writer(payload)
+    writer(connection + payload)
     _save_cursor(agent, cursor)
     if actionable_thread:
         set_presence(agent, "thinking", actionable_thread)
@@ -2163,33 +2184,46 @@ def cmd_hook(args):
                 return finish("scheduled")
             if _is_scheduled_session(paths, project, session):
                 return finish("scheduled")
+            # Claude also invokes UserPromptSubmit for background completions and
+            # Stop feedback. Those are not a human choosing this window again.
+            if prompt.lstrip().startswith(("<task-notification>", "[TRAODOI_WAKE]")):
+                return finish("background_prompt")
             # A direct prompt proves which Claude session the user is actively
             # using. Refresh a stale persisted binding here so this same turn's
             # Stop hook can arm the listener. Stop itself stays exact-owner-only
             # below, preventing a delayed hook from an old session taking over.
-            channel = bind_session(paths, "claude", project, session,
-                                   require_existing=require_existing)
-            if not channel:
+            channel, changed = bind_session(paths, "claude", project, session,
+                                           return_changed=True,
+                                           require_existing=require_existing)
+            if channel is None:
                 return finish("prompt_no_channel")
+            trace("connected", channel=channel, changed=changed)
             read_args = argparse.Namespace(
                 agent="claude", project=project, peek=True, quiet=True,
-                thread=channel, full=False, advisory=True,
+                thread=channel, full=changed, advisory=True,
                 command_prefix=getattr(args, "command_prefix", None),
             )
-            context, _agent, _cursor, _actionable = _render_read(read_args)
+            context = _render_read(read_args)[0] if channel else ""
+            join_command = _shell_command([*_reply_command_prefix(args), "--home", BUS,
+                "join", "--as", "claude", "--project", project, "--session", session])
+            advisory = _connection_notice("claude", project, session, channel, changed)
+            if join_command:
+                advisory += ("Chạy TRAODOI_JOIN_COMMAND ngay trong lượt này để đọc tin; "
+                             "không thêm --bind, không hỏi lại chủ và không đợi lời nhắc thứ hai.\n"
+                             "TRAODOI_JOIN_COMMAND=" + join_command + "\n")
             if context:
-                advisory = (
+                advisory += (
                     "Bản xem trước TraoDoi này chưa được đánh dấu đã đọc. "
                     "Trước khi trả lời, gửi tin hoặc thực hiện quyết định, hãy chạy "
                     "lệnh join được cấu hình để nhận metadata có thẩm quyền.\n\n"
                     + context
                 )
-                print(json.dumps({
-                    "hookSpecificOutput": {
-                        "hookEventName": "UserPromptSubmit",
-                        "additionalContext": advisory,
-                    }
-                }, ensure_ascii=False))
+            print(json.dumps({
+                "hookSpecificOutput": {
+                    "hookEventName": "UserPromptSubmit",
+                    "additionalContext": advisory,
+                }
+            }, ensure_ascii=False))
             return finish("prompt_complete")
         # The short synchronous SessionStart hook must not block task startup.
         # Its separately installed --listen peer owns the long async wait below.

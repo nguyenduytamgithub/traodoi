@@ -5,9 +5,11 @@ import re
 import sys
 from traodoi_brand import DISPLAY_NAME
 
-VERSION = "2.0.3"
-RELEASE_DATE = "2026-10-04"
+VERSION = "2.0.4"
+RELEASE_DATE = "2026-10-05"
 RELEASE_NOTES = (
+    'Chào một lần trong phiên mới cùng dự án để kết nối; xác nhận rõ phiên nhận tin và đọc trao đổi đang chờ ngay trong lượt đó.',
+    'Thông báo tác vụ nền hoặc đánh thức ở phiên Claude cũ không còn giành lại kết nối; nhắn trực tiếp vào phiên cũ vẫn chuyển về như trước.',
     'Kết nối hoặc chuyển phiên bị lỗi quyền/ghi trạng thái nay báo lỗi rõ ràng; không còn trả thành công khi phiên cũ vẫn nhận tin.',
     'Giữ nguyên chuyển phiên trong đúng dự án, mốc đã đọc và chống gửi trùng; không tự giành phiên hay thay quyền Windows.',
     'Nút Chat giúp về gửi tin thường, giữ nháp tới khi bạn chọn hủy; Danh sách việc để chuyển việc, Xem tin nhắn để đọc lịch sử.',

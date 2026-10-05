@@ -12,9 +12,9 @@ from traodoi_bridge import RuntimePaths, append_jsonl, read_mapping, session_loc
 
 
 def check(executable, root):
-    """No GUI/trial backend: this acceptance harness is for official 1.x only."""
+    """No GUI/trial backend: this harness is for official builds only."""
     manifest = json.loads((executable.parent / 'runtime-manifest.json').read_text(encoding='utf-8'))
-    assert manifest['version'].startswith('1.'), 'Run native DEMO separately on its test machine'
+    assert int(manifest['version'].split('.')[0]) >= 1, 'Run native DEMO separately on its test machine'
     results = []
     for agent in ('codex', 'claude'):
         for first in ('greeting', 'work'):
@@ -56,7 +56,7 @@ def check(executable, root):
                     hook_event_name='UserPromptSubmit', prompt='hello')))
             assert read_mapping(paths.app_file(project))[agent + '_session'] == session
             if first == 'greeting':
-                assert not greeting
+                assert 'TRAODOI_CONNECTION=' in greeting
                 assert not (paths.home / 'cursors' / (agent + '.json')).exists()
             if agent == 'claude':
                 process = subprocess.Popen([*command, 'hook', '--timeout', '8'],
@@ -93,6 +93,39 @@ def check(executable, root):
             assert 'USER_REPLY_DUE=YES' in delivered and 'first app message' in delivered
             assert read_mapping(paths.home / 'cursors' / (agent + '.json')) == {'first': 1}
             results.append(dict(agent=agent, first=first, result='pass'))
+            # Transfer to a second session and replay the exact background envelope
+            # observed on the old desktop. Neither a notification nor an old join
+            # may reclaim the new receiver. A real greeting may switch back.
+            replacement = session + '-new'
+            if agent == 'claude':
+                replacement_greeting = run('hook', payload=json.dumps(dict(payload,
+                    session_id=replacement, hook_event_name='UserPromptSubmit', prompt='chào nhé')))
+                context = json.loads(replacement_greeting)['hookSpecificOutput']['additionalContext']
+                assert '| first app message' in context
+                assert 'TRAODOI_DECISION=' not in context and 'TRAODOI_POST_COMMAND=' not in context
+                command_line = next(s.split('=', 1)[1] for s in context.splitlines()
+                                    if s.startswith('TRAODOI_JOIN_COMMAND='))
+                consumed = subprocess.run(command_line, capture_output=True, encoding='utf-8',
+                                          timeout=12, creationflags=subprocess.CREATE_NO_WINDOW)
+                assert consumed.returncode == 0, consumed.stderr
+                assert 'USER_REPLY_DUE=YES' in consumed.stdout + consumed.stderr
+                for prompt in ('<task-notification>\n<summary>Watcher completed</summary>\n</task-notification>',
+                               '[TRAODOI_WAKE] Read the channel'):
+                    assert not run('hook', payload=json.dumps(dict(payload,
+                        hook_event_name='UserPromptSubmit', prompt=prompt)))
+                    assert read_mapping(paths.app_file(project))['claude_session'] == replacement
+            else:
+                assert 'TRAODOI_CONNECTION=' in run('join', '--as', agent, '--project', str(project),
+                                                    '--session', replacement, '--bind')
+            assert not run('join', '--as', agent, '--project', str(project), '--session', session)
+            assert read_mapping(paths.app_file(project))[agent + '_session'] == replacement
+            if agent == 'claude':
+                run('hook', payload=json.dumps(dict(payload,
+                    hook_event_name='UserPromptSubmit', prompt='chào lại')))
+            else:
+                run('join', '--as', agent, '--project', str(project), '--session', session, '--bind')
+            assert read_mapping(paths.app_file(project))[agent + '_session'] == session
+            results.append(dict(agent=agent, first=first, case='handover-and-background', result='pass'))
     return dict(version=manifest['version'], build_id=manifest['build_id'], cases=results)
 
 

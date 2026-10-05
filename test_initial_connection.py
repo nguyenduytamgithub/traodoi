@@ -69,7 +69,7 @@ class InitialConnectionTests(unittest.TestCase):
             self.assertEqual("ĐÃ NHỚ, CHỜ VIỆC", bridge.listener_status(self.paths, agent, self.project))
 
     def test_codex_greeting_before_first_work_keeps_binding_and_delivers_once(self):
-        self.assertEqual("", self.join())
+        self.assertIn('TRAODOI_CONNECTION=', self.join())
         self.assert_bound("codex", "codex-new")
         self.assertFalse((self.paths.home / "cursors/codex.json").exists())
         self.assertIsNone(bridge.active_channel(self.paths, "codex", self.project, "codex-new"))
@@ -96,7 +96,9 @@ class InitialConnectionTests(unittest.TestCase):
         self.assertEqual({"first": 1}, bridge.read_mapping(self.paths.home / "cursors/codex.json"))
 
     def test_claude_greeting_before_first_work_arms_stop_hook(self):
-        self.assertEqual((0, "", ""), self.hook("UserPromptSubmit", prompt="hello"))
+        code, out, err = self.hook("UserPromptSubmit", prompt="hello")
+        self.assertEqual((0, ''), (code, err))
+        self.assertIn('TRAODOI_CONNECTION=', out)
         self.assert_bound("claude", "claude-new")
         self.assertFalse((self.paths.home / "cursors/claude.json").exists())
         with patch.object(bridge.time, "sleep", side_effect=lambda _: self.new_work()):

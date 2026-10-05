@@ -1,5 +1,11 @@
 # Thay đổi phiên bản
 
+## 2.0.4 — 2026-10-05
+
+- Sửa Claude UserPromptSubmit nhận thông báo tác vụ nền/TRAODOI_WAKE như lời chủ: các thông báo này không còn bind lại phiên cũ. Lời chào thật trong cửa sổ mới hoặc cũ vẫn đổi receiver cùng dự án như trước.
+- Lượt join có bind và hook lời chào phát TRAODOI_CONNECTION sau kết nối thành công, kể cả app chưa có việc. Claude nhận lệnh join chính xác để đọc tin trong cùng lượt; không phải hỏi chọn phiên hoặc đợi lời nhắc thứ hai.
+- Template Codex và banner nhắc xác nhận kết nối, xử lý phản hồi cần thiết ngay, không ACK thay câu trả lời. Biên nhận không cấp quyền chạy lại CHỐT, không reset cursor hoặc thay chính sách quyền của nền tảng.
+
 ## 2.0.3 — 2026-10-04
 
 - `join` không còn nuốt lỗi quyền, I/O hoặc state hỏng thành exit 0: trả exit 2 và diagnostic stderr gồm bước lỗi, loại lỗi, home/đường dẫn khi có và mã hệ điều hành; không in nội dung state hoặc tin nhắn.

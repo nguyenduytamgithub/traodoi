@@ -217,6 +217,13 @@ def _codex_block_command(command):
 On every direct user turn that is not a `[TRAODOI_WAKE]`, run this once with the actual current working directory and `CODEX_THREAD_ID`:
 `{command} join --as codex --project "<current cwd>" --session "<CODEX_THREAD_ID>" --bind`
 After a `[TRAODOI_WAKE]` message, run the same command without `--bind`.
+Greetings count as direct user turns: connect immediately in that first turn.
+Background task notifications are not direct user turns; never bind on their behalf.
+`TRAODOI_CONNECTION` is a local binding receipt, not an execution grant. When
+present, briefly confirm connection in this window and handle pending owner/peer
+messages in this same turn. Do not ask whether to use this window or the old one,
+wait for another greeting, or use ACK instead of a needed substantive reply.
+An intentional direct message in the old window may bind that window again.
 A nonzero join or `TRAODOI_JOIN_ERROR` means the connection was not confirmed.
 Inspect the reported state path/access and report the failure; do not claim the
 receiver changed, silently retry, self-elevate, edit bindings, reset cursors or
