@@ -2354,7 +2354,7 @@ class TraoDoiInstallerTests(unittest.TestCase):
             normalized,
         )
         self.assertIn(
-            "After a `[TRAODOI_WAKE]` message, run the same command without `--bind`.",
+            "After a `[TRAODOI_WAKE]` message, run the same command without `--auto-bind` or `--bind`.",
             normalized,
         )
         for required in (

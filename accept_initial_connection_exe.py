@@ -39,7 +39,7 @@ def check_worktree_handover(executable, root):
             out = run('hook', payload=json.dumps(dict(cwd=str(worktree), session_id='new',
                        hook_event_name='UserPromptSubmit', prompt='chào nhé')))
         else:
-            out = run('join', '--as', agent, '--project', str(worktree), '--session', 'new', '--bind')
+            out = run('join', '--as', agent, '--project', str(worktree), '--session', 'new', '--auto-bind')
         assert 'TRAODOI_CONNECTION=' in out
         for _ in range(3):
             touch_app(paths, project, '')
@@ -103,7 +103,7 @@ def check(executable, root):
             payload = dict(cwd=str(project), session_id=session)
             if agent == 'codex':
                 greeting = run('join', '--as', agent, '--project', str(project),
-                               '--session', session, '--bind')
+                               '--session', session, '--auto-bind')
             else:
                 greeting = run('hook', payload=json.dumps(dict(payload,
                     hook_event_name='UserPromptSubmit', prompt='hello')))

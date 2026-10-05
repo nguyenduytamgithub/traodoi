@@ -41,7 +41,7 @@ from traodoi_review import ITERATIVE_GUIDANCE, iterative_pending, iterative_stat
 from traodoi_suffixes import SuffixControls, append_suffix
 from traodoi_owner import chat_payload, decision_payload
 from traodoi_bridge import (InvalidStateError, QueueResult, RuntimePaths,
-    acknowledge_project_focus, active_channel, bind_session, bound_channel, canonical_project,
+    acknowledge_project_focus, active_channel, app_is_live, bind_session, bound_channel, canonical_project,
     channel_message_count, claude_wake_baseline, cleanup_project_focus_acks,
     clear_project_window_owner,
     consume_project_focus_requests,
@@ -2049,9 +2049,15 @@ def cmd_join(args):
     paths = RuntimePaths(Path(BUS))
     operation = "resolve_project"
     bind_failure = {}
+    auto_bind = getattr(args, "auto_bind", False)
+    binding = args.bind or auto_bind
     try:
-        project = session_project(paths, args.agent, args.project, args.session, for_bind=args.bind)
-        if args.bind:
+        project = session_project(paths, args.agent, args.project, args.session, for_bind=binding)
+        # Global integration also runs outside projects using TraoDoi. Do not
+        # create a lock/home, change state or report an absent app as an error.
+        if auto_bind and not app_is_live(paths, project):
+            return 0
+        if binding:
             operation = "bind_session"
             thread_id, binding_changed = bind_session(
                 paths, args.agent, project, args.session,
@@ -2076,7 +2082,11 @@ def cmd_join(args):
               "Không tự sửa binding, reset cursor hay gửi lại bài.", file=sys.stderr)
         return 2
     if thread_id is None:
-        if args.bind:
+        # The app can close after preflight. Only ordinary absence is quiet;
+        # state/I/O errors above and unexpected bind failures remain visible.
+        if auto_bind and bind_failure.get("reason") in ("app_missing", "heartbeat_stale"):
+            return 0
+        if binding:
             diagnostic = dict(operation="bind_session", error="NotConnected",
                               reason=bind_failure.get("reason", "binding_unavailable"),
                               home=str(paths.home), path=str(paths.app_file(project)))
@@ -2086,7 +2096,7 @@ def cmd_join(args):
             return 2
         return 0
     connection = (_connection_notice(args.agent, project, args.session,
-                                     thread_id, binding_changed) if args.bind else "")
+                                     thread_id, binding_changed) if binding else "")
     writer = getattr(args, "output_writer", None) or _stdout_delivery
     if not thread_id:
         writer(connection)
@@ -2097,7 +2107,7 @@ def cmd_join(args):
         command_prefix=getattr(args, "command_prefix", None),
     )
     payload, agent, cursor, actionable_thread = _render_read(read_args)
-    if args.bind:
+    if binding:
         summary = io.StringIO()
         with redirect_stdout(summary):
             heading = False
@@ -3611,7 +3621,9 @@ def build_parser():
     j = sub.add_parser("join", help="Doc tin cua dung phien dang duoc app noi")
     j.add_argument("--as", dest="agent", required=True, choices=("claude", "codex"))
     for name in ("project", "session"): j.add_argument("--" + name, required=True)
-    j.add_argument("--bind", action="store_true")
+    binding = j.add_mutually_exclusive_group()
+    binding.add_argument("--bind", action="store_true", help="Kết nối chủ động; báo lỗi nếu app chưa mở")
+    binding.add_argument("--auto-bind", action="store_true", help="Tự kết nối khi app đúng dự án đang mở; bỏ qua khi không áp dụng")
     j.set_defaults(func=cmd_join)
 
     compose = sub.add_parser('compose', help='Xin một lượt chủ động có snapshot khi có bằng chứng mới')

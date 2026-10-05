@@ -1,5 +1,11 @@
 # Thay đổi phiên bản
 
+## 2.0.7 — 2026-10-05
+
+- Tách `join --auto-bind` dùng cho lượt người dùng thường khỏi `join --bind` chủ động. Không có app phù hợp hoặc heartbeat đã cũ thì tự kiểm tra kết thúc yên lặng, không tạo state/lock hay đổi binding/cursor.
+- Installer cập nhật hướng dẫn Codex toàn cục: bỏ qua dự án không dùng TraoDoi, không báo app vắng mặt hoặc tự thử lại sang dự án khác. Lỗi I/O/state thật và kết nối chủ động vẫn báo rõ.
+- Giữ lời chào kết nối ngay, chuyển phiên cùng repository, ưu tiên app đúng worktree và từ chối chọn đích mơ hồ. Không đổi Claude hook, quyền CHỐT/review hoặc mốc trả lời.
+
 ## 2.0.6 — 2026-10-05
 
 - Dùng biên nhận wake theo đúng phiên/kênh để chặn đánh thức lặp cùng mốc nhiệm vụ execution/review. Lần đầu vẫn đánh thức sau consuming read; tin mới, report tạo review và vòng sửa mới vẫn hoạt động.

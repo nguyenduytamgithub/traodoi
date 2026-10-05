@@ -203,6 +203,11 @@ def _app_live(state, now=None):
     return bool(state) and (time.time() if now is None else now) - state["heartbeat_at"] <= 30
 
 
+def app_is_live(paths, project):
+    """Read-only preflight; binding must still recheck inside its transaction."""
+    return _app_live(_read_app(paths, project))
+
+
 @contextmanager
 def _project_state_transaction(paths, project):
     canonical = str(_project(project))

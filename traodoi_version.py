@@ -5,9 +5,11 @@ import re
 import sys
 from traodoi_brand import DISPLAY_NAME
 
-VERSION = "2.0.6"
+VERSION = "2.0.7"
 RELEASE_DATE = "2026-10-05"
 RELEASE_NOTES = (
+    'Tự kết nối Codex chỉ áp dụng khi app đúng dự án đang mở; dự án khác không bị báo lỗi TraoDoi hay đổi liên kết.',
+    'Giữ kết nối ngay từ lời chào, chuyển phiên trong cùng repository và báo lỗi thật khi yêu cầu kết nối chủ động.',
     'Mỗi nhiệm vụ CHỐT/review chỉ đánh thức Claude một lần ở cùng mốc; tin mới và vòng sửa mới vẫn đánh thức.',
     'Không in trùng nội dung CHỐT trong cùng lượt đọc; giữ nguyên quyền và lệnh báo cáo.',
     'Lệnh lịch không giành phiên: lời chào trực tiếp được xác minh bằng metadata của đúng lượt Claude.',

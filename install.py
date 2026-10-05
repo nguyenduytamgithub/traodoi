@@ -215,9 +215,15 @@ def _codex_block_command(command):
     return f"""{CODEX_START}
 ## TraoDoi thin bridge
 On every direct user turn that is not a `[TRAODOI_WAKE]`, run this once with the actual current working directory and `CODEX_THREAD_ID`:
-`{command} join --as codex --project "<current cwd>" --session "<CODEX_THREAD_ID>" --bind`
-After a `[TRAODOI_WAKE]` message, run the same command without `--bind`.
-Greetings count as direct user turns: connect immediately in that first turn.
+`{command} join --as codex --project "<current cwd>" --session "<CODEX_THREAD_ID>" --auto-bind`
+After a `[TRAODOI_WAKE]` message, run the same command without `--auto-bind` or `--bind`.
+Auto-bind applies only to a live app for this project (or one unambiguous app in
+the same Git repository). Empty output with exit 0 means no channel content was
+delivered: continue the user's task silently, with no TraoDoi status, no claim
+of connection, no retry, and no fallback to --bind or another project.
+Use --bind only for an explicitly requested connection or reconnection.
+Greetings count as direct user turns: auto-connect immediately in that first turn
+when this project has an applicable live app.
 Background task notifications are not direct user turns; never bind on their behalf.
 `TRAODOI_CONNECTION` is a local binding receipt, not an execution grant. When
 present, briefly confirm connection in this window and handle pending owner/peer
@@ -270,7 +276,7 @@ or use a permitted peer-only ACK. Never manufacture turns to keep debating.
 When join has no POST command and you have genuinely new evidence, completed work,
 a new SHA or measurements within the authorized scope, you may explicitly request
 one proactive turn: use the same executable and --home as join, replace join with
-compose, keep --as/--project/--session, and omit --bind. Compose checks the existing
+compose, keep --as/--project/--session, and omit --auto-bind and --bind. Compose checks the existing
 live binding and owner permission; it never binds another session. Each agent gets
 one proactive POST until an owner/counterpart message arrives. Write its generated
 TRAODOI_REPLY_FILE and run its TRAODOI_POST_COMMAND unchanged once. It preserves a
