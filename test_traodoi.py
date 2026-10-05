@@ -19,6 +19,7 @@ from unittest.mock import patch
 
 import traodoi
 from test_reply_attribution import command_source
+from test_hook_payload import human_payload
 from traodoi_bridge import InvalidStateError, RuntimePaths, session_lock
 
 
@@ -49,6 +50,17 @@ class TraoDoiGovernanceTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == 'win32', 'Real Windows Tk layout')
     def test_minimum_window_keeps_all_action_buttons_visible(self):
+        # A real mainloop must not drain stale Tcl callbacks from earlier GUI
+        # fixtures in this process. Keep the actual layout assertions in a fresh
+        # interpreter and propagate its exit/output (including native crashes).
+        if os.environ.get('TRAODOI_LAYOUT_TEST_CHILD') != '1':
+            test_name = f'{Path(__file__).stem}.{type(self).__name__}.{self._testMethodName}'
+            result = subprocess.run([sys.executable, '-B', '-m', 'unittest', test_name],
+                cwd=self.script.parent, env=dict(self.env, TRAODOI_LAYOUT_TEST_CHILD='1'),
+                capture_output=True, encoding='utf8', timeout=30,
+                creationflags=subprocess.CREATE_NO_WINDOW)
+            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+            return
         import tkinter as tk
         root = tk.Tk()
         root.withdraw()
@@ -104,6 +116,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             traodoi.bind_session(paths, "codex", self.home, codex)
 
     def hook(self, payload, *extra):
+        payload = human_payload(payload, self.home)
         command = [sys.executable, str(self.script), "--home", str(self.home), "hook", *extra]
         return subprocess.run(command, input=json.dumps(payload), capture_output=True,
             text=True, encoding="utf-8", env=self.env, cwd=self.script.parent)

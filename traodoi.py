@@ -1806,11 +1806,12 @@ def _assigned_report_command(args, thread_id, decision_index, status, *, review=
     ])
 
 
-def _iterative_task_output(args, thread_id, state, task, cursor):
+def _iterative_task_output(args, thread_id, state, task, cursor, printed_messages=()):
     """Emit a pending task; only a fresh, consumed transition grants rework."""
     index, cycle, role = task["decision_index"], task["cycle"], task["role"]
     print(f"VÒNG THỰC HIỆN/REVIEW {cycle}: {role}; báo xong chưa phải nghiệm thu.")
-    _print_message(task["decision"])
+    if index not in printed_messages:
+        _print_message(task["decision"])
     for report in (*task["executions"].values(), *task["feedback"]):
         _print_report(report)
     if (args.peek or getattr(args, "advisory", False)
@@ -1953,7 +1954,8 @@ def _render_read(args):
                                 thread_id, agent, "review", index, status))
                             print(f"TRAODOI_REVIEW{suffix}_COMMAND={command}")
             if task:
-                _iterative_task_output(args, thread_id, state, task, cursor)
+                _iterative_task_output(args, thread_id, state, task, cursor,
+                                       printed_messages={index for index, _ in fresh})
             print()
             print("USER_REPLY_DUE=" + (
                 "YES" if reply["user_reply_due"] else "NO"
@@ -2046,6 +2048,7 @@ def _connection_notice(agent, project, session, channel, changed):
 def cmd_join(args):
     paths = RuntimePaths(Path(BUS))
     operation = "resolve_project"
+    bind_failure = {}
     try:
         project = session_project(paths, args.agent, args.project, args.session, for_bind=args.bind)
         if args.bind:
@@ -2053,6 +2056,7 @@ def cmd_join(args):
             thread_id, binding_changed = bind_session(
                 paths, args.agent, project, args.session,
                 return_changed=True,
+                trace=lambda phase, **fields: bind_failure.update(fields),
             )
         else:
             operation = "active_channel"
@@ -2071,7 +2075,16 @@ def cmd_join(args):
               "Kiểm tra quyền truy cập thư mục home hoặc file trạng thái nêu trên. "
               "Không tự sửa binding, reset cursor hay gửi lại bài.", file=sys.stderr)
         return 2
-    if thread_id is None: return 0
+    if thread_id is None:
+        if args.bind:
+            diagnostic = dict(operation="bind_session", error="NotConnected",
+                              reason=bind_failure.get("reason", "binding_unavailable"),
+                              home=str(paths.home), path=str(paths.app_file(project)))
+            print("TRAODOI_JOIN_ERROR=" + json.dumps(diagnostic, ensure_ascii=False), file=sys.stderr)
+            print("Chưa kết nối TraoDoi: mở app đúng dự án và chờ app phản hồi. "
+                  "Không tự sửa binding, reset cursor hay gửi lại bài.", file=sys.stderr)
+            return 2
+        return 0
     connection = (_connection_notice(args.agent, project, args.session,
                                      thread_id, binding_changed) if args.bind else "")
     writer = getattr(args, "output_writer", None) or _stdout_delivery
@@ -2168,9 +2181,27 @@ def cmd_hook(args):
         if _is_scheduled_session(paths, project, session):
             return finish("scheduled")
         prompt = payload.get("prompt")
-        direct_prompt = (event == "UserPromptSubmit" and isinstance(prompt, str)
-                         and bool(prompt.strip()) and not prompt.lstrip().startswith(
-                             ("<scheduled-task ", "<task-notification>", "[TRAODOI_WAKE]")))
+        direct_prompt = False
+        if event == "UserPromptSubmit" and isinstance(prompt, str) and prompt.strip():
+            if prompt.lstrip().startswith("<scheduled-task "):
+                _remember_scheduled_session(paths, project, session)
+                return finish("scheduled")
+            if prompt.lstrip().startswith(("<task-notification>", "[TRAODOI_WAKE]")):
+                return finish("background_prompt")
+            from traodoi_prompt import claude_prompt_origin
+            origin = claude_prompt_origin(payload)
+            trace("prompt_origin", origin=origin)
+            if origin == "background":
+                return finish("background_prompt")
+            if origin != "human":
+                print(json.dumps({"hookSpecificOutput": {
+                    "hookEventName": "UserPromptSubmit",
+                    "additionalContext": "TraoDoi chưa xác minh được nguồn của lượt này; "
+                    "chưa tự đổi phiên nhận tin. Không tự thêm --bind để bỏ qua kiểm tra. "
+                    "Lệnh join --bind chỉ dùng khi chủ trực tiếp yêu cầu kết nối phiên."}},
+                    ensure_ascii=False))
+                return finish("prompt_origin_unknown")
+            direct_prompt = True
         resolved = session_project(paths, "claude", project, session, for_bind=direct_prompt)
         if resolved != canonical_project(project):
             original = project

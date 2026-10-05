@@ -88,8 +88,10 @@ class HookDiagnosticsTests(unittest.TestCase):
         self.assertEqual(('exception', 2), (rows[-1]['reason'], rows[-1]['code']))
 
     def test_prompt_body_is_never_logged(self):
+        from test_hook_payload import human_payload
         payload = dict(hook_event_name='UserPromptSubmit', cwd=str(self.home), session_id='session',
                        prompt='PRIVATE_PROMPT_SENTINEL')
+        payload = human_payload(payload, self.home)
         self.assertEqual(0, self.invoke(json.dumps(payload))[0])
         rows = self.records()
         self.assertEqual('prompt_complete', rows[-1]['reason'])

@@ -8,6 +8,7 @@ import time
 import traodoi
 import traodoi_bridge as bridge
 from test_reply_attribution import TraoDoiCliTestCase
+from test_hook_payload import human_payload
 
 
 def metadata(output):
@@ -103,6 +104,7 @@ class JoinReplyStateTests(TraoDoiCliTestCase):
         self.assertNotIn('TRAODOI_POST_COMMAND=',preview)
         payload={'hook_event_name':'UserPromptSubmit','cwd':str(self.home),
                  'session_id':'claude-1','prompt':'Isolated direct prompt'}
+        payload=human_payload(payload, self.home)
         hook=subprocess.run([*self.cli_prefix(),'--home',str(self.home),'hook'],
             input=json.dumps(payload),cwd=self.script.parent,env=self.env,
             capture_output=True,text=True,encoding='utf-8',timeout=30)
@@ -143,8 +145,8 @@ class JoinReplyStateTests(TraoDoiCliTestCase):
         other=self.home/'other-project'
         other.mkdir()
         result=self.run_cli('join','--as','codex','--project',str(other),
-                            '--session','different-session','--bind')
-        self.assertEqual('',result.stdout)
+                            '--session','different-session','--bind', success=False)
+        self.assertIn('TRAODOI_JOIN_ERROR=',result.stdout + result.stderr)
         self.assertEqual(app,paths.app_file(self.home).read_bytes())
         self.assertEqual(bindings,paths.bindings_file.read_bytes())
 

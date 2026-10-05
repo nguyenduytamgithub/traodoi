@@ -2,7 +2,7 @@
 import io
 import json
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stdout, redirect_stderr
 
 import test_hook_worktree as fixture
 import traodoi
@@ -15,13 +15,15 @@ class DirectWorktreeHandoverTests(unittest.TestCase):
     hook = fixture.HookWorktreeTests.hook
     append = fixture.HookWorktreeTests.append
 
-    def join(self, agent='codex', session='new', bind=True, project=None):
-        output = io.StringIO()
+    def join(self, agent='codex', session='new', bind=True, project=None, success=True):
+        output, errors = io.StringIO(), io.StringIO()
         args = ['--home', str(self.home), 'join', '--as', agent,
                 '--project', str(project or self.worktree), '--session', session]
-        with redirect_stdout(output):
+        with redirect_stdout(output), redirect_stderr(errors):
             code = traodoi.main(args + (['--bind'] if bind else []))
-        self.assertEqual(0, code)
+        self.assertEqual(0 if success else 2, code)
+        if not success:
+            self.assertIn('TRAODOI_JOIN_ERROR=', errors.getvalue())
         return output.getvalue()
 
     def assert_owner(self, agent, session, project=None):
@@ -73,7 +75,7 @@ class DirectWorktreeHandoverTests(unittest.TestCase):
         bridge.touch_app(self.paths, second, '')
         before = self.paths.bindings_file.read_bytes()
         self.assertEqual((0, '', ''), self.hook(session='new', event='UserPromptSubmit', prompt='chào'))
-        self.assertEqual('', self.join())
+        self.assertEqual('', self.join(success=False))
         self.assertEqual(before, self.paths.bindings_file.read_bytes())
 
     def test_exact_live_worktree_stays_separate_from_parent(self):
@@ -87,7 +89,7 @@ class DirectWorktreeHandoverTests(unittest.TestCase):
         self.git('init', str(other))
         before = self.paths.bindings_file.read_bytes()
         self.assertEqual((0, '', ''), self.hook(project=other, session='new', event='UserPromptSubmit', prompt='chào'))
-        self.assertEqual('', self.join(project=other))
+        self.assertEqual('', self.join(project=other, success=False))
         self.assertEqual(before, self.paths.bindings_file.read_bytes())
 
     def test_scheduled_session_cannot_use_direct_worktree_fallback(self):
@@ -108,7 +110,7 @@ class DirectWorktreeHandoverTests(unittest.TestCase):
             with self.subTest(parent_live=parent_live):
                 bridge.touch_app(self.paths, self.home, '', **({} if parent_live else {'now': 1}))
                 before = self.paths.bindings_file.read_bytes()
-                output = self.join()
+                output = self.join(success=parent_live)
                 if parent_live:
                     self.assertIn('TRAODOI_CONNECTION=', output)
                     self.assert_owner('codex', 'new')

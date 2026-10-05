@@ -238,13 +238,14 @@ def touch_app(paths, project, channel, *, pid=None, now=None):
 
 
 def bind_session(paths, agent, project, session, *, now=None, return_changed=False,
-                 require_existing=False):
+                 require_existing=False, trace=None):
     if agent not in {"claude", "codex"} or not session:
         return (None, False) if return_changed else None
     canonical = str(_project(project))
     with _project_state_transaction(paths, canonical):
         state = _read_app(paths, canonical)
         if not _app_live(state, now):
+            _notify_hook_trace(trace, "unbound", reason="heartbeat_stale" if state else "app_missing")
             return (None, False) if return_changed else None
         session_key = f"{agent}_session"
         if require_existing and state.get(session_key) != session:
@@ -618,7 +619,7 @@ def wait_for_project_focus_ack(paths, project, *, expected_owner_instance,
 ClaudeWake = namedtuple("ClaudeWake", "channel upto")
 
 
-def claude_wake_baseline(paths, project, session, channel, *, fallback):
+def claude_wake_baseline(paths, project, session, channel, *, fallback, missing=None):
     """Old installations and damaged/foreign receipts retain the legacy baseline."""
     try:
         state = read_mapping(paths.claude_wake_file(project))
@@ -631,7 +632,7 @@ def claude_wake_baseline(paths, project, session, channel, *, fallback):
             return upto
     except (OSError, ValueError, InvalidStateError):
         pass
-    return fallback
+    return fallback if missing is None else missing
 
 
 def save_claude_wake(paths, project, session, wake):
@@ -677,7 +678,13 @@ def wait_for_unread(paths, project, session, *, timeout=32390, interval=2,
                 channel = current
                 # Freeze the triggering revision before releasing the lock.
                 upto = _unread_upto(paths, "claude", current) if current else 0
-                if current and (_pending_review(paths, "claude", current) or upto > after):
+                pending = _pending_review(paths, "claude", current) if current else None
+                # A consuming read is not a wake receipt: a newly assigned task
+                # still deserves its first notification. Once notified, an open
+                # task must not bypass deduplication on every subsequent Stop.
+                notified = (claude_wake_baseline(paths, project, session, current,
+                    fallback=channel_message_count(paths, current), missing=0) if pending else 0)
+                if current and upto > notified and (pending or upto > after):
                     if should_continue is not None and not should_continue():
                         _notify_hook_trace(trace, "scheduled")
                         return False

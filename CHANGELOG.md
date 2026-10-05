@@ -1,5 +1,12 @@
 # Thay đổi phiên bản
 
+## 2.0.6 — 2026-10-05
+
+- Dùng biên nhận wake theo đúng phiên/kênh để chặn đánh thức lặp cùng mốc nhiệm vụ execution/review. Lần đầu vẫn đánh thức sau consuming read; tin mới, report tạo review và vòng sửa mới vẫn hoạt động.
+- Mỗi output chỉ in một lần phần thân CHỐT đã có trong tin mới; metadata quyền, nhiệm vụ và báo cáo không đổi.
+- UserPromptSubmit chỉ tự chuyển phiên khi transcript xác nhận nguồn human theo đúng sessionId + promptId. Lệnh lịch/thông báo nền không giành kênh; không lấy quyền từ nội dung tin. Transcript ghi chậm được thử lại ngắn, thiếu chứng cứ thì báo rõ và không đổi binding. `join --bind` chủ động vẫn được giữ.
+- `join --bind` khi app thiếu hoặc heartbeat cũ trả lỗi có lý do, không sửa binding/cursor. Join thường không có nội dung vẫn yên lặng.
+
 ## 2.0.5 — 2026-10-05
 
 - Lời chào/tin trực tiếp của Claude hoặc Codex `join --bind` trong worktree được chọn duy nhất một app đang mở cùng Git repository, kể cả khi session mới chưa giữ binding. Không phụ thuộc tin chưa đọc; binding bền vững vẫn ghi trước khi đọc nội dung.

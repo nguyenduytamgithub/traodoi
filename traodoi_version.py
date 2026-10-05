@@ -5,9 +5,13 @@ import re
 import sys
 from traodoi_brand import DISPLAY_NAME
 
-VERSION = "2.0.5"
+VERSION = "2.0.6"
 RELEASE_DATE = "2026-10-05"
 RELEASE_NOTES = (
+    'Mỗi nhiệm vụ CHỐT/review chỉ đánh thức Claude một lần ở cùng mốc; tin mới và vòng sửa mới vẫn đánh thức.',
+    'Không in trùng nội dung CHỐT trong cùng lượt đọc; giữ nguyên quyền và lệnh báo cáo.',
+    'Lệnh lịch không giành phiên: lời chào trực tiếp được xác minh bằng metadata của đúng lượt Claude.',
+    'Join có bind báo rõ app chưa mở hoặc heartbeat cũ, thay vì im lặng báo thành công.',
     'Tin trực tiếp trong worktree kết nối ngay với app duy nhất cùng repository, kể cả khi phiên cũ đang giữ kết nối hoặc không có tin chưa đọc.',
     'Thông báo nền chỉ theo phiên đã gắn; không tự chọn khi có nhiều dự án cùng repository đang mở, không lấy kết nối của repository khác.',
     'Chào một lần trong phiên mới cùng dự án để kết nối; xác nhận rõ phiên nhận tin và đọc trao đổi đang chờ ngay trong lượt đó.',

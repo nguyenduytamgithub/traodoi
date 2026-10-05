@@ -9,6 +9,7 @@ import time
 from datetime import datetime, timezone
 
 from traodoi_bridge import RuntimePaths, append_jsonl, bind_session, canonical_project, read_mapping, session_lock, touch_app
+from test_hook_payload import human_payload
 
 
 def check_worktree_handover(executable, root):
@@ -24,10 +25,12 @@ def check_worktree_handover(executable, root):
     paths = RuntimePaths(root / 'worktree-bus')
     touch_app(paths, project, '')
     command = [str(executable), '--home', str(paths.home)]
-    def run(*args, payload=None):
+    def run(*args, payload=None, expected_code=0):
+        if payload:
+            payload = json.dumps(human_payload(json.loads(payload), paths.home))
         result = subprocess.run([*command, *args], input=payload, capture_output=True,
             encoding='utf-8', timeout=12, cwd=worktree, creationflags=subprocess.CREATE_NO_WINDOW)
-        assert result.returncode == 0, (result.returncode, result.stderr)
+        assert result.returncode == expected_code, (result.returncode, result.stderr)
         return result.stdout + result.stderr
     results = []
     for agent in ('claude', 'codex'):
@@ -52,7 +55,8 @@ def check_worktree_handover(executable, root):
     git('-C', project, 'worktree', 'add', '--detach', second)
     touch_app(paths, second, '')
     before = paths.bindings_file.read_bytes()
-    assert not run('join', '--as', 'claude', '--project', str(worktree), '--session', 'other', '--bind')
+    assert 'TRAODOI_JOIN_ERROR=' in run('join', '--as', 'claude', '--project', str(worktree),
+                                       '--session', 'other', '--bind', expected_code=2)
     assert before == paths.bindings_file.read_bytes()
     results.append(dict(case='worktree-background-and-ambiguity-refused', result='pass'))
     return results
@@ -73,6 +77,8 @@ def check(executable, root):
             command = [str(executable), '--home', str(paths.home)]
 
             def run(*args, payload=None):
+                if payload:
+                    payload = json.dumps(human_payload(json.loads(payload), paths.home))
                 result = subprocess.run([*command, *args], input=payload, capture_output=True,
                     encoding='utf-8', timeout=12, creationflags=subprocess.CREATE_NO_WINDOW)
                 assert result.returncode == 0, (result.returncode, result.stderr)

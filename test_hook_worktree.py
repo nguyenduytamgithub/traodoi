@@ -10,6 +10,7 @@ from unittest.mock import patch
 import test_claude_wake as fixture
 import traodoi
 import traodoi_bridge as bridge
+from test_hook_payload import human_payload
 
 
 class HookWorktreeTests(unittest.TestCase):
@@ -29,6 +30,7 @@ class HookWorktreeTests(unittest.TestCase):
     def hook(self, project=None, session='session', event='Stop', active=False, **payload):
         body = dict(hook_event_name=event, cwd=str(project or self.worktree), session_id=session,
                     stop_hook_active=active, **payload)
+        body = human_payload(body, self.home)
         output, errors = io.StringIO(), io.StringIO()
         with patch('sys.stdin', io.StringIO(json.dumps(body))), redirect_stdout(output), redirect_stderr(errors):
             code = traodoi.main(['--home', str(self.home), 'hook', '--timeout', '0'])

@@ -14,7 +14,7 @@ import time
 from traodoi_version import VERSION, version_tuple
 from traodoi_brand import DISPLAY_NAME
 
-RUNTIME_FILES = ("traodoi.py", "traodoi_bridge.py", "traodoi_review.py", "install.py",
+RUNTIME_FILES = ("traodoi.py", "traodoi_bridge.py", "traodoi_review.py", "traodoi_prompt.py", "install.py",
                  "traodoi_version.py", "traodoi_version_ui.py", "traodoi_input.py",
                  "traodoi_brand.py", "traodoi_help.py", "traodoi_suffixes.py",
                  "traodoi_owner.py", "traodoi_telegram.py", "traodoi_telegram_api.py",

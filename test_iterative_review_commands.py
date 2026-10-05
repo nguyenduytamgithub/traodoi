@@ -187,8 +187,12 @@ class IterativeCommandTests(fixtures.TraoDoiCliTestCase):
         for agent in ('codex', 'claude'):
             self.flags(thread, agent)
             self.assertEqual(4, bridge._unread_upto(paths, agent, thread))
-        self.assertTrue(bridge.wait_for_unread(paths, self.home, 'claude-1',
-                                             timeout=0, after=4, channel=thread))
+        wake = bridge.wait_for_unread(paths, self.home, 'claude-1',
+                                     timeout=0, after=4, channel=thread)
+        self.assertTrue(wake)
+        bridge.save_claude_wake(paths, self.home, 'claude-1', wake)
+        self.assertFalse(bridge.wait_for_unread(paths, self.home, 'claude-1',
+                                               timeout=0, after=4, channel=thread))
         runner = Mock()
         first = bridge.queue_codex_once(paths, self.home, executable='codex.exe', runner=runner)
         self.assertEqual('QUEUED', first.status)
@@ -199,6 +203,12 @@ class IterativeCommandTests(fixtures.TraoDoiCliTestCase):
         self.report(thread, 'codex', verdict='pass')
         self.assertEqual(6, bridge._unread_upto(paths, 'codex', thread))
         self.assertEqual(6, bridge._unread_upto(paths, 'claude', thread))
+        repair = bridge.wait_for_unread(paths, self.home, 'claude-1',
+                                       timeout=0, after=4, channel=thread)
+        self.assertEqual(6, repair.upto)
+        bridge.save_claude_wake(paths, self.home, 'claude-1', repair)
+        self.assertFalse(bridge.wait_for_unread(paths, self.home, 'claude-1',
+                                               timeout=0, after=6, channel=thread))
 
     def test_failed_output_does_not_consume_rework_authority(self):
         thread = self.create()

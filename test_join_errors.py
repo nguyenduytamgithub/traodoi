@@ -92,10 +92,13 @@ class JoinErrorTests(unittest.TestCase):
                 errno.EACCES, "fixture denied", str(blocked))):
             self.assert_failed(self.join(bind=False), "PermissionError")
 
-    def test_no_live_app_and_wrong_session_keep_quiet_contract(self):
+    def test_bind_without_app_reports_failure_but_wrong_nonbinding_reader_stays_quiet(self):
         unopened = self.project / "not-open"
         unopened.mkdir()
-        self.assertEqual((0, "", ""), self.join(project=unopened))
+        code, out, err = self.join(project=unopened)
+        self.assertEqual(2, code)
+        self.assertEqual('', out)
+        self.assertIn('app_missing', err)
         self.new_work()
         bridge.bind_session(self.paths, "codex", self.project, "codex-old")
         before = self.paths.bindings_file.read_bytes()

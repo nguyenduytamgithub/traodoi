@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import traodoi
 import traodoi_bridge as bridge
+from test_hook_payload import human_payload
 
 
 class InitialConnectionTests(unittest.TestCase):
@@ -41,19 +42,22 @@ class InitialConnectionTests(unittest.TestCase):
             ))
         bridge.touch_app(self.paths, self.project, channel, pid=41)
 
-    def join(self, *, bind=True):
-        output = io.StringIO()
-        with redirect_stdout(output):
+    def join(self, *, bind=True, success=True):
+        output, errors = io.StringIO(), io.StringIO()
+        with redirect_stdout(output), redirect_stderr(errors):
             result = traodoi.cmd_join(argparse.Namespace(
                 agent="codex", project=str(self.project), session="codex-new",
                 bind=bind,
             ))
-        self.assertEqual(0, result)
+        self.assertEqual(0 if success else 2, result)
+        if not success:
+            self.assertIn('TRAODOI_JOIN_ERROR=', errors.getvalue())
         return output.getvalue()
 
     def hook(self, event, *, session="claude-new", listen=False, **payload):
         value = dict(hook_event_name=event, cwd=str(self.project), session_id=session,
                      **payload)
+        value = human_payload(value, self.paths.home)
         stdout, stderr = io.StringIO(), io.StringIO()
         with patch.object(traodoi.sys, "stdin", io.StringIO(json.dumps(value))), \
                 redirect_stdout(stdout), redirect_stderr(stderr):
@@ -144,7 +148,7 @@ class InitialConnectionTests(unittest.TestCase):
         self.assertIsNone(bridge.bind_session(self.paths, "codex", other, "wrong"))
         self.assertEqual(before, self.paths.bindings_file.read_bytes())
         bridge.touch_app(self.paths, self.project, "", pid=41, now=time.time() - 31)
-        self.assertEqual("", self.join())
+        self.assertEqual("", self.join(success=False))
         self.assertEqual((0, "", ""), self.hook("UserPromptSubmit", prompt="hello"))
         self.assertEqual((0, "", ""), self.hook("Stop"))
         self.assertEqual(before, self.paths.bindings_file.read_bytes())
