@@ -40,3 +40,5 @@ Phạm vi được chủ duyệt: điều tra báo cáo phiên Claude 911a9b54/d
 - Readback cuối **09:23:07**: worker `running`, heartbeat app/worker mới, mapping vẫn đúng. Phần AGENTS ngoài block TraoDoi không đổi. Biên nhận `.local-test/upgrade-2.0.5/live.json`.
 
 Nghiệm thu EXE dùng Git repo/worktree và home tạm, không gửi Chat/CHỐT hay thực hiện nghiệp vụ Salework. Cài đặt/heartbeat/mapping không thay thế bằng chứng một lượt đối đáp Claude/Codex thật. Chỉ push nguồn/test/tài liệu lên kho PRIVATE; không publish EXE hoặc đổi public/current.
+
+Commit bản vá **c4882d5d37f068f5b3fa7dfb1e7f5f27e451044f** đã push `origin/codex/fix-direct-worktree-handover`; SHA remote trùng local và kho nguồn PRIVATE đã xác minh.

@@ -17,7 +17,7 @@ Yêu cầu nối tiếp đã được chủ duyệt: điều tra, vá đúng ch�
 - [x] Sửa chỉ routing/intention; review độc lập và nhóm test liên quan. Đối chiếu điểm cần thay ở test policy cũ, không đổi assertion chỉ để xanh.
 - [x] Tăng 2.0.5; full test chạy tuần tự; build và EXE acceptance trong Git worktree tạm, cài đè cô lập. 627 tests OK (skip1), 11 EXE cases pass; Setup fresh/upgrade/reinstall/preservation/downgrade refusal/restore pass.
 - [x] Sao lưu runtime/home; cài thật theo RELEASING, giữ cấu hình/lịch sử, mở đúng project, verify. Không gửi tin/CHỐT hay làm nghiệp vụ Salework. Readback09:23:07 worker running; mapping đúng và config giữ nguyên.
-- [ ] Commit/push private với Co-Authored-By, biên nhận riêng từng tầng. AI end-to-end chưa thử phải nói rõ.
+- [x] Commit/push private với Co-Authored-By, biên nhận riêng từng tầng. Commit bản vá c4882d5d37f068f5b3fa7dfb1e7f5f27e451044f đã đối chiếu SHA remote, kho PRIVATE. AI end-to-end chưa thử đã nêu rõ.
 
 ## Tiến độ kiểm chứng
 
