@@ -34,4 +34,11 @@ Test hook sử dụng envelope tổng hợp theo transcript thực tế, không 
 - `accept_wake_origin_exe.py`: **5 nhóm PASS**; `accept_initial_connection_exe.py`: **11 cases PASS**; `accept_iterative_review_exe.py`: **13 tests PASS**. Các harness dùng home riêng. Harness mới đã sửa đọc cả stdout/stderr trước phép so 2.0.5/2.0.6; lần chưa đọc đủ output không được tính làm bằng chứng ứng dụng lỗi.
 - `accept_telegram_exe.py`: **PASS**, cài mới/nâng 2.0.5/cài lại, giữ history/token/settings fixture, từ chối downgrade và restore/readback. GUI biên dịch tự mở worker được kiểm qua proxy loopback từ chối mạng. Không gọi Telegram thật trong harness.
 - Runtime và Setup 2.0.5 đã sao lưu, đối chiếu manifest/hash tại `D:/TraoDoi-PhatHanh/backups/upgrade-2.0.6-20261005`.
-- Lần cài thật: đang thực hiện; sẽ bổ sung readback sau khi hoàn tất.
+- Đóng GUI 2.0.5 PID40360 bằng CloseMainWindow lúc 13:55:19; chờ worker/hook tự thoát, không taskkill Claude. Backup home đối chiếu SHA-256 **2.016 tệp** trước cài.
+- Setup PID61368 **exit 0 lúc 13:57:04+07:00**, đúng hash đã nghiệm thu. Runtime tại `C:/Users/Admin/AppData/Local/TraoDoi/app` khớp đủ manifest **2.0.6/674f53c7ef5fd4ba2408b899**; CLI verify exit 0.
+- Trước mở GUI: **16 tệp** lịch sử/tùy chọn/token/settings giữ nguyên hash; bindings, Codex config và Claude settings không đổi. Biên nhận `.local-test/upgrade-2.0.6/{before,setup,verified}.json`.
+- Mở GUI qua Shell.Application, PID36720, tiêu đề **ClaudeGPT - MÃI LÀ ANH EM v2.0.6 — salework-auto**, Responding=true; worker PID25772 là child đúng executable. Parent của lần ShellExecute là PowerShell đã thoát, không gọi đó là bằng chứng parent Explorer.
+- Readback **13:58:47**: app heartbeat mới, Telegram **running**, session Claude **911a9b54-6895-4373-8e7c-6d4df6f22686**, Codex **01a10979-04e1-7ed1-82f6-c9012ac4d01e**. Toàn bộ persistent bindings giữ nguyên sau mở GUI; AGENTS ngoài block TraoDoi không đổi. `.local-test/upgrade-2.0.6/live.json`.
+- Commit nguồn **df9544e2c1be8904506b3bd81184248c4359d913** đã push `origin/codex/fix-wake-origin-206`; SHA remote trùng. Nguồn, traodoi-download và traodoi-demo-download PRIVATE; kho claudegpt-demo-exe PUBLIC chỉ đúng một EXE demo, không Releases. Không publish EXE 2.x hay đổi current/public.
+
+Full-suite log SHA-256: `431af52d864c774a00013c41a9a31c5771c70e9b8326c085ede29ac882f43250`.
