@@ -21,9 +21,9 @@ Sửa tại runtime và template installer. Không sửa dữ liệu kênh thậ
 - [x] Test đỏ tái hiện từ command template và chế độ auto; dự án khác không bị chạm.
 - [x] Vá nhỏ runtime/template; test xanh greeting, worktree, lỗi thật, explicit bind, race đóng app, background không giành phiên.
 - [x] Review độc lập và toàn bộ suite; không coi test cô lập là đối đáp AI thật.
-- [ ] Bump 2.0.7, build; EXE/installer acceptance home tạm; bảo toàn 2.0.6 để rollback.
-- [ ] Backup, cài và mở máy hiện tại; đối chiếu runtime/hash, cấu hình và dữ liệu bảo vệ. Không thử tin thật.
-- [ ] Ghi receipt nguồn/test/build/cài/giới hạn; commit Co-Authored-By và push nhánh private.
+- [x] Bump 2.0.7, build; EXE/installer acceptance home tạm; bảo toàn 2.0.6 để rollback.
+- [x] Backup, cài và mở máy hiện tại; đối chiếu runtime/hash, cấu hình và dữ liệu bảo vệ. Không thử tin thật.
+- [x] Ghi receipt nguồn/test/build/cài/giới hạn; commit Co-Authored-By và push nhánh private.
 
 ## Lệnh kiểm tra
 
@@ -44,3 +44,4 @@ Build/installer theo `docs/RELEASING.md`; lưu log `.local-test/`, biên nhận 
 - Review độc lập: không có finding cần sửa; 51 focused + 7 checks auto-bind về frozen CHỐT/review, output failure và giả metadata đạt.
 - Build PASS: 2.0.7 / `798002026e85dcda6654324c`, 954 files; CLI/GUI/Setup 2.0.7.0. Setup SHA-256 `095c557700d57dbbf08ed9686d7dddab04fabb965a70a4d974b770b2b504254c`.
 - EXE PASS: auto scope 6 cases; initial/worktree 11 cases; wake/origin 5 nhóm; iterative 13 tests. Các command installer thực sự được chạy với home tạm; chưa xem đó là AI Desktop live.
+- Installer acceptance PASS. Backup 2.065 files; cài thật exit 0 lúc 14:55:53. Readback giữ 16 tệp bảo vệ/config/bindings; GUI48024 mở Salework, Telegram87556 running sau bước connecting. Nguồn `39842688b515e60279650ce88f74f21d9505f646` đã push private, SHA remote khớp. Chi tiết trong `docs/receipts/2026-10-05-auto-connect-scope-2.0.7.md`.
