@@ -30,7 +30,7 @@
 - [x] Chạy nhóm regression rồi full unittest. Review độc lập diff; đóng các finding trước build.
 - [x] Tăng 2.0.4, build pinned toolchain; nghiệm thu EXE hook/join và Setup cô lập nâng từ 2.0.3.
 - [x] Sao lưu runtime/home/settings, đóng GUI có kiểm soát, cài Setup, verify manifest/bảo toàn, mở GUI đúng project, kiểm worker/binding. Ghi giới hạn nghiệm thu AI thật.
-- [ ] Commit nguồn/test/biên nhận với Co-Authored-By; push nhánh private, không publish public.
+- [x] Commit nguồn/test/biên nhận với Co-Authored-By; push nhánh private, không publish public. Commit bản vá `bbf54d64289f20e120642eadafe88930086021fc` đã đối chiếu SHA remote; kho PRIVATE.
 
 ## Lệnh kiểm tra
 

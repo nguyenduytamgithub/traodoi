@@ -39,4 +39,4 @@ Chủ dự án cho phép điều tra, vá, build và cài; giữ việc nhắn t
 
 Không coi test hook/launcher, cài đặt hoặc mapping là bằng chứng một lượt đối đáp AI thật. Không tạo hay gửi tin vào chat Claude/Codex/Telegram thật trong nghiệm thu này.
 
-Nguồn PRIVATE đã kiểm bằng GitHub CLI; không publish EXE hoặc cập nhật public/current.
+Nguồn PRIVATE đã kiểm bằng GitHub CLI; commit bản vá `bbf54d64289f20e120642eadafe88930086021fc` đã push lên `origin/codex/fix-greeting-handover` và đối chiếu SHA remote. Không publish EXE hoặc cập nhật public/current.
