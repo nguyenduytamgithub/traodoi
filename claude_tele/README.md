@@ -10,7 +10,7 @@ Bot không đụng tới TraoDoi/ClaudeGPT. Bot, token, trạng thái và hook �
 2. Trên máy, chạy:
 
    ```bash
-   python C:\Users\Admin\Desktop\CODE\traodoi\claude_tele\claude_tele.py setup
+   python C:/Users/Admin/Desktop/CODE/traodoi/claude_tele/claude_tele.py setup
    ```
 
    Dán token khi được hỏi (ký tự không hiện ra). Gửi cho bot đúng tin `/start 123456` mà màn hình in ra. Lệnh setup tự làm các việc sau:
@@ -44,7 +44,7 @@ Bot không đụng tới TraoDoi/ClaudeGPT. Bot, token, trạng thái và hook �
 ## Lệnh trên máy
 
 ```bash
-python %LOCALAPPDATA%\ClaudeTele\app\claude_tele.py status
+python C:/Users/Admin/Desktop/CODE/traodoi/claude_tele/claude_tele.py status
 ```
 
 Các lệnh khác:
