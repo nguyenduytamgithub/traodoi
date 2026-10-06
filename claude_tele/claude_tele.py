@@ -1374,7 +1374,7 @@ def run_daemon(home: Home) -> int:
     me = Path(__file__).resolve()
     stamp = (me.stat().st_mtime, home.config.stat().st_mtime)
     log(home, "daemon_start", version=VERSION)
-    backoff, last_prune = 2, 0.0
+    backoff, last_prune, started = 2, 0.0, time.time()
     try:
         if read_json(home.state / "commands.json", {}).get("version") != VERSION:
             try:
@@ -1386,7 +1386,7 @@ def run_daemon(home: Home) -> int:
             if (me.stat().st_mtime, home.config.stat().st_mtime) != stamp:
                 log(home, "daemon_upgrade_exit")
                 return 0
-            activity = max([home.sessions.stat().st_mtime if home.sessions.exists() else 0]
+            activity = max([started, home.sessions.stat().st_mtime if home.sessions.exists() else 0]
                            + [p.stat().st_mtime for p in home.listeners.glob("*.beat")])
             if time.time() - activity > DAEMON_IDLE_EXIT:
                 log(home, "daemon_idle_exit")
@@ -1547,9 +1547,10 @@ def cmd_setup(args) -> int:
             print(f"Không kết nối được Telegram: {exc}")
         return 1
     print(f"Bot: @{me.get('username')}")
-    code = f"{secrets.randbelow(900000) + 100000}"
-    print(f"\nMở Telegram, vào @{me.get('username')} rồi gửi đúng tin sau (trong 10 phút):\n\n    /start {code}\n")
-    deadline, offset, owner = time.time() + 600, 0, None
+    code = os.environ.get("CLAUDE_TELE_PAIR_CODE") or f"{secrets.randbelow(900000) + 100000}"
+    minutes = int(os.environ.get("CLAUDE_TELE_PAIR_MINUTES") or 10)
+    print(f"\nMở Telegram, vào @{me.get('username')} rồi gửi đúng tin sau (trong {minutes} phút):\n\n    /start {code}\n")
+    deadline, offset, owner = time.time() + minutes * 60, 0, None
     while time.time() < deadline and not owner:
         try:
             updates = tg.call("getUpdates", {"offset": offset, "timeout": 20,
