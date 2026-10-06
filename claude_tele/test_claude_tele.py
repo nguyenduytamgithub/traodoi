@@ -69,21 +69,42 @@ class Base(unittest.TestCase):
         return str(path)
 
 
-def user(text):
-    return {"type": "user", "message": {"role": "user", "content": text}, "uuid": "u"}
+_ids = iter(range(10_000_000))
+
+
+def _uid(prefix):
+    return f"{prefix}{next(_ids)}"
+
+
+def user(text, uuid=None, kind="human"):
+    row = {"type": "user", "message": {"role": "user", "content": text}, "uuid": uuid or _uid("u")}
+    if kind:
+        row["origin"] = {"kind": kind}
+    return row
+
+
+def wake(text):
+    return user("<task-notification>\n<summary>Stop hook feedback</summary>\n</task-notification>\n"
+                "<system-reminder>\nStop hook blocking error from command \"Stop\": " + text, kind="task-notification")
+
+
+def queued(text):
+    return {"type": "attachment", "uuid": _uid("q"),
+            "attachment": {"type": "queued_command", "prompt": text, "origin": {"kind": "human"}}}
 
 
 def tool_result():
-    return {"type": "user", "message": {"content": [{"type": "tool_result", "content": "ok"}]}}
+    return {"type": "user", "message": {"content": [{"type": "tool_result", "content": "ok"}]}, "uuid": _uid("r")}
 
 
-def text(t, uuid="x"):
-    return {"type": "assistant", "uuid": uuid, "message": {"content": [{"type": "text", "text": t}],
-                                                          "stop_reason": "end_turn"}}
+def text(t, uuid=None, stop="end_turn"):
+    return {"type": "assistant", "uuid": uuid or _uid("a"),
+            "message": {"content": [{"type": "text", "text": t}], "stop_reason": stop}}
 
 
 def tool_use():
-    return {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash"}]}}
+    return {"type": "assistant", "uuid": _uid("t"),
+            "message": {"content": [{"type": "tool_use", "name": "Bash"}], "stop_reason": "tool_use"}}
 
 
 class RenderTests(unittest.TestCase):
@@ -158,32 +179,58 @@ class RenderTests(unittest.TestCase):
 
 
 class TranscriptTests(Base):
-    def test_extract_turn_segments(self):
-        rows = [user("cũ"), text("cũ"), user("hỏi"), text("Đang xem"), tool_use(), tool_result(),
+    def test_turn_entries_keep_conversation_drop_tools(self):
+        rows = [user("cũ"), text("cũ"), user("hỏi đi"), text("Đang xem", stop="tool_use"), tool_use(),
+                tool_result(), queued("thêm ý này"),
                 {"type": "assistant", "isSidechain": True, "message": {"content": [{"type": "text", "text": "sub"}]}},
-                text("Phần 1", "u1"), text("Phần 2", "u2"), {"type": "custom-title", "customTitle": "Chào nha"}]
-        prompt, segments, ended, title, last = ct.extract_turn(rows)
-        self.assertEqual(ct._prompt_text(prompt), "hỏi")
-        self.assertEqual(segments, ["Đang xem", "Phần 1\n\nPhần 2"])
-        self.assertTrue(ended)
-        self.assertEqual((title, last), ("Chào nha", "u2"))
+                text("Phần 1"), {"type": "custom-title", "customTitle": "Chào nha"}]
+        turn = ct.extract_turn(rows)
+        self.assertEqual([(e["kind"], e["text"]) for e in turn["entries"]],
+                         [("user", "hỏi đi"), ("claude", "Đang xem"), ("user", "thêm ý này"), ("claude", "Phần 1")])
+        self.assertTrue(turn["ended_text"])
+        self.assertEqual(turn["title"], "Chào nha")
 
-    def test_turn_ending_with_tool_has_no_final(self):
-        path = self.transcript([user("hỏi"), text("Đang làm"), tool_use()])
+    def test_wakes_are_not_user_lines(self):
+        self.assertEqual(ct.row_entries(wake("[TRAODOI_WAKE] Run: x")), [])
+        self.assertEqual(ct.row_entries(wake("[TELEGRAM] Chủ dự án nhắn")), [])
+        self.assertEqual(ct.row_entries(user("<scheduled-task x>", kind=None)), [])
+        self.assertEqual(ct.row_entries(user("gõ tay", kind=None))[0]["text"], "gõ tay")
+
+    def test_last_text_marked_end_even_if_tool_follows_nothing(self):
+        path = self.transcript([user("hỏi"), text("Đang làm", stop="tool_use"), tool_use()])
         reply = ct.collect_reply({"transcript_path": path}, wait=0, sleep=lambda s: None)
-        self.assertEqual((reply["final"], reply["earlier"]), ("", ["Đang làm"]))
+        self.assertEqual([e["text"] for e in reply["entries"]], ["hỏi", "Đang làm"])
 
     def test_hint_used_when_transcript_lags(self):
-        path = self.transcript([user("hỏi"), text("Đang làm"), tool_use(), tool_result()])
+        path = self.transcript([user("hỏi"), text("Đang làm", stop="tool_use"), tool_use(), tool_result()])
         reply = ct.collect_reply({"transcript_path": path, "last_assistant_message": "Xong rồi"},
                                  wait=0, sleep=lambda s: None)
-        self.assertEqual((reply["final"], reply["earlier"]), ("Xong rồi", ["Đang làm"]))
-        self.assertTrue(reply["uuid"].startswith("h"))
+        self.assertEqual([(e["text"], e.get("end")) for e in reply["entries"]],
+                         [("hỏi", None), ("Đang làm", False), ("Xong rồi", True)])
+
+    def test_next_turn_already_started_still_finds_stopped_turn(self):
+        # Stop của lượt "gõ trên máy" chạy khi lượt TraoDoi kế tiếp đã ghi prompt vào transcript
+        rows = [user("lượt trước"), text("trả lời trước"), user("ko có gì ngăn cả"), text("Bỏ hết chỗ dừng"),
+                wake("[TRAODOI_WAKE] Run: join"), tool_use()]
+        path = self.transcript(rows)
+        reply = ct.collect_reply({"transcript_path": path, "last_assistant_message": "Bỏ hết chỗ dừng"},
+                                 wait=0, sleep=lambda s: None)
+        self.assertEqual(ct.turn_origin(reply["prompt"]), "pc")
+        self.assertEqual([e["text"] for e in reply["entries"]], ["ko có gì ngăn cả", "Bỏ hết chỗ dừng"])
+        anchored = ct.extract_turn(ct.read_tail_rows(path), prompt_id=None)
+        self.assertEqual(ct.turn_origin(anchored["prompt"]), "traodoi")  # không neo thì lấy nhầm lượt mới
+
+    def test_prompt_id_anchor(self):
+        first = user("một")
+        first["promptId"] = "p1"
+        rows = [first, text("đáp một"), user("hai"), text("đáp hai")]
+        turn = ct.extract_turn(rows, prompt_id="p1")
+        self.assertEqual([e["text"] for e in turn["entries"]], ["một", "đáp một"])
 
     def test_origins(self):
         self.assertEqual(ct.turn_origin(user("chào")), "pc")
-        self.assertEqual(ct.turn_origin(user("<task-notification>\n...Stop hook: [TELEGRAM] Chủ")), "telegram")
-        self.assertEqual(ct.turn_origin(user("<task-notification>\n... [TRAODOI_WAKE] Run")), "traodoi")
+        self.assertEqual(ct.turn_origin(wake("[TELEGRAM] Chủ")), "telegram")
+        self.assertEqual(ct.turn_origin(wake("[TRAODOI_WAKE] Run")), "traodoi")
         self.assertEqual(ct.turn_origin(user("<task-notification>\n<summary>x</summary>")), "background")
         self.assertEqual(ct.turn_origin(user("<scheduled-task name=x>")), "scheduled")
 
@@ -222,38 +269,48 @@ class ForwardTests(Base):
         return {"session_id": sid, "cwd": str(self.project), "transcript_path": path,
                 "hook_event_name": "Stop"}
 
-    def test_forward_sends_sets_target_and_dedupes(self):
-        path = self.transcript([user("hỏi"), text("**Tóm tắt**\n\n```\nSPEC\n```", "u9"),
+    def test_forward_sends_conversation_sets_target_and_dedupes(self):
+        path = self.transcript([user("cho lệnh"), text("**Tóm tắt**\n\n```\nSPEC\n```"),
                                 {"type": "custom-title", "customTitle": "Chào nha"}])
         tg = FakeTelegram()
         self.assertEqual(ct.forward_turn(self.home, self.cfg, self.payload(path), tg=tg, sleep=lambda s: None), "sent")
-        texts = [p["text"] for p in tg.sent()]
-        self.assertTrue(texts[0].startswith("💻 <b>Claude</b> · Chào nha"))
-        self.assertIn("<b>Tóm tắt</b>", texts[0])
-        self.assertEqual(texts[1], "<pre>SPEC</pre>")
+        sent = tg.sent()
+        self.assertEqual([p["text"] for p in sent],
+                         ["🧑 <b>Bạn</b> (trên máy)\ncho lệnh", "🤖 <b>Claude</b>\n<b>Tóm tắt</b>", "<pre>SPEC</pre>"])
+        self.assertEqual([p.get("disable_notification", False) for p in sent], [True, False, False])
         state = ct.read_json(self.home.sessions)
         self.assertEqual(state["target"], SID_A)
         self.assertEqual(state["sessions"][SID_A]["title"], "Chào nha")
         self.assertEqual(ct.forward_turn(self.home, self.cfg, self.payload(path), tg=tg, sleep=lambda s: None),
                          "duplicate")
-        self.assertEqual(len(tg.sent()), 2)
+        self.assertEqual(len(tg.sent()), 3)
+        self.assertEqual((self.home.last / f"{SID_A}.md").read_text(encoding="utf-8"), "**Tóm tắt**\n\n```\nSPEC\n```")
 
-    def test_reply_threads_to_telegram_message_then_clears(self):
-        ct.touch_session(self.home, SID_A, reply_to=555)
-        path = self.transcript([user("<task-notification>\nStop hook: [TELEGRAM] Chủ dự án"), text("Đã làm", "u1")])
+    def test_intermediate_text_is_silent(self):
+        path = self.transcript([user("làm đi"), text("Đang đọc", stop="tool_use"), tool_use(), tool_result(),
+                                text("Xong")])
         tg = FakeTelegram()
         ct.forward_turn(self.home, self.cfg, self.payload(path), tg=tg, sleep=lambda s: None)
-        self.assertEqual(tg.sent()[0]["reply_parameters"]["message_id"], 555)
-        self.assertTrue(tg.sent()[0]["text"].startswith("📱"))
-        self.assertIsNone(ct.read_json(self.home.sessions)["sessions"][SID_A]["reply_to"])
+        self.assertEqual([(p["text"].split("\n")[-1], p.get("disable_notification", False)) for p in tg.sent()],
+                         [("làm đi", True), ("Đang đọc", True), ("Xong", False)])
+
+    def test_reply_threads_first_claude_message_once(self):
+        ct.touch_session(self.home, SID_A, reply_to=555)
+        path = self.transcript([wake("[TELEGRAM] Chủ dự án nhắn"), text("Đang làm", stop="tool_use"), tool_use(),
+                                text("Đã làm")])
+        tg = FakeTelegram()
+        ct.forward_turn(self.home, self.cfg, self.payload(path), tg=tg, sleep=lambda s: None)
+        sent = tg.sent()
+        self.assertEqual(len(sent), 2)  # lời Telegram của chủ không lặp lại
+        self.assertEqual(sent[0]["reply_parameters"]["message_id"], 555)
+        self.assertNotIn("reply_parameters", sent[1])
 
     def test_pc_turn_does_not_steal_telegram_thread(self):
         ct.touch_session(self.home, SID_A, reply_to=555)
-        path = self.transcript([user("gõ trên máy"), text("Trả lời máy", "u2")])
+        path = self.transcript([user("gõ trên máy"), text("Trả lời máy")])
         tg = FakeTelegram()
         ct.forward_turn(self.home, self.cfg, self.payload(path), tg=tg, sleep=lambda s: None)
-        self.assertNotIn("reply_parameters", tg.sent()[0])
-        self.assertEqual(ct.read_json(self.home.sessions)["sessions"][SID_A]["reply_to"], 555)
+        self.assertTrue(all("reply_parameters" not in p for p in tg.sent()))
 
     def test_revoked_token_stops_daemon_respawn(self):
         ct.write_json(self.home.state / "fatal.json",
@@ -262,10 +319,59 @@ class ForwardTests(Base):
         self.assertFalse((self.home.state / "daemon_spawn.json").exists())
 
     def test_scheduled_turns_are_not_forwarded(self):
-        path = self.transcript([user("<scheduled-task name='x'>"), text("ok")])
+        path = self.transcript([user("<scheduled-task name='x'>", kind=None), text("ok")])
         tg = FakeTelegram()
         self.assertEqual(ct.forward_turn(self.home, self.cfg, self.payload(path), tg=tg), "scheduled")
         self.assertEqual(tg.sent(), [])
+
+    def test_session_title_shown_only_with_two_active_sessions(self):
+        ct.touch_session(self.home, SID_A, title="Chào nha", last_stop=time.time())
+        self.assertEqual(ct.session_tag(self.home, SID_A), "")
+        ct.touch_session(self.home, SID_B, title="Khác", last_stop=time.time())
+        self.assertEqual(ct.session_tag(self.home, SID_A), "Chào nha")
+
+
+class MirrorTests(Base):
+    def test_live_mirror_streams_then_stop_sends_nothing_new(self):
+        path = Path(self.transcript([user("cũ"), text("cũ")]))
+        ct.touch_session(self.home, SID_A, transcript=str(path), last_stop=time.time())
+        tg = FakeTelegram()
+        mirror = ct.Mirror(self.home, self.cfg, tg)
+        mirror.scan()  # lần đầu: chỉ ghi mốc, không gửi lịch sử cũ
+        self.assertEqual(tg.sent(), [])
+        q, a1, a2 = queued("chen giữa lượt"), text("Đang vá", stop="tool_use"), text("Xong hết")
+        with path.open("a", encoding="utf-8") as f:
+            for row in (user("vá đi"), a1, tool_use(), tool_result(), q):
+                f.write(json.dumps(row, ensure_ascii=False) + "\n")
+            f.write(json.dumps(a2, ensure_ascii=False)[:20])  # dòng đang ghi dở
+        mirror.scan()
+        self.assertEqual([p["text"].split("\n")[-1] for p in tg.sent()], ["vá đi", "Đang vá", "chen giữa lượt"])
+        with path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(a2, ensure_ascii=False)[20:] + "\n")
+        mirror.scan()
+        self.assertEqual(tg.sent()[-1]["text"], "🤖 <b>Claude</b>\nXong hết")
+        self.assertNotIn("disable_notification", tg.sent()[-1])
+        payload = {"session_id": SID_A, "cwd": str(self.project), "transcript_path": str(path),
+                   "hook_event_name": "Stop", "last_assistant_message": "Xong hết"}
+        self.assertEqual(ct.forward_turn(self.home, self.cfg, payload, tg=tg, sleep=lambda s: None), "duplicate")
+        self.assertEqual(len(tg.sent()), 4)
+        state = ct.read_json(self.home.state / "mirror.json")
+        self.assertEqual(state[SID_A]["offset"], path.stat().st_size)
+
+    def test_stop_before_mirror_then_mirror_skips(self):
+        path = Path(self.transcript([user("x"), text("x")]))
+        ct.touch_session(self.home, SID_A, transcript=str(path), last_stop=time.time())
+        tg = FakeTelegram()
+        mirror = ct.Mirror(self.home, self.cfg, tg)
+        mirror.scan()
+        with path.open("a", encoding="utf-8") as f:
+            for row in (user("hỏi"), text("đáp")):
+                f.write(json.dumps(row, ensure_ascii=False) + "\n")
+        payload = {"session_id": SID_A, "cwd": str(self.project), "transcript_path": str(path),
+                   "hook_event_name": "Stop"}
+        ct.forward_turn(self.home, self.cfg, payload, tg=tg, sleep=lambda s: None)
+        mirror.scan()
+        self.assertEqual([p["text"].split("\n")[-1] for p in tg.sent()], ["hỏi", "đáp"])
 
 
 class InboundTests(Base):

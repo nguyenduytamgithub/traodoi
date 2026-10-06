@@ -26,6 +26,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import threading
 import hashlib
 import time
 from pathlib import Path
@@ -600,37 +601,110 @@ def read_tail_rows(path: str, max_bytes=4 * 1024 * 1024):
     return rows
 
 
-def extract_turn(rows):
-    """Lượt cuối: (prompt_row, [đoạn chữ], kết_thúc_bằng_chữ, tiêu_đề, uuid_cuối)."""
+def _text_blocks(row):
+    content = (row.get("message") or {}).get("content") or []
+    for block in content if isinstance(content, list) else []:
+        if isinstance(block, dict):
+            yield block
+
+
+def _norm(text: str) -> str:
+    return re.sub(r"\s+", " ", text or "").strip()
+
+
+def _hint_matches(text: str, hint: str) -> bool:
+    got, want = _norm(text), _norm(hint)
+    return bool(got and want) and (got == want or got.endswith(want) or want.endswith(got))
+
+
+def _text_key(text: str) -> str:
+    return "h" + hashlib.sha1(_norm(text).encode("utf-8")).hexdigest()[:16]
+
+
+SYSTEM_PREFIXES = ("<task-notification>", "<scheduled-task", "<command-", "<local-command",
+                   "<system-reminder>", "[TRAODOI", "[TELEGRAM]", "Caveat:")
+
+
+def _human_prompt(row) -> bool:
+    kind = (row.get("origin") or {}).get("kind") if isinstance(row.get("origin"), dict) else None
+    if kind:
+        return kind == "human"
+    if row.get("isMeta") or row.get("promptSource") == "system":
+        return False
+    return not _prompt_text(row).lstrip().startswith(SYSTEM_PREFIXES)
+
+
+def row_entries(row):
+    """Mục hội thoại của một dòng transcript: lời chủ gõ trên máy và chữ Claude.
+
+    Bỏ lệnh công cụ, kết quả công cụ, suy nghĩ, nhắc hệ thống, lời đánh thức TraoDoi/Telegram.
+    """
+    kind = row.get("type")
+    if row.get("isSidechain"):
+        return []
+    if kind == "user" and _is_prompt_row(row) and _human_prompt(row):
+        content = (row.get("message") or {}).get("content")
+        text = _prompt_text(row).strip()
+        if isinstance(content, list) and any(isinstance(c, dict) and c.get("type") == "image" for c in content):
+            text = (text + "\n🖼 (kèm ảnh)").strip()
+        return [{"keys": [row.get("uuid") or _text_key(text)], "kind": "user", "text": text}] if text else []
+    if kind == "attachment":
+        att = row.get("attachment") or {}
+        if (att.get("type") == "queued_command" and (att.get("origin") or {}).get("kind") == "human"
+                and isinstance(att.get("prompt"), str) and att["prompt"].strip()):
+            keys = [k for k in (row.get("uuid"), att.get("source_uuid")) if k]
+            return [{"keys": keys or [_text_key(att["prompt"])], "kind": "user", "text": att["prompt"].strip()}]
+        return []
+    if kind == "assistant":
+        end = (row.get("message") or {}).get("stop_reason") == "end_turn"
+        out = []
+        for i, block in enumerate(_text_blocks(row)):
+            if block.get("type") == "text" and block.get("text", "").strip():
+                key = (row.get("uuid") or _text_key(block["text"])) + (f":{i}" if i else "")
+                keys = [key, _text_key(block["text"])] if end else [key]
+                out.append({"keys": keys, "kind": "claude", "text": block["text"], "end": end})
+        return out
+    return []
+
+
+def extract_turn(rows, prompt_id=None, hint=None):
+    """Tìm đúng lượt vừa dừng, kể cả khi lượt kế đã bắt đầu ghi vào transcript.
+
+    Neo theo prompt_id của hook, rồi theo lời cuối Claude Code đưa qua hook; không có thì lấy lượt cuối.
+    """
     title = None
     for row in rows:
         if row.get("type") == "custom-title" and row.get("customTitle"):
             title = row["customTitle"]
-    turn, prompt = [], None
-    for row in reversed(rows):
+    start = None
+    if prompt_id:
+        start = next((i for i in range(len(rows) - 1, -1, -1)
+                      if _is_prompt_row(rows[i]) and rows[i].get("promptId") == prompt_id), None)
+    if start is None and hint:
+        for i in range(len(rows) - 1, -1, -1):
+            if any(e["kind"] == "claude" and _hint_matches(e["text"], hint) for e in row_entries(rows[i])):
+                start = i
+                while start >= 0 and not _is_prompt_row(rows[start]):
+                    start -= 1
+                break
+    if start is None:
+        start = len(rows) - 1
+        while start >= 0 and not _is_prompt_row(rows[start]):
+            start -= 1
+    prompt = rows[start] if start >= 0 else None
+    entries = row_entries(prompt) if prompt else []
+    ended_text = False
+    for row in rows[start + 1:]:
         if _is_prompt_row(row):
-            prompt = row
             break
+        found = row_entries(row)
+        entries.extend(found)
         if row.get("type") == "assistant" and not row.get("isSidechain"):
-            turn.append(row)
-    turn.reverse()
-    segments, cur, last_uuid, ended_text = [], [], None, False
-    for row in turn:
-        content = (row.get("message") or {}).get("content") or []
-        for block in content if isinstance(content, list) else []:
-            if not isinstance(block, dict):
-                continue
-            if block.get("type") == "text" and block.get("text", "").strip():
-                cur.append(block["text"])
-                last_uuid, ended_text = row.get("uuid"), True
-            elif block.get("type") == "tool_use":
-                if cur:
-                    segments.append("\n\n".join(cur))
-                    cur = []
+            if any(e["kind"] == "claude" for e in found):
+                ended_text = True
+            if any(b.get("type") == "tool_use" for b in _text_blocks(row)):
                 ended_text = False
-    if cur:
-        segments.append("\n\n".join(cur))
-    return prompt, segments, ended_text, title, last_uuid
+    return {"prompt": prompt, "entries": entries, "ended_text": ended_text, "title": title}
 
 
 def turn_origin(prompt_row) -> str:
@@ -649,45 +723,46 @@ def turn_origin(prompt_row) -> str:
 
 
 def collect_reply(payload: dict, wait=4.0, sleep=time.sleep):
-    """Đọc transcript (ghi bất đồng bộ) tới khi thấy lời cuối của lượt."""
+    """Đọc transcript (ghi bất đồng bộ) tới khi thấy lời cuối của đúng lượt vừa dừng."""
     path = payload.get("transcript_path")
-    final_hint = payload.get("last_assistant_message")
-    final_hint = final_hint.strip() if isinstance(final_hint, str) else ""
+    hint = payload.get("last_assistant_message")
+    hint = hint.strip() if isinstance(hint, str) else ""
+    prompt_id = payload.get("prompt_id") if isinstance(payload.get("prompt_id"), str) else None
     deadline = time.monotonic() + wait
-    result = (None, [], False, None, None)
+    turn = {"prompt": None, "entries": [], "ended_text": False, "title": None}
+
+    def has_hint(t):
+        return any(e["kind"] == "claude" and _hint_matches(e["text"], hint) for e in t["entries"])
     while True:
         try:
-            result = extract_turn(read_tail_rows(path)) if path else result
+            if path:
+                turn = extract_turn(read_tail_rows(path), prompt_id, hint)
         except OSError:
             pass
-        _, segments, ended_text, _, _ = result
-        done = _same_tail(segments, final_hint) if final_hint else ended_text
-        if done or time.monotonic() >= deadline:
+        if (has_hint(turn) if hint else turn["ended_text"]) or time.monotonic() >= deadline:
             break
         sleep(0.25)
-    prompt, segments, ended_text, title, last_uuid = result
-    segments = list(segments)
-    if final_hint:
-        if _same_tail(segments, final_hint):
-            final = segments.pop()
-        else:  # transcript chưa kịp ghi lời cuối: dùng bản Claude Code đưa qua hook
-            final, last_uuid = final_hint, None
-            segments = [s for s in segments if _norm(s) != _norm(final_hint)]
-    else:
-        final = segments.pop() if (segments and ended_text) else ""
-    return {"prompt": prompt, "earlier": segments, "final": final, "title": title,
-            "uuid": last_uuid or ("h" + hashlib.sha1(final.encode("utf-8")).hexdigest()[:16])}
+    entries = list(turn["entries"])
+    if hint and not has_hint(turn):  # transcript chưa kịp ghi lời cuối: dùng bản Claude Code đưa qua hook
+        entries.append({"keys": [_text_key(hint)], "kind": "claude", "text": hint, "end": True})
+    elif entries and entries[-1]["kind"] == "claude":
+        entries[-1] = dict(entries[-1], end=True)
+    return {"prompt": turn["prompt"], "entries": entries, "title": turn["title"]}
 
 
-def _norm(text: str) -> str:
-    return re.sub(r"\s+", " ", text or "").strip()
-
-
-def _same_tail(segments, hint) -> bool:
-    if not segments or not hint:
-        return False
-    last, want = _norm(segments[-1]), _norm(hint)
-    return last == want or last.endswith(want)
+def claim_entries(home: Home, sid: str, entries) -> list:
+    """Giữ lại mục chưa gửi và đánh dấu đã gửi, nguyên tử (dùng chung cho luồng sống và hook Stop)."""
+    def fn(data):
+        done = data.setdefault(sid, [])
+        seen, fresh = set(done), []
+        for entry in entries:
+            if entry["keys"] and not any(k in seen for k in entry["keys"]):
+                fresh.append(entry)
+                seen.update(entry["keys"])
+                done.extend(entry["keys"])
+        del done[:-2000]
+        return fresh
+    return update_json(home, home.state / "claims.json", fn)
 
 
 # --------------------------------------------------------------------------- projects & sessions
@@ -753,6 +828,8 @@ def enqueue_reply(home: Home, sid: str, messages, reply_to=None):
 def _send_one(tg, chat_id, msg, reply_to):
     params = {"chat_id": chat_id, "text": msg["html"], "parse_mode": "HTML",
               "link_preview_options": {"is_disabled": True}}
+    if msg.get("silent"):
+        params["disable_notification"] = True
     if reply_to:
         params["reply_parameters"] = {"message_id": reply_to, "allow_sending_without_reply": True}
     try:
@@ -791,7 +868,7 @@ def flush_outbox(home: Home, tg, cfg: dict, wait=8.0, sleep=time.sleep) -> bool:
             messages, sid = job.get("messages") or [], job.get("session", "")
             while job["sent"] < len(messages):
                 msg = messages[job["sent"]]
-                reply_to = job.get("reply_to") if job["sent"] == 0 else None
+                reply_to = msg.get("reply_to") or (job.get("reply_to") if job["sent"] == 0 else None)
                 try:
                     result = _send_one(tg, cfg["chat_id"], msg, reply_to)
                 except TgError as exc:
@@ -815,40 +892,149 @@ def flush_outbox(home: Home, tg, cfg: dict, wait=8.0, sleep=time.sleep) -> bool:
         lock.release()
 
 
+def session_tag(home: Home, sid: str, title=None) -> str:
+    """Tên phiên chỉ hiện khi có từ hai phiên hoạt động trong 2 giờ (để biết tin của phiên nào)."""
+    sessions = read_json(home.sessions, {}).get("sessions", {})
+    recent = [s for s, i in sessions.items()
+              if time.time() - max(i.get("last_stop", 0), i.get("first_seen", 0)) < 7200]
+    if len(set(recent) | {sid}) < 2:
+        return ""
+    return session_label({"title": title or sessions.get(sid, {}).get("title")}, sid)
+
+
+def render_entry(entry, label=""):
+    tag = f" · <i>{esc(label)}</i>" if label else ""
+    if entry["kind"] == "user":
+        units = [f"🧑 <b>Bạn</b> (trên máy){tag}"] + [esc(line) for line in _wrap_long(entry["text"])]
+        messages = [{"kind": "text", "html": h} for h in _pack(units)]
+        silent = True
+    else:
+        messages = render_reply(entry["text"], [], f"🤖 <b>Claude</b>{tag}")
+        silent = not entry.get("end")
+    for msg in messages:
+        msg["silent"] = silent
+    return messages
+
+
+def send_entries(home: Home, cfg: dict, tg, sid: str, entries, prompt=None, title=None,
+                 sleep=time.sleep):
+    """Gửi các mục chưa gửi theo đúng thứ tự transcript. Trả (số mục mới, đã gửi hết?)."""
+    if not entries:
+        return 0, True
+    label = session_tag(home, sid, title)
+    with home.lock("mirror"):
+        fresh = claim_entries(home, sid, entries)
+        messages = []
+        for entry in fresh:
+            rendered = render_entry(entry, label)
+            if entry["kind"] == "claude" and prompt is not None and turn_origin(prompt) == "telegram":
+                # câu Claude đầu tiên của lượt do tin Telegram khởi động: trả lời (reply) vào tin đó
+                key = {"keys": ["r:" + (prompt.get("uuid") or _text_key(_prompt_text(prompt)))]}
+                if claim_entries(home, sid, [key]):
+                    target = read_json(home.sessions, {}).get("sessions", {}).get(sid, {}).get("reply_to")
+                    if target:
+                        rendered[0]["reply_to"] = target
+            messages.extend(rendered)
+            if entry["kind"] == "claude" and entry.get("end"):
+                (home.last / f"{sid}.md").write_text(entry["text"], encoding="utf-8")
+        if messages:
+            enqueue_reply(home, sid, messages)
+    if not fresh:
+        return 0, True
+    return len(fresh), flush_outbox(home, tg, cfg, sleep=sleep)
+
+
 def forward_turn(home: Home, cfg: dict, payload: dict, tg=None, sleep=time.sleep) -> str:
+    """Hook Stop: gửi phần còn thiếu của lượt vừa xong (luồng sống thường đã gửi trước)."""
     sid = payload["session_id"]
     reply = collect_reply(payload, sleep=sleep)
     origin = turn_origin(reply["prompt"])
     if origin == "scheduled":
         return "scheduled"
-    state = read_json(home.sessions, {}).get("sessions", {}).get(sid, {})
-    if state.get("last_forwarded") == reply["uuid"]:
-        return "duplicate"
-    if not reply["final"].strip() and not any(s.strip() for s in reply["earlier"]):
-        touch_session(home, sid, last_stop=time.time(), busy_since=0, busy_notice=0)
-        return "empty"
-    label = session_label({"title": reply["title"] or state.get("title")}, sid)
-    messages = render_reply(reply["final"], reply["earlier"], build_header(origin, label, sid))
-    # Chỉ lượt do tin Telegram khởi động mới trả lời (reply) vào tin đó; mỗi lần giao tin mới ghi đè mốc.
-    reply_to = state.get("reply_to") if origin == "telegram" else None
-    (home.last / f"{sid}.md").write_text(reply["final"] or "\n\n".join(reply["earlier"]),
-                                         encoding="utf-8")
-    enqueue_reply(home, sid, messages, reply_to)
 
     def fn(data):
         entry = data.setdefault("sessions", {}).setdefault(sid, {"first_seen": time.time()})
-        entry.update(last_forwarded=reply["uuid"], last_stop=time.time(), busy_since=0,
-                     busy_notice=0, cwd=payload.get("cwd"), transcript=payload.get("transcript_path"))
-        if reply_to:
-            entry["reply_to"] = None
+        entry.update(last_stop=time.time(), busy_since=0, busy_notice=0,
+                     cwd=payload.get("cwd"), transcript=payload.get("transcript_path"))
         if reply["title"]:
             entry["title"] = reply["title"]
         data["target"] = sid
     update_json(home, home.sessions, fn)
     tg = tg or Telegram(config_token(cfg))
-    sent_all = flush_outbox(home, tg, cfg, sleep=sleep)
-    log(home, "forwarded", session=sid[:8], origin=origin, parts=len(messages), sent_all=sent_all)
+    count, sent_all = send_entries(home, cfg, tg, sid, reply["entries"], reply["prompt"],
+                                   reply["title"], sleep=sleep)
+    log(home, "forwarded", session=sid[:8], origin=origin, entries=count, sent_all=sent_all)
+    if not reply["entries"]:
+        return "empty"
+    if not count:
+        return "duplicate"
     return "sent" if sent_all else "queued"
+
+
+class Mirror(threading.Thread):
+    """Luồng sống: đọc phần mới của transcript từng phiên và gửi ngay lời chủ + chữ Claude."""
+
+    def __init__(self, home: Home, cfg: dict, tg, interval=1.0):
+        super().__init__(daemon=True, name="mirror")
+        self.home, self.cfg, self.tg, self.interval = home, cfg, tg, interval
+        self.stop_event = threading.Event()
+        self.state = read_json(home.state / "mirror.json", {})  # sid -> {path, offset}
+        self.prompts = {}
+
+    def run(self):
+        while not self.stop_event.wait(self.interval):
+            try:
+                self.scan()
+            except Exception as exc:  # luồng sống lỗi không được làm chết tiến trình nhận tin
+                log(self.home, "mirror_error", err=f"{type(exc).__name__}: {exc}"[:200])
+
+    def scan(self):
+        sessions = read_json(self.home.sessions, {}).get("sessions", {})
+        changed = False
+        for sid, info in sessions.items():
+            path = info.get("transcript")
+            if not path or time.time() - max(info.get("last_stop", 0), info.get("first_seen", 0)) > 3 * 86400:
+                continue
+            try:
+                size = os.path.getsize(path)
+            except OSError:
+                continue
+            st = self.state.get(sid)
+            if not st or st.get("path") != path or size < st.get("offset", 0):
+                self.state[sid] = {"path": path, "offset": size}  # lần đầu: chỉ theo dõi từ bây giờ
+                changed = True
+                continue
+            if size == st["offset"]:
+                continue
+            with open(path, "rb") as stream:
+                stream.seek(st["offset"])
+                chunk = stream.read(size - st["offset"])
+            lines = chunk.split(b"\n")
+            tail = lines.pop()  # dòng đang ghi dở: đọc lại ở lượt quét sau
+            st["offset"] = size - len(tail)
+            changed = True
+            entries = []
+            for line in lines:
+                try:
+                    row = json.loads(line)
+                except (ValueError, UnicodeDecodeError):
+                    continue
+                if not isinstance(row, dict):
+                    continue
+                if _is_prompt_row(row):
+                    self.flush(sid, info, entries)
+                    entries = []
+                    self.prompts[sid] = row
+                entries.extend(row_entries(row))
+            self.flush(sid, info, entries)
+        if changed:
+            write_json(self.home.state / "mirror.json", self.state)
+
+    def flush(self, sid, info, entries):
+        prompt = self.prompts.get(sid)
+        if not entries or (prompt is not None and turn_origin(prompt) == "scheduled"):
+            return
+        send_entries(self.home, self.cfg, self.tg, sid, entries, prompt, info.get("title"))
 
 
 # --------------------------------------------------------------------------- inbox (luồng vào)
@@ -1257,7 +1443,7 @@ class Router:
                 return self.say("Chưa có câu trả lời nào để gửi lại.", reply_to=mid)
             info = sessions.get(sid, {})
             messages = render_reply(path.read_text(encoding="utf-8"), [],
-                                    build_header("pc", session_label(info, sid), sid) + " (gửi lại)")
+                                    f"🤖 <b>Claude</b> · <i>{esc(session_label(info, sid))}</i> (gửi lại)")
             enqueue_reply(self.home, sid, messages)
             flush_outbox(self.home, self.tg, self.cfg)
             return
@@ -1343,7 +1529,8 @@ def _ago(ts) -> str:
 
 HELP_TEXT = (
     "<b>Bot Claude riêng của dự án</b>\n"
-    "• Mỗi câu Claude trả lời trên máy được gửi về đây. Khối lệnh/SPEC tách thành tin riêng: chạm vào khối là copy.\n"
+    "• Cả cuộc trò chuyện với Claude về đây ngay khi có: 🧑 lời bạn gõ trên máy, 🤖 lời Claude "
+    "(bỏ lệnh công cụ, log). Câu cuối mỗi lượt mới rung máy. Khối lệnh/SPEC là tin riêng: chạm vào khối là copy.\n"
     "• Nhắn bình thường = nói với Claude ở phiên mới nhất. Reply một tin = nói với đúng phiên đã gửi tin đó.\n"
     "• Gửi được ảnh/tệp (kèm chú thích), Claude sẽ tự mở xem.\n"
     "• 👀 đã nhận · ✍ Claude đang làm · 😴 phiên chưa nghe (tin vẫn được giữ).\n"
@@ -1375,6 +1562,8 @@ def run_daemon(home: Home) -> int:
     stamp = (me.stat().st_mtime, home.config.stat().st_mtime)
     log(home, "daemon_start", version=VERSION)
     backoff, last_prune, started = 2, 0.0, time.time()
+    mirror = Mirror(home, cfg, tg)
+    mirror.start()
     try:
         if read_json(home.state / "commands.json", {}).get("version") != VERSION:
             try:
@@ -1407,6 +1596,7 @@ def run_daemon(home: Home) -> int:
                 time.sleep(30 if exc.code == 409 else backoff)
                 backoff = min(backoff * 2, 60)
     finally:
+        mirror.stop_event.set()
         lock.release()
         log(home, "daemon_end")
 

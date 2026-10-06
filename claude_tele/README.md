@@ -21,11 +21,13 @@ Bot không đụng tới TraoDoi/ClaudeGPT. Bot, token, trạng thái và hook �
 
 ## Cách dùng trên điện thoại
 
-- Mỗi lượt Claude trả lời, bot gửi về một bộ tin:
-  - dòng đầu ghi biểu tượng nguồn, tên phiên, giờ và hashtag phiên. 💻 là bạn gõ trên máy, 📱 là bạn nhắn Telegram, 🔄 là TraoDoi đánh thức Claude;
-  - phần “Diễn biến” thu gọn;
-  - nội dung chính, bảng đổi thành gạch đầu dòng;
-  - mỗi khối ``` (lệnh CHỐT, SPEC) là một tin riêng, chạm vào là copy.
+- Cả cuộc trò chuyện về Telegram **ngay khi có**, không chờ hết lượt:
+  - 🧑 lời bạn gõ trên máy, kể cả tin nhắn chen lúc Claude đang làm;
+  - 🤖 mọi câu Claude nói, đầy đủ. Câu giữa lượt gửi im lặng, câu cuối lượt mới rung máy;
+  - mỗi khối ``` (lệnh CHỐT, SPEC) là một tin riêng, chạm vào là copy;
+  - bảng đổi thành gạch đầu dòng;
+  - bỏ ra: lệnh công cụ, kết quả công cụ, log, nhắc hệ thống, lời đánh thức của TraoDoi.
+- Tên phiên chỉ hiện khi có từ hai phiên cùng hoạt động.
 - Nhắn bình thường là nói với phiên vừa trả lời gần nhất. Reply một tin là nói với đúng phiên đã gửi tin đó.
 - Gửi được ảnh và tệp (dưới 20 MB, kèm chú thích). Claude sẽ tự mở xem.
 - Biểu tượng bot thả lên tin của bạn:
