@@ -269,6 +269,7 @@ class Telegram:
         return str(text).replace(self.token, "<token>") if self.token else str(text)
 
     def call(self, method: str, params: dict | None = None, timeout: float = 20):
+        import http.client
         import urllib.error
         import urllib.request
         req = urllib.request.Request(
@@ -283,7 +284,7 @@ class Telegram:
                 body = json.loads(exc.read().decode("utf-8"))
             except (ValueError, OSError):
                 raise TgError(exc.code, "HTTP error") from None
-        except (urllib.error.URLError, OSError, ValueError) as exc:
+        except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as exc:
             raise TgError(0, self._redact(f"{type(exc).__name__}: {exc}")) from None
         if not body.get("ok"):
             params_ = body.get("parameters") or {}
@@ -294,11 +295,12 @@ class Telegram:
     def download(self, file_path: str, dest: Path, timeout: float = 60):
         import urllib.error
         import urllib.request
+        import http.client
         url = f"{self.BASE}/file/bot{self.token}/{file_path}"
         try:
             with urllib.request.urlopen(url, timeout=timeout) as resp, open(dest, "wb") as out:
                 shutil.copyfileobj(resp, out)
-        except (urllib.error.URLError, OSError) as exc:
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
             raise TgError(0, self._redact(f"{type(exc).__name__}: {exc}")) from None
 
 
@@ -753,16 +755,37 @@ def collect_reply(payload: dict, wait=4.0, sleep=time.sleep):
     return {"prompt": turn["prompt"], "entries": entries, "title": turn["title"]}
 
 
+TEXT_KEY_TTL = 900  # khóa theo nội dung ("h...") chỉ để khớp bản hook với dòng transcript của cùng lượt
+
+
 def claim_entries(home: Home, sid: str, entries) -> list:
-    """Giữ lại mục chưa gửi và đánh dấu đã gửi, nguyên tử (dùng chung cho luồng sống và hook Stop)."""
+    """Giữ lại mục chưa gửi và đánh dấu đã gửi, nguyên tử (dùng chung cho luồng sống và hook Stop).
+
+    Khóa uuid nhớ lâu; khóa nội dung chỉ nhớ 15 phút để câu trả lời trùng chữ ở lượt sau vẫn được gửi.
+    """
     def fn(data):
+        now = time.time()
+        recent_all, seen_at = data.setdefault("_recent", {}), data.setdefault("_seen", {})
+        for old in [s for s, t in seen_at.items() if now - t > 7 * 86400 and s != sid]:
+            seen_at.pop(old, None)
+            recent_all.pop(old, None)
+            data.pop(old, None)
+        seen_at[sid] = now
         done = data.setdefault(sid, [])
+        recent = {k: t for k, t in recent_all.get(sid, {}).items() if now - t < TEXT_KEY_TTL}
         seen, fresh = set(done), []
         for entry in entries:
-            if entry["keys"] and not any(k in seen for k in entry["keys"]):
-                fresh.append(entry)
-                seen.update(entry["keys"])
-                done.extend(entry["keys"])
+            keys = entry["keys"]
+            if not keys or any((k in recent) if k.startswith("h") else (k in seen) for k in keys):
+                continue
+            fresh.append(entry)
+            for key in keys:
+                if key.startswith("h"):
+                    recent[key] = now
+                else:
+                    seen.add(key)
+                    done.append(key)
+        recent_all[sid] = recent
         del done[:-2000]
         return fresh
     return update_json(home, home.state / "claims.json", fn)
@@ -825,7 +848,8 @@ def build_header(origin: str, label: str, sid: str) -> str:
 def enqueue_reply(home: Home, sid: str, messages, reply_to=None):
     job = {"session": sid, "messages": messages, "sent": 0, "reply_to": reply_to,
            "created": time.time()}
-    write_json(home.outbox / f"{time.time_ns()}-{sid[:8]}.json", job)
+    name = f"{time.time_ns():020d}-{os.getpid()}-{secrets.token_hex(2)}-{sid[:8]}.json"
+    write_json(home.outbox / name, job)
 
 
 def _send_one(tg, chat_id, msg, reply_to):
@@ -889,7 +913,10 @@ def flush_outbox(home: Home, tg, cfg: dict, wait=8.0, sleep=time.sleep) -> bool:
                 if isinstance(result, dict) and result.get("message_id"):
                     remember_messages(home, sid, [result["message_id"]])
                 sleep(0.35)
-            job_path.unlink(missing_ok=True)
+            try:
+                _retry_io(lambda: job_path.unlink(missing_ok=True))
+            except OSError:
+                pass
         return True
     finally:
         lock.release()
@@ -961,7 +988,8 @@ def forward_turn(home: Home, cfg: dict, payload: dict, tg=None, sleep=time.sleep
                      cwd=payload.get("cwd"), transcript=payload.get("transcript_path"))
         if reply["title"]:
             entry["title"] = reply["title"]
-        data["target"] = sid
+        if origin in ("pc", "telegram") or data.get("target") not in data["sessions"]:
+            data["target"] = sid
     update_json(home, home.sessions, fn)
     tg = tg or Telegram(config_token(cfg))
     count, sent_all = send_entries(home, cfg, tg, sid, reply["entries"], reply["prompt"],
@@ -1058,8 +1086,6 @@ class Mirror(threading.Thread):
                 chunk = stream.read(size - st["offset"])
             lines = chunk.split(b"\n")
             tail = lines.pop()  # dòng đang ghi dở: đọc lại ở lượt quét sau
-            st["offset"] = size - len(tail)
-            changed = True
             entries = []
             for line in lines:
                 try:
@@ -1074,6 +1100,8 @@ class Mirror(threading.Thread):
                     self.prompts[sid] = row
                 entries.extend(row_entries(row))
             self.flush(sid, info, entries)
+            st["offset"] = size - len(tail)  # lỗi giữa chừng thì đọc lại; claims chặn gửi trùng
+            changed = True
         if changed:
             write_json(self.home.state / "mirror.json", self.state)
 
@@ -1217,7 +1245,7 @@ def listen(home: Home, sid: str, seconds=LISTEN_SECONDS, tg=None, cfg=None,
     write_json(owner_path, {"token": token, "pid": os.getpid(), "started": time.time()})
     beat.write_text("", encoding="utf-8")
     parent = parent if parent is not None else claude_ancestor()
-    poller, router, last_check, last_beat = None, None, 0.0, 0.0
+    poller, router, last_check, last_beat, misses, poll_since = None, None, 0.0, 0.0, 0, 0.0
     deadline = time.monotonic() + seconds
     log(home, "listen_start", session=sid[:8])
     try:
@@ -1229,22 +1257,22 @@ def listen(home: Home, sid: str, seconds=LISTEN_SECONDS, tg=None, cfg=None,
                 return 0  # Claude Code đã thoát: không nhận tin hộ phiên đã chết
             items = consume_inbound(home, sid)
             if items:
-                if poller is not None:  # phiên sắp bận: giao việc nhận tin cho tiến trình nền
-                    poller.release()
-                    poller = None
-                    ensure_daemon(home, wait=0)
                 sys.stderr.write(wake_text(items) + "\n")
                 sys.stderr.flush()
-                touch_session(home, sid, busy_since=time.time(),
-                              reply_to=items[-1].get("message_id"))
-                cfg = cfg or read_json(home.config, None)
-                if cfg:
-                    try:
+                try:  # tin đã ra stderr: mọi lỗi phía sau chỉ ghi log, vẫn phải trả mã 2
+                    if poller is not None:  # phiên sắp bận: giao việc nhận tin cho tiến trình nền
+                        poller.release()
+                        poller = None
+                        ensure_daemon(home, wait=0)
+                    touch_session(home, sid, busy_since=time.time(),
+                                  reply_to=items[-1].get("message_id"))
+                    cfg = cfg or read_json(home.config, None)
+                    if cfg:
                         tg = tg or Telegram(config_token(cfg))
                         for item in items:
                             react(tg, cfg["chat_id"], item.get("message_id"), "✍")
-                    except (OSError, KeyError, ValueError):
-                        pass
+                except Exception as exc:  # noqa: BLE001
+                    log(home, "wake_followup_error", err=f"{type(exc).__name__}: {exc}"[:160])
                 log(home, "wake", session=sid[:8], items=len(items))
                 return 2
             now = time.monotonic()
@@ -1253,11 +1281,17 @@ def listen(home: Home, sid: str, seconds=LISTEN_SECONDS, tg=None, cfg=None,
                 last_beat = now
             if poll and poller is None and now - last_check >= 10:
                 last_check = now
-                if not ensure_daemon(home):  # không ai nhận tin và không bật được tiến trình nền
+                if ensure_daemon(home, wait=5):
+                    misses = 0
+                else:
+                    misses += 1  # hai lần liền không có ai nhận tin: tự nhận hộ
                     candidate = home.lock("poller")
-                    if candidate.try_acquire():
-                        poller = candidate
+                    if misses >= 2 and candidate.try_acquire():
+                        poller, poll_since = candidate, now
                         log(home, "listener_polls", session=sid[:8])
+            elif poller is not None and now - poll_since >= 60:
+                poller.release()  # nhường lại cho tiến trình nền ở lượt kiểm kế tiếp
+                poller, misses, last_check = None, 1, 0.0
             if poller is not None:
                 try:
                     cfg = cfg or load_config(home)
@@ -1265,23 +1299,26 @@ def listen(home: Home, sid: str, seconds=LISTEN_SECONDS, tg=None, cfg=None,
                     router = router or Router(home, cfg, tg)
                     router.poll_once(timeout=5)
                     flush_outbox(home, tg, cfg, wait=0.5)
-                except (TgError, OSError) as exc:
-                    log(home, "listener_poll_error", err=str(exc)[:120])
+                except SystemExit:  # chưa thiết lập: thôi nhận tin hộ
+                    poller.release()
+                    poll, poller = False, None
+                except Exception as exc:  # noqa: BLE001
+                    log(home, "listener_poll_error", err=f"{type(exc).__name__}: {exc}"[:120])
                     if isinstance(exc, TgError) and exc.code in (401, 404, 409):
                         poller.release()  # token hỏng hoặc nơi khác đang nhận: thôi nhận hộ
                         poll, poller = False, None
                     else:
                         time.sleep(3)
-                except SystemExit:  # chưa thiết lập: thôi nhận tin hộ
-                    poller.release()
-                    poll, poller = False, None
             else:
                 time.sleep(tick)
         return 0
     finally:
         if poller is not None:
             poller.release()
-        beat.unlink(missing_ok=True)
+        try:
+            beat.unlink(missing_ok=True)
+        except OSError:
+            pass
         log(home, "listen_end", session=sid[:8])
 
 
@@ -1302,7 +1339,13 @@ def ensure_daemon(home: Home, wait=3.0) -> bool:
         return False
     stamp = home.state / "daemon_spawn.json"
     last = read_json(stamp, {}).get("t", 0)
-    if time.time() - last < 15:
+    if time.time() - last < 15:  # vừa bật trong 15 giây: chờ nó giữ khóa
+        deadline = time.monotonic() + wait
+        while time.monotonic() < deadline:
+            time.sleep(0.2)
+            if not probe.try_acquire():
+                return True
+            probe.release()
         return False
     write_json(stamp, {"t": time.time()})
     exe = Path(sys.executable)
@@ -1370,7 +1413,7 @@ class Router:
         offset = read_json(self.home.offset, {}).get("offset", 0)
         updates = self.tg.call("getUpdates", {"offset": offset, "timeout": timeout,
                                               "allowed_updates": ["message", "callback_query"]},
-                               timeout=timeout + 15)
+                               timeout=timeout + 8)
         for update in updates or []:
             write_json(self.home.offset, {"offset": update["update_id"] + 1})
             try:
@@ -1378,7 +1421,7 @@ class Router:
                     self.on_callback(update["callback_query"])
                 elif "message" in update:
                     self.on_message(update["message"])
-            except (TgError, OSError, KeyError, ValueError, TypeError) as exc:
+            except Exception as exc:  # noqa: BLE001  một update hỏng không làm dừng việc nhận tin
                 log(self.home, "update_error", err=f"{type(exc).__name__}: {exc}"[:160])
         return len(updates or [])
 
@@ -1543,8 +1586,10 @@ class Router:
         if sid in sessions and action in ("use", "mv"):
             moved = 0
             if action == "mv":
-                _, old = self.sessions()
-                for path in pending_inbound(self.home, old) if old else []:
+                source = (msg.get("reply_to_message") or {}).get("message_id")
+                found = sorted(self.home.inbox.glob(f"*/*-{source}.json")) if source else []
+                old = found[0].parent.name if found else self.sessions()[1]
+                for path in pending_inbound(self.home, old) if old and old != sid else []:
                     (self.home.inbox / sid).mkdir(parents=True, exist_ok=True)
                     try:
                         os.replace(path, self.home.inbox / sid / path.name)
@@ -1586,6 +1631,13 @@ HELP_TEXT = (
 )
 
 
+def _mtime(path) -> float:
+    try:
+        return os.path.getmtime(path)
+    except OSError:
+        return 0.0
+
+
 def prune(home: Home, days=7):
     """Dọn tin đã giao và tệp tải về cũ hơn `days` ngày."""
     cutoff = time.time() - days * 86400
@@ -1600,7 +1652,8 @@ def prune(home: Home, days=7):
 
 def run_daemon(home: Home) -> int:
     lock = home.lock("poller")
-    if not lock.try_acquire():
+    if not lock.acquire(12):
+        log(home, "daemon_lock_busy")
         return 0
     cfg = load_config(home)
     tg = Telegram(config_token(cfg))
@@ -1608,7 +1661,7 @@ def run_daemon(home: Home) -> int:
     me = Path(__file__).resolve()
     stamp = (me.stat().st_mtime, home.config.stat().st_mtime)
     log(home, "daemon_start", version=VERSION)
-    backoff, last_prune, started = 2, 0.0, time.time()
+    backoff, last_prune, started, timeouts = 2, 0.0, time.time(), 0
     mirror = Mirror(home, cfg, tg)
     mirror.start()
     try:
@@ -1622,8 +1675,7 @@ def run_daemon(home: Home) -> int:
             if (me.stat().st_mtime, home.config.stat().st_mtime) != stamp:
                 log(home, "daemon_upgrade_exit")
                 return 0
-            activity = max([started, home.sessions.stat().st_mtime if home.sessions.exists() else 0]
-                           + [p.stat().st_mtime for p in home.listeners.glob("*.beat")])
+            activity = max([started, _mtime(home.sessions)] + [_mtime(p) for p in home.listeners.glob("*.beat")])
             if time.time() - activity > DAEMON_IDLE_EXIT:
                 log(home, "daemon_idle_exit")
                 return 0
@@ -1631,16 +1683,23 @@ def run_daemon(home: Home) -> int:
                 prune(home)
                 last_prune = time.time()
             try:
-                router.poll_once(timeout=25)
+                router.poll_once(timeout=20)
                 flush_outbox(home, tg, cfg, wait=1)
-                backoff = 2
+                backoff, timeouts = 2, 0
             except TgError as exc:
                 log(home, "daemon_poll_error", code=exc.code, desc=exc.description[:120])
                 if exc.code in (401, 404):  # token sai/bị thu hồi: dừng, không thử vô hạn
                     write_json(home.state / "fatal.json", {"code": exc.code, "t": time.time(),
                                                            "config_mtime": home.config.stat().st_mtime})
                     return 1
+                if exc.code == 0 and "timed out" in exc.description and timeouts < 3:
+                    timeouts += 1  # kết nối long-poll bị treo: hỏi lại ngay, không chờ
+                    continue
                 time.sleep(30 if exc.code == 409 else backoff)
+                backoff = min(backoff * 2, 60)
+            except Exception as exc:  # noqa: BLE001  lỗi lạ: ghi log, nghỉ rồi chạy tiếp
+                log(home, "daemon_loop_error", err=f"{type(exc).__name__}: {exc}"[:160])
+                time.sleep(backoff)
                 backoff = min(backoff * 2, 60)
     finally:
         mirror.stop_event.set()
@@ -1704,6 +1763,10 @@ def our_hook(entry) -> bool:
     return any(SCRIPT_NAME in str(a) for a in (entry.get("args") or [])) or SCRIPT_NAME in str(entry.get("command", ""))
 
 
+HOOK_WRAPPER = ("import os,runpy,sys; p=sys.argv[1]; os.path.isfile(p) or sys.exit(0); "
+                "sys.argv=sys.argv[1:]; runpy.run_path(p, run_name='__main__')")
+
+
 def merge_hooks(settings: dict, python: str, script: str, home: str) -> dict:
     hooks = settings.setdefault("hooks", {})
     for event in list(hooks):
@@ -1716,8 +1779,8 @@ def merge_hooks(settings: dict, python: str, script: str, home: str) -> dict:
                 groups.append(group)
         hooks[event] = groups
     base = {"type": "command", "command": python}
-    sync = dict(base, args=[script, "--home", home, "hook"], timeout=20)
-    listen_hook = dict(base, args=[script, "--home", home, "hook", "--listen"],
+    sync = dict(base, args=["-c", HOOK_WRAPPER, script, "--home", home, "hook"], timeout=20)
+    listen_hook = dict(base, args=["-c", HOOK_WRAPPER, script, "--home", home, "hook", "--listen"],
                        timeout=HOOK_TIMEOUT, asyncRewake=True)
     hooks.setdefault("SessionStart", []).append({"hooks": [sync, listen_hook]})
     hooks.setdefault("Stop", []).append({"hooks": [dict(listen_hook)]})

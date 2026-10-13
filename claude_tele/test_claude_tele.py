@@ -365,6 +365,108 @@ class DiscoveryTests(Base):
         self.assertIn("đang làm lượt trước", tg.sent()[-1]["text"])
 
 
+class ReviewFixTests(Base):
+    """Ca tái hiện cho các lỗi tìm được khi rà soát 13/10."""
+
+    def test_same_final_text_in_later_turn_is_sent(self):
+        first = {"keys": ["uuid-1", ct._text_key("Đã xong.")], "kind": "claude", "text": "Đã xong.", "end": True}
+        hint = {"keys": [ct._text_key("Đã xong.")], "kind": "claude", "text": "Đã xong.", "end": True}
+        self.assertEqual(len(ct.claim_entries(self.home, SID_A, [first])), 1)
+        self.assertEqual(ct.claim_entries(self.home, SID_A, [hint]), [])  # cùng lượt: bản hook trùng bản transcript
+        claims = ct.read_json(self.home.state / "claims.json")
+        claims["_recent"][SID_A] = {k: v - ct.TEXT_KEY_TTL - 1 for k, v in claims["_recent"][SID_A].items()}
+        ct.write_json(self.home.state / "claims.json", claims)
+        later = {"keys": ["uuid-2", ct._text_key("Đã xong.")], "kind": "claude", "text": "Đã xong.", "end": True}
+        self.assertEqual(len(ct.claim_entries(self.home, SID_A, [later])), 1)
+        self.assertEqual(ct.claim_entries(self.home, SID_A, [first]), [])  # uuid nhớ lâu
+
+    def test_old_sessions_pruned_from_claims(self):
+        ct.claim_entries(self.home, SID_B, [{"keys": ["k1"], "kind": "user", "text": "x"}])
+        claims = ct.read_json(self.home.state / "claims.json")
+        claims["_seen"][SID_B] -= 8 * 86400
+        ct.write_json(self.home.state / "claims.json", claims)
+        ct.claim_entries(self.home, SID_A, [{"keys": ["k2"], "kind": "user", "text": "y"}])
+        self.assertNotIn(SID_B, ct.read_json(self.home.state / "claims.json"))
+
+    def test_wake_returns_2_even_if_followup_fails(self):
+        ct.enqueue_inbound(self.home, SID_A, {"text": "làm đi", "message_id": 5})
+        original = ct.touch_session
+        ct.touch_session = lambda *a, **k: (_ for _ in ()).throw(TimeoutError("lock busy: state"))
+        err = io.StringIO()
+        try:
+            with redirect_stderr(err):
+                code = ct.listen(self.home, SID_A, seconds=5, tg=FakeTelegram(), cfg=self.cfg,
+                                 parent=False, poll=False, tick=0.01)
+        finally:
+            ct.touch_session = original
+        self.assertEqual(code, 2)
+        self.assertIn("làm đi", err.getvalue())
+
+    def test_hook_wrapper_exits_0_when_script_missing(self):
+        import subprocess
+        settings = ct.merge_hooks({}, sys.executable, str(Path(self.tmp.name) / "gone" / "claude_tele.py"), "h")
+        args = settings["hooks"]["Stop"][0]["hooks"][0]["args"]
+        self.assertEqual(args[0], "-c")
+        proc = subprocess.run([sys.executable] + args, input=b"{}", capture_output=True, timeout=30)
+        self.assertEqual((proc.returncode, proc.stderr), (0, b""))
+        real = settings_real = ct.merge_hooks({}, sys.executable, str(Path(ct.__file__).resolve()), "h")
+        args = real["hooks"]["SessionStart"][0]["hooks"][0]["args"]
+        args[args.index("--home") + 1] = str(self.home.root)
+        proc = subprocess.run([sys.executable] + args, input=b"{}", capture_output=True, timeout=30)
+        self.assertEqual(proc.returncode, 0)  # script thật chạy qua lớp bọc, payload rỗng -> thoát 0
+        self.assertTrue(settings_real)
+
+    def test_background_turn_does_not_steal_target(self):
+        ct.update_json(self.home, self.home.sessions, lambda d: d.update(
+            sessions={SID_A: {"title": "A"}}, target=SID_A))
+        path = self.transcript([wake("[TRAODOI_WAKE] Run: join"), text("Không có tin mới")])
+        ct.forward_turn(self.home, self.cfg, {"session_id": SID_B, "cwd": str(self.project),
+                                              "transcript_path": path, "hook_event_name": "Stop"},
+                        tg=FakeTelegram(), sleep=lambda s: None)
+        self.assertEqual(ct.read_json(self.home.sessions)["target"], SID_A)
+
+    def test_move_button_moves_messages_of_replied_session(self):
+        ct.update_json(self.home, self.home.sessions, lambda d: d.update(
+            sessions={SID_A: {"title": "A"}, SID_B: {"title": "B"}, "cccccccc-0000-0000-0000-000000000000": {}},
+            target=SID_A))
+        ct.enqueue_inbound(self.home, SID_B, {"text": "gửi B", "message_id": 77})
+        ct.enqueue_inbound(self.home, SID_A, {"text": "của A", "message_id": 78})
+        router = ct.Router(self.home, self.cfg, FakeTelegram())
+        router.on_callback({"id": "q", "data": "mv:cccccccc-0000-0000-0000-000000000000", "from": {"id": 7},
+                            "message": {"chat": {"id": 42}, "reply_to_message": {"message_id": 77}}})
+        self.assertEqual(ct.pending_inbound(self.home, SID_B), [])
+        self.assertEqual(len(ct.pending_inbound(self.home, SID_A)), 1)
+        self.assertEqual(len(ct.pending_inbound(self.home, "cccccccc-0000-0000-0000-000000000000")), 1)
+
+    def test_ensure_daemon_waits_for_launch_in_flight(self):
+        import threading
+        ct.write_json(self.home.state / "daemon_spawn.json", {"t": time.time()})
+        holder = self.home.lock("poller")
+        threading.Timer(0.5, holder.try_acquire).start()
+        try:
+            self.assertTrue(ct.ensure_daemon(self.home, wait=3))
+        finally:
+            time.sleep(0.1)
+            holder.release()
+
+    def test_outbox_names_unique(self):
+        for _ in range(50):
+            ct.enqueue_reply(self.home, SID_A, [{"kind": "text", "html": "x"}])
+        self.assertEqual(len(list(self.home.outbox.glob("*.json"))), 50)
+
+    def test_http_client_errors_become_tg_errors(self):
+        import http.client
+        import urllib.request
+        original = urllib.request.urlopen
+        urllib.request.urlopen = lambda *a, **k: (_ for _ in ()).throw(http.client.IncompleteRead(b"x"))
+        try:
+            with self.assertRaises(ct.TgError) as ctx:
+                ct.Telegram("1:abc").call("getMe")
+        finally:
+            urllib.request.urlopen = original
+        self.assertEqual(ctx.exception.code, 0)
+
+
 class MirrorTests(Base):
     def test_live_mirror_streams_then_stop_sends_nothing_new(self):
         path = Path(self.transcript([user("cũ"), text("cũ")]))
