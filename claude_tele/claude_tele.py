@@ -974,6 +974,46 @@ def forward_turn(home: Home, cfg: dict, payload: dict, tg=None, sleep=time.sleep
     return "sent" if sent_all else "queued"
 
 
+def transcript_active(info: dict, window=90) -> bool:
+    try:
+        return time.time() - os.path.getmtime(info.get("transcript") or "") < window
+    except OSError:
+        return False
+
+
+def discover_sessions(home: Home, cfg: dict, projects_root: Path | None = None, recent=900):
+    """Tìm phiên của dự án đang hoạt động mà chưa qua hook nào (vd. mở trước khi cài bot)."""
+    root = projects_root or Path.home() / ".claude" / "projects"
+    prefixes = [re.sub(r"[^A-Za-z0-9]", "-", os.path.abspath(p)).lower() for p in cfg.get("projects") or []]
+    known = read_json(home.sessions, {}).get("sessions", {})
+    added = []
+    try:
+        folders = [d for d in root.iterdir() if d.is_dir()]
+    except OSError:
+        return added
+    for folder in folders:
+        name = folder.name.lower()
+        if not any(name == pre or name.startswith(pre + "-") for pre in prefixes):
+            continue
+        for path in folder.glob("*.jsonl"):
+            sid = path.stem
+            try:
+                fresh = time.time() - path.stat().st_mtime < recent
+            except OSError:
+                continue
+            if sid in known or not fresh or not re.fullmatch(r"[\w\-]{8,80}", sid):
+                continue
+            rows = read_tail_rows(str(path), 256 * 1024)
+            cwd = next((r["cwd"] for r in reversed(rows) if isinstance(r.get("cwd"), str)), None)
+            if not in_projects(cfg, cwd):
+                continue
+            title = next((r["customTitle"] for r in reversed(rows) if r.get("customTitle")), None)
+            touch_session(home, sid, transcript=str(path), cwd=cwd, title=title, discovered=time.time())
+            log(home, "session_discovered", session=sid[:8])
+            added.append(sid)
+    return added
+
+
 class Mirror(threading.Thread):
     """Luồng sống: đọc phần mới của transcript từng phiên và gửi ngay lời chủ + chữ Claude."""
 
@@ -983,10 +1023,14 @@ class Mirror(threading.Thread):
         self.stop_event = threading.Event()
         self.state = read_json(home.state / "mirror.json", {})  # sid -> {path, offset}
         self.prompts = {}
+        self.last_discovery = 0.0
 
     def run(self):
         while not self.stop_event.wait(self.interval):
             try:
+                if time.time() - self.last_discovery > 30:
+                    self.last_discovery = time.time()
+                    discover_sessions(self.home, self.cfg)
                 self.scan()
             except Exception as exc:  # luồng sống lỗi không được làm chết tiến trình nhận tin
                 log(self.home, "mirror_error", err=f"{type(exc).__name__}: {exc}"[:200])
@@ -1373,7 +1417,7 @@ class Router:
         sessions, _ = self.sessions()
         info = sessions.get(sid, {})
         label = esc(session_label(info, sid))
-        if info.get("busy_since", 0) > info.get("last_stop", 0):
+        if info.get("busy_since", 0) > info.get("last_stop", 0) or transcript_active(info):
             react(self.tg, chat, message_id, "👀")
             if not info.get("busy_notice"):
                 touch_session(self.home, sid, busy_notice=time.time())
@@ -1778,6 +1822,8 @@ def cmd_setup(args) -> int:
     Router(home, cfg, tg).say("✅ <b>Đã kết nối.</b> Dự án: " + esc(", ".join(Path(p).name for p in projects))
                               + "\nPhiên đang mở sẵn: nhắn một câu trên máy (hoặc mở ô chat mới) để phiên nối vào bot."
                               + "\n\n" + HELP_TEXT)
+    running = ensure_daemon(home, wait=5)
+    print(f"Tiến trình nền: {'đang chạy' if running else 'sẽ tự bật ở lượt Claude kế tiếp'}.")
     print("Xong. Phiên Claude đang mở sẵn trong dự án: nhắn một câu trên máy (hoặc mở ô chat mới)\n"
           "để phiên nối vào bot. Từ đó trở đi rời máy vẫn nói chuyện được qua Telegram.")
     return 0

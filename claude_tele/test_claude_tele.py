@@ -331,6 +331,40 @@ class ForwardTests(Base):
         self.assertEqual(ct.session_tag(self.home, SID_A), "Chào nha")
 
 
+class DiscoveryTests(Base):
+    def test_discovers_active_project_session_only(self):
+        root = Path(self.tmp.name) / "projects"
+        enc = re.sub(r"[^A-Za-z0-9]", "-", os.path.abspath(str(self.project)))
+        mine, wt, other = root / enc, root / (enc + "--worktrees-wt1"), root / (enc + "-copy")
+        for folder in (mine, wt, other):
+            folder.mkdir(parents=True)
+        rows = lambda cwd: "\n".join(json.dumps(r, ensure_ascii=False) for r in [
+            {"type": "user", "cwd": cwd, "message": {"content": "x"}}, {"type": "custom-title", "customTitle": "Chào"}])
+        (mine / f"{SID_A}.jsonl").write_text(rows(str(self.project)), encoding="utf-8")
+        (wt / f"{SID_B}.jsonl").write_text(rows(str(self.project / ".worktrees" / "wt1")), encoding="utf-8")
+        (other / "cccccccc-1111-2222-3333-444444444444.jsonl").write_text(rows(str(self.project) + "-copy"),
+                                                                       encoding="utf-8")
+        old = mine / "dddddddd-1111-2222-3333-444444444444.jsonl"
+        old.write_text(rows(str(self.project)), encoding="utf-8")
+        os.utime(old, (time.time() - 3600, time.time() - 3600))
+        added = ct.discover_sessions(self.home, self.cfg, projects_root=root)
+        self.assertEqual(sorted(added), sorted([SID_A, SID_B]))
+        info = ct.read_json(self.home.sessions)["sessions"][SID_A]
+        self.assertEqual((info["title"], info["transcript"]), ("Chào", str(mine / f"{SID_A}.jsonl")))
+        self.assertEqual(ct.discover_sessions(self.home, self.cfg, projects_root=root), [])
+
+    def test_active_transcript_counts_as_busy(self):
+        path = self.transcript([user("x")])
+        ct.update_json(self.home, self.home.sessions, lambda d: d.update(
+            sessions={SID_A: {"title": "A", "transcript": path, "last_stop": time.time() - 999}}, target=SID_A))
+        tg = FakeTelegram()
+        router = ct.Router(self.home, self.cfg, tg)
+        router.on_message({"message_id": 3, "chat": {"id": 42, "type": "private"}, "from": {"id": 7},
+                           "text": "chào", "date": 0})
+        self.assertEqual(tg.reactions(), ["👀"])
+        self.assertIn("đang làm lượt trước", tg.sent()[-1]["text"])
+
+
 class MirrorTests(Base):
     def test_live_mirror_streams_then_stop_sends_nothing_new(self):
         path = Path(self.transcript([user("cũ"), text("cũ")]))
