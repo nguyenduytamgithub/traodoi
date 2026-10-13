@@ -58,6 +58,9 @@ def default_home() -> Path:
     env = os.environ.get("CLAUDE_TELE_HOME")
     if env:
         return Path(env)
+    here = Path(__file__).resolve().parent  # bản cài nằm ở <home>/app/claude_tele.py
+    if here.name == "app" and (here.parent / "config.json").exists():
+        return here.parent
     base = os.environ.get("LOCALAPPDATA") or str(Path.home() / ".local" / "share")
     return Path(base) / APP
 
