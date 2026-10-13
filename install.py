@@ -18,7 +18,8 @@ RUNTIME_FILES = ("traodoi.py", "traodoi_bridge.py", "traodoi_review.py", "traodo
                  "traodoi_version.py", "traodoi_version_ui.py", "traodoi_input.py",
                  "traodoi_brand.py", "traodoi_help.py", "traodoi_suffixes.py",
                  "traodoi_owner.py", "traodoi_telegram.py", "traodoi_telegram_api.py",
-                 "traodoi_telegram_state.py", "traodoi_telegram_ui.py")
+                 "traodoi_telegram_state.py", "traodoi_telegram_ui.py",
+                 "traodoi_attachments.py", "traodoi_clipboard.py", "traodoi_attachment_ui.py")
 CODEX_START = "<!-- TRAODOI_CONNECT_START -->"
 CODEX_END = "<!-- TRAODOI_CONNECT_END -->"
 

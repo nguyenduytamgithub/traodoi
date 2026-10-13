@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import traodoi
+from traodoi_attachment_ui import AttachmentControls
 import traodoi_suffixes as suffixes
 
 
@@ -99,6 +100,10 @@ class SuffixUITests(unittest.TestCase):
                   if isinstance(n,ast.FunctionDef) and n.name=='cmd_view')
         node=next(n for n in view.body if isinstance(n,ast.FunctionDef) and n.name==name)
         env=dict(vars(traodoi),discussion_suffix=self.discussion,decision_suffix=self.decision,
+                 chat_attachments=AttachmentControls(
+                     self.root, bindings.get('say', tk.Text(self.root)), self.temp.name, on_error=self.fail),
+                 decision_attachments=AttachmentControls(
+                     self.root, bindings.get('entry', tk.Text(self.root)), self.temp.name, on_error=self.fail),
                  state_ref={'current':'fixture'},**bindings)
         exec(compile(ast.Module(body=[node],type_ignores=[]),'<suffix callback>','exec'),env)
         return env[name],env

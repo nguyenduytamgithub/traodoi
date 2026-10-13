@@ -16,6 +16,25 @@ GỬI YÊU CẦU VÀ THẢO LUẬN
 4. Đọc phản hồi, làm rõ điều chưa chắc, rồi CHỐT và chọn người thực hiện.
 5. Đọc báo cáo thực hiện và review. Xử lý xong thì bấm ĐÓNG VIỆC.
 
+ĐÍNH TỆP VÀ DÁN ẢNH (MÁY TÍNH)
+
+Bấm Thêm tệp… ở dưới ô soạn để chọn ảnh hoặc tệp. Hoặc sao chép ảnh/chụp màn
+hình, đặt con trỏ trong ô soạn rồi Ctrl+V; có thể dùng nút Dán ảnh. Văn bản
+Ctrl+V vẫn dán như trước. Chọn tên tệp trong danh sách rồi bấm Bỏ tệp để bỏ nhầm tệp.
+Thêm mô tả yêu cầu, kiểm tra danh sách rồi GỬI hoặc THẢO LUẬN. CHỐT luôn cần
+viết rõ lý do/phạm vi; ảnh không thay thế nội dung quyết định. Tệp nháp ở ô chat
+và ô CHỐT được giữ riêng theo việc khi chuyển qua lại trong cửa sổ đang mở.
+
+App lưu bản sao nên đổi/xóa tệp gốc sau khi đính không làm mất tệp đã gửi.
+Tối đa 10 tệp/tin, 25 MiB/tệp, tổng 50 MiB. Claude và Codex nhận đường dẫn bản
+sao để mở bằng công cụ đọc tệp/ảnh của từng agent. Chỉ thấy tên tệp chưa có
+nghĩa là agent đã đọc nội dung; định dạng đặc biệt có thể cần công cụ riêng.
+Trên Telegram, gửi ảnh hoặc tệp bằng nút kẹp giấy và bấm mũi tên gửi để bot nhận.
+Bot giữ trong bản nháp; thêm lời mô tả, bấm Xem trước rồi Xác nhận để đưa vào việc.
+Telegram nhận tối đa 20 MiB/tệp. Ảnh trong album được thêm dần vào cùng bản nháp.
+Bấm CHỐT/Thảo luận trên bàn phím bot chỉ chọn chế độ; nút đó không gửi phần chữ
+còn nằm trong ô nhập của Telegram. Bạn cần bấm mũi tên gửi phần chữ đó trước.
+
 QUYỀN THỰC HIỆN
 
 Phản hồi hay đồng thuận của hai agent chưa phải quyết định giao sửa code.

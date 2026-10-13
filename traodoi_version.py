@@ -5,9 +5,14 @@ import re
 import sys
 from traodoi_brand import DISPLAY_NAME
 
-VERSION = "2.0.8"
-RELEASE_DATE = "2026-10-05"
+VERSION = "2.1.0"
+RELEASE_DATE = "2026-10-13"
 RELEASE_NOTES = (
+    'Đính tệp hoặc ảnh vào GỬI, THẢO LUẬN và CHỐT trên máy tính; Ctrl+V dán ảnh từ clipboard, văn bản vẫn dán bình thường.',
+    'Telegram nhận ảnh/tệp vào bản nháp, giữ chú thích; xem trước và xác nhận đúng việc trước khi lưu, tối đa 20 MiB/tệp.',
+    'Lưu bản sao độc lập, kiểm tra SHA-256; Claude và Codex nhận đường dẫn tệp thật cùng hướng dẫn đọc ảnh hoặc nội dung.',
+    'Giữ riêng tệp nháp theo việc và ô soạn; gửi lỗi không mất nháp, gửi thành công mới xóa danh sách đính kèm.',
+    'Tối đa 10 tệp, mỗi tệp 25 MiB và tổng 50 MiB mỗi tin; quyền Thảo luận, CHỐT và review giữ nguyên.',
     'Listener Claude đã gắn chờ app mở lại trong thời hạn hook, kiểm lại đúng phiên và giữ biên nhận chống wake trùng.',
     'Lời nhắn trực tiếp trên Claude Desktop được xác minh sau khi transcript ghi đúng lượt, trước tool đầu tiên hoặc tại Stop.',
     'Hook cũ không lấy lại phiên từ lượt mới; tin nền, lịch, subagent và metadata thiếu không tự chuyển kết nối.',

@@ -79,6 +79,8 @@ class WorkReplacementTests(unittest.TestCase):
         selected = [n for n in view.body if isinstance(n, ast.FunctionDef)
                     and n.name in (name, "restore_say_draft")]
         env = dict(traodoi.__dict__, state_ref=state, say=draft, chat_msg=Widget(),
+            chat_attachments=SimpleNamespace(
+                records=lambda: [], clear=lambda: None, set_enabled=lambda enabled: None),
             chat_msg_var=message, msg_var=message, filter_mode=Widget(), root=object(),
             messagebox=SimpleNamespace(askyesno=lambda *a, **kw: True))
         exec(compile(ast.Module(body=selected, type_ignores=[]), traodoi.__file__, "exec"), env)

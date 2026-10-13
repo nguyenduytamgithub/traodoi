@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -325,7 +326,11 @@ class TrustedDecisionTests(unittest.TestCase):
         controls = {'text':traodoi.DISCUSSION_REQUIREMENTS,
                     'enabled':Mock(get=Mock(return_value=True))}
         env = dict(vars(traodoi), discussion_suffix=type('Control', (), controls)(),
-                   decision_suffix=type('Control', (), controls)())
+                   decision_suffix=type('Control', (), controls)(),
+                   chat_attachments=SimpleNamespace(
+                       records=lambda: [], clear=lambda: None, set_enabled=lambda enabled: None),
+                   decision_attachments=SimpleNamespace(
+                       records=lambda: [], clear=lambda: None, set_enabled=lambda enabled: None))
         env.update(bindings)
         exec(compile(ast.Module(body=[function], type_ignores=[]), '<GUI callback>', 'exec'), env)
         return env[name]

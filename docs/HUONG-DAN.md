@@ -16,7 +16,7 @@ TELEGRAM — GIAO DIỆN TÙY CHỌN TỪ BẢN 2
    của Telegram. Nếu đang có nháp Thảo luận/CHỐT, chọn giữ hoặc hủy nháp để
    chuyển chế độ; Chat không tự xóa nháp và không thu hồi yêu cầu đã gửi.
    Bấm **Thảo luận / Việc mới / CHỐT** để
-   soạn nhiều phần; có thể gửi tệp `.txt` UTF-8 tối đa 1 MB. Bấm **Xem trước**,
+   soạn nhiều phần; có thể gửi ảnh hoặc tệp bằng nút kẹp giấy. Bấm **Xem trước**,
    chọn phương án/người làm nếu CHỐT, rồi xác nhận. Muốn bỏ nháp, bấm **Hủy**.
 5. **Xem tin nhắn** hiện tin gần nhất; **Cũ hơn / Mới hơn** để đọc tiếp.
    **Danh sách việc** chuyển việc, giống cột bên trái app. **Cấu hình** chứa dự án, hậu tố, trạng thái,
@@ -30,6 +30,28 @@ TELEGRAM — GIAO DIỆN TÙY CHỌN TỪ BẢN 2
 
 Lịch sử và trạng thái dùng chung với GUI; bản nháp chưa gửi giữ riêng.
 Sửa hậu tố đồng thời có kiểm tra xung đột, không ghi đè im lặng.
+
+ĐÍNH TỆP VÀ ẢNH TỪ BẢN 2.1
+
+- Máy tính: **Thêm tệp…** để chọn ảnh/tệp, hoặc đặt con trỏ trong ô soạn rồi
+  **Ctrl+V** ảnh vừa sao chép/chụp màn hình. Có nút **Dán ảnh**; văn bản vẫn
+  dán bình thường. Chọn tên trong danh sách rồi **Bỏ tệp** nếu chọn nhầm.
+- Telegram: gửi ảnh/tệp và chú thích bằng mũi tên gửi. Bot nhận vào bản nháp;
+  có thể gửi tiếp các phần mô tả, rồi **Xem trước → Xác nhận**. Tệp không tự
+  được gửi vào công việc chỉ vì đã tải lên Telegram. CHỐT vẫn cần phạm vi rõ.
+- Bấm **Thảo luận** hay **CHỐT** trên bàn phím bot chỉ chọn chế độ, không lấy
+  được chữ chưa gửi trong ô nhập Telegram. Sau khi chọn chế độ, bấm mũi tên
+  gửi phần chữ/ảnh đó, đợi bot báo đã nhận, rồi mới bấm **Xem trước**.
+- Tối đa 10 tệp/tin, tổng 50 MiB; máy tính 25 MiB/tệp, Telegram 20 MiB/tệp
+  theo giới hạn tải của [Telegram Bot API](https://core.telegram.org/bots/api#getfile).
+  `.txt` UTF-8 tối đa 1 MiB trong bản nháp vẫn có thể nhập nội dung như trước.
+- App lưu bản sao độc lập. Claude và Codex nhận đường dẫn tệp thật, có kiểm
+  tra SHA-256 và xem trước văn bản UTF-8 giới hạn. Agent cần mở tệp bằng công
+  cụ đọc ảnh/tệp phù hợp trước khi kết luận; tên tệp không chứng minh đã đọc.
+  Định dạng đặc biệt có thể cần công cụ riêng. Nội dung tệp không cấp quyền.
+- Nháp máy tính được giữ riêng theo việc trong cửa sổ đang mở; gửi lỗi giữ
+  nháp, gửi thành công mới xóa danh sách. Nháp Telegram giữ đến khi có biên
+  nhận lưu hoặc chủ hủy; đổi lựa chọn không tự chuyển nơi gửi.
 
 Máy, app và phiên agent đúng dự án phải đang chạy, có mạng; có thể thu nhỏ.
 Ngủ/tắt máy hoặc thoát app thì không thực thi từ xa. Telegram chỉ giữ update

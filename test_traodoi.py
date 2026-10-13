@@ -793,6 +793,14 @@ class TraoDoiGovernanceTests(unittest.TestCase):
                 self.callbacks_after_failure = len(self.callbacks) - before
                 self.close_callback()
 
+        class EmptyAttachments:
+            """This scheduling fixture has fake Tk widgets and no attachments."""
+            def __init__(self, *_args, **_kwargs): self.frame = Widget()
+            def records(self): return []
+            def restore(self, records): pass
+            def clear(self): pass
+            def set_enabled(self, enabled): pass
+
         root = Root()
         fake_tk = types.ModuleType("tkinter")
         fake_tk.TclError = RuntimeError
@@ -815,6 +823,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
 
         with patch.dict(sys.modules, {"tkinter": fake_tk}), \
                 patch('traodoi_input.preserve_unicode_wm_char'), \
+                patch('traodoi_attachment_ui.AttachmentControls', EmptyAttachments), \
                 patch.object(traodoi, "semantic_nudge", side_effect=semantic_nudge):
             result = traodoi.cmd_view(argparse.Namespace(
                 interval=2, project=str(project)))

@@ -101,15 +101,23 @@ def ensure_worker(core, store, *, force=False, now=None, spawn=None):
 
 class DraftBook:
     """Keep unsent widget text attached to its original work item."""
-    def __init__(self, chat, decision, plan, doer, initial):
+    def __init__(self, chat, decision, plan, doer, initial, *,
+                 chat_attachments=None, decision_attachments=None):
         self.chat, self.decision, self.plan, self.doer = chat, decision, plan, doer
         self.key, self.saved = initial, {}
+        self.attachments = (chat_attachments, decision_attachments)
+        self.saved_attachments = {}
 
     def switch(self, key):
         if key == self.key:
             return
         self.saved[self.key] = (self.chat.get('1.0', 'end-1c'), self.decision.get('1.0', 'end-1c'),
                                 self.plan.get(), self.doer.get())
+        self.saved_attachments[self.key] = tuple(
+            control.records() if control is not None else [] for control in self.attachments)
+        for control, records in zip(self.attachments, self.saved_attachments.get(key, ([], []))):
+            if control is not None:
+                control.restore(records)
         chat, decision, plan, doer = self.saved.get(key, ('', '', 'Codex', 'Codex'))
         for widget, value in ((self.chat, chat), (self.decision, decision)):
             state = widget.cget('state')

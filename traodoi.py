@@ -252,6 +252,13 @@ def _print_message(message):
         # Preserve indentation, but neutralize terminal controls as well as newlines.
         safe = "".join(ch if ch.isprintable() or ch == "\t" else " " for ch in line)
         print(f"| {safe}")
+    _print_attachments(message)
+
+
+def _print_attachments(event):
+    from traodoi_attachments import attachment_lines
+    for line in attachment_lines(BUS, event.get("attachments", [])):
+        print(line)
 
 
 def report_label(report):
@@ -273,6 +280,7 @@ def _print_report(report):
     for line in str(report.get("text", "")).splitlines() or [""]:
         safe = "".join(ch if ch.isprintable() or ch == "\t" else " " for ch in line)
         print(f"| {safe}")
+    _print_attachments(report)
 
 
 def discussion_request(state):
@@ -1024,7 +1032,24 @@ def _text_from_args(args):
         return args.text.strip()
     if not sys.stdin.isatty():
         return sys.stdin.read().strip()
+    if getattr(args, "attach", None) or getattr(args, "attachments", None):
+        return ""
     raise SystemExit("Thieu noi dung: dung --text, --file hoac dua qua stdin.")
+
+
+def _attachment_fields(args):
+    """Called only after normal authority checks, before any event is appended."""
+    from traodoi_attachments import AttachmentError, import_files, validate_attachments
+    try:
+        records = validate_attachments(BUS, getattr(args, 'attachments', None) or [])
+        sources = getattr(args, 'attach', None) or []
+        if records and sources:
+            raise AttachmentError('Không trộn tệp mới và bản nháp đã lưu trong cùng lệnh.')
+        if sources:
+            records = import_files(BUS, sources)
+        return {'attachments': records} if records else {}
+    except (AttachmentError, OSError) as exc:
+        raise SystemExit(f'Không thể đính tệp: {exc}') from exc
 
 
 def _require_operator(args):
@@ -1153,6 +1178,7 @@ def cmd_new(args, *, replacing=()):
         "project": project, "context": _repo_context(project),
         "debate_allowed": bool(getattr(args, "debate", False)),
     }
+    attachment_fields = _attachment_fields(args)
     with _replace_active_work(project, thread_id, replacing, new=True,
                               check=getattr(args, '_owner_guard', None)):
         _append(path, meta)
@@ -1160,6 +1186,7 @@ def cmd_new(args, *, replacing=()):
             "kind": "message", "from": args.sender, "at": created,
             "round": 1, "agree": False, "text": body, "reply_protocol": 2,
             "owner_intent": "discussion" if getattr(args, "discussion", False) else "chat",
+            **attachment_fields,
         })
         _log_event(f"NEW  {thread_id}  <- {args.sender}: {args.title}")
         print(f"Đã tạo thread: {thread_id}")
@@ -1256,6 +1283,7 @@ def cmd_post(args):
         "round": used + 1 if counts else used, "agree": bool(args.agree),
         "text": body, "head": _repo_context(state["project"])["head"],
         "counts_round": counts, "reply_protocol": 2, "consensus_protocol": 1,
+        **_attachment_fields(args),
     }
     if not is_operator and reply_through is not None:
         record["reply_through"] = reply_through
@@ -1424,6 +1452,7 @@ def cmd_report(args):
         "report_type": "review" if is_review else "execution",
         "decision_index": decision_index, "status": args.status,
         "text": body,
+        **_attachment_fields(args),
         **({"cycle": cycle, **({"verdict": verdict} if is_review else {})} if iterative else {}),
     })
     set_presence(args.sender, "idle")
@@ -1463,6 +1492,9 @@ def cmd_decide(args):
     if args.by != "user" and args.by != state["decider"]:
         raise SystemExit(f"Chi nguoi chot '{state['decider']}' moi duoc dong thread.")
     body = _text_from_args(args)
+    if not body:
+        raise SystemExit('CHỐT cần nội dung xác định phạm vi; tệp đính kèm không thay thế quyết định.')
+    attachment_fields = _attachment_fields(args)
     at = _now()
     path = _thread_path(args.thread)
     if iterative and state["status"] == "awaiting_decision":
@@ -1470,6 +1502,7 @@ def cmd_decide(args):
                        "reason": "chủ dự án giao thực hiện và review"})
     _append(path, {"kind": "decision", "from": args.by, "at": at,
                    "text": body, "assignee": assignee,
+                   **attachment_fields,
                    **({"review_policy": "iterative_v1"} if iterative and assignee != "none" else {})})
     if not iterative and state["status"] == "awaiting_decision":
         _append(path, {"kind": "meta_update", "at": at, "status": "open",
@@ -2863,12 +2896,19 @@ def cmd_view(args):
     saysb.pack(side="right", fill="y")
     say.pack(side="left", fill="both", expand=True)
     chat_msg_var = tk.StringVar(value="")
+    from traodoi_attachment_ui import AttachmentControls
+    chat_attachments = AttachmentControls(chat, say, BUS,
+        on_error=lambda error: chat_msg_var.set(f'LỖI: {error}'))
+    chat_attachments.frame.pack(fill='x', padx=6, pady=(0, 3))
 
     def send_say(_event=None, *, discussion=False):
         """Enter = gui. Shift+Enter = xuong dong."""
         body_text = say.get("1.0", "end-1c")
         if not discussion:
             body_text = body_text.strip()
+        draft_text = body_text
+        if not body_text.strip() and chat_attachments.records():
+            body_text = 'Tệp đính kèm'
         if not body_text.strip():
             return "break"
         payload = chat_payload(body_text, discussion=discussion,
@@ -2887,7 +2927,7 @@ def cmd_view(args):
         if thread_id:
             current = fold(_read_events(thread_id)) or {}
             if current.get("status") == "closed":
-                say.insert("1.0", body_text)
+                say.insert("1.0", draft_text)
                 chat_msg.configure(fg="#b00020")
                 chat_msg_var.set(
                     "LỖI: việc này ĐÃ ĐÓNG. Chọn việc khác đang mở, hoặc bấm "
@@ -2895,7 +2935,7 @@ def cmd_view(args):
                 )
                 return "break"
         if not thread_id and not want_new:
-            say.insert("1.0", body_text)
+            say.insert("1.0", draft_text)
             chat_msg.configure(fg="#b00020")
             chat_msg_var.set(
                 "LỖI: chưa chọn việc nào. Bấm vào một việc bên trái, hoặc bấm "
@@ -2909,7 +2949,7 @@ def cmd_view(args):
                     "Đóng việc đang hoạt động?",
                     replacement_warning(conflict_states), parent=root,
                     default="no"):
-                say.insert("1.0", body_text)
+                say.insert("1.0", draft_text)
                 chat_msg.configure(fg="#b00020")
                 chat_msg_var.set("Đã giữ nguyên việc đang hoạt động; chưa tạo việc mới.")
                 return "break"
@@ -2917,22 +2957,25 @@ def cmd_view(args):
             if thread_id:
                 cmd_post(argparse.Namespace(
                     thread=thread_id, sender="user", agree=False,
-                    text=payload, file=None, discussion=discussion))
+                    text=payload, file=None, discussion=discussion,
+                    attachments=chat_attachments.records()))
                 chat_msg.configure(fg="#157a3a")
                 chat_msg_var.set("Đã gửi. Hai agent sẽ thấy ở lượt đọc kế tiếp.")
             else:
                 cmd_new(argparse.Namespace(
                     title=body_text[:48], sender="user", id=None,
                     max_rounds=None, decider=None, debate=False, text=payload,
-                    file=None, project=state_ref["project"], from_gui=True, discussion=discussion),
+                    file=None, project=state_ref["project"], from_gui=True, discussion=discussion,
+                    attachments=chat_attachments.records()),
                     replacing=conflict_ids)
                 state_ref["ids"] = []          # buoc ve lai danh sach
                 state_ref["current"] = thread_ids_for_project(state_ref["project"])[-1]
                 state_ref["pending_new"] = False
                 chat_msg.configure(fg="#157a3a")
                 chat_msg_var.set("Đã mở việc mới từ tin của bạn.")
+            chat_attachments.clear()
         except (SystemExit, OSError) as exc:
-            say.insert("1.0", body_text)  # tra lai chu, khong mat
+            say.insert("1.0", draft_text)  # tra lai chu, khong mat
             chat_msg.configure(fg="#b00020")
             chat_msg_var.set(f"LỖI: {exc}")
 
@@ -2958,6 +3001,7 @@ def cmd_view(args):
         state_ref["pending_new"] = True
         state_ref["sig"] = None
         say.configure(state="normal")
+        chat_attachments.set_enabled(True)
         send_btn.configure(state="normal")
         discussion_btn.configure(state="normal")
         say.focus_set()
@@ -3013,6 +3057,9 @@ def cmd_view(args):
     preserve_unicode_wm_char(entry)
     entry.pack(side="left", fill="both", expand=True, padx=6)
     msg_var = tk.StringVar(value="")
+    decision_attachments = AttachmentControls(bottom, entry, BUS,
+        on_error=lambda error: msg_var.set(f'LỖI: {error}'))
+    decision_attachments.frame.pack(fill='x', padx=6, pady=(0, 3))
     tk.Label(bottom, textvariable=msg_var, anchor="w",
              fg="#b00020").pack(fill="x", padx=6)
 
@@ -3031,9 +3078,11 @@ def cmd_view(args):
             # Nguoi bam nut nay LA chu du an, nen luon ghi by="user".
             cmd_decide(argparse.Namespace(
                 thread=thread_id, by="user", text=full, file=None, review_until_done=True,
+                attachments=decision_attachments.records(),
                 assignee={"Codex": "codex", "Claude": "claude", "Cả hai": "both",
                           "Chưa giao - chỉ ghi nhận": "none"}.get(doer.get())))
             entry.delete("1.0", "end")
+            decision_attachments.clear()
             state_ref["current"] = thread_id   # giu lai de xem quyet dinh
             state_ref["ids"] = []              # buoc dung lai danh sach
             state_ref["sig"] = None            # buoc ve lai noi dung
@@ -3173,7 +3222,8 @@ def cmd_view(args):
     from traodoi_telegram_state import TelegramStore
     from traodoi_telegram_ui import DesktopBridge, DraftBook, TelegramSettings, ensure_worker
     telegram_store = TelegramStore(BUS)
-    drafts = DraftBook(say, entry, plan, doer, (state_ref['current'], state_ref['pending_new']))
+    drafts = DraftBook(say, entry, plan, doer, (state_ref['current'], state_ref['pending_new']),
+                       chat_attachments=chat_attachments, decision_attachments=decision_attachments)
     state_ref['switch_draft'] = drafts.switch
     telegram_dialog = [None]
     telegram_status = tk.StringVar(value='Telegram: tắt')
@@ -3230,6 +3280,8 @@ def cmd_view(args):
             state, pending_new=bool(state_ref.get("pending_new")),
         )
         say.configure(state="normal" if controls["chat"] else "disabled")
+        chat_attachments.set_enabled(controls["chat"])
+        decision_attachments.set_enabled(controls["decide"])
         send_btn.configure(state="normal" if controls["chat"] else "disabled")
         discussion_btn.configure(
             state="normal" if controls["discussion"] else "disabled",
@@ -3441,6 +3493,9 @@ def cmd_view(args):
                             (sender if sender in ("claude", "codex", "user")
                              else "head"))
                 text.insert("end", (event.get("text") or "").rstrip() + "\n\n")
+                from traodoi_attachments import attachment_lines
+                for line in attachment_lines(BUS, event.get('attachments', [])):
+                    text.insert('end', line + '\n')
             if (st["reports"] and st["reports"][-1].get("status") == "needs_user"
                     and st.get("status") == "closed"):
                 text.insert(
@@ -3569,6 +3624,8 @@ def build_parser():
     def add_body(sp):
         sp.add_argument("--text")
         sp.add_argument("--file", help="Doc noi dung tu file (nen dung cho van ban dai)")
+        sp.add_argument("--attach", action="append", default=[],
+                        help="Đính kèm bản sao tệp/ảnh; lặp lại để chọn nhiều tệp (khác --file nội dung)")
 
     n = sub.add_parser("new", help="Mo thread moi")
     n.add_argument("--title", required=True)

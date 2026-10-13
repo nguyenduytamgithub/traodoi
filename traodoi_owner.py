@@ -80,7 +80,7 @@ class OwnerActions:
         return state
 
     def prepare(self, project, thread, action, *, body='', plan='Codex', assignee='Codex',
-                on=True, discussion=False, action_id=None):
+                on=True, discussion=False, action_id=None, attachments=None):
         if action not in ACTIONS:
             raise ValueError('Thao tác không được hỗ trợ.')
         project = canonical_project(project)
@@ -102,6 +102,12 @@ class OwnerActions:
         setting = load_setting(self.core.BUS, kind, self.core.DISCUSSION_REQUIREMENTS) if kind else None
         if kind:
             req['suffix'] = {'kind': kind, 'revision': digest(setting)}
+        from traodoi_attachments import validate_attachments
+        records = validate_attachments(self.core.BUS, attachments if attachments is not None else [])
+        if records and action not in ('chat', 'discussion', 'new', 'decision'):
+            raise ValueError('Thao tác này không nhận tệp đính kèm.')
+        if records and action in ('chat', 'discussion', 'new') and isinstance(body, str) and not body.strip():
+            body = 'Tệp đính kèm'
         if action in ('chat', 'discussion', 'new'):
             req['payload'] = dict(text=chat_payload(body, discussion=kind == 'discussion', setting=setting),
                                   discussion=kind == 'discussion', title=body[:48])
@@ -115,6 +121,8 @@ class OwnerActions:
             req['payload'] = {'on': on}
         elif action == 'close':
             req['requires_confirmation'] = bool(self.core.pending_report_agents(state))
+        if records:
+            req['payload']['attachments'] = records
         req['confirmation'] = secrets.token_hex(16)
         req['fingerprint'] = self._fingerprint(req)
         return req
@@ -144,6 +152,8 @@ class OwnerActions:
                 raise ValueError('Việc đã đóng; hãy mở lại trước khi thao tác.')
             if req['action'] == 'extend' and self.core.discussion_active(state):
                 raise ValueError('Thảo luận đang không giới hạn, không cần thêm lượt.')
+        from traodoi_attachments import validate_attachments
+        validate_attachments(self.core.BUS, req['payload'].get('attachments', []))
 
     def _receipt(self, req):
         events = self.core._read_events(req['thread']) or []
@@ -226,6 +236,7 @@ class OwnerActions:
     def _apply(self, req):
         c, p, action = self.core, req['payload'], req['action']
         args = SimpleNamespace(thread=req['thread'], by='user', sender='user', file=None,
+                               attachments=p.get('attachments', []),
                                _owner_guard=lambda: self._check(req))
         if action in ('chat', 'discussion'):
             args.text, args.agree, args.discussion = p['text'], False, p['discussion']

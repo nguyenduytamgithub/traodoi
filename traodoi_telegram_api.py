@@ -15,6 +15,40 @@ _METHODS = frozenset({
     "getFile", "answerCallbackQuery", "editMessageText", "editMessageReplyMarkup",
 })
 _READS = frozenset({"getMe", "getWebhookInfo", "getUpdates", "getFile"})
+_FILE_LIMIT = 20 * 1024 * 1024
+_FILE_METADATA_LIMIT = 64 * 1024
+
+
+def _read_file_response(response, limit):
+    """Read through short chunks, stopping after at most limit + 1 bytes."""
+    headers = getattr(response, "headers", None)
+    length = headers.get("Content-Length") if headers is not None else None
+    if length is not None:
+        if not isinstance(length, str) or not re.fullmatch(r"[0-9]+", length) or len(length) > 20:
+            raise TelegramError("Invalid Telegram response length")
+        if int(length) > limit:
+            raise TelegramError("Telegram file exceeds download limit")
+    chunks = []
+    received = 0
+    while received <= limit:
+        chunk = response.read(min(65536, limit + 1 - received))
+        if not chunk:
+            if length is not None and received != int(length):
+                raise TelegramError("Telegram file download is incomplete")
+            return b"".join(chunks)
+        received += len(chunk)
+        if received > limit:
+            raise TelegramError("Telegram file exceeds download limit")
+        chunks.append(chunk)
+
+
+def _check_file_response(response, expected_url):
+    if getattr(response, "status", 200) != 200:
+        raise TelegramError("Telegram file download failed")
+    geturl = getattr(response, "geturl", None)
+    final_url = geturl() if callable(geturl) else None
+    if final_url is not None and final_url != expected_url:
+        raise TelegramError("Telegram file redirect rejected")
 
 
 class _RejectRedirects(HTTPRedirectHandler):
@@ -79,11 +113,15 @@ class BotAPI:
         uncertain = method not in _READS
         try:
             with self._opener(request, timeout=timeout) as response:
+                if method == "getFile":
+                    _check_file_response(response, request.full_url)
+                    return _read_file_response(response, _FILE_METADATA_LIMIT), getattr(response, "status", 200)
                 return response.read(), getattr(response, "status", 200)
         except HTTPError as exc:
             status = exc.code
             try:
-                body = exc.read()
+                body = (_read_file_response(exc, _FILE_METADATA_LIMIT)
+                        if method == "getFile" else exc.read())
             except OSError:
                 body = b""
             finally:
@@ -165,8 +203,12 @@ class BotAPI:
         return self._post("sendDocument", b"".join(parts),
                           "multipart/form-data; boundary=" + boundary, timeout=self._timeout)
 
-    def download_text(self, file_id, max_bytes=1048576):
-        if not isinstance(max_bytes, int) or isinstance(max_bytes, bool) or max_bytes < 1:
+    def download_file(self, file_id, max_bytes=20 * 1024 * 1024):
+        """Download opaque bytes from Telegram's fixed host without redirects."""
+        if (not isinstance(file_id, str) or not file_id
+                or any(ord(character) < 32 or ord(character) == 127 for character in file_id)):
+            raise ValueError("Invalid Telegram file identifier")
+        if type(max_bytes) is not int or not 1 <= max_bytes <= _FILE_LIMIT:
             raise ValueError("Invalid download limit")
         info = self.request("getFile", {"file_id": file_id})
         if not isinstance(info, dict):
@@ -174,22 +216,31 @@ class BotAPI:
         path = info.get("file_path")
         size = info.get("file_size")
         if (not isinstance(path, str) or not path or path.startswith(("/", "\\"))
-                or ":" in path or "\\" in path or "?" in path or "#" in path
+                or ":" in path or "\\" in path or "?" in path or "#" in path or "%" in path
+                or any(ord(character) < 32 or ord(character) == 127 for character in path)
                 or any(part in ("", ".", "..") for part in path.split("/"))):
             raise TelegramError("Unsafe Telegram file path")
         if size is not None and (type(size) is not int or size < 0 or size > max_bytes):
             raise TelegramError("Telegram file exceeds download limit")
-        url = "https://api.telegram.org/file/bot" + self._token + "/" + quote(path, safe="/")
+        try:
+            url = "https://api.telegram.org/file/bot" + self._token + "/" + quote(path, safe="/")
+        except UnicodeError:
+            raise TelegramError("Unsafe Telegram file path") from None
         try:
             with self._opener(Request(url, method="GET"), timeout=self._timeout) as response:
-                content = response.read(max_bytes + 1)
+                _check_file_response(response, url)
+                content = _read_file_response(response, max_bytes)
         except HTTPError as exc:
             exc.close()
             raise TelegramError("Telegram file download failed") from None
         except (URLError, OSError, TimeoutError):
             raise TelegramError("Telegram file download failed") from None
-        if len(content) > max_bytes:
-            raise TelegramError("Telegram file exceeds download limit")
+        if size is not None and len(content) != size:
+            raise TelegramError("Telegram file size does not match metadata")
+        return content
+
+    def download_text(self, file_id, max_bytes=1048576):
+        content = self.download_file(file_id, max_bytes=max_bytes)
         try:
             return content.decode("utf-8-sig", errors="strict")
         except UnicodeError:

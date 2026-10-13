@@ -233,6 +233,7 @@ class IterativeCommandTests(fixtures.TraoDoiCliTestCase):
         plan.get.return_value = 'Claude'
         doer.get.return_value = 'Codex'
         env = dict(traodoi.__dict__, entry=entry, plan=plan, doer=doer, msg_var=Mock(),
+                   decision_attachments=SimpleNamespace(records=lambda: [], clear=lambda: None),
                    state_ref={'current': thread}, decision_suffix=SimpleNamespace(
                        text='Hậu tố thử', enabled=SimpleNamespace(get=lambda: True)))
         exec(compile(ast.Module(body=[handler], type_ignores=[]), '<GUI callback>', 'exec'), env)

@@ -5,12 +5,16 @@ import os
 from pathlib import Path
 import threading
 import time
+import unicodedata
 
 from traodoi_bridge import RuntimePaths, canonical_project, session_lock, listener_status
 from traodoi_owner import OwnerActions, PLANS, ASSIGNEES
 from traodoi_suffixes import load_setting, setting_revision
 from traodoi_telegram_api import BotAPI, TelegramError, split_text
 from traodoi_telegram_state import TelegramStore
+from traodoi_attachments import import_bytes, validate_attachments, MAX_ATTACHMENTS, MAX_TOTAL_BYTES
+
+TELEGRAM_FILE_BYTES = 20 * 1024 * 1024
 
 
 def _id(*parts):
@@ -181,6 +185,7 @@ class TelegramController:
             label = 'Xác nhận CHỐT' if action == 'decision' else 'Xác nhận'
             preview = (f"Dự án: {request['project']}\nCông việc: {request['thread']}\n\n"
                 + request['payload'].get('text', action))
+            preview += self._attachment_summary(request['payload'].get('attachments', []))
             if request.get('replacing'):
                 preview += '\n\nSẽ thay thế: ' + ', '.join(request['replacing'])
             self._emit(preview, [(label, 'confirm', request), ('Hủy', 'cancel', None)])
@@ -192,14 +197,117 @@ class TelegramController:
         if draft.get('context') != context:
             raise ValueError('Bản nháp thuộc lựa chọn khác; chọn lại đúng việc hoặc hủy và soạn mới.')
         body = '\n'.join(draft.get('parts', []))
-        if not body.strip():
+        records = validate_attachments(self.core.BUS, draft.get('attachments', []))
+        if not body.strip() and (not records or draft['kind'] == 'decision'):
             raise ValueError('Bản nháp đang trống.')
         if draft['kind'] == 'decision':
             self._emit('Chọn phương án:', [(p, 'plan', p) for p in PLANS])
         elif draft['kind'] == 'new':
-            self._emit(body, [('Gửi', 'new_mode', False), ('Thảo luận', 'new_mode', True)])
+            self._emit((body or 'Tệp đính kèm') + self._attachment_summary(records), [('Gửi', 'new_mode', False), ('Thảo luận', 'new_mode', True)])
         else:
-            self._prepare(draft['kind'], body=body, force_confirmation=draft['kind'] == 'chat')
+            self._prepare(draft['kind'], body=body, attachments=records or None, force_confirmation=draft['kind'] == 'chat')
+
+    @staticmethod
+    def _attachment_summary(records):
+        if not records:
+            return ''
+        return f"\n\nTệp đính kèm: {len(records)} tệp\n" + '\n'.join(
+            f"• {r['name']} ({r['size']} byte)" for r in records)
+
+    def _receive_media(self, message, update_id):
+        # All authority/dedup checks already ran in handle_update/_handle. Freeze
+        # selection and draft before any remote read, then recheck after download.
+        context = self._context()
+        session = self.store.read('session')
+        draft = session.get('draft')
+        if draft and draft.get('context') != context:
+            raise ValueError('Bản nháp thuộc lựa chọn khác; giữ nguyên nội dung, không chuyển nơi gửi.')
+        if draft and draft.get('pending_job'):
+            raise ValueError('Bản nháp đã xếp hàng. Kiểm tra biên nhận trước khi sửa hoặc hủy.')
+        kind = draft['kind'] if draft else 'chat'
+        if kind not in ('chat', 'discussion', 'decision', 'new', 'suffix', 'open_project'):
+            raise ValueError('Không nhận tệp trong bản nháp này.')
+        if kind in ('chat', 'discussion', 'decision'):
+            state = self.owner._state(context['project'], context['thread'])
+            if state.get('status') == 'closed':
+                raise ValueError('Việc đã đóng; hãy mở lại trước khi nhận tệp.')
+        caption = message.get('caption', '')
+        if not isinstance(caption, str):
+            raise ValueError('Chú thích tệp không hợp lệ.')
+        document = message.get('document')
+        if document is not None:
+            if not isinstance(document, dict):
+                raise ValueError('Thông tin tệp không hợp lệ.')
+            media = document
+            name = media.get('file_name')
+            if (not isinstance(name, str) or not name or len(name) > 1024 or name in ('.', '..')
+                    or any(c in '/\\:\x00' or unicodedata.category(c).startswith('C') for c in name)):
+                raise ValueError('Tên tệp không hợp lệ; hãy đổi tên và gửi lại.')
+        else:
+            photos = message.get('photo')
+            if not isinstance(photos, list):
+                raise ValueError('Thông tin ảnh không hợp lệ.')
+            candidates = [p for p in photos if isinstance(p, dict) and isinstance(p.get('file_id'), str)
+                and p['file_id'] and type(p.get('width')) is int and p['width'] > 0
+                and type(p.get('height')) is int and p['height'] > 0
+                and ('file_size' not in p or (type(p['file_size']) is int and 0 <= p['file_size'] <= TELEGRAM_FILE_BYTES))]
+            if not candidates:
+                raise ValueError('Không có ảnh hợp lệ trong giới hạn 20 MiB.')
+            media = max(candidates, key=lambda p: (p['width'] * p['height'], p.get('file_size', 0)))
+            name = f'telegram-photo-{update_id}.jpg'
+        file_id, size = media.get('file_id'), media.get('file_size')
+        if not isinstance(file_id, str) or not file_id or (size is not None and (type(size) is not int or not 0 <= size <= TELEGRAM_FILE_BYTES)):
+            raise ValueError('Tệp Telegram không hợp lệ hoặc vượt quá 20 MiB.')
+        if kind in ('suffix', 'open_project'):
+            if not document or not name.lower().endswith('.txt') or (size is not None and size > 1048576):
+                raise ValueError('Trình sửa này chỉ nhận tệp .txt UTF-8 tối đa 1 MiB; tệp nhị phân dành cho Chat/Thảo luận/CHỐT.')
+            if kind == 'suffix' and not draft.get('editing'):
+                raise ValueError('Bấm Sửa nội dung trước.')
+            text = self.api.download_text(file_id, max_bytes=1048576)
+            self._check_media_context(context, session)
+            if kind == 'open_project':
+                path = canonical_project(text.strip())
+                self._emit('Thêm và mở dự án: ' + path, [('Xác nhận mở dự án', 'open_confirm', path), ('Hủy', 'cancel', None)])
+            else:
+                parts = draft.get('parts', []) + [text]
+                value = {**draft['value'], 'text': '\n'.join(parts)}
+                self._session(draft={**draft, 'parts': parts, 'value': value})
+                self._emit(f"Bản nháp hậu tố; bật={value['enabled']}\n{value['text']}", [
+                    ('Bật/tắt', 'suffix_toggle', None), ('Sửa nội dung', 'suffix_edit', None),
+                    ('Khôi phục mặc định', 'suffix_reset', None), ('Lưu hậu tố', 'suffix_save', None), ('Hủy', 'cancel', None)])
+            return
+        records = validate_attachments(self.core.BUS, (draft or {}).get('attachments', []))
+        if len(records) >= MAX_ATTACHMENTS:
+            raise ValueError('Bản nháp đã có tối đa 10 tệp.')
+        remaining = MAX_TOTAL_BYTES - sum(r['size'] for r in records)
+        if remaining <= 0 or (size is not None and size > remaining):
+            raise ValueError('Tổng tệp trong bản nháp vượt quá 50 MiB.')
+        data = self.api.download_file(file_id, max_bytes=min(TELEGRAM_FILE_BYTES, remaining))
+        self._check_media_context(context, session)
+        if not isinstance(data, bytes) or len(data) > min(TELEGRAM_FILE_BYTES, remaining):
+            raise ValueError('Tệp tải về không hợp lệ hoặc vượt giới hạn.')
+        parts = list((draft or {}).get('parts', []))
+        if caption:
+            parts.append(caption)
+        if draft and document and name.lower().endswith('.txt') and len(data) <= 1048576:
+            try:
+                parts.append(data.decode('utf-8-sig'))
+            except UnicodeDecodeError:
+                pass  # Still an actual binary attachment, never an instruction.
+        record = import_bytes(self.core.BUS, name, data)
+        records = validate_attachments(self.core.BUS, records + [record])
+        self._session(draft={**(draft or {'kind': 'chat', 'context': context}), 'parts': parts,
+            'attachments': records}, confirm_next_chat=False)
+        self._emit(f"Đã nhận {name}; bản nháp có {len(records)} tệp.\n"
+            'Tệp sẽ được gửi vào công việc cùng nội dung. Bấm Xem trước rồi Xác nhận để lưu.',
+            [('Xem trước', 'preview', None), ('Hủy', 'cancel', None)])
+
+    def _check_media_context(self, context, session):
+        current = self.store.read('session')
+        if (self._identity() != self.identity or self._context() != context
+                or current.get('intent_revision', 0) != session.get('intent_revision', 0)
+                or current.get('draft') != session.get('draft')):
+            raise ValueError('Lựa chọn hoặc bản nháp đã đổi khi tải tệp. Bản nháp cũ được giữ nguyên.')
 
     def _action(self, action, payload):
         if action == 'project':
@@ -272,7 +380,7 @@ class TelegramController:
             if self.store.read('session').get('draft'):
                 raise ValueError('Đang có bản nháp. Hãy xem trước hoặc hủy trước khi soạn việc khác.')
             self._session(draft={'kind': payload, 'parts': [], 'context': self._context()})
-            self._emit('Soạn nhiều phần hoặc gửi tệp UTF-8 .txt. Bấm Xem trước khi hoàn tất.', [('Xem trước', 'preview', None), ('Hủy', 'cancel', None)])
+            self._emit('Soạn nhiều phần hoặc gửi ảnh/tệp. Bấm Xem trước rồi Xác nhận khi hoàn tất.', [('Xem trước', 'preview', None), ('Hủy', 'cancel', None)])
         elif action == 'preview':
             self._draft_preview()
         elif action == 'plan':
@@ -282,9 +390,9 @@ class TelegramController:
         elif action in ('assignee', 'new_mode'):
             d = self.store.read('session')['draft']
             if action == 'assignee':
-                self._prepare('decision', body='\n'.join(d['parts']), plan=d['plan'], assignee=payload)
+                self._prepare('decision', body='\n'.join(d['parts']), plan=d['plan'], assignee=payload, attachments=d.get('attachments') or None)
             else:
-                self._prepare('new', body='\n'.join(d['parts']), discussion=payload)
+                self._prepare('new', body='\n'.join(d['parts']), discussion=payload, attachments=d.get('attachments') or None)
         elif action == 'confirm':
             self._job('owner', {'request': payload, 'confirmation': payload['confirmation']}, intent=payload['action_id'])
         elif action == 'control':
@@ -315,13 +423,13 @@ class TelegramController:
             session = self.store.read('session')
             draft = session.get('draft') or {}
             context = session.get('context') or {}
-            if (draft.get('kind') != 'chat' or not draft.get('parts') or
+            if (draft.get('kind') != 'chat' or not (draft.get('parts') or draft.get('attachments')) or
                     draft.get('context') != context or session.get('pending_view') != payload or
                     self._view(context['project']) != payload):
                 raise ValueError('Đích hoặc bản nháp đã đổi. Hãy xem lại trước khi gửi.')
             self._session(context=payload, last_view=payload, ui_ready=True,
                 draft={**draft, 'context': payload}, pending_view=None, confirm_next_chat=False)
-            self._prepare('chat', body='\n'.join(draft['parts']), force_confirmation=True)
+            self._prepare('chat', body='\n'.join(draft['parts']), attachments=draft.get('attachments') or None, force_confirmation=True)
         elif action == 'threads':
             self._threads(*(payload or ['open', 0]))
         elif action == 'select':
@@ -439,6 +547,9 @@ class TelegramController:
             self._action(b['action'], b['payload'])
             return
         m = update.get('message', {})
+        if 'document' in m or 'photo' in m:
+            self._receive_media(m, update['update_id'])
+            return
         text = m.get('text', '')
         commands = {'/start': 'menu', '/menu': 'menu', '/projects': 'projects', '/status': 'status',
                     '/threads': 'threads', '/history': 'history', '/help': 'help', '/cancel': 'cancel'}
@@ -485,11 +596,6 @@ class TelegramController:
                 return
         context = self._context()
         draft = self.store.read('session').get('draft')
-        if m.get('document'):
-            doc = m['document']
-            if not draft or not doc.get('file_name', '').lower().endswith('.txt') or doc.get('file_size', 0) > 1048576:
-                raise ValueError('Chỉ nhận tệp .txt UTF-8 tối đa 1 MB trong bản nháp.')
-            text = self.api.download_text(doc['file_id'], max_bytes=1048576)
         if not text:
             return
         if draft:
@@ -560,11 +666,12 @@ class TelegramController:
 
     def _event(self, project, thread, index, event):
         return (self._event_heading(thread, index, event) + '\n'
-            + event.get('text', json.dumps(event, ensure_ascii=False)))
+            + event.get('text', json.dumps(event, ensure_ascii=False))
+            + self._attachment_summary(event.get('attachments', [])))
 
     def _emit_event(self, project, thread, index, event, *, key=None):
         heading = self._event_heading(thread, index, event)
-        body = event.get('text', json.dumps(event, ensure_ascii=False))
+        body = event.get('text', json.dumps(event, ensure_ascii=False)) + self._attachment_summary(event.get('attachments', []))
         parts = split_text(body, 3400) or ['']
         for part_index, part in enumerate(parts):
             suffix = f' · phần {part_index + 1}/{len(parts)}' if len(parts) > 1 else ''
