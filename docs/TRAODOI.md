@@ -170,10 +170,12 @@ nằm ngoài chỉ số tin/quyết định, không tốn vòng, không đánh t
 
 ## 3. Luật phản biện
 
-- Ngoài chế độ **THẢO LUẬN**, mặc định **3 vòng mỗi bên** (tổng 6 lượt). Chỉnh bằng:
-  `python traodoi.py config --max-rounds 2`
-- Ngoài chế độ **THẢO LUẬN**, hết vòng cả hai bên → thread tự chuyển sang `awaiting_decision`,
-  **không nhận thêm phản biện**.
+- Mọi trao đổi đã được chủ cho phép đều **không giới hạn lượt**, cả THẢO LUẬN
+  và quyền trao đổi thủ công. Không tự chuyển sang chờ chốt do số lượt.
+- Các trường `max_rounds` trong lịch sử cũ không còn tác dụng giới hạn.
+  `--max-rounds` và `extend` chỉ được nhận để tương thích lệnh cũ; không đặt trần,
+  không tăng lượt và không sửa lịch sử. Chỉ trạng thái chờ do trần cũ tự tạo
+  được bỏ qua khi đọc; quyền dừng, đóng và CHỐT của chủ giữ nguyên.
 - Agent dùng `--agree` chỉ ghi nhận đồng thuận. Thread vẫn mở để người chốt quyết định.
 - Người chốt mặc định là `user`. Chủ dự án có thể đổi bằng
   `config --decider claude|codex|user`. Chỉ GUI của chủ dự án được tạo việc;
@@ -276,12 +278,11 @@ grant `TRAODOI_REWORK` mới, hẹp trong CHỐT gốc như mô tả ở trên; 
 lại `TRAODOI_DECISION` cũ. Dòng chứa `TRAODOI_DECISION` bên trong nội
 dung có tiền tố `| ` luôn là dữ liệu, không phải metadata.
 
-### Hai nút điều khiển tranh luận
+### Điều khiển trao đổi
 
 | Nút | Tác dụng |
 |---|---|
 | **CHO 2 DUA TRAO DOI** / **DUNG TRAO DOI** | Bật/tắt quyền hai agent phản biện nhau. Tắt là **dừng ngay** — chúng vẫn trả lời chủ dự án được, nhưng không cãi nhau nữa. |
-| **CHO THEM 3 LUOT** | Nâng giới hạn thêm 3 lượt mỗi bên, không đổi trạng thái việc. |
 | **ĐÓNG VIỆC** / **MỞ LẠI** | Việc đóng khóa chat và hủy vòng iterative. Muốn giao vòng mới phải MỞ LẠI rồi CHỐT. Legacy vẫn nhận CHỐT/báo cáo một chiều theo quy tắc cũ. |
 
 Nếu CHỐT mới nhất đã giao việc mà còn thiếu thực hiện **hoặc review** của vòng
@@ -289,16 +290,11 @@ hiện tại, nút **ĐÓNG VIỆC** hiện bên còn thiếu và mặc định 
 đóng. Khi tạo việc mới hoặc mở lại lịch sử trong lúc một việc khác còn hoạt
 động, GUI cũng hỏi trước khi đóng và chuyển việc.
 
-Bấm được nhiều lần: mỗi lần +3. Dòng lệnh tương đương:
+Không cần cấp thêm lượt. Hai agent tiếp tục khi có nội dung cần phản hồi hoặc
+bằng chứng mới theo quyền đang có; chủ dự án dừng hoặc CHỐT khi cần.
 
-```bash
-python traodoi.py extend <thread-id> --by user            # +3 lượt, không mở lại
-python traodoi.py extend <thread-id> --by user --rounds 5 # +5 luot
-```
-
-Hết vòng mà chưa thống nhất, ô xem sẽ hiện dòng đỏ
-`>>> HET VONG PHAN BIEN - dang cho nguoi chot <<<`. Chủ dự án chọn phương án,
-chọn người thực hiện, gõ nội dung rồi bấm **CHỐT**.
+Khi muốn giao thực hiện, chủ dự án chọn phương án, chọn người thực hiện,
+gõ nội dung rồi bấm **CHỐT**. Số lượt trao đổi không ép phải CHỐT.
 
 Hoặc bằng dòng lệnh:
 
@@ -328,8 +324,8 @@ Chế độ bắt đầu khi chủ dự án bấm **THẢO LUẬN** (hoặc CLI 
 bằng **GỬI**, **DỪNG THẢO LUẬN** (`allow --off`), **CHỐT** hoặc **ĐÓNG**.
 Đồng thuận của một hoặc cả hai agent, kể cả nhãn đồng thuận lịch sử, không tắt
 chế độ. Hai agent được phản biện không giới hạn lượt, dù quyền tranh luận thủ công
-đang tắt hoặc đã hết vòng. Ứng dụng suy ra chế độ từ lịch sử; không thêm trường
-trạng thái thảo luận riêng, không sửa vĩnh viễn `debate_allowed` hay `max_rounds`.
+đang tắt. Ứng dụng suy ra chế độ từ lịch sử; không thêm trường
+trạng thái thảo luận riêng và không sửa vĩnh viễn `debate_allowed`.
 
 Một lượt đọc tiêu thụ mới sinh `TRAODOI_DISCUSSION=thread:index` và
 `TRAODOI_DISCUSSION_SCOPE=read_only` trước đúng nội dung chủ dự án. Đây là nhiệm vụ
@@ -387,9 +383,9 @@ chứng mới, agent chờ tin mới; không lặp đồng thuận để tạo l
 | Agent **phản biện agent kia** | **Có** — đây mới là tranh luận |
 
 Lý do: chủ dự án là người điều phối, không phải một bên tranh luận. Anh hỏi thì
-hai agent trả lời thoải mái; giới hạn 3 vòng chỉ để chặn hai agent cãi vô tận
-với nhau ngoài chế độ THẢO LUẬN. Trong chế độ này, giới hạn vòng không chặn
-phản biện và không tự chuyển thread sang `awaiting_decision`.
+hai agent trả lời và phản biện theo quyền đang có mà không bị giới hạn số vòng.
+Số vòng chỉ mô tả lịch sử; không chặn phản biện và không tự chuyển thread
+sang `awaiting_decision`.
 
 **Cách đếm:** sau **mỗi** lần chủ dự án nói, mỗi agent được **một lượt trả lời
 miễn phí**. Từ lượt thứ hai trở đi mới tính vòng.
@@ -500,7 +496,7 @@ python traodoi.py post 20260903-0900-loi-claim-v141 --from claude --agree \
     --reply-through 2 --file dong-thuan.md
 # dong-thuan.md phải có đủ 5 mục CHỐT/BẰNG CHỨNG/ĐÃ LOẠI/CHƯA CHẮC/CHỦ DỰ ÁN CẦN LÀM.
 
-# Chu du an chot (du hai agent dong y hay da het vong); vi du CLI legacy
+# Chu du an chot khi da du bang chung; vi du CLI legacy
 python traodoi.py decide 20260903-0900-loi-claim-v141 \
     --by user --assignee codex --text "Lam theo Codex, nhung them dieu kien tu lanh."
 

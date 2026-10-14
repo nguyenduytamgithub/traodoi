@@ -147,14 +147,11 @@ class TelegramController:
 
     def _config(self):
         context = self._context()
-        state = self.core.fold(self.core._read_events(context['thread']) or []) if context['thread'] else {}
-        extend = ([('Thêm 3 lượt', 'control', ['extend', True])]
-            if state and state.get('status') != 'closed' and not self.core.discussion_active(state) else [])
         self._emit('Cấu hình · ' + Path(context['project']).name, [
             ('Dự án', 'projects', None),
             ('Trạng thái', 'status', None),
             ('Cho trao đổi', 'control', ['allow', True]), ('Dừng trao đổi', 'control', ['allow', False]),
-            *extend, ('Đóng việc', 'control', ['close', True]),
+            ('Đóng việc', 'control', ['close', True]),
             ('Mở lại', 'control', ['reopen', True]), ('Hậu tố thảo luận', 'suffix', 'discussion'),
             ('Hậu tố CHỐT', 'suffix', 'decision'), ('Mở thư mục dự án', 'open_draft', None),
             ('Trợ giúp', 'help', None), ('Xem tin nhắn', 'conversation', None)])

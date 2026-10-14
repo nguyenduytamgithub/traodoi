@@ -8,7 +8,7 @@ Thiet ke:
   - Chi dung thu vien chuan (dung luat "khong them thu vien" cua du an).
   - Luu dang APPEND-ONLY (.jsonl): moi su kien mot dong. Hai tien trinh ghi
     cung luc khong doc-sua-ghi nen khong dap nhau. Trang thai = gap cac su kien.
-  - Gioi han so vong phan bien; het vong thi chuyen cho nguoi chot.
+  - Trao doi da duoc chu cho phep khong gioi han so luot.
 
 Dung nhanh:
   python traodoi.py new  --project C:\repo --title "Loi" --from claude --file hoi.md
@@ -61,7 +61,7 @@ CONFIG_PATH = os.path.join(BUS, "config.json")
 EVENTS = os.path.join(BUS, "events.log")
 
 AGENTS = ("claude", "codex", "user")
-DEFAULTS = {"max_rounds": 3, "decider": "user"}
+DEFAULTS = {"decider": "user"}
 THREAD_WRITE_TIMEOUT = 5.0
 CONSENSUS_SECTIONS = (
     "CHỐT", "BẰNG CHỨNG", "ĐÃ LOẠI", "CHƯA CHẮC", "CHỦ DỰ ÁN CẦN LÀM",
@@ -312,7 +312,7 @@ def discussion_active(state):
 def round_limit_label(state):
     if discussion_active(state):
         return "THẢO LUẬN không giới hạn lượt"
-    return f"tối đa {_display_line(state['max_rounds'])} vòng/bên"
+    return "Trao đổi không giới hạn lượt"
 
 
 def context_banner(state):
@@ -665,7 +665,7 @@ def load_config():
 
 def save_config(**kwargs):
     cfg = load_config()
-    cfg.update({k: v for k, v in kwargs.items() if v is not None})
+    cfg.update({k: v for k, v in kwargs.items() if k in DEFAULTS and v is not None})
     _ensure_dirs()
     tmp = CONFIG_PATH + ".tmp"
     with open(tmp, "w", encoding="utf-8", newline="\n") as handle:
@@ -685,7 +685,6 @@ def fold(events):
         "id": "",
         "title": "",
         "status": "open",
-        "max_rounds": DEFAULTS["max_rounds"],
         "decider": DEFAULTS["decider"],
         "opener": "",
         "created_at": "",
@@ -706,9 +705,20 @@ def fold(events):
                     state[key] = ev[key]
         elif kind == "meta_update":
             for key in ("status", "max_rounds", "decider", "project", "debate_allowed"):
+                # Old releases stopped exchanges automatically at the numeric cap.
+                # Interpret only that obsolete transition as inert; preserve the
+                # stored log and every owner control, decision and review event.
+                if (key == "status" and ev.get("status") == "awaiting_decision"
+                        and ev.get("reason") == "het vong phan bien"):
+                    continue
                 if key in ev:
                     state[key] = ev[key]
+            if ev.get("status") == "closed":
+                # Reopening history does not reauthorize the previous exchange.
+                state["debate_allowed"] = False
         elif kind in ("message", "decision"):
+            if kind == "decision" and ev.get("from") == "user":
+                state["debate_allowed"] = False
             state["messages"].append(ev)
             state["timeline"].append(ev)
         elif kind == "report":
@@ -800,7 +810,6 @@ def reply_status(state, agent):
         and (discussion_active(state) or (
             state["status"] == "open"
             and state.get("debate_allowed", False)
-            and round_of(state, agent) < int(state["max_rounds"])
         ))
     )
     return {
@@ -870,8 +879,7 @@ def counterpart(state, sender):
 def _require_compose_available(state, agent):
     """Proactive turns are owner-scoped and reset only by an external message."""
     if not (discussion_active(state) or (
-            state['status'] == 'open' and state.get('debate_allowed')
-            and round_of(state, agent) < int(state['max_rounds']))):
+            state['status'] == 'open' and state.get('debate_allowed'))):
         raise SystemExit('Không được xin lượt chủ động: việc đã đóng/dừng hoặc chưa được phép trao đổi.')
     last = max((i for i, m in enumerate(state['messages'])
                 if m.get('from') == agent and m.get('compose_token')), default=-1)
@@ -1172,7 +1180,6 @@ def cmd_new(args, *, replacing=()):
     created = _now()
     meta = {
         "kind": "meta", "id": thread_id, "title": _display_line(args.title),
-        "max_rounds": int(args.max_rounds or cfg["max_rounds"]),
         "decider": decider,
         "opener": args.sender, "created_at": created,
         "project": project, "context": _repo_context(project),
@@ -1190,7 +1197,7 @@ def cmd_new(args, *, replacing=()):
         })
         _log_event(f"NEW  {thread_id}  <- {args.sender}: {args.title}")
         print(f"Đã tạo thread: {thread_id}")
-        print(f"Vong 1/{int(args.max_rounds or cfg['max_rounds'])} - dang cho ben kia tra loi.")
+        print("Trao đổi không giới hạn lượt — đang chờ trả lời.")
     return 0
 
 
@@ -1214,7 +1221,6 @@ def cmd_post(args):
     if args.agree:
         _validate_consensus(body)
     used = round_of(state, args.sender)
-    limit = int(state["max_rounds"])
     # Mot VONG chi tinh khi hai agent cai nhau. Sau MOI lan chu du an noi,
     # moi agent duoc MOT luot tra loi mien phi. Dung cung phep tinh voi output
     # cmd_read de quyen duoc thong bao va quyen cmd_post thuc thi khong lech nhau.
@@ -1226,11 +1232,6 @@ def cmd_post(args):
             raise SystemExit(
                 f"Thread dang o trang thai '{state['status']}', khong nhan them "
                 f"phan bien. Dung 'decide' de chot."
-            )
-        if used >= limit:
-            raise SystemExit(
-                f"{args.sender} da dung het {limit}/{limit} vong. "
-                f"Chay: python traodoi.py decide {args.thread} --text \"...\""
             )
     counts = not (is_operator or free_reply)
     if counts and not discussing and not state.get("debate_allowed", False):
@@ -1293,7 +1294,6 @@ def cmd_post(args):
         record["owner_intent"] = "discussion" if getattr(args, "discussion", False) else "chat"
     _append(_thread_path(args.thread), record)
     set_presence(args.sender, "idle")
-    path = _thread_path(args.thread)
     if args.agree:
         _log_event(f"AGREE {args.thread} <- {args.sender} (cho nguoi chot)")
         print(f"Da ghi dong thuan; thread van mo cho nguoi chot '{state['decider']}'.")
@@ -1306,20 +1306,10 @@ def cmd_post(args):
     elif not counts:
         _log_event(f"POST {args.thread} <- {args.sender} (tra loi chu du an, "
                    f"khong tinh vong)")
-        print(f"Da tra loi chu du an - KHONG tinh vong "
-              f"(van con {limit - used}/{limit}).")
+        print("Đã trả lời chủ dự án — không giới hạn lượt.")
     else:
-        _log_event(f"POST {args.thread} <- {args.sender} (vong {used + 1}/{limit})")
-        other = counterpart(state, args.sender)
-        other_used = round_of(state, other)
-        print(f"Da ghi vong {used + 1}/{limit} cho {args.sender}.")
-        if not discussing and used + 1 >= limit and other_used >= limit:
-            _append(path, {"kind": "meta_update", "at": at,
-                           "status": "awaiting_decision",
-                           "reason": "het vong phan bien"})
-            _log_event(f"LIMIT {args.thread} het vong -> cho {state['decider']} chot")
-            print(f"HẾT {limit} VÒNG CẢ HAI BÊN -> chờ '{state['decider']}' chốt.")
-            print(f"Chay: python traodoi.py decide {args.thread} --text \"...\"")
+        _log_event(f"POST {args.thread} <- {args.sender} (luot {used + 1}, unlimited)")
+        print(f"Đã ghi lượt {used + 1} cho {args.sender} — không giới hạn lượt.")
     print(f"TRAODOI_POST_SAVED thread={args.thread} from={args.sender} at={at} "
           f"through={reply_through}")
     if is_operator:
@@ -1923,11 +1913,9 @@ def _render_read(args):
                 actionable_thread = thread_id
             found += max(1, len(fresh))
             print(context_banner(state))
-            limit = int(state["max_rounds"])
-            used = round_of(state, agent)
             print("=" * 72)
             print(f"THREAD {_display_line(thread_id)}  [{_display_line(state['status'])}]  {_display_line(state['title'])}")
-            progress = round_limit_label(state) if discussion_active(state) else f"ban da dung {used}/{limit} vong"
+            progress = round_limit_label(state)
             print(f"  {progress} | nguoi chot: {_display_line(state['decider'])}")
             print("=" * 72)
             active_discussion = discussion_request(state)
@@ -2419,7 +2407,7 @@ def cmd_watch(args):
     print(f"[traodoi] dang lang nghe cho '{agent}'... (Ctrl+C de dung)",
           flush=True)
     # Theo doi TOAN BO su kien, khong chi tin nhan. Hanh dong dieu khien cua
-    # chu du an (cho them vong, mo/dong quyen tranh luan) la meta_update -
+    # chu du an (mo/dong quyen tranh luan) la meta_update -
     # truoc day agent khong he duoc bao, nen bam nut xong ma khong ai phan ung.
     def _count(thread_id):
         return len(_read_events(thread_id) or [])
@@ -2441,9 +2429,6 @@ def cmd_watch(args):
                               f"| {_display_line(first[:105])}", flush=True)
                     elif kind == "meta_update":
                         bits = []
-                        if ev.get("max_rounds") is not None:
-                            bits.append(f"cho them vong -> toi da "
-                                        f"{ev.get('max_rounds')}")
                         if ev.get("debate_allowed") is not None:
                             bits.append("MO quyen tranh luan"
                                         if ev.get("debate_allowed")
@@ -2479,25 +2464,12 @@ def cmd_allow(args):
 
 @_locked_thread_command
 def cmd_extend(args):
-    """Chu du an cho them luot tranh luan ma khong doi trang thai viec.
-
-    Dung khi hai agent chua thong nhat ma da het gioi han. Khong dung de thay
-    quyet dinh hay mo lai viec: hai hanh dong do co lenh rieng.
-    """
+    """Read-only compatibility for old owner commands; no limit remains."""
     _require_operator(args)
     events = _read_events(args.thread)
     if events is None:
         raise SystemExit(f"Khong tim thay thread: {args.thread}")
-    state = fold(events)
-    add = max(1, int(args.rounds))
-    new_limit = int(state["max_rounds"]) + add
-    _append(_thread_path(args.thread), {
-        "kind": "meta_update", "at": _now(),
-        "max_rounds": new_limit,
-        "reason": f"chu du an cho them {add} luot",
-    })
-    _log_event(f"EXTEND {args.thread} +{add} luot -> {new_limit}")
-    print(f"Da nang gioi han len {new_limit} luot moi ben.")
+    print("Trao đổi không giới hạn lượt; lệnh extend cũ không còn cần thiết và không thay đổi việc.")
     return 0
 
 
@@ -3113,24 +3085,6 @@ def cmd_view(args):
                            command=toggle_debate)
     debate_btn.pack(side="left", padx=(6, 0))
 
-    def extend_rounds():
-        thread_id = state_ref.get("current")
-        if not thread_id:
-            msg_var.set("Chưa chọn việc nào.")
-            return
-        try:
-            cmd_extend(argparse.Namespace(thread=thread_id, rounds=3, by="user"))
-            st = fold(_read_events(thread_id)) or {}
-            state_ref["sig"] = None
-            msg_var.set(f"Đã cho thêm 3 lượt (giờ tối đa "
-                        f"{st.get('max_rounds')}).")
-        except SystemExit as exc:
-            msg_var.set(str(exc))
-
-    extend_btn = tk.Button(row, text="CHO THÊM 3 LƯỢT", width=18,
-                           command=extend_rounds)
-    extend_btn.pack(side="left", padx=(6, 0))
-
     def close_item():
         thread_id = state_ref.get("current")
         if not thread_id:
@@ -3296,7 +3250,6 @@ def cmd_view(args):
         )
         closed = bool(state and state.get("status") == "closed")
         debate_btn.configure(state="disabled" if closed else "normal")
-        extend_btn.configure(state="disabled" if closed or (state and discussion_active(state)) else "normal")
         active_elsewhere = bool(
             closed and active_thread_ids(
                 state_ref["project"], exclude=state.get("id"),
@@ -3518,7 +3471,7 @@ def cmd_view(args):
                 text.insert("end", ">>> Hai agent CHƯA được phép phản biện nhau; chúng chỉ trả lời bạn. <<<\n", "warn")
             if st["status"] == "awaiting_decision" and not discussion_active(st):
                 text.insert("end",
-                            ">>> HẾT VÒNG PHẢN BIỆN - đang chờ người chốt <<<\n",
+                            ">>> ĐANG CHỜ NGƯỜI CHỐT <<<\n",
                             "warn")
             for agent in ("claude", "codex"):
                 info = get_presence(agent)
@@ -3592,11 +3545,13 @@ def cmd_telegram_worker(args):
 
 
 def cmd_config(args):
-    if args.max_rounds is None and args.decider is None:
+    if args.max_rounds is not None:
+        print("Trao đổi không giới hạn lượt; --max-rounds cũ được bỏ qua.")
+    if args.decider is None:
         cfg = load_config()
         print(json.dumps(cfg, ensure_ascii=False, indent=2))
         return 0
-    cfg = save_config(max_rounds=args.max_rounds, decider=args.decider)
+    cfg = save_config(decider=args.decider)
     print("Đã lưu:", json.dumps(cfg, ensure_ascii=False))
     return 0
 
@@ -3632,7 +3587,7 @@ def build_parser():
     n.add_argument("--from", dest="sender", required=True, choices=AGENTS)
     n.add_argument("--id")
     n.add_argument("--project", required=True)
-    n.add_argument("--max-rounds", type=int, dest="max_rounds")
+    n.add_argument("--max-rounds", type=int, dest="max_rounds", help=argparse.SUPPRESS)
     n.add_argument("--decider", choices=AGENTS)
     n.add_argument("--debate", action="store_true",
                    help="Cho phep hai agent phan bien nhau ngay tu dau")
@@ -3748,7 +3703,7 @@ def build_parser():
                     help="Dong lai quyen trao doi")
     al.set_defaults(func=cmd_allow)
 
-    ex = sub.add_parser("extend", help="Cho thêm lượt; không đổi trạng thái việc")
+    ex = sub.add_parser("extend", help="Tương thích lệnh cũ; trao đổi đã không giới hạn lượt")
     ex.add_argument("thread")
     ex.add_argument("--by", required=True, choices=AGENTS)
     ex.add_argument("--rounds", type=int, default=3)
@@ -3776,8 +3731,8 @@ def build_parser():
     m.add_argument("--project", required=True)
     m.set_defaults(func=cmd_migrate)
 
-    c = sub.add_parser("config", help="Xem/sua so vong va nguoi chot mac dinh")
-    c.add_argument("--max-rounds", type=int, dest="max_rounds")
+    c = sub.add_parser("config", help="Xem/sửa người chốt mặc định")
+    c.add_argument("--max-rounds", type=int, dest="max_rounds", help=argparse.SUPPRESS)
     c.add_argument("--decider", choices=AGENTS)
     c.set_defaults(func=cmd_config)
     return p

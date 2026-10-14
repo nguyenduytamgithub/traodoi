@@ -6,6 +6,7 @@ import sys
 import unittest
 
 import test_discussion_unlimited as regression
+import test_round_limits_removed as legacy_regression
 from traodoi_exe import verify_runtime
 
 
@@ -15,7 +16,7 @@ def main():
     exe=Path(sys.argv[1]).resolve(strict=True)
     manifest=verify_runtime(exe.parent)
 
-    class CompiledUnlimitedTests(regression.UnlimitedDiscussionTests):
+    class CompiledCli:
         def program(self):
             return [str(exe)]
 
@@ -27,8 +28,15 @@ def main():
             result.stdout+=result.stderr
             return result
 
-    result=unittest.TextTestRunner(verbosity=2).run(
-        unittest.defaultTestLoader.loadTestsFromTestCase(CompiledUnlimitedTests))
+    class CompiledUnlimitedTests(CompiledCli, regression.UnlimitedDiscussionTests):
+        pass
+
+    class CompiledLegacyTests(CompiledCli, legacy_regression.RoundLimitRemovalTests):
+        pass
+
+    suite=unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromTestCase(case)
+        for case in (CompiledUnlimitedTests, CompiledLegacyTests))
+    result=unittest.TextTestRunner(verbosity=2).run(suite)
     print(json.dumps(dict(version=manifest['version'],build_id=manifest['build_id'],
         tests=result.testsRun,passed=result.wasSuccessful(),
         limits='Actual EXE and generated launchers on disposable fixtures; no Desktop live-dialogue claim.')))

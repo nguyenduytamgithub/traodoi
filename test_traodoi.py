@@ -67,7 +67,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         original_loop = root.mainloop
         failures = []
         expected = {'GỬI', 'THẢO LUẬN', 'Việc mới', 'CHỐT', 'ĐÓNG VIỆC',
-                    'CHO HAI ĐỨA TRAO ĐỔI', 'CHO THÊM 3 LƯỢT', 'MỞ LẠI'}
+                    'CHO HAI ĐỨA TRAO ĐỔI', 'MỞ LẠI'}
         def widgets(parent):
             for child in parent.winfo_children():
                 yield child
@@ -81,6 +81,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
                     if widget.winfo_class() not in ('Button', 'TButton'):
                         continue
                     label = widget.cget('text')
+                    self.assertNotEqual('CHO THÊM 3 LƯỢT', label)
                     if label not in expected:
                         continue
                     found.add(label)
@@ -131,7 +132,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
 
     def test_explicit_home_wins_over_environment(self):
         home = self.home / "explicit"
-        self.run_cli("--home", str(home), "config", "--max-rounds", "7")
+        self.run_cli("--home", str(home), "config", "--decider", "user")
         self.assertTrue((home / "config.json").is_file())
         self.assertFalse((self.home / "config.json").exists())
 
@@ -1082,22 +1083,17 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             ("Da CHO PHEP 2 dua trao doi.", "Đã CHO PHÉP hai đứa trao đổi."),
             ("Da DONG quyen trao doi.", "Đã ĐÓNG quyền trao đổi."),
             ("CHO 2 DUA TRAO DOI", "CHO HAI ĐỨA TRAO ĐỔI"),
-            ("Da cho them 3 luot (gio toi da ", "Đã cho thêm 3 lượt (giờ tối đa "),
             ("MO LAI", "MỞ LẠI"),
             ("DONG VIEC", "ĐÓNG VIỆC"),
-            ("CHO THEM 3 LUOT", "CHO THÊM 3 LƯỢT"),
             ("CHO CHOT", "CHỜ CHỐT"),
             ("DANG MO", "ĐANG MỞ"),
             ("DONG Y", "ĐỒNG Ý"),
             ("DUNG TRAO DOI", "DỪNG TRAO ĐỔI"),
             ("Chua co viec nao cho du an nay.",
              "Chưa có việc nào cho dự án này."),
-            ("toi da ", "tối đa "),
-            (" vong/ben", " vòng/bên"),
             ("  |  nguoi chot: ", "  |  người chốt: "),
             ("CHUA duoc phep phan bien nhau; chung chi tra loi ban", "CHƯA được phép phản biện nhau; chúng chỉ trả lời bạn"),
-            ("HET VONG PHAN BIEN", "HẾT VÒNG PHẢN BIỆN"),
-            ("dang cho nguoi chot", "đang chờ người chốt"),
+            ("DANG CHO NGUOI CHOT", "ĐANG CHỜ NGƯỜI CHỐT"),
             ("dang suy nghi", "đang suy nghĩ"),
             ("CAC VIEC KHAC DANG CHO (chi tom tat):", "CÁC VIỆC KHÁC ĐANG CHỜ (chỉ tóm tắt):"),
             ("tin chua doc", "tin chưa đọc"),
@@ -1126,9 +1122,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         )
         cli_replacements = (
             ("Da tao thread", "Đã tạo thread"),
-            ("HET ", "HẾT "),
-            (" VONG CA HAI BEN -> cho ", " VÒNG CẢ HAI BÊN -> chờ "),
-            ("' chot.", "' chốt."),
+            ("khong gioi han luot", "không giới hạn lượt"),
             ("chot boi ", "chốt bởi "),
             ("Da mo lai viec ", "Đã mở lại việc "),
             ("Da luu:", "Đã lưu:"),
@@ -1639,7 +1633,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         self.assertIn("[open]", show.stdout)
         self.assertTrue(self.events("agent-agree")[-1]["agree"])
 
-    def test_each_agent_can_answer_user_once_after_round_limit(self):
+    def test_each_agent_can_answer_user_once_after_many_peer_turns(self):
         self.new_thread("free-after-limit", max_rounds="1")
         for sender in ("claude", "codex"):
             through = len(traodoi.fold(
@@ -1669,7 +1663,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
                 "--text",
                 f"Phan bien cua {sender}",
             )
-        self.assertIn("[awaiting_decision]", self.run_cli("show", "free-after-limit").stdout)
+        self.assertIn("[open]", self.run_cli("show", "free-after-limit").stdout)
         self.run_cli(
             "post",
             "free-after-limit",
@@ -1703,7 +1697,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             success=False,
         )
 
-        self.assertIn("awaiting_decision", denied.stdout + denied.stderr)
+        self.assertIn("snapshot", denied.stdout + denied.stderr)
         replies = [
             event
             for event in self.events("free-after-limit")
@@ -1770,7 +1764,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
                 user,
                 {"kind": "message", "from": "codex", "counts_round": True},
                 claude_free,
-            ], max_rounds=1), False, False),
+            ], max_rounds=1), False, True),
             ("user after limit", state([
                 {"kind": "message", "from": "codex", "counts_round": True},
                 user,
@@ -1918,12 +1912,13 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             thread="closed", by="user", assignee="claude",
             text="Chốt sau khi đóng", file=None,
         ))
+        before_extend = traodoi._read_events("closed")
         traodoi.cmd_extend(argparse.Namespace(
             thread="closed", by="user", rounds=2,
         ))
         closed = traodoi.fold(traodoi._read_events("closed"))
         self.assertEqual("closed", closed["status"])
-        self.assertEqual(5, closed["max_rounds"])
+        self.assertEqual(before_extend, traodoi._read_events("closed"))
 
         with self.assertRaisesRegex(SystemExit, "đang mở"):
             traodoi.cmd_reopen(argparse.Namespace(thread="closed", by="user"))
@@ -2100,7 +2095,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             "2",
         )
         show = self.run_cli("show", "operator-controls")
-        self.assertIn("tối đa 5 vòng/bên", show.stdout)
+        self.assertIn("Trao đổi không giới hạn lượt", show.stdout)
 
     def test_agent_cannot_create_thread_with_itself_as_decider(self):
         denied = self.run_cli(

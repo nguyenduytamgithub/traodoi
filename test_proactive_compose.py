@@ -173,13 +173,13 @@ class ProactiveComposeTests(fixtures.TraoDoiCliTestCase):
         flags = metadata(self.join(thread, 'claude').stdout)
         self.assertIn('TRAODOI_POST_COMMAND', flags)
 
-    def test_legacy_open_allowed_turn_works_but_cap_is_preserved(self):
+    def test_legacy_open_allowed_turn_ignores_obsolete_cap(self):
         thread = self.new_thread('legacy')
         self.run_cli('post', thread, '--from', 'claude', '--reply-through', '1', '--text', 'Trả lời chủ.')
         self.assertIn('TRAODOI_POST_COMMAND=', self.compose())
-        # Extending/altering metadata invalidates the prior grant as well.
+        # A stored numeric cap no longer blocks a fresh proactive request.
         traodoi._append(traodoi._thread_path(thread), dict(kind='meta_update', max_rounds=0))
-        self.compose(success=False)
+        self.assertIn('TRAODOI_POST_COMMAND=', self.compose())
 
     def test_wrong_session_project_and_rebind_cannot_use_grant(self):
         thread = self.quiet()

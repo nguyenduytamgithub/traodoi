@@ -253,6 +253,12 @@ class Actions(ControllerFixture):
         self.button('Lưu hậu tố')
         self.assertEqual({'enabled': False, 'text': 'Adjusted'}, self.jobs()[0]['payload']['value'])
 
+    def test_regular_exchange_does_not_offer_extend(self):
+        self.select()
+        self.text('Cấu hình')
+        latest = max((v for _, v in self.store.records('out-')), key=lambda v: v['order'])
+        self.assertNotIn('Thêm 3 lượt', str(latest['parameters']))
+
     def test_unlimited_discussion_does_not_offer_extend(self):
         self.select()
         req = OwnerActions(core).prepare(str(self.project), 'test', 'discussion', body='Read only')

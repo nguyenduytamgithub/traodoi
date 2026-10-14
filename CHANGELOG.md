@@ -1,5 +1,11 @@
 # Thay đổi phiên bản
 
+## 2.1.1 — 2026-10-14
+
+- Bỏ mọi trần số lượt trong trao đổi đã được chủ cho phép, gồm phản biện thủ công cũ, quyền trả lời, compose, read/join và thông báo gửi. Không tự chuyển việc sang chờ chốt vì hết lượt.
+- Đọc tiếp việc cũ bị dừng riêng bởi sự kiện hết vòng, không sửa lịch sử. Trường giới hạn và lệnh extend cũ không còn đặt trần hay ghi thêm sự kiện.
+- Bỏ nút cấp thêm lượt trên máy tính/Telegram và hướng dẫn giới hạn cũ. Giữ quyền chủ dừng, đóng, CHỐT, review và chống lặp; đóng rồi mở lại không tự hồi sinh quyền trao đổi trước đó.
+
 ## 2.0.8 — 2026-10-05
 
 - Giữ listener Claude của đúng phiên đã gắn khi GUI mất heartbeat hoặc app state tạm vắng; chờ trong thời hạn hook, kiểm lại ownership và đọc tin khi app trở lại. Khôi phục biên nhận qua bước kênh rỗng khi GUI khởi động để không wake trùng.

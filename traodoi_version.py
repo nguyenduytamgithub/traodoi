@@ -5,9 +5,12 @@ import re
 import sys
 from traodoi_brand import DISPLAY_NAME
 
-VERSION = "2.1.0"
-RELEASE_DATE = "2026-10-13"
+VERSION = "2.1.1"
+RELEASE_DATE = "2026-10-14"
 RELEASE_NOTES = (
+    'Bỏ giới hạn lượt ở mọi trao đổi đã được chủ cho phép; không tự dừng hoặc chuyển sang chờ chốt vì đếm lượt.',
+    'Việc cũ bị dừng riêng bởi trần lượt được đọc tiếp theo chính sách không giới hạn, giữ nguyên dữ liệu lịch sử.',
+    'Bỏ nút Thêm 3 lượt trên máy tính và Telegram; tham số giới hạn cũ không còn tác dụng.',
     'Đính tệp hoặc ảnh vào GỬI, THẢO LUẬN và CHỐT trên máy tính; Ctrl+V dán ảnh từ clipboard, văn bản vẫn dán bình thường.',
     'Telegram nhận ảnh/tệp vào bản nháp, giữ chú thích; xem trước và xác nhận đúng việc trước khi lưu, tối đa 20 MiB/tệp.',
     'Lưu bản sao độc lập, kiểm tra SHA-256; Claude và Codex nhận đường dẫn tệp thật cùng hướng dẫn đọc ảnh hoặc nội dung.',

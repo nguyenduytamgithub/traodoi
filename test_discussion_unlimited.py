@@ -188,15 +188,11 @@ class UnlimitedDiscussionUiTests(unittest.TestCase):
         return traodoi.fold([dict(kind='meta',id='work',project='C:/fixture'),
             dict(kind='message',**{'from':'user'},owner_intent='discussion')])
 
-    def test_limit_label_and_extend_control_reflect_unlimited(self):
+    def test_limit_label_reflects_unlimited_in_both_modes(self):
         state=self.state()
         self.assertIn('không giới hạn',traodoi.round_limit_label(state))
-        button=Mock()
-        apply=self.ui_function('apply_item_controls',state_ref={},say=Mock(),send_btn=Mock(),
-            discussion_btn=Mock(),decide_btn=Mock(),close_btn=Mock(),reopen_btn=Mock(),
-            debate_btn=Mock(),extend_btn=button,back_active_btn=Mock())
-        apply(state)
-        button.configure.assert_called_with(state='disabled')
+        state['messages'][0]['owner_intent'] = 'chat'
+        self.assertIn('không giới hạn',traodoi.round_limit_label(state))
 
     def test_existing_toggle_stops_active_discussion_even_if_legacy_flag_off(self):
         stop=Mock()

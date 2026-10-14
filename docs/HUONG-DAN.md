@@ -88,7 +88,8 @@ GỬI YÊU CẦU VÀ THẢO LUẬN
 3. Dùng THẢO LUẬN để giao hai agent điều tra chỉ đọc, kiểm chứng và phản biện có
    bằng chứng trong phạm vi bạn đưa ra. Không cần CHỐT trước khi điều tra.
    Không giới hạn lượt, kể cả sau khi một hoặc cả hai agent đồng thuận. Chỉ bạn
-   dừng bằng GỬI, DỪNG THẢO LUẬN, CHỐT hoặc ĐÓNG VIỆC; không cần thêm 3 lượt.
+   dừng bằng GỬI, DỪNG THẢO LUẬN, CHỐT hoặc ĐÓNG VIỆC. Trao đổi thủ công
+   đã được chủ cho phép cũng không giới hạn lượt; không cần cấp thêm lượt.
    Khi không có bằng chứng/câu hỏi/bất đồng mới cần trả lời, agent chờ bạn;
    chế độ vẫn bật nhưng không tự tạo trao đổi lặp.
 4. Đọc phản hồi, làm rõ điều chưa chắc, rồi CHỐT và chọn người thực hiện.

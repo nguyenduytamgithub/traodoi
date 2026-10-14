@@ -82,8 +82,8 @@ Xem [bằng chứng và cách xử lý join rỗng](docs/diagnostics/2026-09-12-
 - **CHỐT** chọn người thực hiện và giao đúng phạm vi; việc vẫn mở cho tới khi
   chủ dự án bấm **ĐÓNG VIỆC**. Chỉ quyết định
   mới, giao đúng agent, kèm metadata `TRAODOI_DECISION` của ứng dụng mới cấp
-  quyền; xem lại lịch sử không giao lại việc. **CHO THÊM 3 LƯỢT** chỉ dùng cho
-  trao đổi có giới hạn, bị vô hiệu hóa khi Thảo luận đang bật.
+  quyền; xem lại lịch sử không giao lại việc. Mọi trao đổi được cho phép đều
+  không giới hạn lượt; không cần bấm cấp thêm lượt.
 - Mỗi dự án có một cửa sổ và tối đa một việc hoạt động. Danh sách lọc theo
   **ĐANG MỞ / ĐÃ ĐÓNG / TẤT CẢ**; **MỞ LẠI** là hành động riêng.
 

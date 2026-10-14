@@ -150,8 +150,8 @@ class OwnerActions:
             state = self._state(req['project'], req['thread'])
             if state['status'] == 'closed' and req['action'] != 'reopen':
                 raise ValueError('Việc đã đóng; hãy mở lại trước khi thao tác.')
-            if req['action'] == 'extend' and self.core.discussion_active(state):
-                raise ValueError('Thảo luận đang không giới hạn, không cần thêm lượt.')
+            if req['action'] == 'extend':
+                raise ValueError('Trao đổi không giới hạn lượt, không cần thêm lượt. Hãy mở lại Cấu hình.')
         from traodoi_attachments import validate_attachments
         validate_attachments(self.core.BUS, req['payload'].get('attachments', []))
 
