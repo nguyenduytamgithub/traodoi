@@ -24,10 +24,10 @@
 - [x] GREEN: change traodoi.py gating/folding/creation/output/compatibility/GUI, traodoi_owner.py stale extend rejection, traodoi_telegram.py menu. Update previous tests that explicitly required the removed feature; retain their safety assertions.
 - [x] Documentation/version: traodoi_version.py, test_release_version.py, docs/TRAODOI.md, HUONG-DAN.md, CHANGELOG.md. Remove active directions to extend rounds. Historical release notes stay historical.
 - [x] Targeted tests, fresh CodeGraph query, inspect diff, independent review and fix findings. Full `python -B -m unittest discover -v`; retain exact source and result.
-- [ ] Commit source, build with existing D:/TraoDoi-Build-20260911 runtime; inspect --help before invoking build. Verify both launchers and package.
-- [ ] Compiled acceptance on isolated homes: reuse regression CLI fixture against EXE; continue >3 turns in legacy allowed thread, read/wake, duplicate/stop/close/CHOT guards and no history mutation by compatibility commands. Existing attachment/package acceptance where affected.
-- [ ] Install same hash-verified Setup on DESKTOP-KGCHMET and SSH may-phu-1/DESKTOP-TJU00GG. Inspect existing Install-Verified.ps1/Verify-Installed.ps1 before adapting. Preserve current CodeGraph/Superpowers integration. Hash-check runtime, data-prefix continuity, app build and fresh heartbeat on each. Remove only temporary test scheduled tasks.
-- [ ] Receipt docs: exact source SHA/build/setup hash/tests/install verification and remaining limits. Commit receipt; final concise Vietnamese outcome with file links.
+- [x] Commit source, build with existing D:/TraoDoi-Build-20260911 runtime; inspect --help before invoking build. Verify both launchers and package.
+- [x] Compiled acceptance on isolated homes: reuse regression CLI fixture against EXE; continue >3 turns in legacy allowed thread, read/wake, duplicate/stop/close/CHOT guards and no history mutation by compatibility commands. Existing attachment/package acceptance where affected.
+- [x] Install same hash-verified Setup on DESKTOP-KGCHMET and SSH may-phu-1/DESKTOP-TJU00GG. Inspect existing Install-Verified.ps1/Verify-Installed.ps1 before adapting. Preserve current CodeGraph/Superpowers integration. Hash-check runtime, data-prefix continuity, app build and fresh heartbeat on each. Remove only temporary test scheduled tasks.
+- [x] Receipt docs: exact source SHA/build/setup hash/tests/install verification and remaining limits. Commit receipt; final concise Vietnamese outcome with file links.
 
 ## Evidence
 
@@ -42,3 +42,12 @@ Initial source gates: traodoi.py reply_status:803, compose:874, cmd_post:1230 an
 - Full suite PASSED on frozen production source: 812 tests in 464.828 s; 807 passed, 5 Windows symlink-permission skips, exit 0. Logs in .local-test/round-limit-*.log. Do not edit code while this final suite runs.
 - Installation preflight: verified main DESKTOP-KGCHMET session 1 and SSH may-phu-1 DESKTOP-TJU00GG session 5, both running 2.1.0 / 7900d16f542c6897e980a7e9. New helper scripts staged only, not run. PowerShell parser reports no errors. Helpers preserve history prefixes during legitimate concurrent appends and verify external Claude/Codex + MCP configuration.
 - Delivery decision follows direct user scope: keep branch/worktree, commit locally, build and install both machines. No merge/push/public release.
+
+### Completed delivery
+
+- Source commit d7cf4802ccfb4861030ab4c62dbd2c6d2405f1d0. Both launchers/build/setup passed. Toolchain needed process-local NUITKA_CACHE_DIR and Zig PATH restored; no source change or dependency upgrade.
+- Version 2.1.1, build f2374aeeeccb198e9c0cfdab, Setup SHA-256 1196f3b01cc750bd90bb3597dc085b1eeff7ea91c28cc9abcd974dd6658eaca3.
+- Compiled acceptance: 17 round/discussion cases, 10 missed-Claude cases, attachment/GUI smoke all passed. Source clean in receipt.
+- Installed and independently verified main and secondary 1, same build, 954 runtime files each, responding GUI in sessions 1/5 and fresh heartbeats. Data and external tool integrations unchanged. Retained backups on each host; removed temporary remote installer task.
+- Old remote hook intentionally retained: its wake path has no numeric cap and does not call fold/reply_status; a new join uses the replaced launcher. No synthetic live conversation, rebind, agent-app restart or public release.
+- Full receipt: docs/receipts/2026-10-14-round-limits-2.1.1-two-machines.md. Work complete; retain branch and worktree.
