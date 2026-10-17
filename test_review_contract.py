@@ -179,6 +179,42 @@ class ReviewContractTests(unittest.TestCase):
         with self.assertRaises(contract.ReviewContractError):
             contract.verify_artifact(descriptor)
 
+    def assert_hidden_index_flag_rejected(self, flag, expected_tag):
+        self.git('init', '-q')
+        self.git('add', 'artifact.txt')
+        self.git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                 '-c', 'commit.gpgsign=false', 'commit', '-qm', 'fixture')
+        descriptor = {'type': 'git', 'path': str(self.root),
+                      'commit': self.git('rev-parse', 'HEAD'), 'clean': True}
+        self.git('update-index', flag, 'artifact.txt')
+        self.assertEqual(self.git('ls-files', '-v'), expected_tag + ' artifact.txt')
+        with self.subTest(path='clean-but-hidden'), self.assertRaises(contract.ReviewContractError):
+            contract.verify_artifact(descriptor)
+        self.file.write_bytes(b'altered hidden content')
+        # Reproduce the actual Git contract: porcelain conceals these changes.
+        self.assertEqual(self.git('status', '--porcelain=v1', '--untracked-files=all'), '')
+        before_index = (self.root / '.git' / 'index').read_bytes()
+        for path, check in (
+            ('direct', lambda: contract.verify_artifact(descriptor)),
+            ('execution-done', lambda: self.execute({'codex': descriptor})),
+            ('review-pass', lambda: contract.validate_submission(
+                {'artifacts': {'codex': descriptor}, 'verification_level': 'nguon'},
+                agent='claude', role='review', status='done', verdict='pass',
+                executions={'codex': {'status': 'done', 'artifacts': {'codex': descriptor}}},
+                attachments=self.evidence)),
+        ):
+            with self.subTest(path=path), self.assertRaises(contract.ReviewContractError):
+                check()
+        self.assertEqual((self.root / '.git' / 'index').read_bytes(), before_index)
+        self.assertEqual(self.git('ls-files', '-v'), expected_tag + ' artifact.txt')
+        self.assertEqual(self.file.read_bytes(), b'altered hidden content')
+
+    def test_git_assume_unchanged_is_rejected_without_changing_index(self):
+        self.assert_hidden_index_flag_rejected('--assume-unchanged', 'h')
+
+    def test_git_skip_worktree_is_rejected_without_changing_index(self):
+        self.assert_hidden_index_flag_rejected('--skip-worktree', 'S')
+
 
 if __name__ == '__main__':
     unittest.main()

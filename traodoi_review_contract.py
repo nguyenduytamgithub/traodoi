@@ -95,6 +95,12 @@ def verify_artifact(value):
             raise ReviewContractError('Git artifact path must identify the checkout root')
         if _git(path, 'rev-parse', '--verify', 'HEAD') != artifact['commit']:
             raise ReviewContractError('Git artifact HEAD changed')
+        # Porcelain trusts these index flags and can hide changed tracked bytes.
+        # Inspect NUL-delimited tags without refreshing or changing the index;
+        # such checkouts must use an explicit file manifest instead.
+        entries = _git(path, 'ls-files', '-v', '-z').split('\x00')
+        if any(entry and (entry[0] == 'S' or entry[0].islower()) for entry in entries):
+            raise ReviewContractError('Git artifact has assume-unchanged or skip-worktree entries')
         if _git(path, 'status', '--porcelain=v1', '--untracked-files=all', '--ignore-submodules=none'):
             raise ReviewContractError('Git artifact is dirty')
     else:
