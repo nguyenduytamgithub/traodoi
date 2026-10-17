@@ -84,4 +84,28 @@ class EvidenceIntegrationTests(TraoDoiCliTestCase):
         self.generated(flags,'TRAODOI_REVIEW_COMMAND',body=REVIEW,success=False)
         self.assertEqual(before,self.events(thread))
 
+    def test_all_report_headings_are_boundaries_for_empty_required_sections(self):
+        headings=('KẾT QUẢ','TỰ KIỂM','BẰNG CHỨNG','PHẢN VÍ DỤ','CÒN VƯỚNG','CHƯA CHỨNG MINH')
+        for index,empty in enumerate(headings):
+            with self.subTest(empty=empty):
+                thread=self.new_thread('empty-'+str(index))
+                self.run_cli('decide',thread,'--by','user','--assignee','codex','--review-until-done','--review-contract','evidence_v1','--text','Check sections')
+                artifact_path=self.home/'section-artifact.txt';artifact_path.write_text('stable',encoding='utf-8')
+                artifact={'type':'files','files':[{'path':str(artifact_path),'sha256':hashlib.sha256(artifact_path.read_bytes()).hexdigest()}]}
+                self.enhanced_report(thread,'codex',artifact)
+                before=self.events(thread)
+                body='\n'.join(heading+(':' if heading==empty else ': own content') for heading in headings)
+                self.enhanced_report(thread,'claude',artifact,True,body=body,success=False)
+                self.assertEqual(before,self.events(thread))
+                self.run_cli('close',thread,'--by','user')
+
+    def test_valid_markdown_subsections_multiline_and_fenced_examples_remain_accepted(self):
+        thread,artifact=self.enhanced();self.enhanced_report(thread,'codex',artifact)
+        body=('## KẾT QUẢ\nReviewed actual fixture.\n### TỰ KIỂM\nRan own check\nwith multiple result lines.\n'
+              '```text\nTỰ KIỂM: inert duplicate in example\n```\n## BẰNG CHỨNG\nStored check attached.\n'
+              '### PHẢN VÍ DỤ\nPeer reads; target runtime is outside isolated scope.\n'
+              '## CÒN VƯỚNG\nNone in scope.\n### CHƯA CHỨNG MINH\nRuntime not claimed.')
+        self.enhanced_report(thread,'claude',artifact,True,body=body)
+        self.assertEqual('complete',self.workflow(thread)['phase'])
+
 if __name__=='__main__': unittest.main()

@@ -1,3 +1,4 @@
+from test_reply_attribution import assert_policy_context_only
 """A failed receiver switch must not look like a quiet successful join."""
 from contextlib import redirect_stderr, redirect_stdout
 import errno
@@ -102,7 +103,9 @@ class JoinErrorTests(unittest.TestCase):
         self.new_work()
         bridge.bind_session(self.paths, "codex", self.project, "codex-old")
         before = self.paths.bindings_file.read_bytes()
-        self.assertEqual((0, "", ""), self.join(bind=False))
+        code, context, error = self.join(bind=False)
+        self.assertEqual((0, ""), (code, error))
+        assert_policy_context_only(self, context)
         self.assertEqual(before, self.paths.bindings_file.read_bytes())
 
     def test_successful_switch_invalidates_old_reader_without_touching_other_project(self):
@@ -116,7 +119,9 @@ class JoinErrorTests(unittest.TestCase):
         self.assertEqual(0, result[0])
         self.assertEqual("", result[2])
         self.assertIn("USER_REPLY_DUE=YES", result[1])
-        self.assertEqual((0, "", ""), self.join(bind=False, session="codex-old"))
+        code, context, error = self.join(bind=False, session="codex-old")
+        self.assertEqual((0, ""), (code, error))
+        assert_policy_context_only(self, context)
         bridge.touch_app(self.paths, self.project, "first")
         self.assertEqual("first", bridge.active_channel(self.paths, "codex", self.project, "codex-new"))
         self.assertEqual("other-work", bridge.active_channel(self.paths, "codex", other, "other-session"))

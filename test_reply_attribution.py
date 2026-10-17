@@ -15,6 +15,23 @@ from unittest.mock import patch
 import traodoi
 import traodoi_bridge
 
+def assert_policy_context_only(case, output):
+    """Awareness is informational; it never delivers channel content or task authority."""
+    if output.lstrip().startswith('{'):
+        context = json.loads(output)['hookSpecificOutput']['additionalContext']
+    else:
+        context = output
+    case.assertIn('TRAODOI_AUTONOMY=OFF', context)
+    case.assertIn('TRAODOI_COMPOSE_COMMAND=', context)
+    for forbidden in ('TRAODOI_CONNECTION=', 'TRAODOI_DECISION=', 'TRAODOI_DISCUSSION=',
+                      'TRAODOI_REWORK=', 'TRAODOI_TASK=', 'TRAODOI_CYCLE=', 'TRAODOI_REPLY_FILE=',
+                      'TRAODOI_POST_COMMAND=', 'TRAODOI_ACK_COMMAND=', 'TRAODOI_REPORT_COMMAND=',
+                      'TRAODOI_REVIEW_COMMAND=', 'TRAODOI_REVIEW_PENDING=', 'USER_REPLY_DUE=',
+                      'DEBATE_REPLY_ALLOWED='):
+        case.assertNotIn(forbidden, context)
+    case.assertFalse(any(line.startswith('| ') for line in context.splitlines()))
+
+
 
 def message(sender, *, protocol=2, reply_through=None, text="x"):
     event = {"kind": "message", "from": sender, "text": text}
@@ -242,7 +259,7 @@ class ReplyCommandTests(TraoDoiCliTestCase):
             "join", "--as", "codex", "--project", str(self.home),
             "--session", "codex-1",
         )
-        self.assertEqual("", repeated.stdout)
+        assert_policy_context_only(self, repeated.stdout)
 
     def test_ack_leaves_an_operational_audit_event(self):
         thread = self.new_thread("ack-audit")

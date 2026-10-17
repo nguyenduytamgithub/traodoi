@@ -97,6 +97,10 @@ class StandingIntegrationTests(TraoDoiCliTestCase):
     def test_diagnostic_post_preserves_primary_presence_and_task(self):
         thread=self.active()
         self.run_cli('decide',thread,'--by','user','--assignee','codex','--review-until-done','--text','Keep original work')
+        self.run_cli('post',thread,'--from','user','--text','Primary still must answer while CHOT pending')
+        debt_before=traodoi.reply_status(traodoi.fold(self.events(thread)),'claude')
+        workflow_before=traodoi.iterative_state(self.events(thread))
+        self.assertTrue(debt_before['user_reply_due'])
         traodoi.set_presence('claude','thinking',thread,'primary work')
         presence=(self.home/'presence'/'claude.json').read_bytes()
         bindings=(self.home/'bindings.json').read_bytes()
@@ -106,5 +110,58 @@ class StandingIntegrationTests(TraoDoiCliTestCase):
         self.assertEqual(presence,(self.home/'presence'/'claude.json').read_bytes())
         self.assertEqual(bindings,(self.home/'bindings.json').read_bytes())
         self.assertEqual('execution',traodoi.iterative_state(self.events(thread))['phase'])
+        self.assertEqual(workflow_before,traodoi.iterative_state(self.events(thread)))
+        self.assertEqual(debt_before,traodoi.reply_status(traodoi.fold(self.events(thread)),'claude'))
+
+    def test_diagnostic_never_acknowledges_primary_owner_or_peer_debt(self):
+        for debt in ('owner','peer'):
+            with self.subTest(debt=debt):
+                thread=self.new_thread('debt-'+debt)
+                set_enabled(self.home,self.home,True)
+                if debt=='peer':
+                    self.run_cli('post',thread,'--from','codex','--reply-through','1','--text','Primary owner reply')
+                    self.run_cli('post',thread,'--from','claude','--reply-through','2','--text','Primary peer question')
+                before=traodoi.reply_status(traodoi.fold(self.events(thread)),'codex')
+                traodoi.set_presence('codex','thinking',thread,'primary')
+                self.join(thread,'codex')
+                traodoi.set_presence('codex','thinking',thread,'primary')
+                files=[self.home/'bindings.json',self.home/'cursors'/'codex.json',self.home/'presence'/'codex.json']
+                snapshots={str(path):path.read_bytes() for path in files}
+                flags=metadata(self.compose(agent='codex',session='codex-diagnostic'))
+                Path(flags['TRAODOI_REPLY_FILE']).write_text('Separate diagnostic request; no answer to primary debt.',encoding='utf-8')
+                self.generated(flags['TRAODOI_POST_COMMAND'])
+                state=traodoi.fold(self.events(thread))
+                self.assertEqual(before,traodoi.reply_status(state,'codex'))
+                self.assertEqual(snapshots,{str(path):path.read_bytes() for path in files})
+                # A real primary generated response still acknowledges its own debt.
+                primary=metadata(self.join(thread,'codex').stdout)
+                Path(primary['TRAODOI_REPLY_FILE']).write_text('Primary response to required message.',encoding='utf-8')
+                self.generated(primary['TRAODOI_POST_COMMAND'])
+                self.assertFalse(traodoi.reply_status(traodoi.fold(self.events(thread)),'codex')['user_reply_due' if debt=='owner' else 'debate_reply_allowed'])
+                # The counterpart can receive/respond to the diagnostic; response routes to primary.
+                peer=metadata(self.join(thread,'claude').stdout)
+                Path(peer['TRAODOI_REPLY_FILE']).write_text('Peer investigated diagnostic request.',encoding='utf-8')
+                self.generated(peer['TRAODOI_POST_COMMAND'])
+                self.assertEqual('YES',metadata(self.join(thread,'codex').stdout)['DEBATE_REPLY_ALLOWED'])
+                self.run_cli('close',thread,'--by','user')
+
+    def test_diagnostic_has_no_legacy_positional_acknowledgement_effect(self):
+        for protocol in (None,2):
+            for debt in ('owner','peer'):
+                with self.subTest(protocol=protocol,debt=debt):
+                    messages=[dict(kind='message',**{'from':'user'},text='Owner')]
+                    if protocol: messages[0]['reply_protocol']=protocol
+                    if debt=='peer':
+                        messages += [dict(kind='message',**{'from':'codex'},text='Primary answer',reply_through=1,reply_protocol=2),
+                                     dict(kind='message',**{'from':'claude'},text='Peer question')]
+                        if protocol: messages[-1]['reply_protocol']=protocol
+                    meta=dict(kind='meta',id='pure',project=str(self.home),debate_allowed=True)
+                    before=traodoi.fold([meta,*messages])
+                    diagnostic=dict(kind='message',**{'from':'codex'},diagnostic=True,reply_through=len(messages),reply_protocol=2,text='Unrelated diagnostic')
+                    after=traodoi.fold([meta,*messages,diagnostic])
+                    self.assertEqual(traodoi.reply_status(before,'codex'),traodoi.reply_status(after,'codex'))
+                    source='user' if debt=='owner' else 'debate'
+                    required=traodoi.reply_status(before,'codex')['reply_through_required']
+                    self.assertEqual(traodoi._reply_debt_messages(before,'codex',required,source),traodoi._reply_debt_messages(after,'codex',required,source))
 
 if __name__=='__main__':unittest.main()

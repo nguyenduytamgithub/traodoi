@@ -1,3 +1,4 @@
+from test_reply_attribution import assert_policy_context_only
 """Routine global integration is silent outside a live applicable app."""
 from contextlib import redirect_stderr, redirect_stdout
 import io
@@ -79,7 +80,9 @@ class AutoConnectScopeTests(unittest.TestCase):
         self.assertIn('USER_REPLY_DUE=YES', out)
         self.assertIn('TRAODOI_CONNECTION=', out)
         bridge.touch_app(self.paths, self.project, 'first')
-        self.assertEqual((0, '', ''), join(self.paths, self.project, flag=None, session='old'))
+        code, context, error = join(self.paths, self.project, flag=None, session='old')
+        self.assertEqual((0, ''), (code, error))
+        assert_policy_context_only(self, context)
         self.assertEqual('new', bridge.read_mapping(self.paths.bindings_file)
                          ['projects'][bridge.canonical_project(self.project)]['codex_session'])
 

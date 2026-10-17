@@ -69,4 +69,30 @@ class AwarenessIntegrationTests(TraoDoiCliTestCase):
                 self.assertNotIn(grant,result.stdout)
             self.assertEqual(before,{str(path):path.read_bytes() for path in paths})
 
+    def test_deleted_project_history_remains_readable_without_standing_permission(self):
+        project=self.home/'deleted-project';project.mkdir()
+        set_enabled(self.home,project,True)
+        meta=dict(kind='meta',id='deleted-history',title='Historical project',project=str(project.resolve()),context={},debate_allowed=False)
+        message=dict(kind='message',**{'from':'codex'},scope='read_only',autonomy_revision=1,reply_protocol=2,text='Historical diagnostic')
+        traodoi._ensure_dirs()
+        traodoi._append(traodoi._thread_path('deleted-history'),meta)
+        traodoi._append(traodoi._thread_path('deleted-history'),message)
+        project.rmdir()
+        shown=self.run_cli('show','deleted-history')
+        self.assertIn('Historical diagnostic',shown.stdout)
+        state=traodoi.fold([meta,message])
+        self.assertFalse(traodoi.discussion_active(state))
+        self.assertIn('TRAODOI_AUTONOMY=UNAVAILABLE',traodoi.context_banner(state))
+        self.assertNotIn('TRAODOI_DECISION=',shown.stdout)
+
+    def test_rendering_does_not_hide_malformed_policy_for_existing_project(self):
+        from traodoi_autonomy import AutonomyPolicyError
+        import hashlib
+        thread=self.new_thread()
+        key=hashlib.sha256(bridge.canonical_project(self.home).encode('utf-8')).hexdigest()
+        policy=self.home/'autonomy'/(key+'.json');policy.parent.mkdir(exist_ok=True);policy.write_text('[]',encoding='utf-8')
+        with self.assertRaises(AutonomyPolicyError):traodoi.context_banner(traodoi.fold(self.events(thread)))
+        # No stored standing request means legacy reply classification need not consult policy.
+        self.assertTrue(traodoi.reply_status(traodoi.fold(self.events(thread)),'codex')['user_reply_due'])
+
 if __name__=='__main__':unittest.main()

@@ -1,3 +1,4 @@
+from test_reply_attribution import assert_policy_context_only
 """Existing session ownership must survive Git worktree cwd without stealing another project."""
 import io
 import json
@@ -145,7 +146,7 @@ class HookWorktreeTests(unittest.TestCase):
         with patch.object(traodoi, 'session_project', side_effect=self.replace_owner_after_resolution), redirect_stdout(output):
             self.assertEqual(0, traodoi.main(['--home', str(self.home), 'join', '--as', 'claude',
                 '--project', str(self.worktree), '--session', 'session']))
-        self.assertEqual('', output.getvalue())
+        assert_policy_context_only(self, output.getvalue())
         self.assertEqual('work', bridge.bound_channel(self.paths, 'claude', self.home, 'new-owner'))
 
 

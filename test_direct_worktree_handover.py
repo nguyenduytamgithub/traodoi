@@ -1,3 +1,4 @@
+from test_reply_attribution import assert_policy_context_only
 """A direct greeting may select one live app in the same Git repository."""
 import io
 import json
@@ -65,7 +66,12 @@ class DirectWorktreeHandoverTests(unittest.TestCase):
         for event, prompt in (('Stop', ''), ('SessionStart', ''),
                               ('UserPromptSubmit', '<task-notification>finished</task-notification>'),
                               ('UserPromptSubmit', '[TRAODOI_WAKE] new message')):
-            self.assertEqual((0, '', ''), self.hook(session='new', event=event, prompt=prompt))
+            code, context, error = self.hook(session='new', event=event, prompt=prompt)
+            self.assertEqual((0, ''), (code, error))
+            if event == 'SessionStart':
+                assert_policy_context_only(self, context)
+            else:
+                self.assertEqual('', context)
         self.assertEqual('', self.join(agent='claude', bind=False))
         self.assertEqual(before, self.paths.bindings_file.read_bytes())
 

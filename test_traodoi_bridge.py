@@ -412,7 +412,8 @@ class ProjectRuntimeTests(unittest.TestCase):
             write_mapping_atomic(paths.app_file(project), legacy)
             state = traodoi_bridge.touch_app(paths, project, "channel-a", pid=42, now=140)
             self.assertEqual(("session-a", "session-b"), (state["claude_session"], state["codex_session"]))
-            self.assertEqual({"pid", "heartbeat_at", "project", "channel", "claude_session", "codex_session"}, set(state))
+            self.assertEqual({"pid", "heartbeat_at", "project", "channel", "claude_session", "codex_session", "binding_revision"}, set(state))
+            self.assertEqual(2, state["binding_revision"])
             paths.app_file(project).write_text("[]", encoding="utf-8")
             self.assertEqual("KHÔNG PHẢN HỒI", traodoi_bridge.listener_status(paths, "claude", project, now=141))
 

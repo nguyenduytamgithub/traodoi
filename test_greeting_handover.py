@@ -1,3 +1,4 @@
+from test_reply_attribution import assert_policy_context_only
 """Direct greetings take ownership; background notifications never take it back."""
 import argparse
 from contextlib import redirect_stdout
@@ -90,7 +91,7 @@ class GreetingHandoverTests(unittest.TestCase):
         self.assertTrue(output.startswith('TRAODOI_CONNECTION='))
         self.assertTrue(self.connection(output)['changed'])
         self.assertIn('USER_REPLY_DUE=YES', output)
-        self.assertEqual('', self.join(session='old', bind=False))
+        assert_policy_context_only(self, self.join(session='old', bind=False))
         self.assert_bound('codex', 'new')
         self.assertTrue(self.connection(self.join(session='old'))['changed'])
 

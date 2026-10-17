@@ -1,3 +1,4 @@
+from test_reply_attribution import assert_policy_context_only
 """First-message delivery must not depend on greeting order in a live app."""
 import argparse
 from contextlib import redirect_stderr, redirect_stdout
@@ -161,7 +162,9 @@ class InitialConnectionTests(unittest.TestCase):
 
     def test_short_session_start_never_waits_or_claims_owner(self):
         with patch.object(bridge.time, "sleep", side_effect=AssertionError("must not wait")):
-            self.assertEqual((0, "", ""), self.hook("SessionStart"))
+            code, context, error = self.hook("SessionStart")
+            self.assertEqual((0, ""), (code, error))
+            assert_policy_context_only(self, context)
         self.assertIsNone(bridge.read_mapping(self.paths.app_file(self.project))["claude_session"])
 
     def test_scheduled_existing_owner_cannot_arm_async_hooks(self):

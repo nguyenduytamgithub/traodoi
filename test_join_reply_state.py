@@ -1,3 +1,4 @@
+from test_reply_attribution import assert_policy_context_only
 """Regression coverage for empty-join diagnosis using disposable homes only."""
 import hashlib
 import json
@@ -53,7 +54,7 @@ class JoinReplyStateTests(TraoDoiCliTestCase):
                 self.assertIn(f'TRAODOI_POST_SAVED thread={thread} from={agent}',receipt)
                 self.assertLess(bridge._cursor_position(bridge.RuntimePaths(self.home),agent,thread),
                                 len(traodoi.fold(self.events(thread))['messages']))
-                self.assertEqual('',self.wake_join(agent).stdout)
+                assert_policy_context_only(self,self.wake_join(agent).stdout)
         debate=metadata(self.wake_join('codex').stdout)
         self.assertEqual('NO',debate['USER_REPLY_DUE'])
         self.assertEqual('YES',debate['DEBATE_REPLY_ALLOWED'])
@@ -70,7 +71,7 @@ class JoinReplyStateTests(TraoDoiCliTestCase):
         Path(observed['TRAODOI_REPLY_FILE']).write_text('Visible owner answer',encoding='utf-8')
         receipt=self.execute_generated(observed['TRAODOI_POST_COMMAND'])
         self.assertIn(f'TRAODOI_POST_SAVED thread={thread} from=codex',receipt)
-        self.assertEqual('',self.wake_join().stdout)
+        assert_policy_context_only(self,self.wake_join().stdout)
 
     def test_generated_peer_ack_retires_only_peer_debt(self):
         thread=self.new_thread()
@@ -79,7 +80,7 @@ class JoinReplyStateTests(TraoDoiCliTestCase):
         observed=metadata(self.wake_join().stdout)
         receipt=self.execute_generated(observed['TRAODOI_ACK_COMMAND'])
         self.assertIn(f'TRAODOI_ACK_SAVED thread={thread} from=codex',receipt)
-        self.assertEqual('',self.wake_join().stdout)
+        assert_policy_context_only(self,self.wake_join().stdout)
 
     def test_generated_peer_ack_cannot_erase_owner_arriving_after_join(self):
         thread=self.new_thread()
@@ -123,7 +124,7 @@ class JoinReplyStateTests(TraoDoiCliTestCase):
         thread=self.new_thread()
         paths=bridge.RuntimePaths(self.home)
         before=self.snapshot()
-        self.assertEqual('',self.wake_join(session='different-session').stdout)
+        assert_policy_context_only(self,self.wake_join(session='different-session').stdout)
         self.assertEqual(before,self.snapshot())
         bridge.touch_app(paths,self.home,thread,pid=123,now=time.time()-31)
         stale=self.snapshot()
@@ -132,7 +133,7 @@ class JoinReplyStateTests(TraoDoiCliTestCase):
         self.assertTrue(traodoi.reply_status(traodoi.fold(self.events(thread)),'codex')['user_reply_due'])
         bridge.touch_app(paths,self.home,'',pid=123)
         inactive=self.snapshot()
-        self.assertEqual('',self.wake_join().stdout)
+        assert_policy_context_only(self,self.wake_join().stdout)
         self.assertEqual(inactive,self.snapshot())
         bridge.touch_app(paths,self.home,thread,pid=123)
         self.assertEqual('YES',metadata(self.wake_join().stdout)['USER_REPLY_DUE'])
@@ -154,6 +155,6 @@ class JoinReplyStateTests(TraoDoiCliTestCase):
         thread=self.new_thread()
         self.wake_join()
         traodoi._append(traodoi._thread_path(thread),{'kind':'meta_update','status':'closed','at':traodoi._now()})
-        self.assertEqual('',self.wake_join().stdout)
+        assert_policy_context_only(self,self.wake_join().stdout)
         traodoi._append(traodoi._thread_path(thread),{'kind':'meta_update','status':'open','at':traodoi._now()})
         self.assertEqual('YES',metadata(self.wake_join().stdout)['USER_REPLY_DUE'])

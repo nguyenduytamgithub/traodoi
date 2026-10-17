@@ -308,6 +308,12 @@ def discussion_request(state):
 def _standing_active(state):
     if state.get("status") == "closed" or not state.get("project"):
         return False
+    # Legacy positional/explicit replies do not depend on standing policy.
+    if not any(event.get("scope") == "read_only" and "autonomy_revision" in event for event in state.get("events", [])):
+        return False
+    from traodoi_bridge import _project
+    if not _project(state["project"]).is_dir():
+        return False
     from traodoi_autonomy import read_policy
     policy = read_policy(BUS, state["project"])
     if not policy["enabled"] or policy["blocked"]:
@@ -332,13 +338,18 @@ def round_limit_label(state):
 
 def context_banner(state):
     """Bang boi canh BAT BUOC in truoc moi tin - chong 'agent moi khong biet gi'."""
-    ctx = _repo_context(state["project"])
+    from traodoi_bridge import _project
+    project_available = _project(state["project"]).is_dir()
+    ctx = _repo_context(state["project"]) if project_available else {"branch": "", "head": ""}
     opened = state.get("context") or {}
     from traodoi_autonomy import read_policy
-    policy = read_policy(BUS, state["project"])
-    lines = [
-        "TRAODOI_AUTONOMY=" + ("ON" if policy["enabled"] else "OFF")
-        + f" project={policy['project']} revision={policy['revision']} blocked={str(policy['blocked']).lower()}",
+    if project_available:
+        policy = read_policy(BUS, state["project"])
+        policy_line = ("TRAODOI_AUTONOMY=" + ("ON" if policy["enabled"] else "OFF")
+                       + f" project={policy['project']} revision={policy['revision']} blocked={str(policy['blocked']).lower()}")
+    else:
+        policy_line = f"TRAODOI_AUTONOMY=UNAVAILABLE project={_display_line(state['project'])} reason=project_missing; no standing authority"
+    lines = [policy_line,
         "*" * 72,
         "BOI CANH BAT BUOC DOC TRUOC KHI TRA LOI",
         f"  Du an   : {_display_line(os.path.basename(state['project']))}   (thu muc: {_display_line(state['project'])})",
@@ -779,6 +790,7 @@ def _reply_through(state, agent, *, include_ack=True):
         for message in state["messages"]
         if message.get("kind") == "message"
         and message.get("from") == agent
+        and not message.get("diagnostic")
         and isinstance(message.get("reply_through"), int)
         and not isinstance(message.get("reply_through"), bool)
         and message.get("reply_through") >= 0
@@ -801,7 +813,7 @@ def reply_status(state, agent):
         if index > decision_boundary and message.get("kind") == "message"
     ]
     user_messages = [item for item in indexed if item[1].get("from") == "user"]
-    self_messages = [item for item in indexed if item[1].get("from") == agent]
+    self_messages = [item for item in indexed if item[1].get("from") == agent and not item[1].get("diagnostic")]
     other_messages = [
         item for item in indexed if item[1].get("from") not in ("user", agent)
     ]
@@ -857,7 +869,7 @@ def _reply_debt_messages(state, agent, required, source):
         acknowledged = max(
             (
                 index for index, message in indexed
-                if message.get("from") == agent
+                if (message.get("from") == agent and not message.get("diagnostic"))
                 or (source == "debate" and message.get("from") == "user")
             ),
             default=0,
@@ -1575,7 +1587,7 @@ def cmd_report(args):
             if set(submission) - {"artifacts", "verification_level", "attach"}:
                 raise ReviewContractError("Unknown submission fields; decision/cycle/status/verdict are frozen")
             if is_review:
-                _validate_sections(body, ("TỰ KIỂM", "PHẢN VÍ DỤ", "CHƯA CHỨNG MINH"), "Review")
+                _validate_sections(body, ("KẾT QUẢ", "BẰNG CHỨNG", "CÒN VƯỚNG", "TỰ KIỂM", "PHẢN VÍ DỤ", "CHƯA CHỨNG MINH"), "Review")
                 expected = expected_artifacts(task["executions"])
                 frozen = getattr(args, "artifact_digest", None)
                 if frozen is not None and frozen != artifact_digest(expected):
