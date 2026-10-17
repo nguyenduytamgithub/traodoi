@@ -319,7 +319,14 @@ class Acceptance111(unittest.TestCase):
         self.assertEqual(old_identity["exe_sha256"], sha256(copied_exe))
         self.invoke([str(copied_exe), "--exe-verify-runtime", str(private_app)], label="legacy-private-verify")
         self.command_prefix = [str(copied_exe)]
-        project, thread, _ = self.fixture("frozen-upgrade", decision=True, enhanced=False)
+        project, thread, app_path = self.fixture("frozen-upgrade", decision=True, enhanced=False)
+        # Actual 2.1.1 accepts exactly its six original app fields. Build this
+        # faithful pre-upgrade fixture before the old EXE's first join; history
+        # and grants are never rewritten.
+        old_app = json.loads(app_path.read_text(encoding="utf-8"))
+        old_app.pop("binding_revision")
+        self.assertEqual({"pid", "heartbeat_at", "project", "channel", "claude_session", "codex_session"}, set(old_app))
+        write_json(app_path, old_app)
         flags = self.join(project)
         self.assertIn("TRAODOI_REPORT_COMMAND", flags)
         self.assertNotIn("TRAODOI_REPORT_SUBMISSION_FILE", flags)
