@@ -19,7 +19,7 @@ from traodoi_suffixes import append_suffix, load_setting
 PLANS = ('Codex', 'Claude', 'Kết hợp cả hai', 'Tôi tự quyết')
 ASSIGNEES = {'Codex': 'codex', 'Claude': 'claude', 'Cả hai': 'both',
              'Chưa giao - chỉ ghi nhận': 'none'}
-ACTIONS = frozenset(('chat', 'discussion', 'decision', 'new', 'close', 'reopen', 'allow', 'extend'))
+ACTIONS = frozenset(('chat', 'discussion', 'decision', 'new', 'close', 'reopen', 'allow', 'extend', 'autonomy'))
 _STAMP = ContextVar('traodoi_owner_action', default=None)
 
 
@@ -89,7 +89,13 @@ class OwnerActions:
             raise ValueError('Mã thao tác không hợp lệ.')
         req = dict(action_id=action_id, action=action, project=project, thread=thread,
                    payload={}, expected={}, confirmation='', requires_confirmation=False)
-        if action == 'new':
+        if action == 'autonomy':
+            from traodoi_autonomy import read_policy
+            if type(on) is not bool:
+                raise ValueError('Trạng thái chủ động không hợp lệ.')
+            req['policy_revision'] = read_policy(self.core.BUS, project)['revision']
+            req['requires_confirmation'] = True
+        elif action == 'new':
             req['thread'] = 'remote-' + digest([project, action_id])[:24]
             self._capture_replacing(req)
         else:
@@ -115,7 +121,7 @@ class OwnerActions:
             req['payload'] = dict(text=decision_payload(body, plan, assignee, setting),
                                   assignee=ASSIGNEES[assignee], plan=plan, doer=assignee)
             req['requires_confirmation'] = True
-        elif action == 'allow':
+        elif action in ('allow', 'autonomy'):
             if type(on) is not bool:
                 raise ValueError('Trạng thái trao đổi không hợp lệ.')
             req['payload'] = {'on': on}
@@ -146,7 +152,11 @@ class OwnerActions:
         suffix = req.get('suffix')
         if suffix and digest(load_setting(self.core.BUS, suffix['kind'], self.core.DISCUSSION_REQUIREMENTS)) != suffix['revision']:
             raise ValueError('Hậu tố đã thay đổi; hãy xem trước lại nội dung sẽ gửi.')
-        if req['action'] != 'new':
+        if req['action'] == 'autonomy':
+            from traodoi_autonomy import read_policy
+            if read_policy(self.core.BUS, req['project'])['revision'] != req['policy_revision']:
+                raise ValueError('Quyền dự án đã thay đổi; hãy xem trước lại.')
+        elif req['action'] != 'new':
             state = self._state(req['project'], req['thread'])
             if state['status'] == 'closed' and req['action'] != 'reopen':
                 raise ValueError('Việc đã đóng; hãy mở lại trước khi thao tác.')
@@ -156,6 +166,8 @@ class OwnerActions:
         validate_attachments(self.core.BUS, req['payload'].get('attachments', []))
 
     def _receipt(self, req):
+        if req['action'] == 'autonomy':
+            return None
         events = self.core._read_events(req['thread']) or []
         action = req['action']
         if action in ('new', 'reopen'):
@@ -216,8 +228,8 @@ class OwnerActions:
             token = _STAMP.set({'owner_action_id': req['action_id'], 'owner_action_hash': req['fingerprint']})
             try:
                 with redirect_stdout(io.StringIO()):
-                    self._apply(req)
-                answer = self._receipt(req) or result('uncertain', 'Chưa tìm được biên nhận lưu; cần đối chiếu.')
+                    applied = self._apply(req)
+                answer = applied or self._receipt(req) or result('uncertain', 'Chưa tìm được biên nhận lưu; cần đối chiếu.')
             except (OSError, ValueError, SystemExit) as exc:
                 try:
                     answer = self._receipt(req)
@@ -238,11 +250,19 @@ class OwnerActions:
         args = SimpleNamespace(thread=req['thread'], by='user', sender='user', file=None,
                                attachments=p.get('attachments', []),
                                _owner_guard=lambda: self._check(req))
+        if action == 'autonomy':
+            from traodoi_bridge import RuntimePaths, _project_state_transaction
+            with _project_state_transaction(RuntimePaths(Path(c.BUS)), req['project']):
+                self._check(req)
+                c.cmd_autonomy(SimpleNamespace(by='user', project=req['project'], on=p['on']))
+            return dict(status='saved', action_id=req['action_id'], thread=req['thread'],
+                        message='Đã lưu quyền chủ động theo dự án.')
         if action in ('chat', 'discussion'):
             args.text, args.agree, args.discussion = p['text'], False, p['discussion']
             c.cmd_post(args)
         elif action == 'decision':
             args.text, args.assignee, args.review_until_done = p['text'], p['assignee'], True
+            args.review_contract = 'evidence_v1'
             c.cmd_decide(args)
         elif action == 'new':
             args.title, args.id, args.text = p['title'], req['thread'], p['text']

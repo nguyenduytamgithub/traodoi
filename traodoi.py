@@ -305,8 +305,23 @@ def discussion_request(state):
     return active
 
 
+def _standing_active(state):
+    if state.get("status") == "closed" or not state.get("project"):
+        return False
+    from traodoi_autonomy import read_policy
+    policy = read_policy(BUS, state["project"])
+    if not policy["enabled"] or policy["blocked"]:
+        return False
+    boundary = max((i for i, event in enumerate(state.get("events", []))
+                    if (event.get("kind") == "decision" and event.get("from") == "user")
+                    or (event.get("kind") == "message" and event.get("from") == "user")
+                    or (event.get("kind") == "meta_update" and event.get("debate_allowed") is False)), default=-1)
+    return any(event.get("scope") == "read_only" and event.get("autonomy_revision") == policy["revision"]
+               for event in state.get("events", [])[boundary + 1:])
+
+
 def discussion_active(state):
-    return discussion_request(state) is not None
+    return discussion_request(state) is not None or _standing_active(state)
 
 
 def round_limit_label(state):
@@ -319,7 +334,11 @@ def context_banner(state):
     """Bang boi canh BAT BUOC in truoc moi tin - chong 'agent moi khong biet gi'."""
     ctx = _repo_context(state["project"])
     opened = state.get("context") or {}
+    from traodoi_autonomy import read_policy
+    policy = read_policy(BUS, state["project"])
     lines = [
+        "TRAODOI_AUTONOMY=" + ("ON" if policy["enabled"] else "OFF")
+        + f" project={policy['project']} revision={policy['revision']} blocked={str(policy['blocked']).lower()}",
         "*" * 72,
         "BOI CANH BAT BUOC DOC TRUOC KHI TRA LOI",
         f"  Du an   : {_display_line(os.path.basename(state['project']))}   (thu muc: {_display_line(state['project'])})",
@@ -384,7 +403,9 @@ def context_banner(state):
         lines.append("  Chỉ TRAODOI_DECISION mới hoặc TRAODOI_REWORK hợp lệ ở cột 0 cấp quyền đúng phạm vi CHỐT.")
     if iterative_state(state.get("events", ())):
         lines.extend("  " + line for line in ITERATIVE_GUIDANCE.splitlines())
-    if discussion_active(state):
+    if _standing_active(state) and discussion_request(state) is None:
+        lines.append("  THẢO LUẬN CHỦ ĐỘNG: điều tra chỉ đọc theo chính sách dự án, nguồn từ agent; không phải CHỐT/tin chủ.")
+    elif discussion_active(state):
         lines += [
             "  THẢO LUẬN đang bật, không giới hạn lượt; chỉ chủ dự án dừng/chốt/đóng. GỬI dừng; THẢO LUẬN bật lại.",
             "  Được phản biện; không được tự triển khai. Đồng thuận chỉ là đề nghị chủ dự án duyệt.",
@@ -876,9 +897,9 @@ def counterpart(state, sender):
     return "codex" if sender == "claude" else "claude"
 
 
-def _require_compose_available(state, agent):
+def _require_compose_available(state, agent, *, standing=False):
     """Proactive turns are owner-scoped and reset only by an external message."""
-    if not (discussion_active(state) or (
+    if not (standing or discussion_active(state) or (
             state['status'] == 'open' and state.get('debate_allowed'))):
         raise SystemExit('Không được xin lượt chủ động: việc đã đóng/dừng hoặc chưa được phép trao đổi.')
     last = max((i for i, m in enumerate(state['messages'])
@@ -886,6 +907,33 @@ def _require_compose_available(state, agent):
     if last >= 0 and not any(m.get('kind') == 'message' and m.get('from') in ('user', counterpart(state, agent))
                              for m in state['messages'][last + 1:]):
         raise SystemExit('Đã dùng lượt chủ động; cần tin mới của chủ dự án hoặc đối tác trước lượt tiếp theo.')
+
+
+def autonomy_context(project, agent, session, *, command_prefix=None):
+    from traodoi_autonomy import read_policy, policy_banner
+    args = argparse.Namespace(command_prefix=command_prefix)
+    command = _shell_command([*_reply_command_prefix(args), '--home', BUS, 'compose',
+        '--as', agent, '--project', canonical_project(project), '--session', session])
+    text = policy_banner(read_policy(BUS, project), command)
+    paths = RuntimePaths(Path(BUS))
+    return (text + '\nTRAODOI_COMPOSE_COMMAND=' + command + '\n'
+        + ('App live; primary recipient binding is still required.\n' if app_is_live(paths, project)
+           else 'App absent/stale; chưa có nơi nhận, không tuyên bố đã gửi.\n')
+        + 'Gặp vướng có căn cứ hoặc bằng chứng mới khi ON và không blocked: chủ động xin compose, '
+          'gửi bằng chứng/giới hạn và cùng điều tra chỉ đọc; không im lặng. '
+          'OFF từ chối quyền chủ động. Một lượt đến khi có tin chủ/peer mới; không poll/retry. '
+          'Phiên mới chỉ yêu cầu chẩn đoán; không bind, đổi cursor/ownership, nhận execution/review/rework. '
+          'Resume/heartbeat/lịch/subagent không auto-bind. Giữ phần bị chặn an toàn, tiếp tục phần độc lập '
+          'được phép; không tự sửa ngoài quyền. Đồng thuận không cấp CHỐT. Rào là metadata/chỉ dẫn, không phải sandbox.\n')
+
+
+def cmd_autonomy(args):
+    _require_operator(args)
+    from traodoi_autonomy import set_enabled
+    policy = set_enabled(BUS, args.project, args.on)
+    _log_event("AUTONOMY " + json.dumps(policy, ensure_ascii=False))
+    print("TRAODOI_AUTONOMY_SAVED=" + json.dumps(policy, ensure_ascii=False))
+    return 0
 
 
 def _current_compose_grant(state, agent):
@@ -904,59 +952,114 @@ def _current_compose_grant(state, agent):
 
 
 def _validate_compose_post(state, args):
-    _require_compose_available(state, args.sender)
     grant = _current_compose_grant(state, args.sender)
     if (not grant or grant['token'] != args.compose_token
             or grant['reply_through'] != args.reply_through
             or grant['project'] != state['project']):
         raise SystemExit('Lượt chủ động không hợp lệ, đã dùng hoặc đã bị điều phối mới thay thế; bài chưa được ghi.')
-    if active_channel(RuntimePaths(Path(BUS)), args.sender, grant['project'], grant['session']) != args.thread:
-        raise SystemExit('Phiên hoặc dự án của lượt chủ động không còn kết nối; bài chưa được ghi.')
+    paths = RuntimePaths(Path(BUS))
+    if 'autonomy_revision' in grant:
+        from traodoi_autonomy import read_policy, require_enabled, AutonomyPolicyError
+        from traodoi_bridge import _read_app
+        try:
+            require_enabled(read_policy(BUS, grant['project']), grant['autonomy_revision'])
+        except AutonomyPolicyError as exc:
+            raise SystemExit(str(exc)) from exc
+        app = _read_app(paths, grant['project'])
+        if (not app_is_live(paths, grant['project']) or app.get('channel') != args.thread
+                or app.get('binding_revision', 0) != grant['binding_revision']
+                or app.get('claude_session') != grant['recipient_claude']
+                or app.get('codex_session') != grant['recipient_codex']):
+            raise SystemExit('Recipient binding changed; bài chưa được ghi.')
+        _require_compose_available(state, args.sender, standing=True)
+    else:
+        _require_compose_available(state, args.sender)
+        if active_channel(paths, args.sender, grant['project'], grant['session']) != args.thread:
+            raise SystemExit('Phiên hoặc dự án của lượt chủ động không còn kết nối; bài chưa được ghi.')
+    return grant
 
 
 def cmd_compose(args):
+    from traodoi_autonomy import read_policy, require_enabled, AutonomyPolicyError
+    from traodoi_bridge import _project_state_transaction, _read_app
     paths = RuntimePaths(Path(BUS))
+    if not isinstance(args.session, str) or not args.session.strip() or len(args.session) > 256 or any(ord(c) < 32 for c in args.session):
+        raise SystemExit('Invalid diagnostic source session.')
     project = session_project(paths, args.agent, args.project, args.session)
-    thread = active_channel(paths, args.agent, project, args.session)
-    if not thread:
-        unavailable = []
-        bound_channel(paths, args.agent, project, args.session,
-                      trace=lambda phase, **fields: unavailable.append(fields))
-        reason = unavailable[-1].get('reason') if unavailable else None
-        if reason in {'app_missing', 'heartbeat_stale'}:
-            raise SystemExit('Không xin được lượt chủ động: app đang không sống '
-                             f'({reason}); project={project}. Mở lại app đúng dự án rồi chạy join.')
-        raise SystemExit('Không xin được lượt chủ động: app/phiên/dự án chưa kết nối đúng hoặc đã ngừng hoạt động.')
-    with _thread_write_transaction(thread):
-        state = fold(_read_events(thread))
-        if state['project'] != project or active_channel(paths, args.agent, project, args.session) != thread:
-            raise SystemExit('Kết nối đã thay đổi; chưa cấp lượt chủ động.')
-        _require_compose_available(state, args.agent)
-        reply = reply_status(state, args.agent)
-        if reply['user_reply_due'] or reply['debate_reply_allowed']:
-            raise SystemExit('Còn tin cần trả lời; hãy chạy join và dùng lệnh phản hồi đã sinh trước khi xin lượt chủ động.')
-        snapshot = len(state['messages'])
-        grant = _current_compose_grant(state, args.agent)
-        if not grant or grant['reply_through'] != snapshot or grant['session'] != args.session:
-            grant = dict(kind='compose_grant', **{'from': args.agent}, at=_now(),
-                         token=secrets.token_hex(16), project=project, session=args.session,
-                         reply_through=snapshot)
-            _append(_thread_path(thread), grant)
-        body_file = _body_file(thread, args.agent, 'compose', snapshot, grant['token'])
-        parts = [*_reply_command_prefix(args), '--home', BUS, 'post', thread,
-                 '--from', args.agent, '--reply-through', str(snapshot),
-                 '--compose-token', grant['token'], '--file', body_file]
-        command = _shell_command(parts)
-        payload = ('LƯỢT CHỦ ĐỘNG: chỉ gửi bằng chứng/kết quả/SHA/số đo mới trong phạm vi đã cho phép; '
-                   'không nhắc lại, không cấp quyền thực thi hoặc tự mở review.\n'
-                   'Ghi file UTF-8 rồi chạy nguyên lệnh một lần. Không tự gửi lại khi kết quả chưa chắc chắn.\n'
-                   f'TRAODOI_REPLY_FILE={body_file}\nTRAODOI_POST_COMMAND={command}\n'
-                   'TRAODOI_CONSENSUS_COMMAND=' + _shell_command([*parts, '--agree']) + '\n')
-        (getattr(args, 'output_writer', None) or _stdout_delivery)(payload)
+    # Same lock used by owner new/reopen; no replacing/reopening old work here.
+    with _history_write_lock('project-work:' + project), _project_state_transaction(paths, project):
+        policy = read_policy(BUS, project)
+        standing = policy['enabled'] and not policy['blocked']
+        if policy['blocked']:
+            raise SystemExit('Project discussion stopped until owner activity.')
+        app = _read_app(paths, project)
+        if not app_is_live(paths, project):
+            reason = 'app_missing' if not app else 'heartbeat_stale'
+            raise SystemExit(f'Không xin được lượt chủ động: {reason}; project={project}. Mở app đúng dự án.')
+        diagnostic = app.get(args.agent + '_session') != args.session
+        if diagnostic and not standing:
+            raise SystemExit('Phiên chưa kết nối; diagnostic requires project autonomy ON.')
+        if standing and not (app.get('claude_session') and app.get('codex_session')):
+            raise SystemExit('Thiếu phiên nhận tin chính; chưa cấp lượt chủ động.')
+        thread = active_channel(paths, args.agent, project, args.session)
+        if standing:
+            require_enabled(policy)
+            active = active_thread_ids(project)
+            if len(active) > 1:
+                raise SystemExit('More than one open work item; owner must select the intended work.')
+            if active:
+                thread = active[0]
+            else:
+                _ensure_dirs()
+                thread = 'incident-' + datetime.now().strftime('%Y%m%d-%H%M%S') + '-' + secrets.token_hex(6)
+                with _thread_write_transaction(thread):
+                    if active_thread_ids(project):
+                        raise SystemExit('Open work changed; no incident created.')
+                    with open(_thread_path(thread), 'x', encoding='utf-8'):
+                        pass
+                    _append(_thread_path(thread), dict(kind='meta', id=thread,
+                        title='Điều tra chủ động chỉ đọc', project=project, opener=args.agent,
+                        created_at=_now(), decider='user', context={}, debate_allowed=False,
+                        incident_origin=dict(agent=args.agent, session=args.session, revision=policy['revision'])))
+            if app.get('channel') != thread:
+                app['channel'] = thread
+                app['incident_pending'] = thread
+                write_mapping_atomic(paths.app_file(project), app)
+        if not thread:
+            raise SystemExit('Không xin được lượt chủ động: app/phiên/dự án chưa kết nối đúng.')
+        with _thread_write_transaction(thread):
+            state = fold(_read_events(thread))
+            if state['project'] != project:
+                raise SystemExit('Dự án đã thay đổi; chưa cấp lượt chủ động.')
+            _require_compose_available(state, args.agent, standing=standing)
+            reply = reply_status(state, args.agent)
+            if not diagnostic and (reply['user_reply_due'] or reply['debate_reply_allowed']):
+                raise SystemExit('Còn tin cần trả lời; chạy join trước khi xin lượt chủ động.')
+            snapshot = len(state['messages'])
+            grant = _current_compose_grant(state, args.agent)
+            same = (grant and grant['reply_through'] == snapshot and grant['session'] == args.session
+                    and grant.get('autonomy_revision') == (policy['revision'] if standing else None)
+                    and (not standing or grant.get('binding_revision') == app.get('binding_revision', 0)))
+            if not same:
+                grant = dict(kind='compose_grant', **{'from': args.agent}, at=_now(),
+                    token=secrets.token_hex(16), project=project, session=args.session, reply_through=snapshot)
+                if standing:
+                    grant.update(autonomy_revision=policy['revision'], binding_revision=app.get('binding_revision', 0),
+                        recipient_claude=app.get('claude_session'), recipient_codex=app.get('codex_session'),
+                        diagnostic=diagnostic)
+                _append(_thread_path(thread), grant)
+            body_file = _body_file(thread, args.agent, 'compose', snapshot, grant['token'])
+            parts = [*_reply_command_prefix(args), '--home', BUS, 'post', thread,
+                     '--from', args.agent, '--reply-through', str(snapshot),
+                     '--compose-token', grant['token'], '--file', body_file]
+            payload = ('LƯỢT CHỦ ĐỘNG: gửi vướng mắc/bằng chứng mới, yêu cầu điều tra chỉ đọc. '
+                       'Không cấp quyền sửa/thực thi/review, không thay report. '
+                       'Giữ phần bị chặn an toàn và tiếp tục phần độc lập đã được phép.\n'
+                       'Ghi file UTF-8 rồi chạy nguyên lệnh một lần; không poll/retry khi chưa chắc kết quả.\n'
+                       f'TRAODOI_REPLY_FILE={body_file}\nTRAODOI_POST_COMMAND={_shell_command(parts)}\n'
+                       'TRAODOI_CONSENSUS_COMMAND=' + _shell_command([*parts, '--agree']) + '\n')
+            (getattr(args, 'output_writer', None) or _stdout_delivery)(payload)
     return 0
-
-
-# ---------------------------------------------------------------- lenh
 
 
 @contextmanager
@@ -989,7 +1092,12 @@ def _thread_write_transaction(thread_id):
 def _locked_thread_command(function):
     @wraps(function)
     def execute(args, **kwargs):
-        with _thread_write_transaction(args.thread):
+        from traodoi_bridge import _project_state_transaction
+        project = fold(_read_events(args.thread)).get("project")
+        with ExitStack() as locks:
+            if project:
+                locks.enter_context(_project_state_transaction(RuntimePaths(Path(BUS)), project))
+            locks.enter_context(_thread_write_transaction(args.thread))
             guard = getattr(args, '_owner_guard', None)
             if guard is not None:
                 guard()
@@ -1073,7 +1181,8 @@ def _replace_active_work(project, target_id, replacing=(), *, new=False, check=N
     rollback, not crash atomicity. Ordinary close/reopen still cancels review.
     """
     project = canonical_project(project)
-    with _history_write_lock("project-work:" + project), ExitStack() as stack:
+    from traodoi_bridge import _project_state_transaction
+    with _history_write_lock("project-work:" + project), _project_state_transaction(RuntimePaths(Path(BUS)), project), ExitStack() as stack:
         active = active_thread_ids(project, exclude=None if new else target_id)
         if set(active) - set(replacing):
             raise SystemExit(f"Dự án đang mở việc '{active[0]}'; hãy đóng việc đó trước.")
@@ -1188,6 +1297,9 @@ def cmd_new(args, *, replacing=()):
     attachment_fields = _attachment_fields(args)
     with _replace_active_work(project, thread_id, replacing, new=True,
                               check=getattr(args, '_owner_guard', None)):
+        if args.sender == "user":
+            from traodoi_autonomy import resume_policy
+            resume_policy(BUS, project)
         _append(path, meta)
         _append(path, {
             "kind": "message", "from": args.sender, "at": created,
@@ -1226,7 +1338,9 @@ def cmd_post(args):
     # cmd_read de quyen duoc thong bao va quyen cmd_post thuc thi khong lech nhau.
     reply = reply_status(state, args.sender)
     free_reply = reply["user_reply_due"]
-    discussing = discussion_active(state)
+    composing = bool(getattr(args, 'compose_token', None))
+    compose_grant = _validate_compose_post(state, args) if composing else None
+    discussing = discussion_active(state) or bool(compose_grant and 'autonomy_revision' in compose_grant)
     if not is_operator and not free_reply and not discussing:
         if state["status"] != "open":
             raise SystemExit(
@@ -1266,7 +1380,7 @@ def cmd_post(args):
     if composing:
         if is_operator:
             raise SystemExit('Lượt chủ động chỉ dành cho agent.')
-        _validate_compose_post(state, args)
+        # Already validated under project/thread locks before discussion gates.
     elif not is_operator and not free_reply and not reply['debate_reply_allowed']:
         raise SystemExit('Không còn tin cần trả lời; chỉ dùng compose khi có bằng chứng mới. '
                          'Không tự tạo hoặc nâng snapshot để mở lượt chủ động.')
@@ -1290,10 +1404,19 @@ def cmd_post(args):
         record["reply_through"] = reply_through
     if composing:
         record['compose_token'] = args.compose_token
+        if 'autonomy_revision' in compose_grant:
+            record.update(scope='read_only', autonomy_revision=compose_grant['autonomy_revision'],
+                          source_session=compose_grant['session'], diagnostic=compose_grant['diagnostic'])
+    elif not is_operator and _standing_active(state):
+        from traodoi_autonomy import read_policy
+        record.update(scope='read_only', autonomy_revision=read_policy(BUS, state['project'])['revision'])
     if is_operator:
+        from traodoi_autonomy import resume_policy
+        resume_policy(BUS, state["project"])
         record["owner_intent"] = "discussion" if getattr(args, "discussion", False) else "chat"
     _append(_thread_path(args.thread), record)
-    set_presence(args.sender, "idle")
+    if not (compose_grant and compose_grant.get("diagnostic")):
+        set_presence(args.sender, "idle")
     if args.agree:
         _log_event(f"AGREE {args.thread} <- {args.sender} (cho nguoi chot)")
         print(f"Da ghi dong thuan; thread van mo cho nguoi chot '{state['decider']}'.")
@@ -1436,13 +1559,49 @@ def cmd_report(args):
     body = _text_from_args(args)
     if iterative:
         _validate_sections(body, ("KẾT QUẢ", "BẰNG CHỨNG", "CÒN VƯỚNG"), "Báo cáo")
+    evidence_fields = {}
+    attachment_fields = {}
+    if decision.get("review_contract") == "evidence_v1":
+        from traodoi_review_contract import ReviewContractError, validate_submission, expected_artifacts, artifact_digest
+        try:
+            submission_path = getattr(args, "submission_file", None)
+            if not submission_path:
+                raise ReviewContractError("Evidence report requires --submission-file JSON")
+            with open(submission_path, encoding="utf-8-sig") as stream:
+                submission = json.load(stream)
+            if not isinstance(submission, dict):
+                raise ReviewContractError("Report submission must be an object")
+            # The file supplies data only; authority fields stay frozen in the launcher.
+            if set(submission) - {"artifacts", "verification_level", "attach"}:
+                raise ReviewContractError("Unknown submission fields; decision/cycle/status/verdict are frozen")
+            if is_review:
+                _validate_sections(body, ("TỰ KIỂM", "PHẢN VÍ DỤ", "CHƯA CHỨNG MINH"), "Review")
+                expected = expected_artifacts(task["executions"])
+                frozen = getattr(args, "artifact_digest", None)
+                if frozen is not None and frozen != artifact_digest(expected):
+                    raise ReviewContractError("Frozen current-cycle artifact snapshot changed")
+            sources = submission.get("attach", [])
+            if not isinstance(sources, list) or any(not isinstance(path, str) for path in sources):
+                raise ReviewContractError("attach must be a list of file paths")
+            attachment_args = argparse.Namespace(attach=[*(getattr(args, "attach", None) or []), *sources],
+                                                 attachments=getattr(args, "attachments", None))
+            attachment_fields = _attachment_fields(attachment_args)
+            from traodoi_attachments import validate_attachments
+            records = validate_attachments(BUS, attachment_fields.get("attachments", []))
+            evidence_fields = validate_submission(submission, agent=args.sender, role=report_type,
+                status=args.status, verdict=verdict, executions=task.get("executions"), attachments=records)
+        except (ReviewContractError, OSError, ValueError) as exc:
+            raise SystemExit("Evidence report rejected: " + str(exc)) from exc
+    else:
+        attachment_fields = _attachment_fields(args)
     at = _now()
     _append(_thread_path(args.thread), {
         "kind": "report", "from": args.sender, "at": at,
         "report_type": "review" if is_review else "execution",
         "decision_index": decision_index, "status": args.status,
         "text": body,
-        **_attachment_fields(args),
+        **attachment_fields,
+        **evidence_fields,
         **({"cycle": cycle, **({"verdict": verdict} if is_review else {})} if iterative else {}),
     })
     set_presence(args.sender, "idle")
@@ -1466,6 +1625,9 @@ def cmd_decide(args):
     if assignee not in ("codex", "claude", "both", "none"):
         raise SystemExit("CHỐT cần --assignee codex, claude, both hoặc none.")
     iterative = getattr(args, "review_until_done", False)
+    contract = getattr(args, "review_contract", None)
+    if contract and (not iterative or args.by != "user"):
+        raise SystemExit("Evidence contract requires an owner iterative decision.")
     if iterative and args.by != "user":
         raise SystemExit("Chỉ chủ dự án được giao vòng thực hiện/review.")
     events = _read_events(args.thread)
@@ -1485,6 +1647,9 @@ def cmd_decide(args):
     if not body:
         raise SystemExit('CHỐT cần nội dung xác định phạm vi; tệp đính kèm không thay thế quyết định.')
     attachment_fields = _attachment_fields(args)
+    if args.by == "user":
+        from traodoi_autonomy import resume_policy
+        resume_policy(BUS, state["project"])
     at = _now()
     path = _thread_path(args.thread)
     if iterative and state["status"] == "awaiting_decision":
@@ -1493,7 +1658,8 @@ def cmd_decide(args):
     _append(path, {"kind": "decision", "from": args.by, "at": at,
                    "text": body, "assignee": assignee,
                    **attachment_fields,
-                   **({"review_policy": "iterative_v1"} if iterative and assignee != "none" else {})})
+                   **({"review_policy": "iterative_v1"} if iterative and assignee != "none" else {}),
+                   **({"review_contract": contract} if contract and assignee != "none" else {})})
     if not iterative and state["status"] == "awaiting_decision":
         _append(path, {"kind": "meta_update", "at": at, "status": "open",
                        "reason": f"đã chốt bởi {args.by}, tiếp tục trao đổi"})
@@ -1521,6 +1687,8 @@ def _close_work(args):
         "kind": "meta_update", "at": _now(), "status": "closed",
         "reason": "đóng bởi chủ dự án",
     })
+    from traodoi_autonomy import resume_policy
+    resume_policy(BUS, state["project"])
     _log_event(f"CLOSE {args.thread} <- user")
     print(f"Đã đóng việc {args.thread}; ô chat đã khóa.")
     return 0
@@ -1541,6 +1709,8 @@ def cmd_reopen(args, *, replacing=()):
             "kind": "meta_update", "at": _now(), "status": "open",
             "reason": "mở lại bởi chủ dự án",
         })
+        from traodoi_autonomy import resume_policy
+        resume_policy(BUS, state["project"])
         _log_event(f"REOPEN {args.thread} <- user")
         print(f"Đã mở lại việc {args.thread}.")
     return 0
@@ -1625,9 +1795,20 @@ def reopen_button_label(state):
     return "MỞ LẠI"
 
 
+def review_result_label(report):
+    if report.get("report_type") == "review" and report.get("verdict") == "pass" and report.get("verification_level"):
+        from traodoi_review_contract import level_label
+        return "REVIEW ĐẠT — MỨC " + level_label(report["verification_level"]) + " — XEM GIỚI HẠN"
+    return ""
+
+
 def work_item_mark(state):
-    """Short GUI/list label including the latest one-way report."""
+    """Short GUI/list label including the current declared review level."""
     workflow = iterative_state(state.get("events", ()))
+    if workflow and workflow["phase"] == "complete":
+        labels = [review_result_label(report) for report in workflow["reviews"].values()]
+        if any(labels):
+            return " / ".join(dict.fromkeys(label for label in labels if label))
     if workflow:
         phase, cycle = workflow["phase"], workflow["cycle"]
         if phase == "complete":
@@ -1823,13 +2004,16 @@ def _report_file(thread_id, agent, decision_index, status, *, review=False, cycl
     return _body_file(thread_id, agent, purpose, decision_index, status)
 
 
-def _assigned_report_command(args, thread_id, decision_index, status, *, review=False, cycle=None, verdict=None):
+def _assigned_report_command(args, thread_id, decision_index, status, *, review=False, cycle=None, verdict=None, evidence=False, artifact_snapshot=None):
     return _shell_command([
         *_reply_command_prefix(args),
         "--home", BUS, "report", thread_id, "--from", args.agent,
         "--decision-index", str(decision_index), "--status", status,
         "--file", _report_file(thread_id, args.agent, decision_index, status,
                                review=review, cycle=cycle, verdict=verdict),
+        *(["--submission-file", _report_file(thread_id, args.agent, decision_index, status,
+                review=review, cycle=cycle, verdict=verdict) + ".json"] if evidence else []),
+        *(["--artifact-digest", artifact_snapshot] if artifact_snapshot else []),
         *(["--review"] if review else []),
         *(["--cycle", str(cycle)] if cycle is not None else []),
         *(["--verdict", verdict] if verdict is not None else []),
@@ -1866,8 +2050,19 @@ def _iterative_task_output(args, thread_id, state, task, cursor, printed_message
     prefix = "TRAODOI_REVIEW" if review else "TRAODOI_REPORT"
     for status, suffix, verdict in variants:
         options = dict(review=review, cycle=cycle, verdict=verdict)
-        command = _assigned_report_command(args, thread_id, index, status, **options)
+        evidence = task["decision"].get("review_contract") == "evidence_v1"
+        snapshot = None
+        if evidence and review:
+            from traodoi_review_contract import artifact_digest, expected_artifacts
+            snapshot = artifact_digest(expected_artifacts(task["executions"]))
+            print(prefix + "_ARTIFACT_DIGEST=" + snapshot)
+            print(prefix + "_ARTIFACTS=" + json.dumps(expected_artifacts(task["executions"]), ensure_ascii=False))
+        command = _assigned_report_command(args, thread_id, index, status, **options,
+                                           evidence=evidence, artifact_snapshot=snapshot)
         if command:
+            if evidence:
+                print(prefix + suffix + "_SUBMISSION_FILE=" + _report_file(
+                    thread_id, args.agent, index, status, **options) + ".json")
             print(prefix + suffix + "_FILE=" + _report_file(
                 thread_id, args.agent, index, status, **options))
             print(prefix + suffix + "_COMMAND=" + command)
@@ -2122,10 +2317,15 @@ def cmd_join(args):
             print("Chưa kết nối TraoDoi: mở app đúng dự án và chờ app phản hồi. "
                   "Không tự sửa binding, reset cursor hay gửi lại bài.", file=sys.stderr)
             return 2
+        if app_is_live(paths, project):
+            (getattr(args, "output_writer", None) or _stdout_delivery)(autonomy_context(
+                project, args.agent, args.session, command_prefix=getattr(args, "command_prefix", None)))
         return 0
     connection = (_connection_notice(args.agent, project, args.session,
                                      thread_id, binding_changed) if binding else "")
     writer = getattr(args, "output_writer", None) or _stdout_delivery
+    connection += autonomy_context(project, args.agent, args.session,
+                                   command_prefix=getattr(args, "command_prefix", None))
     if not thread_id:
         writer(connection)
         return 0
@@ -2204,6 +2404,7 @@ def cmd_hook(args):
         return code
     def notify_join():
         print(f'[TRAODOI_WAKE] Run: "{sys.executable}" "{os.path.abspath(__file__)}" --home "{BUS}" join --as claude --project "{identity["project"]}" --session "{identity["session"]}"', file=sys.stderr)
+        print(autonomy_context(identity["project"], "claude", identity["session"]), file=sys.stderr)
         print('Nếu join không có POST nhưng có bằng chứng/kết quả/SHA/số đo mới, có thể xin compose '
               'bằng cùng executable/home/as/project/session, bỏ --bind. Chỉ một lượt chủ động đến khi '
               'chủ/đối tác có tin mới; dùng lệnh sinh sẵn, không sửa snapshot, không retry bài chưa rõ kết quả. '
@@ -2219,6 +2420,11 @@ def cmd_hook(args):
         paths = RuntimePaths(Path(BUS))
         if payload.get('agent_id'):
             return finish('subagent')
+        if event == "SessionStart" and not args.listen:
+            resolved = session_project(paths, "claude", project, session)
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
+                "additionalContext": autonomy_context(resolved, "claude", session)}}, ensure_ascii=False))
+            return finish("session_start_sync")
         from traodoi_prompt import prompt_handover
         handover = prompt_guard.enter_context(prompt_handover(paths, payload))
         if _is_scheduled_session(paths, project, session):
@@ -2455,6 +2661,8 @@ def cmd_allow(args):
         "kind": "meta_update", "at": _now(),
         "debate_allowed": bool(args.on),
     })
+    from traodoi_autonomy import resume_policy, stop_policy
+    (resume_policy if args.on else stop_policy)(BUS, fold(events)["project"])
     _log_event(f"{'ALLOW' if args.on else 'DENY'} {args.thread} <- chu du an")
     print("Da CHO PHEP hai agent trao doi truc tiep."
           if args.on else
@@ -3049,7 +3257,7 @@ def cmd_view(args):
                                     {'text': decision_suffix.text, 'enabled': decision_suffix.enabled.get()})
             # Nguoi bam nut nay LA chu du an, nen luon ghi by="user".
             cmd_decide(argparse.Namespace(
-                thread=thread_id, by="user", text=full, file=None, review_until_done=True,
+                thread=thread_id, by="user", text=full, file=None, review_until_done=True, review_contract="evidence_v1",
                 attachments=decision_attachments.records(),
                 assignee={"Codex": "codex", "Claude": "claude", "Cả hai": "both",
                           "Chưa giao - chỉ ghi nhận": "none"}.get(doer.get())))
@@ -3065,6 +3273,17 @@ def cmd_view(args):
 
     decide_btn = tk.Button(row, text="CHỐT", command=do_decide, width=10)
     decide_btn.pack(side="left")
+
+    autonomy_var = tk.StringVar(value="")
+    def toggle_autonomy():
+        from traodoi_autonomy import read_policy
+        try:
+            policy = read_policy(BUS, state_ref["project"])
+            cmd_autonomy(argparse.Namespace(project=state_ref["project"], by="user", on=not policy["enabled"]))
+            state_ref["sig"] = None
+        except (ValueError, OSError, SystemExit) as exc:
+            msg_var.set(str(exc))
+    tk.Button(bottom, textvariable=autonomy_var, command=toggle_autonomy).pack(anchor="w", padx=6)
 
     def toggle_debate():
         thread_id = state_ref.get("current")
@@ -3261,6 +3480,22 @@ def cmd_view(args):
             back_active_btn.pack_forget()
 
     def refresh():
+        from traodoi_autonomy import read_policy
+        policy = read_policy(BUS, state_ref["project"])
+        autonomy_var.set("TỰ THẢO LUẬN DỰ ÁN: " + ("ON" if policy["enabled"] else "OFF")
+                         + (" — DỪNG tới thao tác chủ tiếp theo" if policy["blocked"] else "")
+                         + " (bấm để đổi)")
+        from traodoi_bridge import _read_app
+        advertised = _read_app(bridge_paths, state_ref["project"]).get("incident_pending")
+        if advertised and advertised != state_ref.get("current"):
+            advertised_events = _read_events(advertised) or []
+            advertised_state = fold(advertised_events)
+            if (advertised_state["project"] == state_ref["project"] and advertised_state["status"] != "closed"
+                    and advertised_events):
+                if state_ref.get('switch_draft'):
+                    state_ref['switch_draft']((advertised, False))
+                state_ref.update(current=advertised, pending_new=False, ids=[], sig=None)
+                filter_mode.set("open")
         write_project_window_owner(
             bridge_paths, state_ref["project"],
             instance_id=state_ref["window_instance"], pid=os.getpid(),
@@ -3436,7 +3671,7 @@ def cmd_view(args):
                 if event.get("kind") == "report":
                     label = report_label(event)
                     role = "REVIEW" if event.get("report_type") == "review" else "BÁO CÁO"
-                    tag = f"{role} {label} · CHỐT #{event.get('decision_index')}"
+                    tag = review_result_label(event) or f"{role} {label} · CHỐT #{event.get('decision_index')}"
                     if "cycle" in event:
                         tag += f" · VÒNG {event['cycle']}"
                 else:
@@ -3625,6 +3860,8 @@ def build_parser():
     rp.add_argument("--decision-index", type=int, required=True)
     rp.add_argument("--status", required=True, choices=("done", "needs_user"))
     rp.add_argument("--review", action="store_true", help="Một kết quả review của agent còn lại")
+    rp.add_argument("--submission-file", help="JSON artifacts/verification_level/attach của hợp đồng evidence_v1")
+    rp.add_argument("--artifact-digest", help=argparse.SUPPRESS)
     rp.add_argument("--cycle", type=int, help="Vòng đóng băng do bridge cấp")
     rp.add_argument("--verdict", choices=("pass", "changes_requested", "needs_user"))
     add_body(rp)
@@ -3634,6 +3871,7 @@ def build_parser():
     d.add_argument("thread")
     d.add_argument("--by", default="user", choices=AGENTS)
     d.add_argument("--assignee", required=True, choices=("codex", "claude", "both", "none"))
+    d.add_argument("--review-contract", choices=("evidence_v1",))
     d.add_argument("--review-until-done", action="store_true", help="Giao thực hiện và review đến khi đạt")
     add_body(d)
     d.set_defaults(func=cmd_decide)
@@ -3668,6 +3906,14 @@ def build_parser():
     binding.add_argument("--bind", action="store_true", help="Kết nối chủ động; báo lỗi nếu app chưa mở")
     binding.add_argument("--auto-bind", action="store_true", help="Tự kết nối khi app đúng dự án đang mở; bỏ qua khi không áp dụng")
     j.set_defaults(func=cmd_join)
+
+    autonomy = sub.add_parser('autonomy', help='Owner project standing read-only permission')
+    autonomy.add_argument('--project', required=True)
+    autonomy.add_argument('--by', required=True, choices=AGENTS)
+    switch = autonomy.add_mutually_exclusive_group(required=True)
+    switch.add_argument('--on', dest='on', action='store_true')
+    switch.add_argument('--off', dest='on', action='store_false')
+    autonomy.set_defaults(func=cmd_autonomy)
 
     compose = sub.add_parser('compose', help='Xin một lượt chủ động có snapshot khi có bằng chứng mới')
     compose.add_argument('--as', dest='agent', required=True, choices=('claude', 'codex'))

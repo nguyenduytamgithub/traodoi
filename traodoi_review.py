@@ -29,6 +29,32 @@ Chỉ hoàn tất khi tất cả execution và review vòng hiện tại đạt;
 Quyết định legacy không có TRAODOI_TASK giữ review một lượt, không có quyền sửa tiếp."""
 
 
+EVIDENCE_GUIDANCE = """HỢP ĐỒNG evidence_v1 chỉ áp dụng CHỐT mới có review_contract này:
+Ghi JSON vào đúng *_SUBMISSION_FILE đã in; command đã đóng băng tự đọc JSON,
+không sửa command/decision/cycle/status/verdict/artifact-digest. JSON gồm artifacts
+(map claude/codex), verification_level (nguon/co_lap/runtime/da_cai), attach (mảng
+đường dẫn tệp tự kiểm; dùng cùng storage/SHA256 như --attach). Execution done chỉ
+khai artifact của mình. Git: type=git,path=checkout tuyệt đối,commit=full SHA,clean=true.
+Dirty/file/build: type=files,files=[{path:absolute,sha256:64-hex}, ...], khai đầy đủ mọi
+thay đổi liên quan trong phạm vi, không lấy một tệp đại diện che phần dirty/untracked.
+Review sao chép nguyên TRAODOI_REVIEW_ARTIFACTS là hợp đầy đủ executor vòng hiện tại.
+PASS tự kiểm lại đúng bản; có ít nhất một log/kết quả reviewer tự chạy được app sao lưu.
+Ngoài ba mục cấp cao, review phải có TỰ KIỂM, PHẢN VÍ DỤ, CHƯA CHỨNG MINH không rỗng.
+TỰ KIỂM nêu tiêu chí, tự đọc/chạy gì, bản nào, lệnh/kết quả và log/artifact đính kèm.
+PHẢN VÍ DỤ xét lỗi/dữ liệu cũ-hỏng/restart/tương thích và nơi khác cùng đọc/ghi;
+trả lời: ai khác cùng đọc/ghi dữ liệu đang dựa vào; hợp đồng môi trường đích nào
+bản giả không kiểm. Chỉ kiểm liên quan rủi ro; không áp dụng thì nêu ngắn lý do.
+CHƯA CHỨNG MINH phân biệt tiêu chí bắt buộc còn thiếu với giới hạn ngoài phạm vi,
+và cách kiểm đúng phần bắt buộc. Chỉ PASS đủ tiêu chí ở mức chủ giao; unit/source
+không thay runtime/bản đã cài. Mức là lời khai được hiển thị, validator không hiểu
+nội dung log hoặc bảo đảm kết luận đúng. Không tuyên bố khách nhận/đọc từ SENT.
+Đọc toàn bộ thay đổi/điểm tích hợp, SPEC có thể thiếu. Tái dùng bằng chứng còn đúng
+bản/không bị ảnh hưởng; không ép tìm lỗi, không ép sửa hoặc chạy lại mọi test.
+CẦN SỬA chỉ lỗi cụ thể, cách tái hiện, tiêu chí chưa đạt và cách kiểm lại. Quyết định
+iterative_v1 cũ không có review_contract tiếp tục nguyên lệnh/quy tắc cũ."""
+ITERATIVE_GUIDANCE += "\n" + EVIDENCE_GUIDANCE
+
+
 def iterative_state(events):
     """Fold the latest owner's iterative decision and its valid reports."""
     status, index = 'open', 0

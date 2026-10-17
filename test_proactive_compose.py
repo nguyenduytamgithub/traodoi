@@ -218,7 +218,9 @@ class ProactiveComposeTests(fixtures.TraoDoiCliTestCase):
         output = self.join(thread, 'claude').stdout
         self.assertIn('Đồng thuận #4', output)
         self.assertIn('chưa được chủ dự án CHỐT', output)
-        self.assertNotIn('_COMMAND=', output)
+        self.assertIn('TRAODOI_COMPOSE_COMMAND=', output)  # Informational request, never a POST grant.
+        for action in ('POST', 'ACK', 'REPORT', 'REVIEW'):
+            self.assertNotIn('TRAODOI_' + action + '_COMMAND=', output)
         self.assertFalse(traodoi.actionable_for(traodoi.fold(self.events(thread)), 'claude', 4))
         self.run_cli('decide', thread, '--by', 'user', '--assignee', 'none', '--text', 'Chốt.')
         self.join(thread, 'claude')

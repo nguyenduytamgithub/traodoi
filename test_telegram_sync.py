@@ -3,9 +3,29 @@ from traodoi_telegram_api import TelegramError
 import argparse
 from contextlib import redirect_stdout
 import io
+import hashlib
+import json
 
 
 class Sync(ControllerFixture):
+    def evidence_report(self, args):
+        # New owner decisions opt into evidence_v1. Mirror/export tests still
+        # submit real reports with an immutable fixture and independent log copy.
+        artifact=self.project/'report-artifact.txt'
+        artifact.write_text('export/mirror fixture',encoding='utf-8')
+        descriptor={'type':'files','files':[{'path':str(artifact.resolve()),
+            'sha256':hashlib.sha256(artifact.read_bytes()).hexdigest()}]}
+        data={'artifacts':{'codex':descriptor},'verification_level':'co_lap'}
+        if args.review:
+            log=self.project/'review-check.log'
+            log.write_text('Fixture identity and readback checked by reviewer',encoding='utf-8')
+            data['attach']=[str(log)]
+            args.text+='\nTỰ KIỂM: Đọc fixture và log đính kèm.\nPHẢN VÍ DỤ: Bên cùng đọc là export/mirror; hợp đồng runtime Telegram ngoài phạm vi cô lập.\nCHƯA CHỨNG MINH: Runtime ngoài phạm vi; các tiêu chí cô lập đã kiểm.'
+        submission=self.project/('submission-'+args.sender+'.json')
+        submission.write_text(json.dumps(data),encoding='utf-8')
+        args.submission_file=str(submission)
+        return core.cmd_report(args)
+
     def export_history(self):
         self.text('/history')
         self.button('Tải toàn bộ lịch sử (.txt)')
@@ -20,7 +40,7 @@ class Sync(ControllerFixture):
         OwnerActions(core).execute(req, confirmation=req['confirmation'])
         with redirect_stdout(io.StringIO()):
             for sender, review, verdict in [('codex', False, None), ('claude', True, 'pass')]:
-                core.cmd_report(argparse.Namespace(thread='test', sender=sender, status='done', decision_index=11,
+                self.evidence_report(argparse.Namespace(thread='test', sender=sender, status='done', decision_index=11,
                     review=review, cycle=1, verdict=verdict,
                     text=f'KẾT QUẢ: {sender}\nBẰNG CHỨNG: Kiểm thử\nCÒN VƯỚNG: Không', file=None))
         before = core._read_events('test')
@@ -136,11 +156,11 @@ class Sync(ControllerFixture):
         self.assertIn('Chờ báo cáo thực hiện', status())
         body = 'KẾT QUẢ: Đã kiểm\nBẰNG CHỨNG: Kiểm thử\nCÒN VƯỚNG: Không'
         with redirect_stdout(io.StringIO()):
-            core.cmd_report(argparse.Namespace(thread='test', sender='codex', status='done', decision_index=2,
+            self.evidence_report(argparse.Namespace(thread='test', sender='codex', status='done', decision_index=2,
                 review=False, cycle=1, verdict=None, text=body, file=None))
         self.assertIn('Chờ review', status())
         with redirect_stdout(io.StringIO()):
-            core.cmd_report(argparse.Namespace(thread='test', sender='claude', status='done', decision_index=2,
+            self.evidence_report(argparse.Namespace(thread='test', sender='claude', status='done', decision_index=2,
                 review=True, cycle=1, verdict='pass', text=body, file=None))
         output = status()
         self.assertIn('Đã có đủ báo cáo thực hiện và review đạt', output)
@@ -174,7 +194,7 @@ class Sync(ControllerFixture):
         body = 'KẾT QUẢ: Đã kiểm\nBẰNG CHỨNG: Kiểm thử\nCÒN VƯỚNG: Không'
         with redirect_stdout(io.StringIO()):
             for sender, review, verdict in [('codex', False, None), ('claude', True, 'pass')]:
-                core.cmd_report(argparse.Namespace(thread='test', sender=sender, status='done',
+                self.evidence_report(argparse.Namespace(thread='test', sender=sender, status='done',
                     decision_index=2, review=review, cycle=1, verdict=verdict, text=body, file=None))
         self.controller.sync_events(now=100)
         self.controller.sync_events(now=100)
@@ -201,10 +221,10 @@ class Sync(ControllerFixture):
         decision_index = len(core.fold(core._read_events('test'))['messages'])
         body = 'KẾT QUẢ: Đã kiểm\nBẰNG CHỨNG: Sự kiện thật\nCÒN VƯỚNG: Không'
         with redirect_stdout(io.StringIO()):
-            core.cmd_report(argparse.Namespace(thread='test', sender='codex', status='done',
+            self.evidence_report(argparse.Namespace(thread='test', sender='codex', status='done',
                 decision_index=decision_index, review=False, cycle=1, verdict=None,
                 text='Codex report\n' + body, file=None))
-            core.cmd_report(argparse.Namespace(thread='test', sender='claude', status='done',
+            self.evidence_report(argparse.Namespace(thread='test', sender='claude', status='done',
                 decision_index=decision_index, review=True, cycle=1, verdict='pass',
                 text='Claude review\n' + body, file=None))
         self.controller.sync_events(now=100)

@@ -253,14 +253,14 @@ class WorkReplacementTests(unittest.TestCase):
         ready = Path(self.temp.name) / "review-started"
         child = None
         real_append = traodoi._append
-        code = ("import argparse, pathlib, sys, traodoi\n"
+        code = ("import argparse, pathlib, sys, traodoi, traodoi_bridge\n"
                 "traodoi._set_bus(sys.argv[1])\n"
                 "real_lock=traodoi.session_lock\n"
                 "def observed_lock(paths, key):\n"
                 " holder=real_lock(paths, key)\n"
-                " if holder is None and 'thread-write:' in key: pathlib.Path(sys.argv[2]).touch()\n"
+                " if holder is None and ('thread-write:' in key or 'app-state:' in key): pathlib.Path(sys.argv[2]).touch()\n"
                 " return holder\n"
-                "traodoi.session_lock=observed_lock\n"
+                "traodoi.session_lock=traodoi_bridge.session_lock=observed_lock\n"
                 "traodoi.cmd_report(argparse.Namespace(thread='old',sender='claude',"
                 "status='done',decision_index=2,review=True,text='concurrent',file=None))")
         def interrupted_append(path, event):
@@ -272,7 +272,7 @@ class WorkReplacementTests(unittest.TestCase):
                 import time
                 deadline = time.monotonic() + 3
                 while not ready.exists() and time.monotonic() < deadline: time.sleep(.01)
-                self.assertTrue(ready.exists(), "review child did not wait on the actual history lock")
+                self.assertTrue(ready.exists(), "review child did not wait on the actual shared project/history lock")
                 self.assertIsNone(child.poll(), "review must wait for old history lock")
                 raise OSError("fixture interrupted replacement")
         try:

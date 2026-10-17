@@ -19,7 +19,8 @@ RUNTIME_FILES = ("traodoi.py", "traodoi_bridge.py", "traodoi_review.py", "traodo
                  "traodoi_brand.py", "traodoi_help.py", "traodoi_suffixes.py",
                  "traodoi_owner.py", "traodoi_telegram.py", "traodoi_telegram_api.py",
                  "traodoi_telegram_state.py", "traodoi_telegram_ui.py",
-                 "traodoi_attachments.py", "traodoi_clipboard.py", "traodoi_attachment_ui.py")
+                 "traodoi_attachments.py", "traodoi_clipboard.py", "traodoi_attachment_ui.py",
+                 "traodoi_review_contract.py", "traodoi_autonomy.py")
 CODEX_START = "<!-- TRAODOI_CONNECT_START -->"
 CODEX_END = "<!-- TRAODOI_CONNECT_END -->"
 
@@ -393,6 +394,38 @@ generated action, do not post or ack; only the explicit new-evidence compose rou
 above may request a proactive turn; do not poll, watch, schedule, or retry it. Do not report without its
 generated command. When no actionable metadata is emitted,
 finish the wake without a user-facing status.
+Project standing permission (new protocol; never inferred from legacy allow):
+Read TRAODOI_AUTONOMY=ON/OFF, revision and blocked for the exact canonical project
+from join/startup/resume/wake. When ON and unblocked and you hit a grounded blocker
+or have new evidence, proactively request the printed TRAODOI_COMPOSE_COMMAND;
+do not stay silent. Send evidence/limits with the generated file/POST command,
+then investigate read-only together. OFF revokes standing requests immediately;
+OFF then ON never revives an old grant. Owner STOP blocks until new owner activity
+or explicit ON. Chat/CHOT/closing a work item does not turn the project flag OFF.
+Compose uses existing open work, or one new read-only incident when none is open.
+Never replace/reopen old work, fake owner intent or treat discussion as execution.
+A new session can request diagnostics only: preserve primary binding, cursor,
+ownership and pending execution/review/rework; replies go to the primary sessions.
+Schedules/subagents/background wakes never auto-bind or take the receiving session.
+Keep the blocked portion safe and continue independent authorized work. Do not edit
+outside existing authority. These fences are metadata/instructions, not a filesystem
+sandbox. If the app/recipient is absent or stale, state what is missing; do not claim
+send, poll, repeat old evidence, retry uncertain sends or add a cron/watch workaround.
+For a new evidence_v1 decision only, write JSON to the generated *_SUBMISSION_FILE
+alongside the report body; frozen command consumes artifacts, verification_level
+(nguon/co_lap/runtime/da_cai) and attach paths without changing command arguments.
+Execution identifies its complete scoped artifact (clean git checkout/full SHA or
+complete file manifest+SHA256). Review uses the complete current-cycle executor map
+printed as TRAODOI_REVIEW_ARTIFACTS and frozen digest. PASS needs actual reviewer
+self-check log/result attached via existing attachment storage. Add nonempty TỰ KIỂM,
+PHẢN VÍ DỤ, CHƯA CHỨNG MINH to the three top-level report sections. Name own checks,
+commands/results/logs, peer writers/readers and target contracts mocks do not check.
+Review whole change/integration; SPEC may omit risks. Reuse unchanged valid evidence;
+do not invent findings or needless checks. Separate required missing proof from
+out-of-scope limits. PASS only at the owner-assigned level, never substitute source
+or unit tests for required runtime/install proof. No SENT-to-received/read claim.
+Validator checks identity/completeness and stored bytes, not reasoning quality.
+Old decisions without review_contract keep their original generated commands.
 {CODEX_END}"""
 
 

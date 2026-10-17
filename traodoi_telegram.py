@@ -147,7 +147,11 @@ class TelegramController:
 
     def _config(self):
         context = self._context()
-        self._emit('Cấu hình · ' + Path(context['project']).name, [
+        from traodoi_autonomy import read_policy
+        policy = read_policy(self.core.BUS, context['project'])
+        self._emit('Cấu hình · ' + Path(context['project']).name + '\nTự thảo luận dự án: ' + ('ON' if policy['enabled'] else 'OFF') + (' — DỪNG' if policy['blocked'] else ''), [
+            ('Bật tự thảo luận dự án', 'control', ['autonomy', True]),
+            ('Tắt tự thảo luận dự án', 'control', ['autonomy', False]),
             ('Dự án', 'projects', None),
             ('Trạng thái', 'status', None),
             ('Cho trao đổi', 'control', ['allow', True]), ('Dừng trao đổi', 'control', ['allow', False]),
@@ -653,6 +657,9 @@ class TelegramController:
             'Báo cáo rà soát' if event.get('report_type') == 'review' else 'Báo cáo thực hiện'}
         kind = event.get('kind')
         extras = []
+        label = self.core.review_result_label(event)
+        if label:
+            extras.append(label)
         if event.get('cycle') is not None:
             extras.append('Vòng ' + str(event['cycle']))
         if event.get('verdict'):

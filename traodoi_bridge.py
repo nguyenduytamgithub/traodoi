@@ -85,6 +85,7 @@ _BINDINGS_FIELDS = {"version", "last_project", "projects"}
 _SESSION_FIELDS = {"claude_session", "codex_session"}
 _STATE_THREAD_LOCKS_GUARD = threading.Lock()
 _STATE_THREAD_LOCKS = {}
+_STATE_TRANSACTION_DEPTH = threading.local()
 def _project(path):
     return Path(os.path.normcase(str(Path(path).expanduser().resolve(strict=False))))
 def _current_project(path):
@@ -194,7 +195,7 @@ def _read_app(paths, project=None):
                 and str(_project(legacy["project"])) == canonical):
             state = legacy
     heartbeat = state.get("heartbeat_at")
-    invalid = state and (set(state) != _APP_FIELDS or isinstance(heartbeat, bool)
+    invalid = state and ((not _APP_FIELDS.issubset(state) or bool(set(state) - _APP_FIELDS - {"binding_revision", "incident_pending"})) or ("binding_revision" in state and (type(state["binding_revision"]) is not int or state["binding_revision"] < 0)) or ("incident_pending" in state and (not isinstance(state["incident_pending"], str) or not state["incident_pending"])) or isinstance(heartbeat, bool)
         or not isinstance(heartbeat, (int, float))
         or not isinstance(state.get("project"), str)
         or str(_project(state.get("project"))) != canonical
@@ -218,14 +219,23 @@ def _project_state_transaction(paths, project):
     with _STATE_THREAD_LOCKS_GUARD:
         thread_lock = _STATE_THREAD_LOCKS.setdefault(key, threading.RLock())
     with thread_lock:
+        depths = getattr(_STATE_TRANSACTION_DEPTH, "keys", None)
+        if depths is None:
+            depths = _STATE_TRANSACTION_DEPTH.keys = set()
+        depth_key = (str(paths.home.resolve()), key)
+        if depth_key in depths:
+            yield canonical
+            return
         holder = None
         while holder is None:
             holder = session_lock(paths, key)
             if holder is None:
                 time.sleep(0.01)
+        depths.add(depth_key)
         try:
             yield canonical
         finally:
+            depths.remove(depth_key)
             holder.close()
 
 
@@ -235,11 +245,21 @@ def touch_app(paths, project, channel, *, pid=None, now=None):
         current = _read_app(paths, canonical)
         bindings = _read_bindings(paths)
         app_pid = os.getpid() if pid is None else pid
+        pending = current.get("incident_pending")
+        retain_pending = False
+        if pending and pending != channel:
+            events = _channel_events(paths, pending)
+            statuses = [event["status"] for event in events if event.get("kind") == "meta_update" and "status" in event]
+            if (events and events[0].get("project") == canonical and (not statuses or statuses[-1] != "closed")):
+                channel = pending
+                retain_pending = True
         remembered = bindings["projects"].get(canonical, {})
         state = {"pid": app_pid, "heartbeat_at": time.time() if now is None else now,
                  "project": canonical, "channel": channel,
                  "claude_session": current.get("claude_session", remembered.get("claude_session")),
-                 "codex_session": current.get("codex_session", remembered.get("codex_session"))}
+                 "codex_session": current.get("codex_session", remembered.get("codex_session")),
+                 **({"binding_revision": current["binding_revision"]} if "binding_revision" in current else {}),
+                 **({"incident_pending": pending} if retain_pending else {})}
         _remember_binding(paths, canonical, state["claude_session"], state["codex_session"])
         write_mapping_atomic(paths.app_file(canonical), state)
     return state
@@ -277,6 +297,7 @@ def bind_session(paths, agent, project, session, *, now=None, return_changed=Fal
         changed = state.get(session_key) != session
         state["project"] = canonical
         state[session_key] = session
+        state["binding_revision"] = state.get("binding_revision", 0) + 1
         if agent == 'claude':
             if submitted_ns is not None:
                 write_mapping_atomic(handover_file, dict(session=session, submitted_ns=submitted_ns, kind='human'))
@@ -810,6 +831,21 @@ def resolve_codex_executable(*, local_app_data=None, which=shutil.which):
     base = Path(local_app_data or os.environ.get("LOCALAPPDATA", "")) / "OpenAI/Codex/bin"
     candidates = [path for path in base.glob("*/codex.exe") if path.is_file()]
     return str(max(candidates, key=lambda path: path.stat().st_mtime)) if candidates else None
+
+def _autonomy_wake_context(paths, project, agent, session):
+    # Late import avoids an import cycle; pass home explicitly for embedded callers.
+    from traodoi_autonomy import read_policy, policy_banner
+    from types import SimpleNamespace
+    import traodoi
+    command = traodoi._shell_command([*traodoi._reply_command_prefix(SimpleNamespace()), '--home', str(paths.home), 'compose',
+        '--as', agent, '--project', canonical_project(project), '--session', session])
+    return (policy_banner(read_policy(paths.home, project), command)
+        + '\nTRAODOI_COMPOSE_COMMAND=' + command + '\n'
+        + 'When blocked with grounded evidence and policy ON/unblocked, proactively request read-only '
+          'discussion; do not remain silent. Preserve independent authorized work. OFF refuses standing '
+          'requests. Never auto-bind from heartbeat/schedule/subagent. New sessions request diagnostics '
+          'only, never execution/review/rework authority; metadata is not a filesystem sandbox.')
+
 def queue_codex_once(paths, project, *, after=0, attempted=0, executable=None,
                      runner=subprocess.Popen):
     try:
@@ -869,6 +905,7 @@ def queue_codex_once(paths, project, *, after=0, attempted=0, executable=None,
                     "execution authority or chat. Do not POST or ACK instead of a review. "
                     "Without TRAODOI_TASK, a saved review of either status consumes the one result. "
                     + ITERATIVE_GUIDANCE + "\n" +
+                    _autonomy_wake_context(paths, project, "codex", state["codex_session"]) + "\n" +
                     "Only claim a review saved after exit code 0 and matching "
                     "TRAODOI_REPORT_SAVED including decision, sender, status and review type. "
                     "If trusted reply metadata "
