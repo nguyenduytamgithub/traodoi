@@ -5,9 +5,12 @@ import re
 import sys
 from traodoi_brand import DISPLAY_NAME
 
-VERSION = "2.1.1"
-RELEASE_DATE = "2026-10-14"
+VERSION = "2.2.0"
+RELEASE_DATE = "2026-10-17"
 RELEASE_NOTES = (
+    'CHỐT mới khóa bản bàn giao và bằng chứng tự kiểm của review; PASS khai mức nguồn, cô lập, runtime hoặc đã cài và giữ rõ giới hạn.',
+    'TỰ THẢO LUẬN là quyền bền theo dự án do chủ bật/tắt; agent xin điều tra chỉ đọc khi gặp vướng, không tự nhận quyền sửa hoặc triển khai.',
+    'Phiên mới, resume và tác vụ định kỳ nhận trạng thái cùng lệnh đúng dự án; phiên phụ không giành kết nối hoặc quyền CHỐT của phiên chính.',
     'Bỏ giới hạn lượt ở mọi trao đổi đã được chủ cho phép; không tự dừng hoặc chuyển sang chờ chốt vì đếm lượt.',
     'Việc cũ bị dừng riêng bởi trần lượt được đọc tiếp theo chính sách không giới hạn, giữ nguyên dữ liệu lịch sử.',
     'Bỏ nút Thêm 3 lượt trên máy tính và Telegram; tham số giới hạn cũ không còn tác dụng.',

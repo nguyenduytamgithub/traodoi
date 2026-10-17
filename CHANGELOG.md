@@ -1,5 +1,12 @@
 # Thay đổi phiên bản
 
+## 2.2.0 — 2026-10-17
+
+- CHỐT mới bổ sung hợp đồng review: định danh đủ bản bàn giao của mọi executor trong vòng hiện tại, kiểm lại artifact khi PASS, ba mục tự kiểm/phản ví dụ/giới hạn và ít nhất một bằng chứng đính kèm đã lưu độc lập. Mức xác minh khai rõ nguồn, cô lập, runtime hoặc đã cài; validator không thay đánh giá nội dung của reviewer.
+- Công tắc TỰ THẢO LUẬN theo dự án mặc định OFF, chỉ chủ đổi; revision thu hồi grant khi tắt hoặc dừng. Khi được bật, agent có vướng mắc/bằng chứng mới xin điều tra chỉ đọc trong việc hiện tại hoặc một thảo luận mới nếu việc trước đã đóng. Không thay CHỐT/report đang nợ, không cấp quyền sửa hoặc triển khai.
+- Trạng thái và lệnh cụ thể xuất hiện trong hướng dẫn cài Codex, context Claude, join và wake. Phiên phụ chỉ gửi yêu cầu hẹp, giữ binding/cursor/ownership phiên chính; không auto-bind từ lịch hoặc subagent.
+- Giữ tương thích lịch sử, quyết định và lệnh đã sinh trước nâng cấp; không suy ra quyền chủ động từ allow legacy.
+
 ## 2.1.1 — 2026-10-14
 
 - Bỏ mọi trần số lượt trong trao đổi đã được chủ cho phép, gồm phản biện thủ công cũ, quyền trả lời, compose, read/join và thông báo gửi. Không tự chuyển việc sang chờ chốt vì hết lượt.
