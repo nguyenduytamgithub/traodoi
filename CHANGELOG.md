@@ -1,5 +1,15 @@
 # Thay đổi phiên bản
 
+## 3.0.0 — 2026-10-21 (macOS)
+
+- Dòng macOS đầu tiên, tách khỏi Windows 2.x.x, xây từ working tree 2.2.4 (import `1c44203`, base `dd4f56a`). Cài bằng `INSTALL-MAC.command` / `install_mac.py`, chạy từ mã nguồn bằng Python.org 3.14 + Tk 9 và mở từ ứng dụng trong `~/Applications`.
+- Khóa phiên dùng `fcntl.flock` (độc quyền theo handle như Windows); định danh dự án theo đúng tên lưu trên đĩa qua `F_GETPATH`, đường dẫn khác hoa thường trên APFS không tách kênh.
+- Đính kèm chấp nhận tệp dưới TMPDIR (`/var` → `/private/var`), vẫn chặn symlink do người dùng tạo.
+- Tìm Codex CLI trong ChatGPT.app; hướng dẫn và lệnh sinh sẵn cho agent dùng POSIX shell.
+- Token Telegram lưu trong Keychain qua Security.framework; clipboard ảnh và tệp đọc từ AppKit (Command+V).
+- Phục hồi cửa sổ cũ kiểm image tiến trình (libproc) và đúng `traodoi.py view` của bản cài trước khi gửi SIGTERM.
+- Bộ test có runner đóng stdin, watchdog cho từng test; các test riêng của bộ cài và EXE Windows được đánh dấu Windows-only kèm lý do.
+
 ## 2.2.4 — 2026-10-19
 
 - File nháp POST/đồng thuận và REPORT/review mới tách theo session nguồn; file và lệnh báo cáo đã cấp giữ nguyên.
