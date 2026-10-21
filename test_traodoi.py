@@ -140,7 +140,9 @@ class TraoDoiGovernanceTests(unittest.TestCase):
 
     def test_default_home_is_user_traodoi_not_local_app_data(self):
         env = self.env.copy(); env.pop("TRAODOI_HOME", None)
-        env.update(USERPROFILE=str(self.home / "User"), LOCALAPPDATA=str(self.home / "ignored"))
+        # The user profile is USERPROFILE on Windows and HOME on POSIX.
+        env.update(USERPROFILE=str(self.home / "User"), HOME=str(self.home / "User"),
+                   LOCALAPPDATA=str(self.home / "ignored"))
         result = subprocess.run([sys.executable, "-c", "import traodoi; print(traodoi.BUS)"],
             cwd=self.script.parent, env=env, capture_output=True, text=True,
             encoding="utf-8", check=True)
@@ -301,6 +303,43 @@ class TraoDoiGovernanceTests(unittest.TestCase):
                 self.assertFalse(ok)
                 self.assertEqual([], terminated)
 
+    @unittest.skipUnless(sys.platform == "darwin", "macOS process identity")
+    def test_macos_owner_needs_live_image_and_this_apps_view_command(self):
+        project = self.home / "mac-owner"; project.mkdir()
+        paths = RuntimePaths(self.home / "mac-owner-bus")
+        image = traodoi.process_image_path(os.getpid())
+        self.assertTrue(Path(image).is_absolute() and Path(image).exists(), image)
+        owner = traodoi.write_project_window_owner(
+            paths, project, instance_id="mac-old", pid=4242, executable=image, now=100)
+        script = str(Path(traodoi.__file__).resolve())
+        good = f"{image} {script} --home /x view --project {project}"
+        cases = (
+            (image, good, True, "same image and this app's view"),
+            (image, f"{image} {script} --home /x join", False, "not the GUI view"),
+            (image, f"{image} /other/traodoi.py --home /x view", False, "another install"),
+            ("/usr/bin/python3", good, False, "live image mismatch"),
+        )
+        for live_image, command, expected, label in cases:
+            with self.subTest(label=label):
+                terminated = []
+                ok, reason = traodoi.terminate_project_window_owner(
+                    paths, project, owner,
+                    process_image=lambda _pid, value=live_image: value,
+                    process_command=lambda _pid, value=command: value,
+                    terminator=lambda pid: terminated.append(pid) or True)
+                self.assertEqual(expected, ok, reason)
+                self.assertEqual([4242] if expected else [], terminated)
+
+    @unittest.skipUnless(os.name != "nt", "POSIX terminate")
+    def test_posix_terminate_stops_only_the_given_child_and_waits(self):
+        child = subprocess.Popen(["sleep", "30"], stdin=subprocess.DEVNULL)
+        self.addCleanup(lambda: child.poll() is None and child.kill())
+        self.assertIn(Path("sleep").name, traodoi.process_command(child.pid))
+        self.assertTrue(traodoi.terminate_process(child.pid))
+        self.assertIsNotNone(child.wait(timeout=5))
+        with self.assertRaises(OSError):
+            traodoi.terminate_process(child.pid)
+
     def test_focus_recovery_waits_for_ack_and_requires_operator_click(self):
         project = self.home / "focus-recovery"; project.mkdir()
         paths = RuntimePaths(self.home / "focus-recovery-bus")
@@ -356,6 +395,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             show_error=lambda message: self.fail(message),
             process_image=lambda _pid: executable,
             terminator=lambda pid: order.append(("terminate", pid)) or True,
+            process_command=lambda _pid: f"{executable} {Path(traodoi.__file__).resolve()} view",
             instance_id_factory=lambda: "new-owner",
         )
 
@@ -1178,11 +1218,14 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             if line.startswith("TRAODOI_POST_COMMAND=")
         )
         for expected in (
-            str(self.script.resolve()), str(self.home.resolve()),
-            "codex-reply-debt", "--from codex", "--file",
+            str(self.script.resolve()), "codex-reply-debt", "--from codex", "--file",
         ):
             with self.subTest(expected=expected):
                 self.assertIn(expected, command_source(post_line))
+        # --home keeps the spelling it was given (macOS temp dirs sit under the
+        # /var -> /private/var system link, so resolve() can differ).
+        self.assertTrue(str(self.home) in command_source(post_line)
+                        or str(self.home.resolve()) in command_source(post_line))
 
     def test_join_delivers_once_then_commits_cursor_and_uses_exe_post_prefix(self):
         self.direct_thread("pty-delivery", self.home, text="tin can hien trong PTY")

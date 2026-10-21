@@ -2974,9 +2974,73 @@ def terminate_windows_process(pid):
         kernel32.CloseHandle(handle)
 
 
+def _darwin_process_image(pid):
+    import ctypes
+    libproc = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+    libproc.proc_pidpath.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
+    libproc.proc_pidpath.restype = ctypes.c_int
+    buffer = ctypes.create_string_buffer(4096)  # PROC_PIDPATHINFO_MAXSIZE
+    size = libproc.proc_pidpath(int(pid), buffer, len(buffer))
+    if size <= 0:
+        raise OSError(ctypes.get_errno(), "Không đọc được file tiến trình cửa sổ cũ")
+    return os.fsdecode(buffer.raw[:size])
+
+
+def process_image_path(pid):
+    """Executable image of a running process (Windows: full image name)."""
+    if os.name == "nt":
+        return windows_process_image(pid)
+    if sys.platform == "darwin":
+        return _darwin_process_image(pid)
+    raise OSError("Chưa hỗ trợ xác minh tiến trình cửa sổ trên hệ điều hành này")
+
+
+def process_command(pid):
+    """Full command line of a process, for checking it is this app's GUI view."""
+    if os.name == "nt":
+        raise OSError("Windows xác minh cửa sổ bằng TraoDoi-GUI.exe")
+    result = subprocess.run(["/bin/ps", "-ww", "-o", "command=", "-p", str(int(pid))],
+                            stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                            encoding="utf-8", errors="replace", timeout=5)
+    if result.returncode != 0 or not result.stdout.strip():
+        raise OSError("Không đọc được dòng lệnh của tiến trình cửa sổ cũ")
+    return result.stdout.strip()
+
+
+def terminate_process(pid, *, timeout=3.0):
+    """Stop one process and report whether it is gone (False: still running)."""
+    if os.name == "nt":
+        return terminate_windows_process(pid)
+    import signal
+    try:
+        os.kill(int(pid), signal.SIGTERM)
+    except ProcessLookupError as exc:
+        raise OSError(exc.errno, "Tiến trình cửa sổ cũ không còn để đóng") from exc
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            finished, _status = os.waitpid(int(pid), os.WNOHANG)
+            if finished:
+                return True
+        except ChildProcessError:
+            pass  # Not our child: poll existence instead.
+        try:
+            os.kill(int(pid), 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def _owner_runs_this_view(command):
+    script = str(Path(__file__).resolve())
+    return script in command and " view" in command[command.index(script) + len(script):]
+
+
 def terminate_project_window_owner(paths, project, expected_owner, *,
-                                   process_image=windows_process_image,
-                                   terminator=terminate_windows_process):
+                                   process_image=process_image_path,
+                                   terminator=terminate_process,
+                                   process_command=process_command):
     try:
         current = read_project_window_owner(paths, project)
     except (InvalidStateError, OSError, json.JSONDecodeError) as exc:
@@ -2987,7 +3051,7 @@ def terminate_project_window_owner(paths, project, expected_owner, *,
     if any(current.get(field) != expected_owner.get(field) for field in identity_fields):
         return False, "Owner cửa sổ đã thay đổi; không đóng tiến trình."
     expected_executable = _canonical_executable(current["executable"])
-    if Path(expected_executable).name.casefold() != "traodoi-gui.exe":
+    if os.name == "nt" and Path(expected_executable).name.casefold() != "traodoi-gui.exe":
         return False, "Owner không phải TraoDoi-GUI.exe; không đóng tiến trình."
     try:
         live_executable = process_image(current["pid"])
@@ -2995,6 +3059,15 @@ def terminate_project_window_owner(paths, project, expected_owner, *,
         return False, f"Không xác minh được tiến trình cửa sổ cũ: {exc}"
     if _canonical_executable(live_executable) != expected_executable:
         return False, "File tiến trình đang chạy không khớp owner; không đóng tiến trình."
+    if os.name != "nt":
+        # macOS runs the GUI under the shared Python image, so the PID must
+        # also be running this installation's traodoi.py view.
+        try:
+            command = process_command(current["pid"])
+        except OSError as exc:
+            return False, f"Không xác minh được dòng lệnh cửa sổ cũ: {exc}"
+        if not _owner_runs_this_view(command):
+            return False, "Tiến trình không phải cửa sổ TraoDoi của bản cài này; không đóng."
     try:
         if not terminator(current["pid"]):
             return False, "Tiến trình cửa sổ cũ chưa dừng; không nhận khóa dự án."
@@ -3006,8 +3079,9 @@ def terminate_project_window_owner(paths, project, expected_owner, *,
 def claim_project_window(paths, project, *, pid, executable, confirm_recovery,
                          show_error, lock_factory=project_window_lock,
                          ack_waiter=wait_for_project_focus_ack,
-                         process_image=windows_process_image,
-                         terminator=terminate_windows_process,
+                         process_image=process_image_path,
+                         terminator=terminate_process,
+                         process_command=process_command,
                          instance_id_factory=None, focus_timeout=3.0,
                          release_timeout=3.0, sleeper=time.sleep,
                          monotonic=time.monotonic):
@@ -3034,7 +3108,7 @@ def claim_project_window(paths, project, *, pid, executable, confirm_recovery,
             return None
         stopped, reason = terminate_project_window_owner(
             paths, project, owner, process_image=process_image,
-            terminator=terminator,
+            terminator=terminator, process_command=process_command,
         )
         if not stopped:
             show_error(reason)
@@ -3123,8 +3197,11 @@ def cmd_view(args):
         if not project:
             root.destroy()
             return 0
+        # macOS: record the live image (Python.app), which is what a later
+        # window sees through proc_pidpath; sys.executable is the bin/ stub.
         claimed = claim_project_window(
-            bridge_paths, project, pid=os.getpid(), executable=sys.executable,
+            bridge_paths, project, pid=os.getpid(),
+            executable=sys.executable if os.name == "nt" else process_image_path(os.getpid()),
             confirm_recovery=lambda owner: messagebox.askyesno(
                 "Cửa sổ cũ không phản hồi",
                 "Cửa sổ TraoDoi đang giữ dự án không xác nhận yêu cầu mở lại.\n\n"
