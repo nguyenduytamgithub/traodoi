@@ -16,6 +16,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 TIMEOUT = float(os.environ.get("TRAODOI_TEST_TIMEOUT", "120"))
 WATCHDOG_EXIT = 3
+# Tests patch time.monotonic/time.sleep; the watchdog keeps the real clock.
+_CLOCK = time.monotonic
 
 
 class _Watchdog:
@@ -24,11 +26,12 @@ class _Watchdog:
         self.current = None
         self.deadline = None
         self.lock = threading.Lock()
+        self.tick = threading.Event()
         threading.Thread(target=self._run, name="test-watchdog", daemon=True).start()
 
     def start(self, test_id):
         with self.lock:
-            self.current, self.deadline = test_id, time.monotonic() + self.timeout
+            self.current, self.deadline = test_id, _CLOCK() + self.timeout
 
     def stop(self):
         with self.lock:
@@ -36,9 +39,9 @@ class _Watchdog:
 
     def _run(self):
         while True:
-            time.sleep(0.5)
+            self.tick.wait(0.5)
             with self.lock:
-                expired = self.deadline is not None and time.monotonic() > self.deadline
+                expired = self.deadline is not None and _CLOCK() > self.deadline
                 test_id = self.current
             if expired:
                 sys.stderr.write(f"\nWATCHDOG: {test_id} exceeded {self.timeout:g}s\n")

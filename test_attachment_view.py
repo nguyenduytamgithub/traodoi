@@ -3,6 +3,7 @@ import argparse
 import base64
 import contextlib
 import io
+import sys
 import tkinter as tk
 from unittest.mock import patch
 
@@ -139,7 +140,9 @@ class AttachmentViewTests(TraoDoiCliTestCase):
             root.update()
             self.assertIs(root.focus_get(), say)
             with patch('traodoi_clipboard.clipboard_payload', return_value=('image', PNG)):
-                say.event_generate('<Control-KeyPress-v>')
+                # The physical paste key: Command+V on macOS, Ctrl+V elsewhere.
+                say.event_generate('<Command-KeyPress-v>' if sys.platform == 'darwin'
+                                   else '<Control-KeyPress-v>')
                 root.update()
             record, = chat.records()
             self.assertEqual(PNG, resolve_attachment(self.home, record).read_bytes())

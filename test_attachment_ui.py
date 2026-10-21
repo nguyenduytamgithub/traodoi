@@ -2,6 +2,7 @@
 import base64
 import importlib
 from pathlib import Path
+import sys
 import tempfile
 import tkinter as tk
 from tkinter import ttk
@@ -176,7 +177,9 @@ class AttachmentControlsTests(unittest.TestCase):
     def test_virtual_paste_imports_image_once_and_prevents_class_paste(self):
         self.text.insert('1.0', 'draft')
         self.assertTrue(self.text.bind('<<Paste>>'))
-        self.assertIn('<Control-Key-v>', self.text.event_info('<<Paste>>'))
+        # Tk maps the platform paste key to <<Paste>>: Command+V on macOS.
+        physical = '<Mod1-Key-v>' if sys.platform == 'darwin' else '<Control-Key-v>'
+        self.assertIn(physical, self.text.event_info('<<Paste>>'))
         # A single virtual binding handles physical Ctrl+V and context-menu paste.
         self.assertFalse(self.text.bind('<Control-v>'))
         with patch('traodoi_clipboard.clipboard_payload', return_value=('image', PNG)):

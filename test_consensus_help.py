@@ -1,3 +1,4 @@
+import os
 import unittest
 import traodoi
 
@@ -17,7 +18,7 @@ class ConsensusHelpTests(unittest.TestCase):
 
     def test_banner_explains_shell_and_consensus_format(self):
         banner = traodoi.context_banner(traodoi.fold([]))
-        self.assertIn('EncodedCommand', banner)
+        self.assertIn('EncodedCommand' if os.name == 'nt' else 'POSIX shell', banner)
         self.assertIn('không tự đổi cú pháp', banner)
         self.assert_help(banner)
 
