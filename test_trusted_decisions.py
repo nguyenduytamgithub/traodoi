@@ -57,6 +57,8 @@ class TrustedDecisionTests(unittest.TestCase):
         traodoi.bind_session(paths, 'claude', self.home, 'claude-1')
 
     def cli(self, *args, writer=None):
+        from test_session_fixture import session_args
+        args = session_args(self.home, args)
         out = io.StringIO()
         with redirect_stdout(out):
             traodoi.main(['--home', str(self.home), *args], output_writer=writer)
@@ -95,7 +97,7 @@ class TrustedDecisionTests(unittest.TestCase):
                     '--session', agent + '-1', '--bind')
         else:
             args = (route, '--for', agent, '--project', str(self.home))
-            if route == 'read':
+            if route in ('read', 'next'):
                 args += ('--session', agent + '-1')
             if route == 'next':
                 args += ('--timeout', '1')
@@ -513,7 +515,7 @@ class TrustedDecisionTests(unittest.TestCase):
              patch('sys.stderr', Mock(write=Mock(side_effect=OSError('PTY failed')))), \
              redirect_stdout(io.StringIO()), self.assertRaisesRegex(OSError, 'PTY failed'):
             traodoi_exe.main(['--home', str(self.home), 'next', '--for', 'codex',
-                              '--project', str(self.home), '--timeout', '1'])
+                              '--project', str(self.home), '--session', 'codex-1', '--timeout', '1'])
         self.assertNotIn('work', traodoi._load_cursor('codex'))
 
     def test_compiled_hook_cannot_ack_decision_in_an_intermediate_buffer(self):

@@ -5,9 +5,19 @@ import re
 import sys
 from traodoi_brand import DISPLAY_NAME
 
-VERSION = "2.2.0"
-RELEASE_DATE = "2026-10-17"
+VERSION = "2.2.4"
+RELEASE_DATE = "2026-10-19"
 RELEASE_NOTES = (
+    'Tách file nháp theo phiên nguồn; POST, đồng thuận và ACK kiểm binding đã lưu, từ chối lệnh của phiên cũ sau chuyển kết nối.',
+    'Lệnh trả lời thiếu session báo rõ chưa lưu và cần join lại; mốc đã trả lời hoặc xác nhận được báo đúng lý do.',
+    'Heartbeat cũ hoặc đổi việc đang xem không thu hồi quyền phiên đã gắn; report một chiều và compose chẩn đoán giữ hợp đồng riêng.',
+    'Launcher Windows chờ đúng EXE GUI và trả nguyên mã lỗi khi POST/report bị từ chối; chạy nguyên lệnh từ PowerShell hoặc Git Bash.',
+    'Giữ thời gian chính xác cho POST chủ động và từ chối cấp lượt từ tin chủ cùng giây chưa chứng minh mới hơn bản ghi cũ; tin đến sau POST chính xác vẫn có đúng một lượt.',
+    'Kiểm báo cáo bằng cùng file và mốc đã khóa trước khi nộp; lỗi định dạng báo rõ chưa lưu, không tiêu thụ lượt review.',
+    'Lượt trực tiếp mới của chủ được xác minh trong Claude/Codex cấp lại đúng một lượt thảo luận chỉ đọc; giữ chống trùng, STOP/OFF và phân công cũ.',
+    'Phiên mới trong worktree nhận đúng quyền TỰ THẢO LUẬN của app duy nhất cùng repository và xin chẩn đoán chỉ đọc, giữ nguyên phiên nhận tin chính.',
+    'Context đồng bộ cho subagent tách nguồn chẩn đoán khỏi phiên cha; không bind, nhận CHỐT hoặc mở listener thay phiên chính.',
+    'Report evidence bị từ chối dọn đúng bản sao đính kèm vừa tạo, giữ nguyên tệp đã lưu và lịch sử báo cáo.',
     'CHỐT mới khóa bản bàn giao và bằng chứng tự kiểm của review; PASS khai mức nguồn, cô lập, runtime hoặc đã cài và giữ rõ giới hạn.',
     'TỰ THẢO LUẬN là quyền bền theo dự án do chủ bật/tắt; agent xin điều tra chỉ đọc khi gặp vướng, không tự nhận quyền sửa hoặc triển khai.',
     'Phiên mới, resume và tác vụ định kỳ nhận trạng thái cùng lệnh đúng dự án; phiên phụ không giành kết nối hoặc quyền CHỐT của phiên chính.',

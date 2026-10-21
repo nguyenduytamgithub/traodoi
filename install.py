@@ -280,7 +280,10 @@ a new SHA or measurements within the authorized scope, you may explicitly reques
 one proactive turn: use the same executable and --home as join, replace join with
 compose, keep --as/--project/--session, and omit --auto-bind and --bind. Compose checks the existing
 live binding and owner permission; it never binds another session. Each agent gets
-one proactive POST until an owner/counterpart message arrives. Write its generated
+one proactive POST until an owner/counterpart message arrives. Under project ON,
+a fresh human turn verified from the native Claude/Codex transcript also replenishes
+exactly one read-only turn; repeated reads/background wakes do not. Never use
+owner-only `new` as a fallback for a denied compose. Write its generated
 TRAODOI_REPLY_FILE and run its TRAODOI_POST_COMMAND unchanged once. It preserves a
 frozen snapshot and grants no execution, CHOT, REWORK or automatic review. Do not
 substitute it for an assigned REPORT/review, repeat old evidence, poll for a turn,
@@ -341,6 +344,12 @@ A reviewer may inspect and report but may
 edit only work separately assigned by the CHỐT. A repair execution opens a
 fresh review; a prior cycle's pass cannot accept the changed result. If a
 material blocker or disagreement has no remaining check, report needs_user.
+If a generated *_CHECK_COMMAND is present, write the matching body/JSON files and
+run that read-only check first. TRAODOI_REPORT_CHECKED ready=true/saved=false is not
+a saved report. Correct files and recheck if needed; send with the paired original
+report command once only after the check passes. A real rejected/uncertain send is
+still not automatically retriable. Each required heading needs its own direct
+content before the next heading, even when the next heading looks like a subsection.
 For every iterative execution or review report, write three non-empty top-level
 sections: KẾT QUẢ (work/review and criteria), BẰNG CHỨNG (real artifact and checks,
 including what remains unverified), and CÒN VƯỚNG (specific issue or "Không còn

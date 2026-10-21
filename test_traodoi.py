@@ -35,6 +35,8 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         traodoi._set_bus(self.home)
 
     def run_cli(self, *args, success=True):
+        from test_session_fixture import session_args
+        args = session_args(self.home, args)
         result = subprocess.run(
             [sys.executable, str(self.script), *args],
             cwd=self.script.parent,
@@ -48,6 +50,19 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         if not success and result.returncode == 0:
             self.fail("Lenh le ra phai bi tu choi: " + result.stdout)
         return result
+
+    def post(self, args):
+        from test_session_fixture import session_args
+        if args.sender in ('claude', 'codex'):
+            argv = session_args(self.home, ['post', args.thread, '--from', args.sender])
+            args.session = argv[argv.index('--session') + 1]
+        return traodoi.cmd_post(args)
+
+    def next(self, args):
+        from test_session_fixture import session_args
+        argv = session_args(self.home, ['next', '--for', args.agent, '--project', args.project])
+        args.session = argv[argv.index('--session') + 1]
+        return traodoi.cmd_next(args)
 
     @unittest.skipUnless(sys.platform == 'win32', 'Real Windows Tk layout')
     def test_minimum_window_keeps_all_action_buttons_visible(self):
@@ -196,7 +211,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
                 max_rounds=None, decider=None, debate=False, text="first",
                 file=None, project=str(project_a), from_gui=True,
             ))
-            traodoi.cmd_post(argparse.Namespace(
+            self.post(argparse.Namespace(
                 thread="post-context", sender="user", agree=False,
                 text="second", file=None,
             ))
@@ -412,13 +427,13 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         self.assertFalse((self.home / "cursors" / "codex.json").exists())
         traodoi._save_cursor("codex", {"a-one": 1, "a-two": 1})
 
-        traodoi.cmd_post(argparse.Namespace(
+        self.post(argparse.Namespace(
             thread="a-two", sender="user", agree=False,
             text="next-a", file=None,
         ))
         next_output = io.StringIO()
         with redirect_stdout(next_output):
-            traodoi.cmd_next(argparse.Namespace(
+            self.next(argparse.Namespace(
                 agent="codex", project=str(project_a), interval=0,
                 timeout=1, quiet=True,
             ))
@@ -453,7 +468,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
 
         create_thread("attention-user", projects["attention-user"], debate=False)
         for text in ("Bo sung thu nhat", "Bo sung thu hai"):
-            traodoi.cmd_post(argparse.Namespace(
+            self.post(argparse.Namespace(
                 thread="attention-user", sender="user", agree=False,
                 text=text, file=None,
             ))
@@ -461,15 +476,15 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         for thread_id in ("attention-debate", "attention-unread"):
             project = projects[thread_id]
             create_thread(thread_id, project, debate=thread_id == "attention-debate")
-            traodoi.cmd_post(argparse.Namespace(
+            self.post(argparse.Namespace(
                 thread=thread_id, sender="claude", agree=False,
                 reply_through=1, text="Claude tra loi chu du an", file=None,
             ))
-            traodoi.cmd_post(argparse.Namespace(
+            self.post(argparse.Namespace(
                 thread=thread_id, sender="codex", agree=False,
                 reply_through=1, text="Codex den sau snapshot cua Claude", file=None,
             ))
-        traodoi.cmd_post(argparse.Namespace(
+        self.post(argparse.Namespace(
             thread="attention-debate", sender="codex", agree=False,
             reply_through=3, text="Codex bo sung them mot tin", file=None,
         ))
@@ -544,7 +559,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
 
         self.direct_thread("join-idle", self.home, text="Can hai agent tra loi")
         for sender in ("claude", "codex"):
-            traodoi.cmd_post(argparse.Namespace(
+            self.post(argparse.Namespace(
                 thread="join-idle", sender=sender, agree=False,
                 reply_through=1, text=f"{sender} da tra loi", file=None,
             ))
@@ -567,7 +582,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             text="Giao cho Claude", file=None,
         ))
 
-        traodoi.cmd_next(argparse.Namespace(
+        self.next(argparse.Namespace(
             agent="codex", project=str(other_project), interval=0,
             timeout=1, quiet=True,
         ))
@@ -583,7 +598,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             text="Lam theo quyet dinh", file=None,
         ))
 
-        traodoi.cmd_next(argparse.Namespace(
+        self.next(argparse.Namespace(
             agent="codex", project=str(project), interval=0,
             timeout=1, quiet=True,
         ))
@@ -599,7 +614,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         traodoi._save_cursor("claude", {"next-reply-debt": 1})
         delivered = []
 
-        traodoi.cmd_next(argparse.Namespace(
+        self.next(argparse.Namespace(
             agent="claude", project=str(project), interval=0,
             timeout=1, quiet=True, output_writer=delivered.append,
             command_prefix=None,
@@ -628,7 +643,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             text="Can hai agent tra loi", debate=True,
         )
         for sender in ("claude", "codex"):
-            traodoi.cmd_post(argparse.Namespace(
+            self.post(argparse.Namespace(
                 thread="semantic-debate", sender=sender, agree=False,
                 reply_through=1, text=f"{sender} da tra loi", file=None,
             ))
@@ -645,7 +660,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             "semantic-unread", unread_project, text="Can hai agent tra loi",
         )
         for sender in ("claude", "codex"):
-            traodoi.cmd_post(argparse.Namespace(
+            self.post(argparse.Namespace(
                 thread="semantic-unread", sender=sender, agree=False,
                 reply_through=1, text=f"{sender} da tra loi", file=None,
             ))
@@ -1806,7 +1821,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             traodoi.os, "fsync", side_effect=OSError("disk failure"),
         ):
             with redirect_stdout(failed_output), self.assertRaises(OSError):
-                traodoi.cmd_post(argparse.Namespace(
+                self.post(argparse.Namespace(
                     thread="post-fsync-fails", sender="codex", agree=False,
                     text="Khong duoc bao thanh cong", file=None,
                     reply_through=1,

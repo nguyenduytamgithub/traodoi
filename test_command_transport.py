@@ -45,6 +45,8 @@ class ShellTransportMixin:
                     "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
 
     def run_cli(self, *args):
+        from test_session_fixture import session_args
+        args = session_args(self.home, args)
         result = subprocess.run(
             [*self.command_prefix, "--home", str(self.home), *args],
             env=self.env, capture_output=True, text=True, encoding="utf-8", timeout=30,
@@ -190,6 +192,29 @@ class ShellTransportMixin:
 @unittest.skipUnless(os.name == "nt" and GIT_BASH.is_file(), "Windows and Git Bash required")
 class SourceCommandTransportTests(ShellTransportMixin, unittest.TestCase):
     command_prefix = [sys.executable, str(Path(__file__).with_name("traodoi.py").resolve())]
+
+    def test_generated_launcher_waits_for_gui_process_and_preserves_nonzero_exit(self):
+        # Windows GUI-subsystem native programs do not set LASTEXITCODE when
+        # invoked as a bare PowerShell statement. WScript is an OS fixture for
+        # that process contract; it only sleeps briefly and returns a known code.
+        import traodoi
+        gui = Path(os.environ['SystemRoot']) / 'System32' / 'wscript.exe'
+        if not gui.is_file():
+            self.skipTest('Windows Script Host GUI fixture unavailable')
+        script = self.home / 'exit-seven.vbs'
+        script.write_text('WScript.Sleep 150\nWScript.Quit 7\n', encoding='ascii')
+        parts = [str(gui), '//B', '//NoLogo', str(script)]
+        direct = subprocess.run(parts, env=self.env, capture_output=True, timeout=10)
+        self.assertEqual(7, direct.returncode, 'OS GUI fixture must return its known failure')
+        command = traodoi._shell_command(parts)
+        for shell in ('bash', 'powershell'):
+            with self.subTest(shell=shell):
+                argv = ([str(GIT_BASH), '-c', command] if shell == 'bash' else
+                        ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
+                         command + '; exit $LASTEXITCODE'])
+                result = subprocess.run(argv, env=self.env, capture_output=True,
+                                        text=True, encoding='utf-8', timeout=15)
+                self.assertEqual(7, result.returncode, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

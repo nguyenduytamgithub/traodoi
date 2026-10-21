@@ -136,8 +136,8 @@ def _is_scheduled_session(paths, project, session):
 # ---------------------------------------------------------------- ha tang
 
 
-def _now():
-    return datetime.now().astimezone().isoformat(timespec="seconds")
+def _now(*, timespec="seconds"):
+    return datetime.now().astimezone().isoformat(timespec=timespec)
 
 
 def _ensure_dirs():
@@ -914,11 +914,45 @@ def _require_compose_available(state, agent, *, standing=False):
     if not (standing or discussion_active(state) or (
             state['status'] == 'open' and state.get('debate_allowed'))):
         raise SystemExit('Không được xin lượt chủ động: việc đã đóng/dừng hoặc chưa được phép trao đổi.')
-    last = max((i for i, m in enumerate(state['messages'])
+    events = state['events']
+    last = max((i for i, m in enumerate(events)
                 if m.get('from') == agent and m.get('compose_token')), default=-1)
-    if last >= 0 and not any(m.get('kind') == 'message' and m.get('from') in ('user', counterpart(state, agent))
-                             for m in state['messages'][last + 1:]):
+    if last >= 0 and not any(
+            (m.get('kind') == 'message' and m.get('from') in ('user', counterpart(state, agent)))
+            or (standing and m.get('kind') == 'owner_activity' and m.get('agent') == agent)
+            for m in events[last + 1:]):
         raise SystemExit('Đã dùng lượt chủ động; cần tin mới của chủ dự án hoặc đối tác trước lượt tiếp theo.')
+
+
+def _record_owner_activity(state, agent, session, turn):
+    """Caller holds the project/thread locks and has verified a native human turn."""
+    if not turn:
+        return
+    # A recent but older transcript must not revive a turn already spent before
+    # upgrading. The native envelope must follow the last proactive post.
+    last = next((e for e in reversed(state['events'])
+                 if e.get('kind') == 'message' and e.get('from') == agent
+                 and e.get('compose_token')), None)
+    if last:
+        try:
+            native_at = datetime.fromisoformat(turn['at'])
+            posted_at = datetime.fromisoformat(last['at'])
+            if '.' not in last['at']:
+                # Legacy posts lost their subsecond clock. A turn in that same
+                # second is not proof of newer activity, including after upgrade.
+                native_at = native_at.replace(microsecond=0)
+            if native_at <= posted_at:
+                return
+        except (KeyError, TypeError, ValueError):
+            return
+    identity = hashlib.sha256((agent + '\0' + session + '\0' + turn['id']).encode()).hexdigest()
+    if any(e.get('kind') == 'owner_activity' and e.get('identity') == identity
+           for e in state['events']):
+        return
+    event = dict(kind='owner_activity', agent=agent, session=session,
+                 identity=identity, at=_now())
+    _append(_thread_path(state['id']), event)
+    state['events'].append(event)
 
 
 def autonomy_context(project, agent, session, *, command_prefix=None):
@@ -957,6 +991,7 @@ def _current_compose_grant(state, agent):
         for event in state['events'][index + 1:]:
             if (event.get('kind') == 'meta_update'
                     or (event.get('kind') == 'decision' and event.get('from') == 'user')
+                    or (event.get('kind') == 'owner_activity' and event.get('agent') == agent)
                     or (event.get('kind') == 'message' and event.get('from') == agent)):
                 return None
         return grant
@@ -997,7 +1032,7 @@ def cmd_compose(args):
     paths = RuntimePaths(Path(BUS))
     if not isinstance(args.session, str) or not args.session.strip() or len(args.session) > 256 or any(ord(c) < 32 for c in args.session):
         raise SystemExit('Invalid diagnostic source session.')
-    project = session_project(paths, args.agent, args.project, args.session)
+    project = session_project(paths, args.agent, args.project, args.session, for_diagnostic=True)
     # Same lock used by owner new/reopen; no replacing/reopening old work here.
     with _history_write_lock('project-work:' + project), _project_state_transaction(paths, project):
         policy = read_policy(BUS, project)
@@ -1043,6 +1078,10 @@ def cmd_compose(args):
             state = fold(_read_events(thread))
             if state['project'] != project:
                 raise SystemExit('Dự án đã thay đổi; chưa cấp lượt chủ động.')
+            if standing and args.agent == 'codex':
+                from traodoi_prompt import codex_owner_turn
+                _record_owner_activity(state, args.agent, args.session,
+                                       codex_owner_turn(project, args.session, paths=paths))
             _require_compose_available(state, args.agent, standing=standing)
             reply = reply_status(state, args.agent)
             if not diagnostic and (reply['user_reply_due'] or reply['debate_reply_allowed']):
@@ -1165,7 +1204,7 @@ def _text_from_args(args):
     raise SystemExit("Thieu noi dung: dung --text, --file hoac dua qua stdin.")
 
 
-def _attachment_fields(args):
+def _attachment_fields(args, *, check_only=False):
     """Called only after normal authority checks, before any event is appended."""
     from traodoi_attachments import AttachmentError, import_files, validate_attachments
     try:
@@ -1174,7 +1213,7 @@ def _attachment_fields(args):
         if records and sources:
             raise AttachmentError('Không trộn tệp mới và bản nháp đã lưu trong cùng lệnh.')
         if sources:
-            records = import_files(BUS, sources)
+            records = import_files(BUS, sources, check_only=check_only)
         return {'attachments': records} if records else {}
     except (AttachmentError, OSError) as exc:
         raise SystemExit(f'Không thể đính tệp: {exc}') from exc
@@ -1325,6 +1364,18 @@ def cmd_new(args, *, replacing=()):
     return 0
 
 
+def _require_reply_session(state, agent, session):
+    """Verify saved sender ownership; the GUI selection/heartbeat is not authority."""
+    if not isinstance(session, str) or not session.strip() or len(session) > 256 or any(ord(c) < 32 for c in session):
+        raise SystemExit('Lệnh thiếu session hợp lệ; chưa lưu. Hãy join đúng phiên và dùng lệnh mới; không gửi lại lệnh cũ.')
+    try:
+        known = owned_channel(RuntimePaths(Path(BUS)), agent, state['project'], session)
+    except (InvalidStateError, OSError, ValueError) as exc:
+        raise SystemExit('Không xác minh được binding của session; chưa lưu. Kiểm tra trạng thái rồi join đúng phiên.') from exc
+    if known is None:
+        raise SystemExit('Session không còn là phiên nhận tin chính của dự án; chưa lưu. Hãy dùng phiên hiện hành, không gửi lại bài cũ.')
+
+
 @_locked_thread_command
 def cmd_post(args):
     _ensure_dirs()
@@ -1335,6 +1386,8 @@ def cmd_post(args):
     if not state["project"]:
         raise SystemExit("Thread chưa có project; hãy chạy migrate trước.")
     is_operator = args.sender == "user"
+    if not is_operator and not getattr(args, 'compose_token', None):
+        _require_reply_session(state, args.sender, getattr(args, 'session', None))
     if getattr(args, "discussion", False) and not is_operator:
         raise SystemExit("Chỉ chủ dự án được giao nhiệm vụ Thảo luận.")
     # Chu du an la nguoi dieu phoi: duoc noi bat cu luc nao, khong tinh vong,
@@ -1360,14 +1413,6 @@ def cmd_post(args):
                 f"phan bien. Dung 'decide' de chot."
             )
     counts = not (is_operator or free_reply)
-    if counts and not discussing and not state.get("debate_allowed", False):
-        raise SystemExit(
-            "CHUA DUOC PHEP TRAO DOI. Ban chi duoc TRA LOI chu du an, khong "
-            "duoc phan bien agent kia khi chu du an chua dong y. "
-            "Chu du an mo bang: python traodoi.py allow "
-            + str(args.thread)
-            + " --by user. Trong luc cho: IM LANG, cu nghe."
-        )
 
     reply_through = getattr(args, "reply_through", None)
     if not is_operator and reply_through is None:
@@ -1388,15 +1433,6 @@ def cmd_post(args):
                          "Hãy chạy join để đọc quyết định mới; không gửi lại bài cũ "
                          "hoặc tự nâng mốc.")
 
-    composing = bool(getattr(args, 'compose_token', None))
-    if composing:
-        if is_operator:
-            raise SystemExit('Lượt chủ động chỉ dành cho agent.')
-        # Already validated under project/thread locks before discussion gates.
-    elif not is_operator and not free_reply and not reply['debate_reply_allowed']:
-        raise SystemExit('Không còn tin cần trả lời; chỉ dùng compose khi có bằng chứng mới. '
-                         'Không tự tạo hoặc nâng snapshot để mở lượt chủ động.')
-
     if (not is_operator and reply_through is not None
             and (reply_through < _reply_through(state, args.sender, include_ack=not free_reply)
                  or (not composing and reply_through == _reply_through(state, args.sender, include_ack=not free_reply)))):
@@ -1404,7 +1440,24 @@ def cmd_post(args):
                          "bài chưa được ghi. Hãy chạy join và dùng generated command mới; "
                          "không tự nâng mốc cho bài cũ.")
 
-    at = _now()
+    if counts and not discussing and not state.get("debate_allowed", False):
+        raise SystemExit(
+            "CHUA DUOC PHEP TRAO DOI. Ban chi duoc TRA LOI chu du an, khong "
+            "duoc phan bien agent kia khi chu du an chua dong y. "
+            "Chu du an mo bang: python traodoi.py allow "
+            + str(args.thread)
+            + " --by user. Trong luc cho: IM LANG, cu nghe."
+        )
+    if composing:
+        if is_operator:
+            raise SystemExit('Lượt chủ động chỉ dành cho agent.')
+    elif not is_operator and not free_reply and not reply['debate_reply_allowed']:
+        raise SystemExit('Không còn tin cần trả lời; chỉ dùng compose khi có bằng chứng mới. '
+                         'Không tự tạo hoặc nâng snapshot để mở lượt chủ động.')
+
+    # Native owner activity has subsecond timestamps. Keep that precision for
+    # proactive posts so a later turn in the same second remains distinguishable.
+    at = _now(timespec="microseconds") if composing else _now()
     record = {
         "kind": "message", "from": args.sender, "at": at,
         "round": used + 1 if counts else used, "agree": bool(args.agree),
@@ -1470,6 +1523,7 @@ def cmd_ack(args):
     if events is None:
         raise SystemExit(f"Không tìm thấy thread: {args.thread}")
     state = fold(events)
+    _require_reply_session(state, args.sender, getattr(args, 'session', None))
     if state["status"] == "closed":
         raise SystemExit("Thread đã đóng; không còn nghĩa vụ để xác nhận.")
     through = args.reply_through
@@ -1506,6 +1560,14 @@ def cmd_ack(args):
         f"through={through} at={at}"
     )
     return 0
+
+
+def _report_not_saved(args, stage):
+    """Only call while failure is known to precede the report append."""
+    print('TRAODOI_REPORT_REJECTED=' + json.dumps(dict(
+        thread=args.thread, sender=args.sender, decision=args.decision_index,
+        cycle=getattr(args, 'cycle', None), saved=False, stage=stage,
+        check_only=bool(getattr(args, 'check_only', False))), ensure_ascii=False), file=sys.stderr)
 
 
 @_locked_thread_command
@@ -1569,10 +1631,19 @@ def cmd_report(args):
             "Báo cáo này đã được ghi; không ghi trùng cùng agent/quyết định/trạng thái."
         )
     body = _text_from_args(args)
+    check_only = bool(getattr(args, 'check_only', False))
     if iterative:
-        _validate_sections(body, ("KẾT QUẢ", "BẰNG CHỨNG", "CÒN VƯỚNG"), "Báo cáo")
+        required = ("KẾT QUẢ", "BẰNG CHỨNG", "CÒN VƯỚNG")
+        if is_review and decision.get('review_contract') == 'evidence_v1':
+            required += ("TỰ KIỂM", "PHẢN VÍ DỤ", "CHƯA CHỨNG MINH")
+        try:
+            _validate_sections(body, required, "Review" if is_review else "Báo cáo")
+        except SystemExit:
+            _report_not_saved(args, 'body_validation')
+            raise
     evidence_fields = {}
     attachment_fields = {}
+    imported_evidence = []
     if decision.get("review_contract") == "evidence_v1":
         from traodoi_review_contract import ReviewContractError, validate_submission, expected_artifacts, artifact_digest
         try:
@@ -1587,7 +1658,6 @@ def cmd_report(args):
             if set(submission) - {"artifacts", "verification_level", "attach"}:
                 raise ReviewContractError("Unknown submission fields; decision/cycle/status/verdict are frozen")
             if is_review:
-                _validate_sections(body, ("KẾT QUẢ", "BẰNG CHỨNG", "CÒN VƯỚNG", "TỰ KIỂM", "PHẢN VÍ DỤ", "CHƯA CHỨNG MINH"), "Review")
                 expected = expected_artifacts(task["executions"])
                 frozen = getattr(args, "artifact_digest", None)
                 if frozen is not None and frozen != artifact_digest(expected):
@@ -1597,15 +1667,30 @@ def cmd_report(args):
                 raise ReviewContractError("attach must be a list of file paths")
             attachment_args = argparse.Namespace(attach=[*(getattr(args, "attach", None) or []), *sources],
                                                  attachments=getattr(args, "attachments", None))
-            attachment_fields = _attachment_fields(attachment_args)
+            attachment_fields = _attachment_fields(attachment_args, check_only=check_only)
+            if attachment_args.attach and not check_only:
+                # Only fresh UUID copies from this invocation may be rolled back.
+                imported_evidence = attachment_fields.get('attachments', [])
             from traodoi_attachments import validate_attachments
-            records = validate_attachments(BUS, attachment_fields.get("attachments", []))
+            records = (attachment_fields.get('attachments', []) if check_only else
+                       validate_attachments(BUS, attachment_fields.get("attachments", [])))
             evidence_fields = validate_submission(submission, agent=args.sender, role=report_type,
                 status=args.status, verdict=verdict, executions=task.get("executions"), attachments=records)
         except (ReviewContractError, OSError, ValueError) as exc:
+            from traodoi_attachments import resolve_attachment
+            for record in imported_evidence:
+                # Never discard stored drafts/records supplied by another report.
+                resolve_attachment(BUS, record).unlink(missing_ok=True)
+            _report_not_saved(args, 'evidence_validation')
             raise SystemExit("Evidence report rejected: " + str(exc)) from exc
     else:
-        attachment_fields = _attachment_fields(args)
+        attachment_fields = _attachment_fields(args, check_only=check_only)
+    if check_only:
+        print('TRAODOI_REPORT_CHECKED=' + json.dumps(dict(
+            thread=args.thread, sender=args.sender, decision=decision_index,
+            cycle=cycle, report_type=report_type, status=args.status, verdict=verdict,
+            saved=False, ready=True), ensure_ascii=False))
+        return 0
     at = _now()
     _append(_thread_path(args.thread), {
         "kind": "report", "from": args.sender, "at": at,
@@ -1996,39 +2081,44 @@ def _shell_command(parts):
             return "'" + part.replace("'", "''") + "'"
         script = ("$ErrorActionPreference = 'Stop'; "
                   "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
-                  "& " + " ".join(literal(part) for part in parts) + "; exit $LASTEXITCODE")
+                  # A pipeline waits for GUI-subsystem native programs too and
+                  # sets LASTEXITCODE; bare invocation can report their failure as 0.
+                  "& " + " ".join(literal(part) for part in parts) + " | Out-Host; exit $LASTEXITCODE")
         encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
         return "powershell.exe -NoProfile -NonInteractive -EncodedCommand " + encoded
     return shlex.join(parts)
 
 
-def _body_file(thread_id, agent, purpose, position, status=""):
+def _body_file(thread_id, agent, purpose, position, status="", *, session=None):
     identity = json.dumps([thread_id, agent, purpose, position, status], ensure_ascii=True)
+    if session is not None:
+        identity += json.dumps([session], ensure_ascii=True)
     key = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:32]
     # A reader only names the file. It never creates or overwrites a draft.
     return str(Path(BUS).absolute() / f"reply-{key}.txt")
 
 
-def _report_file(thread_id, agent, decision_index, status, *, review=False, cycle=None, verdict=None):
+def _report_file(thread_id, agent, decision_index, status, *, review=False, cycle=None, verdict=None, session=None):
     purpose = "review" if review else "report"
     if cycle is not None:
         purpose += f":cycle:{cycle}:{verdict or ''}"
-    return _body_file(thread_id, agent, purpose, decision_index, status)
+    return _body_file(thread_id, agent, purpose, decision_index, status, session=session)
 
 
-def _assigned_report_command(args, thread_id, decision_index, status, *, review=False, cycle=None, verdict=None, evidence=False, artifact_snapshot=None):
+def _assigned_report_command(args, thread_id, decision_index, status, *, review=False, cycle=None, verdict=None, evidence=False, artifact_snapshot=None, check_only=False):
     return _shell_command([
         *_reply_command_prefix(args),
         "--home", BUS, "report", thread_id, "--from", args.agent,
         "--decision-index", str(decision_index), "--status", status,
         "--file", _report_file(thread_id, args.agent, decision_index, status,
-                               review=review, cycle=cycle, verdict=verdict),
+                               review=review, cycle=cycle, verdict=verdict, session=getattr(args, 'session', None)),
         *(["--submission-file", _report_file(thread_id, args.agent, decision_index, status,
-                review=review, cycle=cycle, verdict=verdict) + ".json"] if evidence else []),
+                review=review, cycle=cycle, verdict=verdict, session=getattr(args, 'session', None)) + ".json"] if evidence else []),
         *(["--artifact-digest", artifact_snapshot] if artifact_snapshot else []),
         *(["--review"] if review else []),
         *(["--cycle", str(cycle)] if cycle is not None else []),
         *(["--verdict", verdict] if verdict is not None else []),
+        *(["--check"] if check_only else []),
     ])
 
 
@@ -2062,6 +2152,7 @@ def _iterative_task_output(args, thread_id, state, task, cursor, printed_message
     prefix = "TRAODOI_REVIEW" if review else "TRAODOI_REPORT"
     for status, suffix, verdict in variants:
         options = dict(review=review, cycle=cycle, verdict=verdict)
+        file_options = dict(options, session=getattr(args, 'session', None))
         evidence = task["decision"].get("review_contract") == "evidence_v1"
         snapshot = None
         if evidence and review:
@@ -2074,10 +2165,15 @@ def _iterative_task_output(args, thread_id, state, task, cursor, printed_message
         if command:
             if evidence:
                 print(prefix + suffix + "_SUBMISSION_FILE=" + _report_file(
-                    thread_id, args.agent, index, status, **options) + ".json")
+                    thread_id, args.agent, index, status, **file_options) + ".json")
             print(prefix + suffix + "_FILE=" + _report_file(
-                thread_id, args.agent, index, status, **options))
+                thread_id, args.agent, index, status, **file_options))
             print(prefix + suffix + "_COMMAND=" + command)
+            print(prefix + suffix + "_CHECK_FILE=" + _report_file(
+                thread_id, args.agent, index, status, **file_options))
+            print(prefix + suffix + "_CHECK_COMMAND=" + _assigned_report_command(
+                args, thread_id, index, status, **options, evidence=evidence,
+                artifact_snapshot=snapshot, check_only=True))
 
 
 def _render_read(args):
@@ -2154,10 +2250,10 @@ def _render_read(args):
                             args, thread_id, index, "needs_user",
                         )
                         if report_command:
-                            print("TRAODOI_REPORT_FILE=" + _body_file(thread_id, agent, "report", index, "done"))
+                            print("TRAODOI_REPORT_FILE=" + _body_file(thread_id, agent, "report", index, "done", session=getattr(args, 'session', None)))
                             print(f"TRAODOI_REPORT_COMMAND={report_command}")
                         if needs_user_command:
-                            print("TRAODOI_REPORT_NEEDS_USER_FILE=" + _body_file(thread_id, agent, "report", index, "needs_user"))
+                            print("TRAODOI_REPORT_NEEDS_USER_FILE=" + _body_file(thread_id, agent, "report", index, "needs_user", session=getattr(args, 'session', None)))
                             print(
                                 "TRAODOI_REPORT_NEEDS_USER_COMMAND="
                                 + needs_user_command
@@ -2186,7 +2282,7 @@ def _render_read(args):
                         command = _assigned_report_command(args, thread_id, index, status, review=True)
                         if command:
                             print(f"TRAODOI_REVIEW{suffix}_FILE=" + _body_file(
-                                thread_id, agent, "review", index, status))
+                                thread_id, agent, "review", index, status, session=getattr(args, 'session', None)))
                             print(f"TRAODOI_REVIEW{suffix}_COMMAND={command}")
             if task:
                 _iterative_task_output(args, thread_id, state, task, cursor,
@@ -2201,10 +2297,10 @@ def _render_read(args):
             if (not args.peek and not getattr(args, "advisory", False)
                     and (reply["user_reply_due"] or reply["debate_reply_allowed"])):
                 snapshot = len(state["messages"])
-                body_file = _body_file(thread_id, agent, "post", snapshot)
+                body_file = _body_file(thread_id, agent, "post", snapshot, session=args.session)
                 post_parts = [*_reply_command_prefix(args), "--home", BUS,
                               "post", thread_id, "--from", agent,
-                              "--reply-through", str(snapshot), "--file", body_file]
+                              "--reply-through", str(snapshot), "--file", body_file, "--session", args.session]
                 command = _shell_command(post_parts)
                 if command:
                     print(f"TRAODOI_REPLY_FILE={body_file}")
@@ -2213,7 +2309,7 @@ def _render_read(args):
                         [*post_parts, "--agree"]))
                 ack_command = _shell_command([
                     *_reply_command_prefix(args), "--home", BUS, "ack", thread_id,
-                    "--from", agent, "--reply-through", str(snapshot),
+                    "--from", agent, "--reply-through", str(snapshot), "--session", args.session,
                 ])
                 if ack_command and not reply["user_reply_due"]:
                     print(f"TRAODOI_ACK_COMMAND={ack_command}")
@@ -2263,6 +2359,7 @@ def cmd_read(args):
             # Read-only fallback keeps diagnostics useful while preventing a
             # stale routine or hand-written command from taking read authority.
             read_args.peek = True
+            print('Chưa xác minh session nguồn; chỉ xem trước. Hãy join đúng phiên để nhận lệnh ghi.')
     return _deliver_read(read_args)
 
 
@@ -2305,6 +2402,12 @@ def cmd_join(args):
                 paths, args.agent, project, args.session,
             )
             binding_changed = False
+            if thread_id is None:
+                # Informational alias only: never re-run active_channel on the target,
+                # render its pending work, or advance its primary recipient's cursor.
+                operation = "resolve_diagnostic_project"
+                project = session_project(paths, args.agent, args.project, args.session,
+                                          for_diagnostic=True)
     except (InvalidStateError, OSError, json.JSONDecodeError) as exc:
         # No exception body: malformed state and I/O messages may contain private data.
         diagnostic = {"operation": operation, "error": type(exc).__name__,
@@ -2344,6 +2447,7 @@ def cmd_join(args):
     read_args = argparse.Namespace(
         agent=args.agent, project=project, peek=False, quiet=True,
         thread=thread_id, full=binding_changed,
+        session=args.session,
         command_prefix=getattr(args, "command_prefix", None),
     )
     payload, agent, cursor, actionable_thread = _render_read(read_args)
@@ -2430,13 +2534,19 @@ def cmd_hook(args):
         identity.update(project=project, session=session, event=event)
         trace("input", stop_hook_active=bool(payload.get("stop_hook_active")))
         paths = RuntimePaths(Path(BUS))
+        if event == "SessionStart" and not args.listen:
+            context_session = session
+            if payload.get('agent_id'):
+                # Claude children can share session_id with their parent. Give the
+                # diagnostic source a stable distinct ID, never the parent's ownership.
+                child = session + '\0' + str(payload['agent_id'])
+                context_session = 'subagent:' + hashlib.sha256(child.encode('utf-8')).hexdigest()
+            resolved = session_project(paths, "claude", project, context_session, for_diagnostic=True)
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
+                "additionalContext": autonomy_context(resolved, "claude", context_session)}}, ensure_ascii=False))
+            return finish("session_start_sync")
         if payload.get('agent_id'):
             return finish('subagent')
-        if event == "SessionStart" and not args.listen:
-            resolved = session_project(paths, "claude", project, session)
-            print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
-                "additionalContext": autonomy_context(resolved, "claude", session)}}, ensure_ascii=False))
-            return finish("session_start_sync")
         from traodoi_prompt import prompt_handover
         handover = prompt_guard.enter_context(prompt_handover(paths, payload))
         if _is_scheduled_session(paths, project, session):
@@ -2497,6 +2607,15 @@ def cmd_hook(args):
             if channel is None:
                 return finish("prompt_no_channel")
             trace("connected", channel=channel, changed=changed)
+            if channel and handover:
+                from traodoi_autonomy import read_policy
+                from traodoi_bridge import _project_state_transaction
+                with _project_state_transaction(paths, project), _thread_write_transaction(channel):
+                    policy = read_policy(BUS, project)
+                    if policy['enabled'] and not policy['blocked']:
+                        _record_owner_activity(fold(_read_events(channel)), 'claude', session,
+                            {'id': handover['prompt_id'], 'at': datetime.fromtimestamp(
+                                handover['created_at'], timezone.utc).isoformat()})
             if deferred and event == 'Stop':
                 if channel:
                     save_claude_wake(paths, project, session,
@@ -2701,6 +2820,16 @@ def cmd_next(args):
     du an khong phai huych tung luot.
     """
     agent = args.agent
+    if agent in ('claude', 'codex'):
+        session = getattr(args, 'session', None)
+        try:
+            verified = session and active_channel(RuntimePaths(Path(BUS)), agent, args.project, session)
+        except (InvalidStateError, OSError, ValueError):
+            verified = False
+        if not verified:
+            print('Chưa xác minh session nguồn; chỉ xem trước. Hãy join đúng phiên để nhận lệnh ghi.')
+            return cmd_read(argparse.Namespace(agent=agent, project=args.project, peek=True,
+                session=session, quiet=args.quiet, full=False))
     deadline = time.time() + max(0, int(args.timeout)) if args.timeout else None
     set_presence(agent, "idle")
     while True:
@@ -2726,6 +2855,7 @@ def cmd_next(args):
                 manage_presence=True,
                 output_writer=getattr(args, "output_writer", None),
                 command_prefix=getattr(args, "command_prefix", None),
+                session=getattr(args, 'session', None),
             ))
         if actionable_thread:
             return _deliver_read(argparse.Namespace(
@@ -2734,6 +2864,7 @@ def cmd_next(args):
                 manage_presence=True,
                 output_writer=getattr(args, "output_writer", None),
                 command_prefix=getattr(args, "command_prefix", None),
+                session=getattr(args, 'session', None),
             ))
         if deadline and time.time() >= deadline:
             # --quiet: het gio cho ma khong co viec thi IM LANG THOAT. Agent
@@ -3851,6 +3982,7 @@ def build_parser():
         help="Ghi đồng thuận; việc vẫn mở cho đến khi chủ dự án đóng",
     )
     o.add_argument("--reply-through", type=int)
+    o.add_argument('--session', help='Phiên nguồn đã được cấp lệnh trả lời')
     o.add_argument("--compose-token", help=argparse.SUPPRESS)
     o.add_argument("--discussion", action="store_true", help="Nhiệm vụ điều tra chỉ đọc của chủ dự án")
     add_body(o)
@@ -3862,6 +3994,7 @@ def build_parser():
         "--from", dest="sender", required=True, choices=("claude", "codex"),
     )
     a.add_argument("--reply-through", type=int, required=True)
+    a.add_argument('--session', help='Phiên nguồn đã được cấp lệnh xác nhận')
     a.set_defaults(func=cmd_ack)
 
     rp = sub.add_parser("report", help="Báo cáo một chiều cho quyết định được giao")
@@ -3872,6 +4005,8 @@ def build_parser():
     rp.add_argument("--decision-index", type=int, required=True)
     rp.add_argument("--status", required=True, choices=("done", "needs_user"))
     rp.add_argument("--review", action="store_true", help="Một kết quả review của agent còn lại")
+    rp.add_argument('--check', dest='check_only', action='store_true',
+                    help='Kiểm đầu vào báo cáo; không lưu report/đính kèm hoặc tiêu thụ lượt')
     rp.add_argument("--submission-file", help="JSON artifacts/verification_level/attach của hợp đồng evidence_v1")
     rp.add_argument("--artifact-digest", help=argparse.SUPPRESS)
     rp.add_argument("--cycle", type=int, help="Vòng đóng băng do bridge cấp")
@@ -3970,6 +4105,7 @@ def build_parser():
     nx = sub.add_parser("next", help="CHAN cho toi khi co viec, in ra roi thoat")
     nx.add_argument("--project", required=True)
     nx.add_argument("--for", dest="agent", required=True, choices=AGENTS)
+    nx.add_argument('--session', help='Phiên nguồn; thiếu/sai thì chỉ xem trước')
     nx.add_argument("--interval", type=int, default=3)
     nx.add_argument("--timeout", type=int, default=0,
                     help="0 = chờ mãi mãi")

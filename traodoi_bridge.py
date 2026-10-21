@@ -126,24 +126,34 @@ def _git_common_dir(project):
     return None
 
 
-def session_project(paths, agent, project, session, *, for_bind=False):
+def session_project(paths, agent, project, session, *, for_bind=False, for_diagnostic=False):
     """Resolve one Git project; only direct binds may select a new live owner."""
     original = _current_project(project)
-    if _app_live(_read_app(paths, original)):
+    app = _read_app(paths, original)
+    if _app_live(app):
         return original  # An explicitly opened worktree has its own project scope.
     bindings = _read_bindings(paths)["projects"]
     if not for_bind and original in bindings:
         return original  # An offline exact project must not borrow another binding.
+    if for_diagnostic:
+        from traodoi_autonomy import read_policy
+        # Even an offline app or an explicit OFF policy identifies a separate scope.
+        if app or read_policy(paths.home, original)['revision']:
+            return original
+        # A separate exact project wins even over a session owned in the parent.
+        owned = session_project(paths, agent, original, session)
+        if owned != original:
+            return owned
     common = _git_common_dir(original)
     if not common or agent not in {"claude", "codex"} or not session:
         return original
     candidates = []
     for candidate, sessions in bindings.items():
-        if candidate == original or (not for_bind and sessions.get(f"{agent}_session") != session):
+        if candidate == original or (not (for_bind or for_diagnostic) and sessions.get(f"{agent}_session") != session):
             continue
         try:
             candidate = _current_project(candidate)
-            eligible = (_app_live(_read_app(paths, candidate)) if for_bind else
+            eligible = (_app_live(_read_app(paths, candidate)) if for_bind or for_diagnostic else
                         owned_channel(paths, agent, candidate, session) is not None)
             if eligible and _git_common_dir(candidate) == common:
                 candidates.append(candidate)
@@ -837,6 +847,7 @@ def _autonomy_wake_context(paths, project, agent, session):
     from traodoi_autonomy import read_policy, policy_banner
     from types import SimpleNamespace
     import traodoi
+    project = session_project(paths, agent, project, session, for_diagnostic=True)
     command = traodoi._shell_command([*traodoi._reply_command_prefix(SimpleNamespace()), '--home', str(paths.home), 'compose',
         '--as', agent, '--project', canonical_project(project), '--session', session])
     return (policy_banner(read_policy(paths.home, project), command)

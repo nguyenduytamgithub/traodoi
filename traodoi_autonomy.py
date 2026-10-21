@@ -125,5 +125,7 @@ def policy_banner(policy, compose_command):
         "Scope: read-only investigation and discussion only. No auto-bind; "
         "no execution authority, product edits, deployment or business-data writes. "
         "ON requires an unblocked current revision; OFF permits no standing request.\n"
+        "A fresh verified native human turn replenishes one read-only proactive turn; "
+        "re-reading the same turn, wakes, schedules and subagents do not.\n"
         f"Compose command: {compose_command}"
     )

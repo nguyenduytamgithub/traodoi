@@ -1,5 +1,11 @@
 # Hướng dẫn ClaudeGPT - MÃI LÀ ANH EM
 
+CHUYỂN PHIÊN TỪ BẢN 2.2.4
+
+- Nháp trả lời và báo cáo mới được giữ riêng theo phiên. Sau khi chuyển kết nối sang phiên mới, lệnh POST/đồng thuận/ACK của phiên cũ sẽ bị từ chối trước khi lưu.
+- Lệnh POST/ACK sinh trước nâng cấp thiếu session sẽ báo rõ chưa lưu. Agent cần join đúng phiên để lấy lệnh mới; không tự gửi lại lệnh cũ.
+- Đổi việc đang xem hoặc app tạm mất heartbeat không đổi danh tính phiên đã gắn. Báo cáo một chiều đã cấp vẫn giữ nguyên file/lệnh và thẩm quyền CHỐT của nó.
+
 TELEGRAM — GIAO DIỆN TÙY CHỌN TỪ BẢN 2
 
 1. Trên máy, bấm **TELEGRAM**. Tạo bot riêng bằng @BotFather trên Telegram,
@@ -166,3 +172,13 @@ Hai phần độc lập; GỬI thường không thêm hậu tố. Mặc định 
 Từ 1.0.15, agent có kết quả hoặc bằng chứng mới có thể xin một lượt chủ động để báo vào TraoDoi, kể cả sau khi hai bên đã đồng thuận và đọc hết tin. App vẫn chỉ cho gửi trong cuộc trao đổi được chủ cho phép, giới hạn một lượt chủ động đến khi có tin mới từ chủ/đối tác và giữ chống gửi trùng.
 
 Muốn TraoDoi tự theo dõi vòng thực hiện → review → sửa lại, hãy dùng **CHỐT** và chọn người thực hiện. Lời giao việc trực tiếp ở cửa sổ Claude/Codex vẫn có giá trị trong phiên đó, nhưng không tự tạo quyết định/vòng review trên TraoDoi.
+
+Từ 2.2.2, khi TỰ THẢO LUẬN đang ON, một lượt mới của bạn được xác minh từ cửa sổ
+Claude/Codex cũng cấp lại đúng một lượt báo bằng chứng chỉ đọc. Đọc lại cùng lượt,
+tin đánh thức, lịch và agent phụ không cấp thêm lượt. OFF hoặc DỪNG vẫn chặn.
+Agent dùng compose; lệnh new vẫn dành cho chủ dự án mở VIỆC MỚI.
+
+Trước khi nộp báo cáo, agent có lệnh kiểm đầu vào riêng. Kiểm đạt chưa có nghĩa là
+báo cáo đã gửi. Báo cáo vẫn phải có nội dung ở từng mục bắt buộc; mục con không
+thay thế nội dung của mục cha. Nếu nộp thật bị lỗi hoặc thiếu biên nhận, giữ nguyên
+quy tắc không tự gửi lại.

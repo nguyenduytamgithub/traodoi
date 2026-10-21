@@ -2,6 +2,7 @@ import hashlib
 import json
 from pathlib import Path
 import unittest
+import traodoi
 import test_iterative_review_commands as iterative
 from test_iterative_review_commands import metadata, EVIDENCE
 from test_reply_attribution import TraoDoiCliTestCase
@@ -107,5 +108,50 @@ class EvidenceIntegrationTests(TraoDoiCliTestCase):
               '## CÒN VƯỚNG\nNone in scope.\n### CHƯA CHỨNG MINH\nRuntime not claimed.')
         self.enhanced_report(thread,'claude',artifact,True,body=body)
         self.assertEqual('complete',self.workflow(thread)['phase'])
+
+    def attachment_manifest(self):
+        return {str(path.relative_to(self.home)): hashlib.sha256(path.read_bytes()).hexdigest()
+                for path in (self.home/'attachments').rglob('*') if path.is_file()}
+
+    def test_rejected_changed_artifact_leaves_existing_attachments_and_events_intact(self):
+        thread,artifact=self.enhanced()
+        self.enhanced_report(thread,'codex',artifact)
+        before=self.attachment_manifest();events=self.events(thread)
+        path=Path(artifact['files'][0]['path']);original=path.read_bytes()
+        path.write_bytes(b'changed since execution')
+        self.enhanced_report(thread,'claude',artifact,True,success=False)
+        self.assertEqual(events,self.events(thread))
+        self.assertEqual(before,self.attachment_manifest())
+        path.write_bytes(original)
+        self.enhanced_report(thread,'claude',artifact,True)
+        self.assertEqual('complete',self.workflow(thread)['phase'])
+        self.assertTrue(all(self.attachment_manifest()[key]==digest for key,digest in before.items()))
+
+    def test_rejected_level_with_new_attachment_leaves_storage_unchanged(self):
+        thread,artifact=self.enhanced()
+        before=self.attachment_manifest();events=self.events(thread)
+        source=self.home/'own-result.log';source.write_text('Real isolated result',encoding='utf-8')
+        submission=self.home/'invalid-level.json'
+        submission.write_text(json.dumps({'artifacts':{'codex':artifact},'verification_level':'pretend',
+                                          'attach':[str(source)]}),encoding='utf-8')
+        self.run_cli('report',thread,'--from','codex','--decision-index','2','--cycle','1',
+                     '--status','done','--text',EVIDENCE,'--submission-file',str(submission),success=False)
+        self.assertEqual(events,self.events(thread))
+        self.assertEqual(before,self.attachment_manifest())
+
+    def test_rejected_review_never_removes_previously_stored_records(self):
+        thread,artifact=self.enhanced()
+        self.enhanced_report(thread,'codex',artifact)
+        events=self.events(thread);before=self.attachment_manifest()
+        submission=self.home/'stored-records-review.json'
+        submission.write_text(json.dumps({'artifacts':{'codex':artifact},'verification_level':'pretend'}),encoding='utf-8')
+        args=traodoi.build_parser().parse_args(['report',thread,'--from','claude','--decision-index','2',
+            '--cycle','1','--status','done','--review','--verdict','pass','--text',REVIEW,
+            '--submission-file',str(submission)])
+        args.attachments=events[-1]['attachments']
+        with self.assertRaises(SystemExit):
+            traodoi.cmd_report(args)
+        self.assertEqual(events,self.events(thread))
+        self.assertEqual(before,self.attachment_manifest())
 
 if __name__=='__main__': unittest.main()

@@ -107,10 +107,13 @@ class HookWorktreeTests(unittest.TestCase):
 
     def test_nonbinding_join_does_not_borrow_other_agent_binding(self):
         output = io.StringIO()
+        before = self.paths.bindings_file.read_bytes()
         with redirect_stdout(output):
             self.assertEqual(0, traodoi.main(['--home', str(self.home), 'join', '--as', 'codex',
                 '--project', str(self.worktree), '--session', 'session']))
-        self.assertEqual('', output.getvalue())
+        # New read-only awareness is allowed; ownership and channel delivery are not.
+        assert_policy_context_only(self, output.getvalue())
+        self.assertEqual(before, self.paths.bindings_file.read_bytes())
         bridge.bind_session(self.paths, 'codex', self.home, 'session')
         with redirect_stdout(output):
             self.assertEqual(0, traodoi.main(['--home', str(self.home), 'join', '--as', 'codex',
