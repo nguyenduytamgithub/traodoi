@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 import errno
-import hashlib, json, msvcrt, os, shutil, subprocess
+import hashlib, json, os, shutil, subprocess
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 import tempfile
 import threading
 import time
@@ -460,7 +464,12 @@ def session_lock(paths, session):
         handle.write(b"0"); handle.flush()
     handle.seek(0)
     try:
-        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        if os.name == "nt":
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            # flock binds to this open file description, so a second open() in
+            # the same process is refused too, like a second Windows handle.
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         return handle
     except OSError:
         handle.close(); return None

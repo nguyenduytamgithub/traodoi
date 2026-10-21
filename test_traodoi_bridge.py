@@ -540,6 +540,19 @@ class ProjectRuntimeTests(unittest.TestCase):
             busy = run()
             self.assertEqual("False", busy); first.close(); self.assertEqual("True", run())
 
+    def test_session_lock_is_exclusive_per_handle_inside_one_process(self):
+        # Windows msvcrt locks are per handle; the POSIX backend must not let a
+        # second open() in the same process re-enter (fcntl.lockf would).
+        with tempfile.TemporaryDirectory() as temp_dir:
+            paths = RuntimePaths(Path(temp_dir))
+            first = traodoi_bridge.session_lock(paths, "same-process")
+            self.assertIsNotNone(first)
+            self.assertIsNone(traodoi_bridge.session_lock(paths, "same-process"))
+            first.close()
+            again = traodoi_bridge.session_lock(paths, "same-process")
+            self.assertIsNotNone(again)
+            again.close()
+
     def test_codex_queue_coalesces_one_unread_batch(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             paths = RuntimePaths(Path(temp_dir)); project = Path(temp_dir) / "project"

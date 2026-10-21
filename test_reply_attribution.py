@@ -154,13 +154,17 @@ class TraoDoiCliTestCase(unittest.TestCase):
     def run_cli(self, *args, success=True):
         from test_session_fixture import session_args
         args = session_args(self.home, args)
+        # No body comes from stdin here: an inherited open pipe would make
+        # `post` without --text wait for EOF forever (traodoi._text_from_args).
         result = subprocess.run(
             [sys.executable, str(self.script), *args],
             cwd=self.script.parent,
             env=self.env,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             encoding="utf-8",
+            timeout=60,
         )
         if success and result.returncode != 0:
             self.fail(result.stdout + result.stderr)
