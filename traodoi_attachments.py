@@ -14,6 +14,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import stat
+import sys
 import tempfile
 import unicodedata
 import uuid
@@ -46,8 +47,30 @@ def _media_type(name):
     return media or "application/octet-stream"
 
 
+# macOS ships these root entries as symlinks into /private (TMPDIR is under
+# /var/folders). They are OS layout, not user links, so they are rewritten
+# lexically; every remaining component is still checked.
+_DARWIN_SYSTEM_LINKS = ("var", "tmp", "etc")
+
+
+def _without_system_links(path):
+    if sys.platform != "darwin":
+        return path
+    parts = Path(path).parts
+    if len(parts) < 2 or parts[0] != "/" or parts[1] not in _DARWIN_SYSTEM_LINKS:
+        return Path(path)
+    link = Path("/", parts[1])
+    try:
+        if not link.is_symlink() or os.readlink(link).strip("/") != "private/" + parts[1]:
+            return Path(path)
+    except OSError:
+        return Path(path)
+    return Path("/private", *parts[1:])
+
+
 def _reject_links(path):
     """Reject symlinks and Windows junction/reparse points in existing components."""
+    path = _without_system_links(path)
     for component in (path, *path.parents):
         try:
             info = component.lstat()

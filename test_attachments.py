@@ -83,6 +83,25 @@ class AttachmentStorageTests(unittest.TestCase):
         except OSError as exc:
             self.skipTest(f"symlink unavailable: {exc}")
 
+    @unittest.skipUnless(sys.platform == "darwin", "macOS system symlinks")
+    def test_macos_system_links_are_mapped_lexically_and_only_at_root(self):
+        mapped = attachments._without_system_links
+        self.assertEqual(Path("/private/var/folders/x/a.txt"), mapped(Path("/var/folders/x/a.txt")))
+        self.assertEqual(Path("/private/tmp/a.txt"), mapped(Path("/tmp/a.txt")))
+        self.assertEqual(Path("/private/var"), mapped(Path("/var")))
+        self.assertEqual(Path("/variant/a.txt"), mapped(Path("/variant/a.txt")))
+        self.assertEqual(Path("/Users/x/var/a.txt"), mapped(Path("/Users/x/var/a.txt")))
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS TMPDIR lives under the /var system link")
+    def test_macos_tmpdir_file_imports_but_user_link_inside_it_is_refused(self):
+        self.assertTrue(str(self.root).startswith("/var/") or str(self.root).startswith("/private/"))
+        record, = attachments.import_files(self.home, [self.source()])
+        self.assertEqual(b"hello", attachments.resolve_attachment(self.home, record).read_bytes())
+        link = self.root / "user-link.txt"
+        self.make_symlink(self.source("target.txt"), link)
+        with self.assertRaises(attachments.AttachmentError):
+            attachments.import_files(self.home, [link])
+
     def test_symlink_source_is_refused(self):
         target = self.source()
         link = self.root / "link.txt"
