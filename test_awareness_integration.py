@@ -43,8 +43,13 @@ class AwarenessIntegrationTests(TraoDoiCliTestCase):
         runner=Mock();result=bridge.queue_codex_once(bridge.RuntimePaths(self.home),self.home,executable='codex.exe',runner=runner)
         self.assertEqual('QUEUED',result.status)
         message=runner.call_args.args[0][-1]
-        self.assertIn('TRAODOI_AUTONOMY=ON',message)
-        self.assertIn('TRAODOI_COMPOSE_COMMAND=',message)
+        # The visible bubble stays short (Codex scroll fix); the policy and the
+        # concrete compose command live in the instructions file it names.
+        self.assertLess(len(message),600)
+        instructions=json.loads(message[message.index('"'):message.index('". Then')+1])
+        text=open(instructions,encoding='utf-8').read()
+        self.assertIn('TRAODOI_AUTONOMY=ON',text)
+        self.assertIn('TRAODOI_COMPOSE_COMMAND=',text)
 
     def test_installed_block_includes_proactive_and_evidence_workflow_and_runtime_modules(self):
         import install
