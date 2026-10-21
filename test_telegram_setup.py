@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import Mock
 from unittest.mock import patch
 
+import telegram_test_secrets  # noqa: F401  (macOS: in-memory token store)
 import traodoi as core
 import traodoi_telegram_ui as ui
 from traodoi_telegram_state import TelegramStore
@@ -79,7 +80,12 @@ class TelegramSetupTests(unittest.TestCase):
         ui.ensure_worker(core, self.store, spawn=spawn, now=100)
         self.assertEqual(1, spawn.call_count)
         self.assertEqual('telegram-worker', spawn.call_args.args[0][-1])
-        self.assertTrue(spawn.call_args.kwargs['creationflags'] & 0x08000000)
+        if sys.platform == 'win32':
+            self.assertTrue(spawn.call_args.kwargs['creationflags'] & 0x08000000)
+        else:
+            # POSIX: no console to hide; detach from the launcher's session so
+            # closing a Terminal (SIGHUP) cannot stop the worker.
+            self.assertTrue(spawn.call_args.kwargs['start_new_session'])
         for now in (101, 102, 110):
             ui.ensure_worker(core, self.store, spawn=spawn, now=now)
         self.assertEqual(1, spawn.call_count)

@@ -94,8 +94,10 @@ def ensure_worker(core, store, *, force=False, now=None, spawn=None):
         if not (compiled or getattr(sys, 'frozen', False)):
             command.append(str(Path(core.__file__).resolve()))
         command.extend(['--home', str(store.home.resolve()), 'telegram-worker'])
-        (spawn or subprocess.Popen)(command, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
-                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        hidden = ({'creationflags': getattr(subprocess, 'CREATE_NO_WINDOW', 0)} if os.name == 'nt'
+                  else {'start_new_session': True})
+        (spawn or subprocess.Popen)(command, **hidden, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return True
 
 

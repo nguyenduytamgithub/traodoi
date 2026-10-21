@@ -66,6 +66,8 @@ def main(argv):
     sys.stdin = open(0, encoding="utf-8", closefd=False)
     os.chdir(ROOT)
     sys.path.insert(0, str(ROOT))
+    # Unit tests never touch the real login keychain (see telegram_test_secrets).
+    import telegram_test_secrets  # noqa: F401
     WatchdogResult.watchdog = _Watchdog(TIMEOUT)
     names = argv[1:]
     loader = unittest.defaultTestLoader
