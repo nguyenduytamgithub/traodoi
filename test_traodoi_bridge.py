@@ -49,6 +49,52 @@ class RuntimePathsTests(unittest.TestCase):
         self.assertEqual(override, paths.home)
 
 
+@unittest.skipUnless(sys.platform == "darwin", "macOS on-disk path spelling")
+class MacProjectIdentityTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.paths = RuntimePaths(self.root / "bus")
+
+    def test_case_and_unicode_aliases_of_one_folder_share_one_key(self):
+        project = self.root / "Dự Án Mac"
+        project.mkdir()
+        aliases = [project, self.root / "dự án mac", self.root / "DỰ ÁN MAC"]
+        keys = {traodoi_bridge.canonical_project(alias) for alias in aliases}
+        self.assertEqual({str(traodoi_bridge.canonical_project(project))}, keys)
+        self.assertTrue(next(iter(keys)).endswith("/Dự Án Mac"))
+        files = {self.paths.app_file(alias) for alias in aliases}
+        self.assertEqual(1, len(files))
+
+    def test_missing_tail_keeps_its_spelling_after_existing_canonical_parent(self):
+        (self.root / "Parent").mkdir()
+        mapped = traodoi_bridge._project(self.root / "parent" / "Later" / "Child")
+        self.assertEqual(Path(traodoi_bridge._project(self.root / "Parent")) / "Later" / "Child", mapped)
+
+    def test_system_link_prefix_resolves_to_private_spelling(self):
+        self.assertTrue(str(traodoi_bridge._project(self.root)).startswith("/private/"))
+
+    @unittest.skipUnless(os.environ.get("TRAODOI_TEST_CASE_SENSITIVE_VOLUME") == "1",
+                         "mounts a temporary case-sensitive APFS image; opt in explicitly")
+    def test_case_sensitive_volume_keeps_two_folders_apart(self):
+        image = self.root / "cs.dmg"
+        mount = self.root / "mnt"
+        mount.mkdir()
+        subprocess.run(["hdiutil", "create", "-quiet", "-size", "16m", "-fs",
+                        "Case-sensitive APFS", "-volname", "TraoDoiCS", str(image)],
+                       check=True, stdin=subprocess.DEVNULL, timeout=60)
+        subprocess.run(["hdiutil", "attach", "-quiet", "-nobrowse", "-mountpoint",
+                        str(mount), str(image)], check=True, stdin=subprocess.DEVNULL, timeout=60)
+        self.addCleanup(subprocess.run, ["hdiutil", "detach", "-quiet", str(mount)],
+                        stdin=subprocess.DEVNULL, timeout=60)
+        upper, lower = mount / "Proj", mount / "proj"
+        upper.mkdir(); lower.mkdir()
+        self.assertNotEqual(traodoi_bridge.canonical_project(upper),
+                            traodoi_bridge.canonical_project(lower))
+        self.assertNotEqual(self.paths.app_file(upper), self.paths.app_file(lower))
+
+
 class ProjectRuntimeTests(unittest.TestCase):
     def test_heartbeat_cannot_overwrite_a_concurrent_session_rebind(self):
         with tempfile.TemporaryDirectory() as temp_dir:

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import errno
-import hashlib, json, os, shutil, subprocess
+import hashlib, json, os, shutil, subprocess, sys
 if os.name == "nt":
     import msvcrt
 else:
@@ -90,8 +90,39 @@ _SESSION_FIELDS = {"claude_session", "codex_session"}
 _STATE_THREAD_LOCKS_GUARD = threading.Lock()
 _STATE_THREAD_LOCKS = {}
 _STATE_TRANSACTION_DEPTH = threading.local()
+def _filesystem_spelling(path):
+    """macOS: spell the deepest existing ancestor as stored on disk (F_GETPATH).
+
+    APFS is usually case- and normalization-insensitive, so `code` and `CODE`
+    name one folder while Path.resolve keeps whatever was typed. F_GETPATH asks
+    the file system, so on a case-sensitive volume two folders stay distinct.
+    """
+    missing = []
+    existing = path
+    while not os.path.lexists(existing):
+        if existing.parent == existing:
+            return path
+        missing.append(existing.name)
+        existing = existing.parent
+    try:
+        descriptor = os.open(existing, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
+        return path
+    try:
+        raw = fcntl.fcntl(descriptor, fcntl.F_GETPATH, bytes(1024))
+    except OSError:
+        return path
+    finally:
+        os.close(descriptor)
+    spelled = Path(os.fsdecode(raw.split(b"\0", 1)[0]))
+    return spelled.joinpath(*reversed(missing)) if spelled.is_absolute() else path
+
+
 def _project(path):
-    return Path(os.path.normcase(str(Path(path).expanduser().resolve(strict=False))))
+    resolved = Path(path).expanduser().resolve(strict=False)
+    if sys.platform == "darwin":
+        resolved = _filesystem_spelling(resolved)
+    return Path(os.path.normcase(str(resolved)))
 def _current_project(path):
     project = _project(path)
     if not project.is_dir():
