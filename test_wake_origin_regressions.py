@@ -76,10 +76,10 @@ class WakeOriginRegressions(unittest.TestCase):
         self.decision()
         args = argparse.Namespace(agent='claude', project=str(self.project), thread='first',
                                   peek=False, quiet=True, full=False, command_prefix=None)
-        text, agent, cursor, _ = traodoi._render_read(args)
+        text, agent, cursor, _, delivered = traodoi._render_read(args)
         self.assertEqual(1, text.count('UNIQUE_DECISION_206'))
         self.assertEqual(1, text.count('TRAODOI_DECISION='))
-        traodoi._save_cursor(agent, cursor)
+        traodoi._save_cursor(agent, delivered)
         text = traodoi._render_read(args)[0]
         self.assertEqual(1, text.count('UNIQUE_DECISION_206'))
         self.assertNotIn('TRAODOI_DECISION=', text)

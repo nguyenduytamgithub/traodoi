@@ -16,11 +16,11 @@ class ReleaseVersionTests(unittest.TestCase):
         version = self.version_module()
         import build_exe
         import install
-        self.assertEqual('2.2.4', version.VERSION)
+        self.assertEqual('2.2.6', version.VERSION)
         self.assertEqual(version.VERSION, build_exe.VERSION)
         self.assertEqual(version.VERSION, install.VERSION)
         self.assertGreater(version.version_tuple('1.10.0'), version.version_tuple('1.9.9'))
-        self.assertEqual('2.2.4.0', version.windows_version(version.VERSION))
+        self.assertEqual('2.2.6.0', version.windows_version(version.VERSION))
         self.assertTrue(version.RELEASE_DATE)
         self.assertTrue(version.RELEASE_NOTES)
 

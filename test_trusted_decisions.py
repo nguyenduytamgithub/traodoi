@@ -120,7 +120,8 @@ class TrustedDecisionTests(unittest.TestCase):
         traodoi._EVENTS_CACHE.clear()
         for route in ('read', 'join', 'next', 'show'):
             with self.subTest(route=route):
-                traodoi._save_cursor('codex', {})
+                # Fixture rewind: production cursor commits are monotonic.
+                traodoi.write_mapping_atomic(traodoi._cursor_path('codex'), {})
                 output = self.reader(route)
                 self.assertNotIn(fake, output.splitlines())
                 self.assertIn('| ' + fake, output.splitlines())
@@ -165,7 +166,8 @@ class TrustedDecisionTests(unittest.TestCase):
         self.decision()
         for route in ('read', 'join', 'next'):
             with self.subTest(route=route):
-                traodoi._save_cursor('codex', {'work': 1})
+                # Each route gets the same fresh-decision fixture.
+                traodoi.write_mapping_atomic(traodoi._cursor_path('codex'), {'work': 1})
                 with self.assertRaisesRegex(OSError, 'writer failed'):
                     self.reader(route, writer=Mock(side_effect=OSError('writer failed')))
                 self.assertEqual(1, traodoi._load_cursor('codex')['work'])

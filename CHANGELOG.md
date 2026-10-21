@@ -1,5 +1,17 @@
 # Thay đổi phiên bản
 
+## 2.2.6 — 2026-10-21
+
+- Bối cảnh join/wake của phiên đã gắn báo "phiên này đã là phiên nhận tin chính của dự án"; dòng "primary recipient binding is still required" chỉ còn cho phiên chưa gắn hoặc phiên phụ. Thông báo app vắng/cũ giữ nguyên.
+- Hướng dẫn ACK chỉ áp dụng khi output có TRAODOI_ACK_COMMAND sinh sẵn; không đổi logic quyền hay điều kiện sinh lệnh ACK.
+
+## 2.2.5 — 2026-10-21
+
+- Presence và cảnh báo theo từng cặp agent/dự án; mở dự án khác không xóa trạng thái dự án đang làm. Bản ghi presence cũ thiếu dự án không chứng minh agent đang xử lý dự án cụ thể.
+- Cursor dùng khóa ngắn khi commit sau xuất nội dung thành công, gộp đúng các mục vừa giao bằng giá trị lớn nhất; hai dự án đọc đồng thời không làm mất hoặc lùi cursor.
+- Bindings đọc-sửa-ghi trong khóa chung, giữ kết nối các dự án khác. Heartbeat không đổi dự án mở gần nhất và không ghi lại file khi dữ liệu không đổi.
+- Thư mục con không Git tìm dự án cha gần nhất đúng phiên, giữ ranh giới dự án con riêng kể cả offline. Luồng nền không giành phiên; chỉ tin trực tiếp đã xác minh mới được gắn phiên mới.
+
 ## 2.2.4 — 2026-10-19
 
 - File nháp POST/đồng thuận và REPORT/review mới tách theo session nguồn; file và lệnh báo cáo đã cấp giữ nguyên.

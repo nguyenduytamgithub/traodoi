@@ -1,5 +1,12 @@
 # Hướng dẫn ClaudeGPT - MÃI LÀ ANH EM
 
+CHẠY NHIỀU DỰ ÁN TỪ BẢN 2.2.5
+
+- Bấm **MỞ DỰ ÁN KHÁC…** để mở một cửa sổ riêng cho mỗi dự án, hoặc dùng shortcut chạy `TraoDoi-GUI.exe view --project "đường dẫn dự án"`.
+- Mỗi dự án dùng một cặp phiên Claude/Codex riêng. Mở đúng thư mục và chào trực tiếp từng phiên để gắn, rồi kiểm tên dự án trước khi gửi. Có thể thu nhỏ hoặc chuyển cửa sổ khi chờ.
+- Dự án không dùng Git vẫn nhận đúng tin khi phiên ở thư mục con của nó. Dự án con riêng giữ kết nối riêng; mở cửa sổ tương ứng và chào phiên của dự án đó khi cần kết nối.
+- Mỗi cửa sổ giữ trạng thái agent và cảnh báo riêng. Máy, app và các phiên cần đang chạy; thời gian agent trả lời còn phụ thuộc phiên bận và hạn mức tài khoản.
+
 CHUYỂN PHIÊN TỪ BẢN 2.2.4
 
 - Nháp trả lời và báo cáo mới được giữ riêng theo phiên. Sau khi chuyển kết nối sang phiên mới, lệnh POST/đồng thuận/ACK của phiên cũ sẽ bị từ chối trước khi lưu.

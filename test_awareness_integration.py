@@ -58,7 +58,7 @@ class AwarenessIntegrationTests(TraoDoiCliTestCase):
         thread=self.new_thread()
         self.join(thread)
         traodoi.set_presence('codex','thinking',thread,'primary execution')
-        paths=[self.home/'bindings.json',self.home/'cursors'/'codex.json',self.home/'presence'/'codex.json']
+        paths=[self.home/'bindings.json',self.home/'cursors'/'codex.json',traodoi._presence_path('codex',self.home)]
         before={str(path):path.read_bytes() for path in paths}
         for enabled in (True,False):
             set_enabled(self.home,self.home,enabled)

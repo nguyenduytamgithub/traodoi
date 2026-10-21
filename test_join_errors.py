@@ -96,6 +96,7 @@ class JoinErrorTests(unittest.TestCase):
     def test_bind_without_app_reports_failure_but_wrong_nonbinding_reader_stays_quiet(self):
         unopened = self.project / "not-open"
         unopened.mkdir()
+        bridge._remember_binding(self.paths, bridge.canonical_project(unopened), None, None)
         code, out, err = self.join(project=unopened)
         self.assertEqual(2, code)
         self.assertEqual('', out)

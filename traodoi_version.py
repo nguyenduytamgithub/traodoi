@@ -5,9 +5,15 @@ import re
 import sys
 from traodoi_brand import DISPLAY_NAME
 
-VERSION = "2.2.4"
-RELEASE_DATE = "2026-10-19"
+VERSION = "2.2.6"
+RELEASE_DATE = "2026-10-21"
 RELEASE_NOTES = (
+    'Phiên đã gắn đọc tin được báo đúng là phiên nhận tin chính; chỉ phiên chưa gắn mới thấy lời nhắc cần gắn.',
+    'Hướng dẫn ACK chỉ áp dụng khi output có TRAODOI_ACK_COMMAND sinh sẵn; không tự tạo lệnh ACK.',
+    'Giữ trạng thái Claude/Codex và cảnh báo chưa trả lời riêng cho từng dự án.',
+    'Đọc tin đồng thời ở nhiều dự án không làm mất hoặc lùi cursor; cập nhật kết nối giữ nguyên các dự án khác.',
+    'Heartbeat không đổi dự án mở gần nhất và không ghi lại bindings khi kết nối không đổi.',
+    'Phiên ở thư mục con không Git tìm đúng dự án cha gần nhất; giữ ranh giới dự án riêng và quyền của phiên đã gắn.',
     'Tách file nháp theo phiên nguồn; POST, đồng thuận và ACK kiểm binding đã lưu, từ chối lệnh của phiên cũ sau chuyển kết nối.',
     'Lệnh trả lời thiếu session báo rõ chưa lưu và cần join lại; mốc đã trả lời hoặc xác nhận được báo đúng lý do.',
     'Heartbeat cũ hoặc đổi việc đang xem không thu hồi quyền phiên đã gắn; report một chiều và compose chẩn đoán giữ hợp đồng riêng.',
