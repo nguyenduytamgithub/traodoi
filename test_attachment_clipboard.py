@@ -114,9 +114,40 @@ class ClipboardTests(unittest.TestCase):
         self.assertEqual(raw, expected)
 
     def payload(self, native, owner=None):
-        with patch.object(clipboard, "_windows_libraries",
-                          return_value=(native.user32, native.kernel32)):
+        with patch.object(clipboard, "_PLATFORM", "win32"), \
+                patch.object(clipboard, "_windows_libraries",
+                             return_value=(native.user32, native.kernel32)):
             return clipboard.clipboard_payload(owner)
+
+    def mac(self, stdout, returncode=0):
+        calls = []
+        def run(argv, **kwargs):
+            calls.append((argv, kwargs))
+            return types.SimpleNamespace(returncode=returncode, stdout=stdout, stderr="boom")
+        return clipboard._mac_clipboard_payload(run=run), calls
+
+    def test_mac_file_urls_win_over_icon_image_and_are_absolute(self):
+        payload, calls = self.mac('{"files": ["/Users/tam/Desktop/ghi chú.md", "/tmp/a.png"]}')
+        self.assertEqual(("files", ["/Users/tam/Desktop/ghi chú.md", "/tmp/a.png"]), payload)
+        argv, kwargs = calls[0]
+        self.assertEqual(["/usr/bin/osascript", "-l", "JavaScript", "-e"], argv[:4])
+        self.assertIs(kwargs["stdin"], clipboard.subprocess.DEVNULL)
+        self.assertTrue(kwargs["timeout"])
+
+    def test_mac_png_is_validated_and_text_only_is_not_intercepted(self):
+        import base64
+        image = fixture_png()
+        payload, _ = self.mac('{"png": "%s"}' % base64.b64encode(image).decode())
+        self.assertEqual(("image", image), payload)
+        self.assertIsNone(self.mac("{}")[0])
+        for bad in ('{"png": "not base64!"}', '{"png": "%s"}' % base64.b64encode(b"x" * 20).decode(),
+                    '{"error": "size"}', '{"files": ["relative.txt"]}',
+                    '{"files": []}', '{"files": %s}' % str(["/a%d" % i for i in range(11)]).replace("'", '"'),
+                    "not json"):
+            with self.subTest(bad=bad), self.assertRaises(clipboard.ClipboardError):
+                self.mac(bad)
+        with self.assertRaises(clipboard.ClipboardError):
+            self.mac("{}", returncode=1)
 
     def test_24bit_bottom_up_padding_and_rgb(self):
         # Bottom row blue/white, top row red/green; each row has two padding bytes.
