@@ -731,11 +731,30 @@ class ProjectRuntimeTests(unittest.TestCase):
             self.assertEqual("QUEUED", retried.status)
             self.assertEqual(1, len(calls))
 
+    def test_codex_resolver_finds_cli_bundled_in_mac_app(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            apps = Path(temp_dir) / "Applications"
+            self.assertIsNone(traodoi_bridge.resolve_codex_executable(
+                which=lambda _: None, app_dirs=[apps], local_app_data=Path(temp_dir)))
+            cli = apps / "ChatGPT.app/Contents/Resources/codex-cli/bin/codex"
+            cli.parent.mkdir(parents=True)
+            cli.write_text("#!/bin/sh\n")
+            cli.chmod(0o644)
+            self.assertIsNone(traodoi_bridge.resolve_codex_executable(
+                which=lambda _: None, app_dirs=[apps], local_app_data=Path(temp_dir)),
+                "a non-executable file is not a usable CLI")
+            cli.chmod(0o755)
+            self.assertEqual(str(cli), traodoi_bridge.resolve_codex_executable(
+                which=lambda _: None, app_dirs=[apps], local_app_data=Path(temp_dir)))
+            self.assertEqual("/usr/local/bin/codex", traodoi_bridge.resolve_codex_executable(
+                which=lambda _: "/usr/local/bin/codex", app_dirs=[apps]))
+
     def test_codex_resolver_and_spawn_failure_are_truthful(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir); exe = root / "OpenAI/Codex/bin/v1/codex.exe"
             exe.parent.mkdir(parents=True); exe.touch()
-            self.assertEqual(str(exe), traodoi_bridge.resolve_codex_executable(local_app_data=root, which=lambda _: None))
+            self.assertEqual(str(exe), traodoi_bridge.resolve_codex_executable(
+                local_app_data=root, which=lambda _: None, app_dirs=[]))
             paths = RuntimePaths(root / "bus"); project = root / "p"
             project.mkdir()
             traodoi_bridge.touch_app(paths, project, "chat", pid=1)

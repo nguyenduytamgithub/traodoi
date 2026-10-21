@@ -875,9 +875,30 @@ def _codex_wake_record(project, channel, session, upto):
             "session": session, "upto": upto}
 
 
-def resolve_codex_executable(*, local_app_data=None, which=shutil.which):
+_GENERATED_COMMANDS_NOTE = (
+    "Generated Windows commands are PowerShell EncodedCommand launchers that run unchanged "
+    "from Git Bash or PowerShell; do not translate or decode them to execute. "
+    if os.name == "nt" else
+    "Generated commands are POSIX shell commands with paths already quoted; run them "
+    "unchanged once in your shell and never re-quote, edit or add flags. ")
+
+
+# macOS ships the Codex CLI inside the desktop app (ChatGPT.app today) and does
+# not put it on PATH for hooks, SSH or apps started from Finder.
+_MAC_CODEX_CLI = ("ChatGPT.app", "Codex.app")
+
+
+def resolve_codex_executable(*, local_app_data=None, which=shutil.which, app_dirs=None):
     found = which("codex")
     if found: return found
+    if app_dirs is None:
+        app_dirs = ([Path("/Applications"), Path.home() / "Applications"]
+                    if sys.platform == "darwin" else [])
+    for directory in app_dirs:
+        for app in _MAC_CODEX_CLI:
+            cli = Path(directory) / app / "Contents/Resources/codex-cli/bin/codex"
+            if cli.is_file() and os.access(cli, os.X_OK):
+                return str(cli)
     base = Path(local_app_data or os.environ.get("LOCALAPPDATA", "")) / "OpenAI/Codex/bin"
     candidates = [path for path in base.glob("*/codex.exe") if path.is_file()]
     return str(max(candidates, key=lambda path: path.stat().st_mtime)) if candidates else None
@@ -925,9 +946,7 @@ def queue_codex_once(paths, project, *, after=0, attempted=0, executable=None,
             try:
                 runner([executable, "queue", "--thread", state["codex_session"], "--message",
                     "[TRAODOI_WAKE] A new TraoDoi message is available. Run the "
-                    "configured join once to read it. Generated Windows commands are "
-                    "PowerShell EncodedCommand launchers that run unchanged from Git Bash "
-                    "or PowerShell; do not translate or decode them to execute. "
+                    "configured join once to read it. " + _GENERATED_COMMANDS_NOTE +
                     "USER_REPLY_DUE=YES requires a substantive visible answer in TraoDoi, even "
                     "when DEBATE_REPLY_ALLOWED=NO. If blocked, state what is missing; no silent ACK, "
                     "promise-only answer or Codex-only reply. Relevant read-only investigation "

@@ -63,6 +63,13 @@ EVENTS = os.path.join(BUS, "events.log")
 AGENTS = ("claude", "codex", "user")
 DEFAULTS = {"decider": "user"}
 THREAD_WRITE_TIMEOUT = 5.0
+# How agents must run TRAODOI_*_COMMAND values; see _shell_command.
+GENERATED_COMMAND_GUIDANCE = (
+    "  Windows: launcher powershell.exe -NoProfile -NonInteractive -EncodedCommand "
+    "chạy PowerShell từ cả Git Bash và PowerShell; không tự đổi cú pháp hoặc giải mã để chạy lại."
+    if os.name == "nt" else
+    "  macOS: lệnh sinh sẵn là lệnh POSIX shell, đường dẫn đã được trích dẫn sẵn; "
+    "chạy nguyên văn một lần trong shell, không tự đổi cú pháp, không thêm cờ.")
 CONSENSUS_SECTIONS = (
     "CHỐT", "BẰNG CHỨNG", "ĐÃ LOẠI", "CHƯA CHẮC", "CHỦ DỰ ÁN CẦN LÀM",
 )
@@ -375,8 +382,7 @@ def context_banner(state):
         "  NGHĨA VỤ TRẢ LỜI:",
         "  Phiên đã kết nối tiếp nhận tin cần trả lời ngay trong lượt này; không hỏi chọn phiên mới hay cũ.",
         "  Không ACK thay phản hồi cho câu hỏi/bằng chứng mới cần xử lý; không chờ chủ nhắc đọc tin lần hai.",
-        "  Windows: launcher powershell.exe -NoProfile -NonInteractive -EncodedCommand "
-        "chạy PowerShell từ cả Git Bash và PowerShell; không tự đổi cú pháp hoặc giải mã để chạy lại.",
+        GENERATED_COMMAND_GUIDANCE,
         "  Ghi nội dung UTF-8 vào TRAODOI_REPLY_FILE bằng công cụ ghi file, không nhúng vào shell.",
         "  Chạy nguyên TRAODOI_POST_COMMAND một lần; giữ mốc --reply-through đã đóng băng.",
         "  Nếu đồng thuận, dùng TRAODOI_CONSENSUS_COMMAND thay POST; có --agree sẵn.",
