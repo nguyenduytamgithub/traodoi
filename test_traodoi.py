@@ -16,6 +16,7 @@ import tempfile
 import time
 import types
 import unittest
+import sys as _sys_for_skip
 from unittest.mock import patch
 
 import traodoi
@@ -23,6 +24,8 @@ from test_reply_attribution import command_source
 from test_hook_payload import human_payload
 from traodoi_bridge import InvalidStateError, RuntimePaths, session_lock
 
+
+WINDOWS_ONLY = unittest.skipUnless(_sys_for_skip.platform == 'win32', 'Windows installer/EXE pipeline (install.py, Nuitka, .lnk); macOS installer is covered by test_install_mac')
 
 class TraoDoiGovernanceTests(unittest.TestCase):
     def setUp(self):
@@ -2212,6 +2215,7 @@ class TraoDoiInstallerTests(unittest.TestCase):
         )
         return json.loads(result.stdout.lstrip("\ufeff"))
 
+    @WINDOWS_ONLY
     def test_install_cmd_selects_safe_python_and_has_stable_utf8_contract(self):
         launcher = Path(__file__).with_name("INSTALL.cmd")
         raw = launcher.read_bytes()
@@ -2324,6 +2328,7 @@ class TraoDoiInstallerTests(unittest.TestCase):
             self.assertFalse(store_sentinel.exists())
             self.assertIn("Không tìm thấy Python 3.11", missing.stdout)
 
+    @WINDOWS_ONLY
     def test_claude_hook_merge_preserves_other_hooks_and_rejects_invalid_json(self):
         import install as installer
 
@@ -2589,6 +2594,7 @@ class TraoDoiInstallerTests(unittest.TestCase):
             with self.assertRaisesRegex(installer.InstallError, "đang chạy từ thư mục đã cài"):
                 installer.stage_runtime(installed_paths, Path(sys.executable))
 
+    @WINDOWS_ONLY
     def test_shortcut_targets_installed_script_with_unicode_paths(self):
         import install as installer
 
@@ -2614,6 +2620,7 @@ class TraoDoiInstallerTests(unittest.TestCase):
             self.assertEqual(str(app).casefold(), actual["working_directory"].casefold())
             self.assertNotIn(str(source), actual["arguments"])
 
+    @WINDOWS_ONLY
     def test_rerun_installer_updates_runtime_without_duplicate_owned_config(self):
         import install as installer
 
@@ -2670,6 +2677,7 @@ class TraoDoiInstallerTests(unittest.TestCase):
             self.assertIn(str(paths["app"] / "traodoi.py"), link["arguments"])
             self.assertFalse(paths["app"].with_name("app.previous").exists())
 
+    @WINDOWS_ONLY
     def test_mid_install_failure_keeps_atomic_state_and_rerun_recovers(self):
         import install as installer
 
@@ -2743,6 +2751,7 @@ class TraoDoiInstallerTests(unittest.TestCase):
             self.assertTrue(claude["concurrent_user_edit"])
             self.assertTrue(paths["shortcut"].is_file())
 
+    @WINDOWS_ONLY
     def test_cli_installs_and_runtime_survives_source_deletion(self):
         import install as installer
 

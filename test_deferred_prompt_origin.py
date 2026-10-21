@@ -5,6 +5,7 @@ import io
 import json
 from pathlib import Path
 import unittest
+import sys as _sys_for_skip
 from unittest.mock import patch
 
 import install
@@ -13,6 +14,8 @@ import traodoi_bridge as bridge
 import test_wake_origin_regressions as fixture
 import test_hook_worktree as worktree_fixture
 
+
+WINDOWS_ONLY = unittest.skipUnless(_sys_for_skip.platform == 'win32', 'Windows installer/EXE pipeline (install.py, Nuitka, .lnk); macOS installer is covered by test_install_mac')
 
 class DeferredPromptOriginTests(unittest.TestCase):
     setUp = fixture.WakeOriginRegressions.setUp
@@ -173,6 +176,7 @@ class DeferredPromptOriginTests(unittest.TestCase):
                 self.hook(self.event(payload))
                 self.assertEqual('new', self.owner())
 
+    @WINDOWS_ONLY
     def test_installer_adds_idempotent_synchronous_pretool_hook_and_preserves_other_hooks(self):
         command = install.command_spec(Path(r'C:\Users\Fixture\AppData\Local\TraoDoi\app\TraoDoi.exe'),
                                        self.paths.home)

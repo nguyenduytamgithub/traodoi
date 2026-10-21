@@ -5,9 +5,15 @@ import re
 import sys
 from traodoi_brand import DISPLAY_NAME
 
-VERSION = "2.2.4"
-RELEASE_DATE = "2026-10-19"
+VERSION = "3.0.0"
+RELEASE_DATE = "2026-10-21"
 RELEASE_NOTES = (
+    'Bản macOS đầu tiên (dòng 3.x.x): chạy từ mã nguồn bằng Python.org 3.14 với Tk 9; cài bằng install_mac.py, mở từ ứng dụng trong ~/Applications hoặc liên kết trên Desktop.',
+    'Khóa trạng thái dùng fcntl.flock; định danh dự án theo đúng tên lưu trên đĩa (F_GETPATH), nên Desktop/code và Desktop/CODE là cùng một kênh.',
+    'Tìm Codex CLI trong ChatGPT.app; lệnh sinh sẵn cho agent là lệnh POSIX shell, chạy nguyên văn một lần.',
+    'Token Telegram lưu trong Keychain của người dùng macOS; Command+V dán ảnh hoặc tệp từ clipboard macOS.',
+    'Phục hồi cửa sổ cũ chỉ đóng đúng tiến trình đang chạy traodoi.py view của bản cài này.',
+    'Kế thừa toàn bộ tính năng của bản Windows 2.2.4 dưới đây.',
     'Tách file nháp theo phiên nguồn; POST, đồng thuận và ACK kiểm binding đã lưu, từ chối lệnh của phiên cũ sau chuyển kết nối.',
     'Lệnh trả lời thiếu session báo rõ chưa lưu và cần join lại; mốc đã trả lời hoặc xác nhận được báo đúng lý do.',
     'Heartbeat cũ hoặc đổi việc đang xem không thu hồi quyền phiên đã gắn; report một chiều và compose chẩn đoán giữ hợp đồng riêng.',

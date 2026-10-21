@@ -20,7 +20,8 @@ RUNTIME_FILES = ("traodoi.py", "traodoi_bridge.py", "traodoi_review.py", "traodo
                  "traodoi_owner.py", "traodoi_telegram.py", "traodoi_telegram_api.py",
                  "traodoi_telegram_state.py", "traodoi_telegram_ui.py",
                  "traodoi_attachments.py", "traodoi_clipboard.py", "traodoi_attachment_ui.py",
-                 "traodoi_review_contract.py", "traodoi_autonomy.py")
+                 "traodoi_review_contract.py", "traodoi_autonomy.py",
+                 "traodoi_keychain.py", "install_mac.py")
 CODEX_START = "<!-- TRAODOI_CONNECT_START -->"
 CODEX_END = "<!-- TRAODOI_CONNECT_END -->"
 
@@ -162,7 +163,8 @@ def _json_object(raw, owner):
     return value
 
 
-def merge_claude_command(raw, command, *, remove=False):
+def merge_claude_command(raw, command, *, remove=False, owned=None):
+    is_owned = owned or owned_claude_hook
     data = _json_object(raw, "Claude")
     hooks = data.setdefault("hooks", {})
     if not isinstance(hooks, dict):
@@ -175,7 +177,7 @@ def merge_claude_command(raw, command, *, remove=False):
         for group in groups:
             if not isinstance(group, dict) or not isinstance(group.get("hooks"), list):
                 _fail(f"Cấu hình Claude có nhóm {event} sai kiểu", "sửa nhóm hooks rồi chạy lại")
-            kept = [hook for hook in group["hooks"] if not owned_claude_hook(hook)]
+            kept = [hook for hook in group["hooks"] if not is_owned(hook)]
             if kept or set(group) != {"hooks"}:
                 clone = dict(group)
                 clone["hooks"] = kept
@@ -212,7 +214,12 @@ def _command_base(command):
     return " ".join(_quoted_command_arg(part) for part in parts) + f' --home {_quoted_command_arg(command.home)}'
 
 
-def _codex_block_command(command):
+WINDOWS_COMMAND_NOTE = """On Windows, every generated action is a powershell.exe -NoProfile -NonInteractive
+-EncodedCommand launcher. It runs unchanged from Git Bash or PowerShell. Do not
+translate shell syntax, decode it to execute, or insert message text into shell source."""
+
+
+def _codex_block_command(command, command_note=WINDOWS_COMMAND_NOTE):
     command = _command_base(command)
     return f"""{CODEX_START}
 ## TraoDoi thin bridge
@@ -247,9 +254,7 @@ uses locally generated `USER_REPLY_DUE`, `DEBATE_REPLY_ALLOWED`,
 POST/consensus/ACK commands carry a frozen `--reply-through` snapshot. REPORT
 commands carry frozen `--decision-index` and, for iterative work, `--cycle`.
 Never hand-write or change these frozen values.
-On Windows, every generated action is a powershell.exe -NoProfile -NonInteractive
--EncodedCommand launcher. It runs unchanged from Git Bash or PowerShell. Do not
-translate shell syntax, decode it to execute, or insert message text into shell source.
+{command_note}
 Write report bodies to the matching generated `*_FILE` path; do not inspect the
 encoded command to find a file path.
 If `USER_REPLY_DUE=YES`, send one substantive visible answer in TraoDoi using the
@@ -442,7 +447,7 @@ def _codex_block(python_exe, script, home):
     return _codex_block_command(command_spec(python_exe, home, script))
 
 
-def merge_codex_command(raw, command, *, remove=False):
+def merge_codex_command(raw, command, *, remove=False, command_note=WINDOWS_COMMAND_NOTE):
     try:
         text = "" if raw is None else raw.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
@@ -452,7 +457,7 @@ def merge_codex_command(raw, command, *, remove=False):
     if starts != ends or starts > 1 or (starts and start > end):
         _fail("Cấu hình Codex có marker TraoDoi trùng hoặc không khép kín",
               "giữ đúng một cặp marker START/END rồi chạy lại")
-    replacement = "" if remove else _codex_block_command(command)
+    replacement = "" if remove else _codex_block_command(command, command_note)
     if starts:
         text = text[:start] + replacement + text[end + len(CODEX_END):]
     elif replacement:
