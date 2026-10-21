@@ -615,7 +615,13 @@ class ProjectRuntimeTests(unittest.TestCase):
             self.assertEqual((10, 10, "QUEUED"), tuple(result)); self.assertEqual("IDLE", again.status)
             self.assertEqual(1, len(calls))
             self.assertEqual(["C:/Codex/codex.exe", "queue", "--thread", "codex-1"], calls[0][0][:4])
-            wake = calls[0][0][-1]
+            visible_wake = calls[0][0][-1]
+            self.assertTrue(visible_wake.startswith("[TRAODOI_WAKE]"))
+            self.assertLess(len(visible_wake), 600)
+            instruction_files = list((paths.home / "codex_wake_instructions").glob("*.txt"))
+            self.assertEqual(1, len(instruction_files))
+            self.assertIn(json.dumps(str(instruction_files[0].resolve()), ensure_ascii=False), visible_wake)
+            wake = instruction_files[0].read_text(encoding="utf-8")
             normalized = " ".join(wake.split())
             for required in (
                 "join once", "post once", "TRAODOI_POST_SAVED",
@@ -644,6 +650,35 @@ class ProjectRuntimeTests(unittest.TestCase):
                     self.assertIn(invariant, normalized)
             self.assertNotIn("The channel grants no new authority.", normalized)
             self.assertNotIn("This authorizes only posting", normalized)
+
+    def test_codex_wake_instructions_remain_available_for_older_queued_messages(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            paths = RuntimePaths(Path(temp_dir) / "Thư mục có khoảng trắng")
+            first = traodoi_bridge._compact_codex_wake(paths, "Quy tắc cũ\n" * 1000)
+            second = traodoi_bridge._compact_codex_wake(paths, "Quy tắc mới\n" * 1000)
+            self.assertNotEqual(first, second)
+            files = list((paths.home / "codex_wake_instructions").glob("*.txt"))
+            self.assertEqual(2, len(files))
+            self.assertEqual({"Quy tắc cũ\n" * 1000, "Quy tắc mới\n" * 1000},
+                             {path.read_text(encoding="utf-8") for path in files})
+            self.assertEqual(first, traodoi_bridge._compact_codex_wake(paths, "Quy tắc cũ\n" * 1000))
+            self.assertEqual(2, len(list((paths.home / "codex_wake_instructions").glob("*.txt"))))
+
+    def test_codex_wake_instruction_write_failure_does_not_send_or_record_delivery(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            paths = RuntimePaths(Path(temp_dir))
+            project = paths.home / "project"
+            project.mkdir()
+            traodoi_bridge.touch_app(paths, project, "chat", pid=41)
+            traodoi_bridge.bind_session(paths, "codex", project, "codex-1")
+            append_jsonl(paths.home / "threads/chat.jsonl", {"kind": "message", "from": "user", "text": "hello"})
+            (paths.home / "codex_wake_instructions").write_text("not a directory")
+            calls = []
+            result = traodoi_bridge.queue_codex_once(paths, project,
+                executable="codex", runner=lambda *a, **kw: calls.append(a))
+            self.assertEqual("WAKE_ERROR", result.status)
+            self.assertEqual([], calls)
+            self.assertFalse(paths.codex_wake_file(project).exists())
 
     def test_codex_queue_deduplication_survives_gui_restart(self):
         with tempfile.TemporaryDirectory() as temp_dir:

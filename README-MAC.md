@@ -5,6 +5,10 @@ Dự án này nằm ở `~/Desktop/CODE/traodoi-mac`, nhánh `macos/3.x`. Commit
 `1c44203` lấy nguyên working tree Windows 2.2.4 (base `dd4f56a`). Từ đó đến nay
 không có thay đổi nào được đưa ngược về repo Windows.
 
+Khi bảo trì wake/Codex, đọc [hồ sơ lỗi cuộn và quy tắc chống tái phạm](docs/diagnostics/2026-10-21-codex-wake-scroll.md).
+Tin đánh thức phải ngắn; hướng dẫn đầy đủ nằm trong tệp cục bộ, không nhúng lại
+toàn bộ vào nội dung hiển thị của Codex.
+
 ## Yêu cầu
 
 - Mac Apple Silicon. Đã kiểm trên macOS 26.6.2, M1.

@@ -1,5 +1,13 @@
 # Thay đổi phiên bản
 
+## Chưa phát hành — macOS
+
+- Rút gọn tin đánh thức Codex: lưu nguyên hướng dẫn vào tệp UTF-8 theo SHA256,
+  gửi thông báo ngắn thay cho bubble gần 10.000 ký tự. Giữ tệp của wake cũ,
+  chống gửi trùng và không queue khi ghi tệp lỗi. Đã cài vá cục bộ; còn chờ
+  nghiệm thu hiện tượng bật vị trí cuộn trong Codex thật. Xem
+  [hồ sơ điều tra và kiểm lại khi nâng cấp](docs/diagnostics/2026-10-21-codex-wake-scroll.md).
+
 ## 3.0.0 — 2026-10-21 (macOS)
 
 - Dòng macOS đầu tiên, tách khỏi Windows 2.x.x, xây từ working tree 2.2.4 (import `1c44203`, base `dd4f56a`). Cài bằng `INSTALL-MAC.command` / `install_mac.py`, chạy từ mã nguồn bằng Python.org 3.14 + Tk 9 và mở từ ứng dụng trong `~/Applications`.

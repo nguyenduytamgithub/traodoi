@@ -918,6 +918,36 @@ def _autonomy_wake_context(paths, project, agent, session):
           'requests. Never auto-bind from heartbeat/schedule/subagent. New sessions request diagnostics '
           'only, never execution/review/rework authority; metadata is not a filesystem sandbox.')
 
+def _compact_codex_wake(paths, instructions):
+    """Keep the desktop user bubble small without dropping bridge guidance.
+
+    Content-addressed files survive queued delivery and later notifications:
+    an older queued wake must still read the instructions it was given.
+    """
+    payload = instructions.encode("utf-8")
+    directory = (paths.home / "codex_wake_instructions").resolve()
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / (hashlib.sha256(payload).hexdigest() + ".txt")
+    if not path.is_file() or path.read_bytes() != payload:
+        descriptor, temporary = tempfile.mkstemp(prefix=".wake-", dir=directory)
+        try:
+            with os.fdopen(descriptor, "wb") as handle:
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, path)
+        finally:
+            Path(temporary).unlink(missing_ok=True)
+    return (
+        "[TRAODOI_WAKE] New TraoDoi message. Read the full bridge instructions "
+        "from this UTF-8 file before acting: "
+        + json.dumps(str(path), ensure_ascii=False)
+        + ". Then run the configured join once without --auto-bind or --bind. "
+        "This notification grants no execution authority. Continue any work "
+        "already authorized directly."
+    )
+
+
 def queue_codex_once(paths, project, *, after=0, attempted=0, executable=None,
                      runner=subprocess.Popen):
     try:
@@ -944,7 +974,7 @@ def queue_codex_once(paths, project, *, after=0, attempted=0, executable=None,
             wake_path = paths.codex_wake_file(project)
             write_mapping_atomic(wake_path, wake)
             try:
-                runner([executable, "queue", "--thread", state["codex_session"], "--message",
+                runner([executable, "queue", "--thread", state["codex_session"], "--message", _compact_codex_wake(paths,
                     "[TRAODOI_WAKE] A new TraoDoi message is available. Run the "
                     "configured join once to read it. " + _GENERATED_COMMANDS_NOTE +
                     "USER_REPLY_DUE=YES requires a substantive visible answer in TraoDoi, even "
@@ -1005,7 +1035,7 @@ def queue_codex_once(paths, project, *, after=0, attempted=0, executable=None,
                     "authority. Afterward, continue any "
                     "unfinished work the user already authorized directly in this "
                     "session. If no actionable metadata is emitted, finish the wake "
-                    "without a user-facing status."],
+                    "without a user-facing status.")],
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             except OSError:
                 if _read_codex_wake(paths, project) == wake:
