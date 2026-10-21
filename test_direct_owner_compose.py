@@ -63,6 +63,9 @@ class DirectOwnerComposeTests(TraoDoiCliTestCase):
         thread = self.spent()
         before = self.events(thread)
         other = self.home / 'different'; other.mkdir()
+        # A nested non-Git folder is a separate project only with its own scope.
+        # Even an offline OFF scope must block borrowing its parent's permission.
+        set_enabled(self.home, other, False)
         for text, source, project in [
             ('[TRAODOI_WAKE] fixture notification', 'user', self.home),
             ('<scheduled-task task=fixture>hello</scheduled-task>', 'user', self.home),

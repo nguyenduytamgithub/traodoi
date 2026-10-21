@@ -486,7 +486,7 @@ class ProjectRuntimeTests(unittest.TestCase):
             paths = RuntimePaths(root / "bus")
             traodoi_bridge.touch_app(paths, project, "chat", pid=1, now=100)
             self.assertEqual(
-                {"version": 1, "last_project": str(traodoi_bridge._project(project)),
+                {"version": 1, "last_project": None,
                  "projects": {str(traodoi_bridge._project(project)):
                      {"claude_session": None, "codex_session": None}}},
                 read_mapping(paths.bindings_file),
@@ -511,7 +511,7 @@ class ProjectRuntimeTests(unittest.TestCase):
             project.mkdir()
 
             canonical = traodoi_bridge.canonical_project(project)
-            traodoi_bridge.touch_app(paths, project, "thread-a", pid=1, now=10)
+            traodoi_bridge.touch_app(paths, project, "thread-a", pid=1, now=10, select=True)
 
             self.assertEqual(os.path.normcase(str(project.resolve())), canonical)
             self.assertEqual(canonical, traodoi_bridge.remembered_project(paths))

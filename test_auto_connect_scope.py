@@ -47,6 +47,8 @@ class AutoConnectScopeTests(unittest.TestCase):
         bridge.bind_session(self.paths, 'codex', self.project, 'old')
         other = self.project / 'unrelated'
         other.mkdir()
+        # A separate nested project has its own durable scope, even offline.
+        bridge._remember_binding(self.paths, bridge.canonical_project(other), None, None)
         before = snapshot(self.paths.home)
         self.assertEqual((0, '', ''), join(self.paths, other))
         self.assertEqual(before, snapshot(self.paths.home))
@@ -130,6 +132,7 @@ class AutoConnectScopeTests(unittest.TestCase):
                        if line.startswith('`') and ' join --as codex ' in line)
         unrelated = self.project / 'other'
         unrelated.mkdir()
+        bridge._remember_binding(self.paths, bridge.canonical_project(unrelated), None, None)
         before = snapshot(self.paths.home)
 
         def run(project):

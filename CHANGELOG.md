@@ -1,12 +1,25 @@
 # Thay đổi phiên bản
 
-## Chưa phát hành — macOS
+## 3.2.6 — 2026-10-21 (macOS)
 
+- Nâng theo Windows 2.2.6: merge nguồn snapshot `official-2.2.6-notice-codex-20261021` (build `91d3ed481df30709b0ea5d94`, nhánh `upstream/windows`, commit `74813e3`) vào `macos/3.x`. Dòng Mac 3.x.y bám Windows 2.x.y.
+- Gồm mọi thay đổi 2.2.5/2.2.6 bên dưới: presence và cảnh báo theo từng dự án, cursor và bindings an toàn khi nhiều dự án đọc đồng thời, thông báo phiên nhận tin chính.
 - Rút gọn tin đánh thức Codex: lưu nguyên hướng dẫn vào tệp UTF-8 theo SHA256,
   gửi thông báo ngắn thay cho bubble gần 10.000 ký tự. Giữ tệp của wake cũ,
-  chống gửi trùng và không queue khi ghi tệp lỗi. Đã cài vá cục bộ; còn chờ
-  nghiệm thu hiện tượng bật vị trí cuộn trong Codex thật. Xem
+  chống gửi trùng và không queue khi ghi tệp lỗi. Xem
   [hồ sơ điều tra và kiểm lại khi nâng cấp](docs/diagnostics/2026-10-21-codex-wake-scroll.md).
+
+## 2.2.6 — 2026-10-21 (Windows, nguồn được merge)
+
+- Bối cảnh join/wake của phiên đã gắn báo "phiên này đã là phiên nhận tin chính của dự án"; dòng "primary recipient binding is still required" chỉ còn cho phiên chưa gắn hoặc phiên phụ. Thông báo app vắng/cũ giữ nguyên.
+- Hướng dẫn ACK chỉ áp dụng khi output có TRAODOI_ACK_COMMAND sinh sẵn; không đổi logic quyền hay điều kiện sinh lệnh ACK.
+
+## 2.2.5 — 2026-10-21 (Windows, nguồn được merge)
+
+- Presence và cảnh báo theo từng cặp agent/dự án; mở dự án khác không xóa trạng thái dự án đang làm. Bản ghi presence cũ thiếu dự án không chứng minh agent đang xử lý dự án cụ thể.
+- Cursor dùng khóa ngắn khi commit sau xuất nội dung thành công, gộp đúng các mục vừa giao bằng giá trị lớn nhất; hai dự án đọc đồng thời không làm mất hoặc lùi cursor.
+- Bindings đọc-sửa-ghi trong khóa chung, giữ kết nối các dự án khác. Heartbeat không đổi dự án mở gần nhất và không ghi lại file khi dữ liệu không đổi.
+- Thư mục con không Git tìm dự án cha gần nhất đúng phiên, giữ ranh giới dự án con riêng kể cả offline. Luồng nền không giành phiên; chỉ tin trực tiếp đã xác minh mới được gắn phiên mới.
 
 ## 3.0.0 — 2026-10-21 (macOS)
 

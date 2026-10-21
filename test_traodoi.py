@@ -598,7 +598,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             agent="claude", project=str(self.home), session="claude-1", bind=True,
         ))
 
-        self.assertEqual("thinking", traodoi.get_presence("claude")["state"])
+        self.assertEqual("thinking", traodoi.get_presence("claude", self.home)["state"])
 
         self.direct_thread("join-idle", self.home, text="Can hai agent tra loi")
         for sender in ("claude", "codex"):
@@ -613,7 +613,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             agent="claude", project=str(self.home), session="claude-1", bind=True,
         ))
 
-        self.assertEqual("idle", traodoi.get_presence("claude")["state"])
+        self.assertEqual("idle", traodoi.get_presence("claude", self.home)["state"])
 
     def test_next_marks_assigned_decision_as_thinking(self):
         other_project = self.home / "other-decision-project"
@@ -630,7 +630,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             timeout=1, quiet=True,
         ))
 
-        self.assertEqual("idle", traodoi.get_presence("codex")["state"])
+        self.assertEqual("idle", traodoi.get_presence("codex", other_project)["state"])
 
         project = self.home / "decision-project"
         project.mkdir()
@@ -646,7 +646,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             timeout=1, quiet=True,
         ))
 
-        self.assertEqual("thinking", traodoi.get_presence("codex")["state"])
+        self.assertEqual("thinking", traodoi.get_presence("codex", project)["state"])
 
     def test_next_replays_actionable_reply_debt_after_cursor_read(self):
         project = self.home / "next-reply-debt"
@@ -663,7 +663,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             command_prefix=None,
         ))
 
-        self.assertEqual("thinking", traodoi.get_presence("claude")["state"])
+        self.assertEqual("thinking", traodoi.get_presence("claude", project)["state"])
         self.assertEqual(1, len(delivered))
         self.assertIn("USER_REPLY_DUE=YES", delivered[0])
 
@@ -672,7 +672,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         project.mkdir()
         self.direct_thread("semantic-user", project, text="Can Claude tra loi")
         now = datetime.now(timezone.utc) + timedelta(seconds=61)
-        traodoi.set_presence("claude", "idle")
+        traodoi.set_presence("claude", "idle", project=project)
 
         user_nudge = traodoi.semantic_nudge("claude", project, now=now)
 
@@ -690,7 +690,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
                 thread="semantic-debate", sender=sender, agree=False,
                 reply_through=1, text=f"{sender} da tra loi", file=None,
             ))
-        traodoi.set_presence("claude", "idle")
+        traodoi.set_presence("claude", "idle", project=debate_project)
 
         debate_nudge = traodoi.semantic_nudge("claude", debate_project, now=now)
 
@@ -708,7 +708,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
                 reply_through=1, text=f"{sender} da tra loi", file=None,
             ))
         traodoi._save_cursor("claude", {"semantic-unread": 2})
-        traodoi.set_presence("claude", "idle")
+        traodoi.set_presence("claude", "idle", project=unread_project)
 
         unread_nudge = traodoi.semantic_nudge("claude", unread_project, now=now)
 
@@ -723,8 +723,9 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         self.assertNotIn("QUÁ 5 PHÚT", working["text"])
 
         started = now - timedelta(seconds=301)
-        (self.home / "presence" / "claude.json").write_text(json.dumps({
+        traodoi._presence_path('claude', project).write_text(json.dumps({
             "agent": "claude", "state": "thinking", "thread": "semantic-user",
+            "project": traodoi.canonical_project(project),
             "note": "", "at": started.isoformat(),
         }), encoding="utf-8")
 
@@ -733,7 +734,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         self.assertEqual("overdue", expired["severity"])
         self.assertIn("ĐANG XỬ LÝ QUÁ 5 PHÚT", expired["text"])
         with patch.object(traodoi, "_presence_age", return_value=301):
-            self.assertIn("ĐANG XỬ LÝ QUÁ 5 PHÚT", traodoi.presence_line())
+            self.assertIn("ĐANG XỬ LÝ QUÁ 5 PHÚT", traodoi.presence_line(project))
 
     def test_view_uses_semantic_nudges(self):
         tree = ast.parse(self.script.read_text(encoding="utf-8"))
@@ -918,7 +919,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         for project in (project_a, project_b, project_c):
             project.mkdir()
         paths = RuntimePaths(self.home / "bus")
-        traodoi.touch_app(paths, project_a, "a", pid=1)
+        traodoi.touch_app(paths, project_a, "a", pid=1, select=True)
         chooser_calls = []
 
         explicit = traodoi.resolve_view_project(
@@ -953,7 +954,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         self.assertEqual(original, state)
         self.assertFalse((paths.home / "app.json").exists())
 
-    def test_project_switch_resets_selection_presence_and_binding(self):
+    def test_project_activation_initializes_only_its_presence_and_binding(self):
         project_a = self.home / "A"
         project_b = self.home / "B"
         project_a.mkdir()
@@ -961,8 +962,8 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         paths = RuntimePaths(self.home)
         traodoi.touch_app(paths, project_a, "thread-a", pid=1)
         traodoi.bind_session(paths, "claude", project_a, "claude-a")
-        traodoi.set_presence("claude", "thinking", "thread-a")
-        traodoi.set_presence("codex", "thinking", "thread-a")
+        traodoi.set_presence("claude", "thinking", "thread-a", project=project_a)
+        traodoi.set_presence("codex", "thinking", "thread-a", project=project_a)
         state = {
             "project": os.path.normcase(str(project_a.resolve())),
             "ids": ["thread-a"], "current": "thread-a", "sig": (1,),
@@ -988,9 +989,10 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         self.assertEqual("", app_state["channel"])
         for agent in ("claude", "codex"):
             with self.subTest(agent=agent):
-                presence = traodoi.get_presence(agent)
+                presence = traodoi.get_presence(agent, project_b)
                 self.assertEqual("idle", presence["state"])
                 self.assertEqual("", presence["thread"])
+                self.assertEqual('thinking', traodoi.get_presence(agent, project_a)['state'])
 
     def test_legacy_migration_backs_up_hashes_and_tags_threads(self):
         target = self.home / "Salework"
