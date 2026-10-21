@@ -18,7 +18,9 @@ class ReviewContractTests(unittest.TestCase):
         self.assertIsNotNone(contract, 'review artifact contract helper is missing')
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        # Artifacts are recorded by real path; macOS TMPDIR sits under the
+        # /var -> /private/var system link, so the fixture uses that spelling.
+        self.root = Path(self.temp.name).resolve()
         self.file = self.root / 'artifact.txt'
         self.file.write_bytes(b'hello')
         self.artifact = {'type': 'files', 'files': [{

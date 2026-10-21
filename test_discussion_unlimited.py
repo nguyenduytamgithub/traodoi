@@ -55,7 +55,7 @@ class UnlimitedDiscussionTests(fixtures.TraoDoiCliTestCase):
         return self.generated(flags['TRAODOI_CONSENSUS_COMMAND' if agree else 'TRAODOI_POST_COMMAND'])
 
     def generated(self,command,success=True):
-        result=subprocess.run(command,env=self.env,capture_output=True,
+        result=subprocess.run(command,shell=os.name!='nt',env=self.env,capture_output=True,
             text=True,encoding='utf-8',timeout=30)
         self.assertEqual(success,result.returncode==0,result.stdout+result.stderr)
         return result.stdout+result.stderr
