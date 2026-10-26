@@ -5,10 +5,12 @@ import re
 import sys
 from traodoi_brand import DISPLAY_NAME
 
-# macOS line: 3.x.y follows Windows 2.x.y (3.2.6 = Windows 2.2.6 + macOS changes).
-VERSION = "3.2.6"
-RELEASE_DATE = "2026-10-21"
+# macOS line: 3.x.y follows Windows 2.x.y (3.2.6 = Windows 2.2.6 + macOS changes);
+# 3.2.7 is a macOS-only layout patch on the same Windows 2.2.6 source.
+VERSION = "3.2.7"
+RELEASE_DATE = "2026-10-26"
 RELEASE_NOTES = (
+    'Bản macOS 3.2.7 (nguồn Windows vẫn là 2.2.6): ô đọc nội dung cao gần gấp đôi; ô nhập Bạn nói và CHỐT có khung viền rõ, viền xanh khi đang gõ; hậu tố và đính kèm gom chung một dòng.',
     'Bản macOS 3.2.6 tương đương Windows 2.2.6 (dòng Mac 3.x.y bám Windows 2.x.y), giữ các thay đổi riêng của macOS bên dưới.',
     'Tin đánh thức Codex ngắn; hướng dẫn đầy đủ nằm trong tệp theo SHA256, tránh bubble gần 10.000 ký tự làm Codex bật vị trí cuộn.',
     'Phiên đã gắn đọc tin được báo đúng là phiên nhận tin chính; chỉ phiên chưa gắn mới thấy lời nhắc cần gắn.',

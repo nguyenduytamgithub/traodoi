@@ -2,7 +2,9 @@
 
 Dòng **3.x.x** là bản macOS của TraoDoi, tách riêng khỏi dòng Windows 2.x.x.
 Số phiên bản Mac **3.x.y** bám theo Windows **2.x.y**: bản 3.2.6 = Windows 2.2.6
-cộng các thay đổi riêng của macOS.
+cộng các thay đổi riêng của macOS. Bản 3.2.7 là bản vá giao diện riêng macOS
+(ô đọc lớn hơn, ô nhập có khung) trên cùng nguồn Windows 2.2.6; khi merge bản
+Windows kế tiếp, dùng số Mac lớn hơn 3.2.7.
 Dự án này nằm ở `~/Desktop/CODE/traodoi-mac`, nhánh `macos/3.x`. Commit import
 `1c44203` lấy nguyên working tree Windows 2.2.4 (base `dd4f56a`).
 

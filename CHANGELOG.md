@@ -1,5 +1,16 @@
 # Thay đổi phiên bản
 
+## 3.2.7 — 2026-10-26 (macOS)
+
+- Bản vá giao diện riêng macOS; nguồn Windows vẫn là 2.2.6. Chỉ đổi bố cục cửa sổ dự án, không đổi logic gửi, CHỐT, wake hay quyền.
+- Ô đọc nội dung cao gần gấp đôi: cửa sổ 1280×780 từ 156 lên 284 điểm, 1440×860 từ 201 lên 329 điểm. Phần "Bạn nói" và "CHỐT" gọn lại:
+  - "Thêm yêu cầu khi…", "Sửa…" và đính kèm tệp nằm chung một dòng.
+  - Lời giải thích THẢO LUẬN nằm dưới cụm nút GỬI.
+  - Thông báo CHỐT chung dòng với nút TỰ THẢO LUẬN, thông báo dài tự xuống dòng.
+  - Ô nhập Bạn nói 3 dòng, ô CHỐT 2 dòng.
+- Ô nhập Bạn nói và CHỐT có khung viền xám rõ, chuyển viền xanh khi đang gõ; ô đọc có viền nhạt và lề trong.
+- Nút hàng CHỐT thu vừa chữ dài nhất. Ở cửa sổ tối thiểu 900×600, ô CHỐT rộng từ 118 lên 223 điểm và ô Bạn nói không còn bị che mất; mọi nút vẫn hiển thị đủ.
+
 ## 3.2.6 — 2026-10-21 (macOS)
 
 - Nâng theo Windows 2.2.6: merge nguồn snapshot `official-2.2.6-notice-codex-20261021` (build `91d3ed481df30709b0ea5d94`, nhánh `upstream/windows`, commit `74813e3`) vào `macos/3.x`. Dòng Mac 3.x.y bám Windows 2.x.y.

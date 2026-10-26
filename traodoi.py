@@ -3287,10 +3287,18 @@ def cmd_view(args):
                          font=("Segoe UI", 12))
     listbox.pack(fill="both", expand=True)
 
+    # Vien ro cho o doc va o nhap: tren macOS o Text mac dinh khong co vien,
+    # trung mau nen nen chu du an khong biet cho nao de go. O nhap doi vien
+    # sang xanh khi dang go.
+    read_border = dict(borderwidth=0, highlightthickness=1, padx=8, pady=6,
+                       highlightbackground="#b8b8b8", highlightcolor="#b8b8b8")
+    input_border = dict(borderwidth=0, highlightthickness=2, padx=8, pady=6,
+                        highlightbackground="#8c8c8c", highlightcolor="#1a6fb5")
+
     right = tk.Frame(body)
     right.pack(side="left", fill="both", expand=True, padx=(8, 0))
     text = tk.Text(right, wrap="word", font=("Consolas", 12), spacing1=2,
-                   spacing3=4)
+                   spacing3=4, **read_border)
     scroll = tk.Scrollbar(right, command=text.yview)
     text.configure(yscrollcommand=scroll.set, state="disabled")
     scroll.pack(side="right", fill="y")
@@ -3307,24 +3315,33 @@ def cmd_view(args):
                          text="Bạn nói (cả Claude và Codex đều nghe)",
                          font=("Segoe UI", 11, "bold"))
     chat.pack(fill="x", padx=8, pady=(0, 4))
-    discussion_suffix = SuffixControls(chat, BUS, 'discussion', DISCUSSION_REQUIREMENTS)
+    # Bo cuc gon de nhuong cho o doc: hang 1 = o nhap + cot nut (loi giai
+    # thich nam duoi nut), hang 2 = hau to + dinh kem tren cung mot dong.
     crow = tk.Frame(chat)
-    crow.pack(fill="x", padx=6, pady=5)
+    crow.pack(fill="x", padx=6, pady=(4, 2))
     saybox = tk.Frame(crow)
     saybox.pack(side="left", fill="both", expand=True, padx=(0, 6))
-    say = tk.Text(saybox, font=("Segoe UI", 13), width=1, height=4, wrap="word",
-                  undo=True)
+    say = tk.Text(saybox, font=("Segoe UI", 13), width=1, height=3, wrap="word",
+                  undo=True, **input_border)
     from traodoi_input import preserve_unicode_wm_char
     preserve_unicode_wm_char(say)
     saysb = tk.Scrollbar(saybox, command=say.yview)
     say.configure(yscrollcommand=saysb.set)
     saysb.pack(side="right", fill="y")
     say.pack(side="left", fill="both", expand=True)
+    say_actions = tk.Frame(crow)
+    say_actions.pack(side="left", fill="y")
+    say_buttons = tk.Frame(say_actions)
+    say_buttons.pack(anchor="w")
+    chat_tools = tk.Frame(chat)
+    chat_tools.pack(fill="x", padx=6, pady=(0, 2))
+    discussion_suffix = SuffixControls(chat_tools, BUS, 'discussion', DISCUSSION_REQUIREMENTS)
+    discussion_suffix.frame.pack(side="left", fill="y", padx=(0, 8), pady=0)
     chat_msg_var = tk.StringVar(value="")
     from traodoi_attachment_ui import AttachmentControls
-    chat_attachments = AttachmentControls(chat, say, BUS,
+    chat_attachments = AttachmentControls(chat_tools, say, BUS,
         on_error=lambda error: chat_msg_var.set(f'LỖI: {error}'))
-    chat_attachments.frame.pack(fill='x', padx=6, pady=(0, 3))
+    chat_attachments.frame.pack(side="left", fill="x", expand=True)
 
     def send_say(_event=None, *, discussion=False):
         """Enter = gui. Shift+Enter = xuong dong."""
@@ -3410,16 +3427,21 @@ def cmd_view(args):
 
     say.bind("<Return>", _on_return)
     say.bind("<Shift-Return>", lambda e: None)   # xuong dong binh thuong
-    send_btn = tk.Button(crow, text="GỬI", command=send_say, width=10,
+    send_btn = tk.Button(say_buttons, text="GỬI", command=send_say, width=10,
                          height=2)
     send_btn.pack(side="left")
     discussion_btn = tk.Button(
-        crow, text="THẢO LUẬN", command=lambda: send_say(discussion=True),
+        say_buttons, text="THẢO LUẬN", command=lambda: send_say(discussion=True),
         width=12, height=2,
     )
     discussion_btn.pack(side="left", padx=(6, 0))
-    tk.Label(chat, text="THẢO LUẬN: không giới hạn lượt, chỉ bạn dừng/chốt/đóng. "
-             "GỬI dừng chế độ; THẢO LUẬN bật lại.", anchor="w").pack(fill="x", padx=6)
+    say_hint = tk.Label(say_actions, text="THẢO LUẬN: không giới hạn lượt, chỉ bạn dừng/chốt/đóng. "
+                        "GỬI dừng chế độ; THẢO LUẬN bật lại.", anchor="w", justify="left",
+                        fg="#555555", font=("Segoe UI", 10), wraplength=300)
+    say_hint.pack(fill="x", pady=(4, 0))
+    # Loi giai thich gap dong dung bang cot nut, khong keo cot rong ra.
+    say_buttons.bind("<Configure>", lambda event: say_hint.configure(
+        wraplength=max(200, event.width)), add="+")
     def arm_new():
         if state_ref.get('switch_draft'):
             state_ref['switch_draft']((state_ref.get('current'), True))
@@ -3445,7 +3467,7 @@ def cmd_view(args):
         else:
             arm_new()
 
-    tk.Button(crow, text="Việc mới", width=10, height=2,
+    tk.Button(say_buttons, text="Việc mới", width=10, height=2,
               command=toggle_new).pack(side="left", padx=(6, 0))
     chat_msg = tk.Label(chat, textvariable=chat_msg_var, anchor="w",
                         fg="#157a3a", font=("Segoe UI", 12, "bold"))
@@ -3455,11 +3477,10 @@ def cmd_view(args):
                            text="CHỐT: chọn phương án và giao việc",
                            font=("Segoe UI", 12, "bold"))
     bottom.pack(fill="x", padx=8, pady=(0, 6))
-    decision_suffix = SuffixControls(bottom, BUS, 'decision', DISCUSSION_REQUIREMENTS)
     # Hai lua chon RIENG: theo phuong an cua ai, va giao cho ai lam. Truoc day
     # chi co mot o "nguoi quyet dinh" - de nham la nguoi thuc hien.
     pick = tk.Frame(bottom)
-    pick.pack(fill="x", padx=6, pady=(6, 2))
+    pick.pack(fill="x", padx=6, pady=(4, 2))
     tk.Label(pick, text="LÀM THEO phương án của:",
              font=("Segoe UI", 12, "bold")).pack(side="left")
     plan = ttk.Combobox(
@@ -3476,17 +3497,27 @@ def cmd_view(args):
     doer.pack(side="left", padx=6)
 
     row = tk.Frame(bottom)
-    row.pack(fill="x", padx=6, pady=4)
-    entry = tk.Text(row, font=("Segoe UI", 13), width=1, height=3, wrap="word",
-                    undo=True)
+    row.pack(fill="x", padx=6, pady=2)
+    entry = tk.Text(row, font=("Segoe UI", 13), width=1, height=2, wrap="word",
+                    undo=True, **input_border)
     preserve_unicode_wm_char(entry)
-    entry.pack(side="left", fill="both", expand=True, padx=6)
+    entry.pack(side="left", fill="both", expand=True, padx=(0, 6))
+    decision_tools = tk.Frame(bottom)
+    decision_tools.pack(fill="x", padx=6, pady=2)
+    decision_suffix = SuffixControls(decision_tools, BUS, 'decision', DISCUSSION_REQUIREMENTS)
+    decision_suffix.frame.pack(side="left", fill="y", padx=(0, 8), pady=0)
     msg_var = tk.StringVar(value="")
-    decision_attachments = AttachmentControls(bottom, entry, BUS,
+    decision_attachments = AttachmentControls(decision_tools, entry, BUS,
         on_error=lambda error: msg_var.set(f'LỖI: {error}'))
-    decision_attachments.frame.pack(fill='x', padx=6, pady=(0, 3))
-    tk.Label(bottom, textvariable=msg_var, anchor="w",
-             fg="#b00020").pack(fill="x", padx=6)
+    decision_attachments.frame.pack(side="left", fill="x", expand=True)
+    # Thong bao va nut TU THAO LUAN chung mot dong; thong bao dai thi gap dong.
+    status_row = tk.Frame(bottom)
+    status_row.pack(fill="x", padx=6, pady=(0, 4))
+    msg_label = tk.Label(status_row, textvariable=msg_var, anchor="w",
+                         justify="left", fg="#b00020")
+    msg_label.pack(side="left", fill="x", expand=True)
+    msg_label.bind("<Configure>", lambda event: msg_label.configure(
+        wraplength=max(200, event.width - 4)), add="+")
 
     def do_decide():
         thread_id = state_ref["current"]
@@ -3516,7 +3547,9 @@ def cmd_view(args):
         except (SystemExit, OSError, ValueError) as exc:
             msg_var.set(str(exc))
 
-    decide_btn = tk.Button(row, text="CHỐT", command=do_decide, width=10)
+    # Do rong nut vua chu dai nhat cua tung nut (+2 ky tu) de o nhap CHOT con
+    # du cho khi cua so hep.
+    decide_btn = tk.Button(row, text="CHỐT", command=do_decide, width=8)
     decide_btn.pack(side="left")
 
     autonomy_var = tk.StringVar(value="")
@@ -3528,7 +3561,9 @@ def cmd_view(args):
             state_ref["sig"] = None
         except (ValueError, OSError, SystemExit) as exc:
             msg_var.set(str(exc))
-    tk.Button(bottom, textvariable=autonomy_var, command=toggle_autonomy).pack(anchor="w", padx=6)
+    # Xep truoc thong bao (before=) de nut luon du cho khi cua so hep.
+    tk.Button(status_row, textvariable=autonomy_var, command=toggle_autonomy).pack(
+        side="right", padx=(8, 0), before=msg_label)
 
     def toggle_debate():
         thread_id = state_ref.get("current")
@@ -3545,7 +3580,7 @@ def cmd_view(args):
         except SystemExit as exc:
             msg_var.set(str(exc))
 
-    debate_btn = tk.Button(row, text="CHO HAI ĐỨA TRAO ĐỔI", width=22,
+    debate_btn = tk.Button(row, text="CHO HAI ĐỨA TRAO ĐỔI", width=19,
                            command=toggle_debate)
     debate_btn.pack(side="left", padx=(6, 0))
 
@@ -3605,10 +3640,10 @@ def cmd_view(args):
         except (SystemExit, OSError) as exc:
             msg_var.set(str(exc))
 
-    close_btn = tk.Button(row, text="ĐÓNG VIỆC", width=14,
+    close_btn = tk.Button(row, text="ĐÓNG VIỆC", width=11,
                           command=close_item)
     close_btn.pack(side="left", padx=(6, 0))
-    reopen_btn = tk.Button(row, text="MỞ LẠI", width=18,
+    reopen_btn = tk.Button(row, text="MỞ LẠI", width=15,
                            command=reopen_item)
     reopen_btn.pack(side="left", padx=(6, 0))
 
@@ -3624,7 +3659,7 @@ def cmd_view(args):
         msg_var.set("Đã quay về việc đang mở.")
 
     back_active_btn = tk.Button(
-        row, text="QUAY VỀ VIỆC ĐANG MỞ", width=22,
+        row, text="QUAY VỀ VIỆC ĐANG MỞ", width=20,
         command=return_to_active_item,
     )
 

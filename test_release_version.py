@@ -17,12 +17,12 @@ class ReleaseVersionTests(unittest.TestCase):
         import build_exe
         import install
         import install_mac
-        self.assertEqual('3.2.6', version.VERSION)  # macOS 3.x.y follows Windows 2.x.y.
+        self.assertEqual('3.2.7', version.VERSION)  # macOS 3.x.y follows Windows 2.x.y; 3.2.7 = 2.2.6 + Mac layout patch.
         self.assertEqual(version.VERSION, build_exe.VERSION)
         self.assertEqual(version.VERSION, install.VERSION)
         self.assertEqual(version.VERSION, install_mac.VERSION)
         self.assertGreater(version.version_tuple('1.10.0'), version.version_tuple('1.9.9'))
-        self.assertEqual('3.2.6.0', version.windows_version(version.VERSION))
+        self.assertEqual('3.2.7.0', version.windows_version(version.VERSION))
         self.assertTrue(version.RELEASE_DATE)
         self.assertTrue(version.RELEASE_NOTES)
 
