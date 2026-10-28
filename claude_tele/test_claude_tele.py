@@ -657,6 +657,25 @@ class HookAndInstallTests(Base):
         self.assertEqual(cleaned["hooks"], {"Stop": [{"hooks": [traodoi]}]})
         self.assertEqual(cleaned["theme"], "dark")
 
+    def test_session_start_has_no_listener(self):
+        # Claude Code giữ tin đầu tiên tới khi hook SessionStart xong, kể cả asyncRewake:
+        # bộ nghe 72 giờ ở SessionStart làm phiên mới treo (sự cố 2026-10-28).
+        settings = ct.merge_hooks({}, "python.exe", r"C:\x\claude_tele.py", r"C:\h")
+        start = [h for group in settings["hooks"]["SessionStart"] for h in group["hooks"]]
+        self.assertEqual([h["args"][-1] for h in start], ["hook"])
+        self.assertFalse(any(h.get("asyncRewake") or h.get("async") for h in start))
+
+    def test_stale_session_start_listen_hook_returns_at_once(self):
+        # Máy còn settings cũ (SessionStart --listen) vẫn không được treo phiên.
+        from unittest import mock
+        payload = {"cwd": str(self.project), "session_id": SID_A, "hook_event_name": "SessionStart"}
+        sys.stdin = io.TextIOWrapper(io.BytesIO(json.dumps(payload).encode()))
+        try:
+            with mock.patch.object(ct, "listen", side_effect=AssertionError("SessionStart không được nghe")):
+                self.assertEqual(ct.cmd_hook(type("A", (), {"home": str(self.home.root), "listen": True})()), 0)
+        finally:
+            sys.stdin = sys.__stdin__
+
     @unittest.skipUnless(os.name == "nt", "DPAPI chỉ có trên Windows")
     def test_dpapi_roundtrip(self):
         token = "123456:ABCdef_ghijklmnopqrstuvwxyz0123456789"

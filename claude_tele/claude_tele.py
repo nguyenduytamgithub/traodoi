@@ -4,7 +4,7 @@
 Luồng ra: hook Stop đọc toàn bộ chữ Claude trả lời trong lượt vừa xong, đổi sang HTML
 của Telegram (mỗi khối ``` thành một tin riêng để chạm là copy) và gửi cho chủ.
 
-Luồng vào: hook asyncRewake (SessionStart --listen, Stop --listen) chờ tin chủ nhắn
+Luồng vào: hook asyncRewake (Stop --listen) chờ tin chủ nhắn
 từ Telegram rồi đánh thức đúng phiên bằng mã thoát 2 (stderr là nội dung tin).
 Một tiến trình nền (pythonw, tự bật khi cần) giữ long polling, xác thực chủ và
 chia tin vào hộp thư từng phiên.
@@ -1748,7 +1748,7 @@ def cmd_hook(args) -> int:
                 forward_turn(home, cfg, payload)
             except Exception as exc:  # luồng ra lỗi không được chặn luồng vào
                 log(home, "forward_error", err=f"{type(exc).__name__}: {exc}"[:200])
-        if args.listen and event in ("SessionStart", "Stop"):
+        if args.listen and event == "Stop":  # settings cũ còn SessionStart --listen: bỏ qua
             return listen(home, sid)
         return 0
     except Exception as exc:
@@ -1782,7 +1782,9 @@ def merge_hooks(settings: dict, python: str, script: str, home: str) -> dict:
     sync = dict(base, args=["-c", HOOK_WRAPPER, script, "--home", home, "hook"], timeout=20)
     listen_hook = dict(base, args=["-c", HOOK_WRAPPER, script, "--home", home, "hook", "--listen"],
                        timeout=HOOK_TIMEOUT, asyncRewake=True)
-    hooks.setdefault("SessionStart", []).append({"hooks": [sync, listen_hook]})
+    # Không nghe ở SessionStart: Claude Code chờ hook asyncRewake của SessionStart xong mới
+    # nhận tin đầu tiên, nên bộ nghe 72 giờ làm treo phiên mới. Bộ nghe bắt đầu ở hook Stop.
+    hooks.setdefault("SessionStart", []).append({"hooks": [sync]})
     hooks.setdefault("Stop", []).append({"hooks": [dict(listen_hook)]})
     return settings
 
