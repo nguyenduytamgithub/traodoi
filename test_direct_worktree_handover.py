@@ -72,7 +72,7 @@ class DirectWorktreeHandoverTests(unittest.TestCase):
                 assert_policy_context_only(self, context)
             else:
                 self.assertEqual('', context)
-        self.assertEqual('', self.join(agent='claude', bind=False))
+        assert_policy_context_only(self, self.join(agent='claude', bind=False))
         self.assertEqual(before, self.paths.bindings_file.read_bytes())
 
     def test_two_live_projects_in_same_repo_refuse_direct_fallback(self):

@@ -35,6 +35,8 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         traodoi._set_bus(self.home)
 
     def run_cli(self, *args, success=True):
+        from test_session_fixture import session_args
+        args = session_args(self.home, args)
         result = subprocess.run(
             [sys.executable, str(self.script), *args],
             cwd=self.script.parent,
@@ -48,6 +50,19 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         if not success and result.returncode == 0:
             self.fail("Lenh le ra phai bi tu choi: " + result.stdout)
         return result
+
+    def post(self, args):
+        from test_session_fixture import session_args
+        if args.sender in ('claude', 'codex'):
+            argv = session_args(self.home, ['post', args.thread, '--from', args.sender])
+            args.session = argv[argv.index('--session') + 1]
+        return traodoi.cmd_post(args)
+
+    def next(self, args):
+        from test_session_fixture import session_args
+        argv = session_args(self.home, ['next', '--for', args.agent, '--project', args.project])
+        args.session = argv[argv.index('--session') + 1]
+        return traodoi.cmd_next(args)
 
     @unittest.skipUnless(sys.platform == 'win32', 'Real Windows Tk layout')
     def test_minimum_window_keeps_all_action_buttons_visible(self):
@@ -196,7 +211,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
                 max_rounds=None, decider=None, debate=False, text="first",
                 file=None, project=str(project_a), from_gui=True,
             ))
-            traodoi.cmd_post(argparse.Namespace(
+            self.post(argparse.Namespace(
                 thread="post-context", sender="user", agree=False,
                 text="second", file=None,
             ))
@@ -412,13 +427,13 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         self.assertFalse((self.home / "cursors" / "codex.json").exists())
         traodoi._save_cursor("codex", {"a-one": 1, "a-two": 1})
 
-        traodoi.cmd_post(argparse.Namespace(
+        self.post(argparse.Namespace(
             thread="a-two", sender="user", agree=False,
             text="next-a", file=None,
         ))
         next_output = io.StringIO()
         with redirect_stdout(next_output):
-            traodoi.cmd_next(argparse.Namespace(
+            self.next(argparse.Namespace(
                 agent="codex", project=str(project_a), interval=0,
                 timeout=1, quiet=True,
             ))
@@ -453,7 +468,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
 
         create_thread("attention-user", projects["attention-user"], debate=False)
         for text in ("Bo sung thu nhat", "Bo sung thu hai"):
-            traodoi.cmd_post(argparse.Namespace(
+            self.post(argparse.Namespace(
                 thread="attention-user", sender="user", agree=False,
                 text=text, file=None,
             ))
@@ -461,15 +476,15 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         for thread_id in ("attention-debate", "attention-unread"):
             project = projects[thread_id]
             create_thread(thread_id, project, debate=thread_id == "attention-debate")
-            traodoi.cmd_post(argparse.Namespace(
+            self.post(argparse.Namespace(
                 thread=thread_id, sender="claude", agree=False,
                 reply_through=1, text="Claude tra loi chu du an", file=None,
             ))
-            traodoi.cmd_post(argparse.Namespace(
+            self.post(argparse.Namespace(
                 thread=thread_id, sender="codex", agree=False,
                 reply_through=1, text="Codex den sau snapshot cua Claude", file=None,
             ))
-        traodoi.cmd_post(argparse.Namespace(
+        self.post(argparse.Namespace(
             thread="attention-debate", sender="codex", agree=False,
             reply_through=3, text="Codex bo sung them mot tin", file=None,
         ))
@@ -540,11 +555,11 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             agent="claude", project=str(self.home), session="claude-1", bind=True,
         ))
 
-        self.assertEqual("thinking", traodoi.get_presence("claude")["state"])
+        self.assertEqual("thinking", traodoi.get_presence("claude", self.home)["state"])
 
         self.direct_thread("join-idle", self.home, text="Can hai agent tra loi")
         for sender in ("claude", "codex"):
-            traodoi.cmd_post(argparse.Namespace(
+            self.post(argparse.Namespace(
                 thread="join-idle", sender=sender, agree=False,
                 reply_through=1, text=f"{sender} da tra loi", file=None,
             ))
@@ -555,7 +570,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             agent="claude", project=str(self.home), session="claude-1", bind=True,
         ))
 
-        self.assertEqual("idle", traodoi.get_presence("claude")["state"])
+        self.assertEqual("idle", traodoi.get_presence("claude", self.home)["state"])
 
     def test_next_marks_assigned_decision_as_thinking(self):
         other_project = self.home / "other-decision-project"
@@ -567,12 +582,12 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             text="Giao cho Claude", file=None,
         ))
 
-        traodoi.cmd_next(argparse.Namespace(
+        self.next(argparse.Namespace(
             agent="codex", project=str(other_project), interval=0,
             timeout=1, quiet=True,
         ))
 
-        self.assertEqual("idle", traodoi.get_presence("codex")["state"])
+        self.assertEqual("idle", traodoi.get_presence("codex", other_project)["state"])
 
         project = self.home / "decision-project"
         project.mkdir()
@@ -583,12 +598,12 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             text="Lam theo quyet dinh", file=None,
         ))
 
-        traodoi.cmd_next(argparse.Namespace(
+        self.next(argparse.Namespace(
             agent="codex", project=str(project), interval=0,
             timeout=1, quiet=True,
         ))
 
-        self.assertEqual("thinking", traodoi.get_presence("codex")["state"])
+        self.assertEqual("thinking", traodoi.get_presence("codex", project)["state"])
 
     def test_next_replays_actionable_reply_debt_after_cursor_read(self):
         project = self.home / "next-reply-debt"
@@ -599,13 +614,13 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         traodoi._save_cursor("claude", {"next-reply-debt": 1})
         delivered = []
 
-        traodoi.cmd_next(argparse.Namespace(
+        self.next(argparse.Namespace(
             agent="claude", project=str(project), interval=0,
             timeout=1, quiet=True, output_writer=delivered.append,
             command_prefix=None,
         ))
 
-        self.assertEqual("thinking", traodoi.get_presence("claude")["state"])
+        self.assertEqual("thinking", traodoi.get_presence("claude", project)["state"])
         self.assertEqual(1, len(delivered))
         self.assertIn("USER_REPLY_DUE=YES", delivered[0])
 
@@ -614,7 +629,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         project.mkdir()
         self.direct_thread("semantic-user", project, text="Can Claude tra loi")
         now = datetime.now(timezone.utc) + timedelta(seconds=61)
-        traodoi.set_presence("claude", "idle")
+        traodoi.set_presence("claude", "idle", project=project)
 
         user_nudge = traodoi.semantic_nudge("claude", project, now=now)
 
@@ -628,11 +643,11 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             text="Can hai agent tra loi", debate=True,
         )
         for sender in ("claude", "codex"):
-            traodoi.cmd_post(argparse.Namespace(
+            self.post(argparse.Namespace(
                 thread="semantic-debate", sender=sender, agree=False,
                 reply_through=1, text=f"{sender} da tra loi", file=None,
             ))
-        traodoi.set_presence("claude", "idle")
+        traodoi.set_presence("claude", "idle", project=debate_project)
 
         debate_nudge = traodoi.semantic_nudge("claude", debate_project, now=now)
 
@@ -645,12 +660,12 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             "semantic-unread", unread_project, text="Can hai agent tra loi",
         )
         for sender in ("claude", "codex"):
-            traodoi.cmd_post(argparse.Namespace(
+            self.post(argparse.Namespace(
                 thread="semantic-unread", sender=sender, agree=False,
                 reply_through=1, text=f"{sender} da tra loi", file=None,
             ))
         traodoi._save_cursor("claude", {"semantic-unread": 2})
-        traodoi.set_presence("claude", "idle")
+        traodoi.set_presence("claude", "idle", project=unread_project)
 
         unread_nudge = traodoi.semantic_nudge("claude", unread_project, now=now)
 
@@ -665,8 +680,9 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         self.assertNotIn("QUÁ 5 PHÚT", working["text"])
 
         started = now - timedelta(seconds=301)
-        (self.home / "presence" / "claude.json").write_text(json.dumps({
+        traodoi._presence_path('claude', project).write_text(json.dumps({
             "agent": "claude", "state": "thinking", "thread": "semantic-user",
+            "project": traodoi.canonical_project(project),
             "note": "", "at": started.isoformat(),
         }), encoding="utf-8")
 
@@ -675,7 +691,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         self.assertEqual("overdue", expired["severity"])
         self.assertIn("ĐANG XỬ LÝ QUÁ 5 PHÚT", expired["text"])
         with patch.object(traodoi, "_presence_age", return_value=301):
-            self.assertIn("ĐANG XỬ LÝ QUÁ 5 PHÚT", traodoi.presence_line())
+            self.assertIn("ĐANG XỬ LÝ QUÁ 5 PHÚT", traodoi.presence_line(project))
 
     def test_view_uses_semantic_nudges(self):
         tree = ast.parse(self.script.read_text(encoding="utf-8"))
@@ -860,7 +876,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         for project in (project_a, project_b, project_c):
             project.mkdir()
         paths = RuntimePaths(self.home / "bus")
-        traodoi.touch_app(paths, project_a, "a", pid=1)
+        traodoi.touch_app(paths, project_a, "a", pid=1, select=True)
         chooser_calls = []
 
         explicit = traodoi.resolve_view_project(
@@ -895,7 +911,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         self.assertEqual(original, state)
         self.assertFalse((paths.home / "app.json").exists())
 
-    def test_project_switch_resets_selection_presence_and_binding(self):
+    def test_project_activation_initializes_only_its_presence_and_binding(self):
         project_a = self.home / "A"
         project_b = self.home / "B"
         project_a.mkdir()
@@ -903,8 +919,8 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         paths = RuntimePaths(self.home)
         traodoi.touch_app(paths, project_a, "thread-a", pid=1)
         traodoi.bind_session(paths, "claude", project_a, "claude-a")
-        traodoi.set_presence("claude", "thinking", "thread-a")
-        traodoi.set_presence("codex", "thinking", "thread-a")
+        traodoi.set_presence("claude", "thinking", "thread-a", project=project_a)
+        traodoi.set_presence("codex", "thinking", "thread-a", project=project_a)
         state = {
             "project": os.path.normcase(str(project_a.resolve())),
             "ids": ["thread-a"], "current": "thread-a", "sig": (1,),
@@ -930,9 +946,10 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         self.assertEqual("", app_state["channel"])
         for agent in ("claude", "codex"):
             with self.subTest(agent=agent):
-                presence = traodoi.get_presence(agent)
+                presence = traodoi.get_presence(agent, project_b)
                 self.assertEqual("idle", presence["state"])
                 self.assertEqual("", presence["thread"])
+                self.assertEqual('thinking', traodoi.get_presence(agent, project_a)['state'])
 
     def test_legacy_migration_backs_up_hashes_and_tags_threads(self):
         target = self.home / "Salework"
@@ -1806,7 +1823,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             traodoi.os, "fsync", side_effect=OSError("disk failure"),
         ):
             with redirect_stdout(failed_output), self.assertRaises(OSError):
-                traodoi.cmd_post(argparse.Namespace(
+                self.post(argparse.Namespace(
                     thread="post-fsync-fails", sender="codex", agree=False,
                     text="Khong duoc bao thanh cong", file=None,
                     reply_through=1,

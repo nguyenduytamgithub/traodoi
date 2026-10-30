@@ -5,6 +5,7 @@ from contextlib import redirect_stdout
 import io
 import hashlib
 import json
+from test_session_fixture import session_args
 
 
 class Sync(ControllerFixture):
@@ -209,13 +210,13 @@ class Sync(ControllerFixture):
         owner.execute(owner.prepare(str(self.project), 'test', 'chat', body='Lời của chủ'))
         through = len(core.fold(core._read_events('test'))['messages'])
         with redirect_stdout(io.StringIO()):
-            core.cmd_post(argparse.Namespace(thread='test', sender='codex', agree=False,
-                discussion=False, text='Lời của Codex', file=None, reply_through=through))
+            core.cmd_post(core.build_parser().parse_args(session_args(self.home,
+                ['post', 'test', '--from', 'codex', '--text', 'Lời của Codex', '--reply-through', str(through)])))
         owner.execute(owner.prepare(str(self.project), 'test', 'chat', body='Lời chủ tiếp'))
         through = len(core.fold(core._read_events('test'))['messages'])
         with redirect_stdout(io.StringIO()):
-            core.cmd_post(argparse.Namespace(thread='test', sender='claude', agree=False,
-                discussion=False, text='Lời của Claude', file=None, reply_through=through))
+            core.cmd_post(core.build_parser().parse_args(session_args(self.home,
+                ['post', 'test', '--from', 'claude', '--text', 'Lời của Claude', '--reply-through', str(through)])))
         decision = owner.prepare(str(self.project), 'test', 'decision', body='Kiểm tra việc')
         owner.execute(decision, confirmation=decision['confirmation'])
         decision_index = len(core.fold(core._read_events('test'))['messages'])

@@ -1,5 +1,41 @@
 # Thay đổi phiên bản
 
+## 2.2.6 — 2026-10-21
+
+- Bối cảnh join/wake của phiên đã gắn báo "phiên này đã là phiên nhận tin chính của dự án"; dòng "primary recipient binding is still required" chỉ còn cho phiên chưa gắn hoặc phiên phụ. Thông báo app vắng/cũ giữ nguyên.
+- Hướng dẫn ACK chỉ áp dụng khi output có TRAODOI_ACK_COMMAND sinh sẵn; không đổi logic quyền hay điều kiện sinh lệnh ACK.
+
+## 2.2.5 — 2026-10-21
+
+- Presence và cảnh báo theo từng cặp agent/dự án; mở dự án khác không xóa trạng thái dự án đang làm. Bản ghi presence cũ thiếu dự án không chứng minh agent đang xử lý dự án cụ thể.
+- Cursor dùng khóa ngắn khi commit sau xuất nội dung thành công, gộp đúng các mục vừa giao bằng giá trị lớn nhất; hai dự án đọc đồng thời không làm mất hoặc lùi cursor.
+- Bindings đọc-sửa-ghi trong khóa chung, giữ kết nối các dự án khác. Heartbeat không đổi dự án mở gần nhất và không ghi lại file khi dữ liệu không đổi.
+- Thư mục con không Git tìm dự án cha gần nhất đúng phiên, giữ ranh giới dự án con riêng kể cả offline. Luồng nền không giành phiên; chỉ tin trực tiếp đã xác minh mới được gắn phiên mới.
+
+## 2.2.4 — 2026-10-19
+
+- File nháp POST/đồng thuận và REPORT/review mới tách theo session nguồn; file và lệnh báo cáo đã cấp giữ nguyên.
+- POST/đồng thuận/ACK kiểm phiên nhận tin trong binding đã lưu, trước mọi thay đổi lịch sử, cursor hoặc presence. Lệnh phiên cũ bị từ chối sau chuyển kết nối; heartbeat cũ hoặc đổi việc GUI đang xem không làm mất quyền của phiên đã gắn.
+- Lệnh trả lời sinh từ join/read/next mang session nguồn đã xác minh. Lệnh POST/ACK cũ thiếu session bị từ chối rõ chưa lưu, cần join lại; mốc đã trả lời/ACK được báo đúng lý do trước cổng trao đổi.
+- Giữ riêng quyền REPORT một chiều và compose chẩn đoán có token; không đổi wake/listener hay cách tính nợ trả lời.
+
+## 2.2.3 — 2026-10-18
+
+- Launcher Windows chờ đúng tiến trình GUI và trả nguyên mã thoát; lệnh POST/check/report bị từ chối không còn bị báo exit 0 khi gọi EXE GUI.
+- POST chủ động giữ độ chính xác dưới giây để phân biệt tin chủ đến trước/sau và chỉ cấp đúng một lượt mới.
+- Với bản ghi cũ chỉ có thời gian đến giây, tin trong cùng giây không được dùng làm bằng chứng cấp lại lượt sau nâng cấp. Tin thật đến sau POST có mốc chính xác vẫn hoạt động, kể cả trong cùng giây.
+
+## 2.2.2 — 2026-10-18
+
+- Sinh lệnh kiểm báo cáo có cùng file/mốc/artifact trước khi nộp; kiểm đủ các mục một lần, đọc bằng chứng không sao chép/lưu report, báo rõ lỗi trước append chưa được lưu.
+- TỰ THẢO LUẬN ON nhận lượt trực tiếp mới đã xác minh từ Claude/Codex và cấp lại đúng một lượt compose chỉ đọc; không đếm lại cùng lượt, wake/lịch/subagent hoặc lời tự xưng trong tin kênh. Giữ STOP/OFF, chống trùng và phân công/review hiện hành.
+
+## 2.2.1 — 2026-10-18
+
+- Phiên chưa kết nối ở worktree nhận context và xin thảo luận chẩn đoán qua app duy nhất cùng Git common dir. Giữ ưu tiên project riêng, trạng thái OFF/STOP, recipient và revision; không đổi binding/cursor hoặc cấp execution/review/rework.
+- SessionStart đồng bộ có agent_id chỉ trả context với nguồn chẩn đoán riêng rồi thoát; không handover, bind hoặc mở listener thay phiên cha.
+- Report evidence bị từ chối dọn riêng các bản sao attachment mới của lần gọi; giữ tệp hợp lệ có từ trước và không ghi report event.
+
 ## 2.2.0 — 2026-10-17
 
 - CHỐT mới bổ sung hợp đồng review: định danh đủ bản bàn giao của mọi executor trong vòng hiện tại, kiểm lại artifact khi PASS, ba mục tự kiểm/phản ví dụ/giới hạn và ít nhất một bằng chứng đính kèm đã lưu độc lập. Mức xác minh khai rõ nguồn, cô lập, runtime hoặc đã cài; validator không thay đánh giá nội dung của reviewer.

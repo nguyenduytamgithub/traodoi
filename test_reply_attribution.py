@@ -152,6 +152,8 @@ class TraoDoiCliTestCase(unittest.TestCase):
         traodoi._set_bus(self.home)
 
     def run_cli(self, *args, success=True):
+        from test_session_fixture import session_args
+        args = session_args(self.home, args)
         result = subprocess.run(
             [sys.executable, str(self.script), *args],
             cwd=self.script.parent,
@@ -355,7 +357,7 @@ class ReplyCommandTests(TraoDoiCliTestCase):
         self.peer_reply_pending(thread)
         output = io.StringIO()
         args = argparse.Namespace(
-            thread=thread, sender="codex", reply_through=3,
+            thread=thread, sender="codex", reply_through=3, session="codex-1",
         )
 
         with patch.object(traodoi, "_append", side_effect=OSError("disk full")), \

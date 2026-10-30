@@ -76,7 +76,8 @@ class DiscussionAuthorityTests(unittest.TestCase):
         self.discuss()
         for route in ('read', 'next'):
             with self.subTest(route=route):
-                traodoi._save_cursor('codex', {'work': 1})
+                # Fixture rewind: each consumer sees the same fresh discussion.
+                traodoi.write_mapping_atomic(traodoi._cursor_path('codex'), {'work': 1})
                 output = self.reader(route)
                 self.assertEqual(['TRAODOI_DISCUSSION=work:2',
                                  'TRAODOI_DISCUSSION_SCOPE=read_only'], self.markers(output))

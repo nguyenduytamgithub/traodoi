@@ -13,6 +13,7 @@ from unittest.mock import patch
 import traodoi
 import traodoi_bridge
 from test_reply_attribution import TraoDoiCliTestCase, command_source
+from test_session_fixture import session_args
 
 
 CONSENSUS = """Giải thích trước khối.
@@ -124,8 +125,8 @@ class DiscussionDeliveryTests(TraoDoiCliTestCase):
 
     def test_parallel_posts_cannot_both_commit_same_snapshot(self):
         thread = self.new_thread()
-        command = [sys.executable, str(self.script), "post", thread,
-                   "--from", "codex", "--reply-through", "1", "--text", "Race"]
+        command = [sys.executable, str(self.script), *session_args(self.home,
+            ["post", thread, "--from", "codex", "--reply-through", "1", "--text", "Race"])]
         children = [subprocess.Popen(command, env=self.env, stdout=subprocess.PIPE,
                                     stderr=subprocess.PIPE, text=True, encoding="utf-8")
                     for _ in range(6)]
@@ -151,7 +152,7 @@ def gated(path, record):
             time.sleep(.01)
     return original(path, record)
 traodoi._append = gated
-traodoi.main(['ack', sys.argv[3], '--from', 'codex', '--reply-through', '3'])
+traodoi.main(['ack', sys.argv[3], '--from', 'codex', '--reply-through', '3', '--session', 'codex-1'])
 """
         child = subprocess.Popen([sys.executable, "-c", code, str(ready), str(release), thread],
                                  cwd=self.script.parent, env=self.env,
@@ -163,7 +164,7 @@ traodoi.main(['ack', sys.argv[3], '--from', 'codex', '--reply-through', '3'])
             self.assertTrue(ready.exists())
             post = subprocess.Popen([sys.executable, str(self.script), "post", thread,
                                      "--from", "codex", "--reply-through", "3",
-                                     "--text", "Must not overtake ACK"], env=self.env,
+                                     "--text", "Must not overtake ACK", "--session", "codex-1"], env=self.env,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             release.touch()
             output = post.communicate(timeout=15)
@@ -195,8 +196,8 @@ traodoi.main(['ack', sys.argv[3], '--from', 'codex', '--reply-through', '3'])
 
     def test_append_error_releases_lock_and_emits_no_receipt(self):
         thread = self.new_thread()
-        args = traodoi.build_parser().parse_args(
-            ["post", thread, "--from", "codex", "--reply-through", "1", "--text", "X"])
+        args = traodoi.build_parser().parse_args(session_args(self.home,
+            ["post", thread, "--from", "codex", "--reply-through", "1", "--text", "X"]))
         output = io.StringIO()
         with patch.object(traodoi, "_append", side_effect=OSError("disk full")), \
                 redirect_stdout(output), self.assertRaises(OSError):
@@ -206,8 +207,8 @@ traodoi.main(['ack', sys.argv[3], '--from', 'codex', '--reply-through', '3'])
 
     def test_committed_post_with_lost_output_cannot_be_written_twice(self):
         thread = self.new_thread()
-        args = traodoi.build_parser().parse_args(
-            ["post", thread, "--from", "codex", "--reply-through", "1", "--text", "Saved"])
+        args = traodoi.build_parser().parse_args(session_args(self.home,
+            ["post", thread, "--from", "codex", "--reply-through", "1", "--text", "Saved"]))
         with patch("builtins.print", side_effect=OSError("output lost")), self.assertRaises(OSError):
             traodoi.cmd_post(args)
         self.assertEqual(1, sum(e.get("from") == "codex" for e in self.events(thread)))

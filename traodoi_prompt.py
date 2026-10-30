@@ -2,11 +2,91 @@
 import json
 from contextlib import contextmanager
 import hashlib
+import os
+import re
+from datetime import datetime, timezone
 from pathlib import Path
 import time
 
-from traodoi_bridge import (_read_app, canonical_project, read_mapping, session_lock,
+from traodoi_bridge import (InvalidStateError, _read_app, canonical_project, read_mapping, session_lock,
                             session_project, write_mapping_atomic)
+
+
+def codex_owner_turn(project, session, *, paths=None):
+    """Read the latest native user envelope, never a claimed turn in channel text.
+
+    Missing/ambiguous transcripts, background turns and child sessions grant
+    nothing. Only identities are returned; prompt contents are never persisted.
+    """
+    if (os.environ.get('CODEX_THREAD_ID') != session
+            or not isinstance(session, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', session)):
+        return None
+    home = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex')
+    candidates = list((home / 'sessions').glob('*/*/*/rollout-*' + session + '.jsonl'))
+    if len(candidates) != 1:
+        return None
+    try:
+        with candidates[0].open('rb') as stream:
+            header = json.loads(stream.readline())
+            meta = header.get('payload', {})
+            if (header.get('type') != 'session_meta' or meta.get('id') != session
+                    or meta.get('thread_source') != 'user'):
+                return None
+            native_project = canonical_project(meta.get('cwd', ''))
+            target_project = canonical_project(project)
+            if native_project != target_project and (paths is None or
+                    session_project(paths, 'codex', native_project, session,
+                                    for_diagnostic=True) != target_project):
+                return None
+            stream.seek(0, 2)
+            start = max(0, stream.tell() - 2 * 1024 * 1024)
+            stream.seek(start)
+            if start:
+                stream.readline()
+            lines = stream.read().splitlines()
+        for line in reversed(lines):
+            try:
+                row = json.loads(line)
+            except (ValueError, UnicodeError):
+                continue
+            if not isinstance(row, dict) or not isinstance(row.get('payload'), dict):
+                continue
+            p = row.get('payload', {})
+            if (row.get('type') != 'response_item' or p.get('type') != 'message'
+                    or p.get('role') != 'user'):
+                continue
+            envelope = p.get('internal_chat_message_metadata_passthrough', {})
+            if not isinstance(envelope, dict):
+                return None
+            identity = envelope.get('turn_id')
+            content = p.get('content')
+            if (not isinstance(identity, str) or not identity or not isinstance(content, list)
+                    or not isinstance(envelope.get('content_item_kinds'), list)
+                    or not envelope['content_item_kinds']
+                    or any(k not in ('user.text', 'user.image', 'user.audio')
+                           for k in envelope['content_item_kinds'])):
+                return None
+            origin = row.get('origin')
+            if 'origin' in row and (not isinstance(origin, dict) or origin.get('kind') != 'human'):
+                return None
+            if (row.get('isMeta') is True or row.get('promptSource') == 'system'
+                    or isinstance(origin, dict) and origin.get('kind') not in (None, 'human')
+                    or row.get('turnOrigin') not in (None, 'human')):
+                return None
+            text = '\n'.join(item.get('text', '') for item in content
+                             if isinstance(item, dict) and item.get('type') in ('input_text', 'text'))
+            if (not text.strip() or text.lstrip().startswith((
+                    '[TRAODOI_WAKE]', '<scheduled-task ', '<task-notification>',
+                    '<external_', '<environment_context>', '# AGENTS.md instructions',
+                    '<subagent', '<agent_notification'))):
+                return None  # Never look behind a newer background user envelope.
+            created = datetime.fromisoformat(row['timestamp'].replace('Z', '+00:00'))
+            if not -5 <= (datetime.now(timezone.utc) - created).total_seconds() <= 3600:
+                return None
+            return {'id': identity, 'at': created.isoformat()}
+    except (InvalidStateError, OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+    return None
 
 
 @contextmanager

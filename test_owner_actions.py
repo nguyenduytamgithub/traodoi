@@ -121,8 +121,10 @@ class OwnerActionTests(unittest.TestCase):
 
     def test_peer_reply_does_not_invalidate_owner_draft(self):
         request = self.prepare(body='Tin tiếp')
-        core.cmd_post(argparse.Namespace(thread='test', sender='claude', agree=False,
-            reply_through=1, text='Phản hồi', file=None))
+        from test_session_fixture import session_args
+        args = core.build_parser().parse_args(session_args(self.home,
+            ['post', 'test', '--from', 'claude', '--reply-through', '1', '--text', 'Phản hồi']))
+        core.cmd_post(args)
         self.assertEqual('saved', self.owner.execute(request)['status'])
         self.assertEqual('Tin tiếp', self.events()[-1]['text'])
 

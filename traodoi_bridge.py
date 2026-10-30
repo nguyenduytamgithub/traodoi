@@ -126,24 +126,59 @@ def _git_common_dir(project):
     return None
 
 
-def session_project(paths, agent, project, session, *, for_bind=False):
-    """Resolve one Git project; only direct binds may select a new live owner."""
+def _non_git_session_project(paths, original, agent, session, bindings, *,
+                             for_bind=False, for_diagnostic=False):
+    from traodoi_autonomy import read_policy
+    def known(candidate):
+        return (candidate in bindings or _read_app(paths, candidate)
+                or read_policy(paths.home, candidate)['revision'])
+    # A known exact scope, even offline, must never borrow its parent's owner.
+    if known(original) or (Path(original) / '.git').exists():
+        return original
+    for parent in Path(original).parents:
+        candidate = str(_project(parent))
+        if (parent / '.git').exists():
+            return original  # Invalid/different Git scope is not a non-Git alias.
+        if not known(candidate):
+            continue
+        # The nearest known project is the boundary, not merely the nearest live one.
+        eligible = (_app_live(_read_app(paths, candidate)) if for_bind or for_diagnostic
+                    else owned_channel(paths, agent, candidate, session) is not None)
+        return candidate if eligible else original
+    return original
+
+
+def session_project(paths, agent, project, session, *, for_bind=False, for_diagnostic=False):
+    """Resolve project scope; only direct binds may select a new live owner."""
     original = _current_project(project)
-    if _app_live(_read_app(paths, original)):
+    app = _read_app(paths, original)
+    if _app_live(app):
         return original  # An explicitly opened worktree has its own project scope.
     bindings = _read_bindings(paths)["projects"]
     if not for_bind and original in bindings:
         return original  # An offline exact project must not borrow another binding.
+    if for_diagnostic:
+        from traodoi_autonomy import read_policy
+        # Even an offline app or an explicit OFF policy identifies a separate scope.
+        if app or read_policy(paths.home, original)['revision']:
+            return original
+        # A separate exact project wins even over a session owned in the parent.
+        owned = session_project(paths, agent, original, session)
+        if owned != original:
+            return owned
     common = _git_common_dir(original)
-    if not common or agent not in {"claude", "codex"} or not session:
+    if agent not in {"claude", "codex"} or not session:
         return original
+    if not common:
+        return _non_git_session_project(paths, original, agent, session, bindings,
+            for_bind=for_bind, for_diagnostic=for_diagnostic)
     candidates = []
     for candidate, sessions in bindings.items():
-        if candidate == original or (not for_bind and sessions.get(f"{agent}_session") != session):
+        if candidate == original or (not (for_bind or for_diagnostic) and sessions.get(f"{agent}_session") != session):
             continue
         try:
             candidate = _current_project(candidate)
-            eligible = (_app_live(_read_app(paths, candidate)) if for_bind else
+            eligible = (_app_live(_read_app(paths, candidate)) if for_bind or for_diagnostic else
                         owned_channel(paths, agent, candidate, session) is not None)
             if eligible and _git_common_dir(candidate) == common:
                 candidates.append(candidate)
@@ -172,13 +207,15 @@ def _read_bindings(paths):
     if invalid:
         raise InvalidStateError(f"Invalid bindings.json: {paths.bindings_file}")
     return state
-def _remember_binding(paths, project, claude_session, codex_session):
-    state = _read_bindings(paths)
-    sessions = {"claude_session": claude_session, "codex_session": codex_session}
-    if state["last_project"] != project or state["projects"].get(project) != sessions:
-        state["last_project"] = project
-        state["projects"][project] = sessions
-        write_mapping_atomic(paths.bindings_file, state)
+def _remember_binding(paths, project, claude_session, codex_session, *, select=True):
+    with _state_transaction(paths, 'bindings'):
+        state = _read_bindings(paths)
+        sessions = {"claude_session": claude_session, "codex_session": codex_session}
+        last_project = project if select else state['last_project']
+        if state['last_project'] != last_project or state['projects'].get(project) != sessions:
+            state['last_project'] = last_project
+            state['projects'][project] = sessions
+            write_mapping_atomic(paths.bindings_file, state)
 def remembered_project(paths):
     project = _read_bindings(paths)["last_project"]
     return canonical_project(project) if project else None
@@ -213,9 +250,7 @@ def app_is_live(paths, project):
 
 
 @contextmanager
-def _project_state_transaction(paths, project):
-    canonical = str(_project(project))
-    key = "app-state:" + canonical
+def _state_transaction(paths, key):
     with _STATE_THREAD_LOCKS_GUARD:
         thread_lock = _STATE_THREAD_LOCKS.setdefault(key, threading.RLock())
     with thread_lock:
@@ -224,7 +259,7 @@ def _project_state_transaction(paths, project):
             depths = _STATE_TRANSACTION_DEPTH.keys = set()
         depth_key = (str(paths.home.resolve()), key)
         if depth_key in depths:
-            yield canonical
+            yield
             return
         holder = None
         while holder is None:
@@ -233,13 +268,20 @@ def _project_state_transaction(paths, project):
                 time.sleep(0.01)
         depths.add(depth_key)
         try:
-            yield canonical
+            yield
         finally:
             depths.remove(depth_key)
             holder.close()
 
 
-def touch_app(paths, project, channel, *, pid=None, now=None):
+@contextmanager
+def _project_state_transaction(paths, project):
+    canonical = str(_project(project))
+    with _state_transaction(paths, 'app-state:' + canonical):
+        yield canonical
+
+
+def touch_app(paths, project, channel, *, pid=None, now=None, select=False):
     canonical = _current_project(project)
     with _project_state_transaction(paths, canonical):
         current = _read_app(paths, canonical)
@@ -260,7 +302,7 @@ def touch_app(paths, project, channel, *, pid=None, now=None):
                  "codex_session": current.get("codex_session", remembered.get("codex_session")),
                  **({"binding_revision": current["binding_revision"]} if "binding_revision" in current else {}),
                  **({"incident_pending": pending} if retain_pending else {})}
-        _remember_binding(paths, canonical, state["claude_session"], state["codex_session"])
+        _remember_binding(paths, canonical, state["claude_session"], state["codex_session"], select=select)
         write_mapping_atomic(paths.app_file(canonical), state)
     return state
 
@@ -837,6 +879,7 @@ def _autonomy_wake_context(paths, project, agent, session):
     from traodoi_autonomy import read_policy, policy_banner
     from types import SimpleNamespace
     import traodoi
+    project = session_project(paths, agent, project, session, for_diagnostic=True)
     command = traodoi._shell_command([*traodoi._reply_command_prefix(SimpleNamespace()), '--home', str(paths.home), 'compose',
         '--as', agent, '--project', canonical_project(project), '--session', session])
     return (policy_banner(read_policy(paths.home, project), command)

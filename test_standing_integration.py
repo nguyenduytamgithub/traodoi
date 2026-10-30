@@ -78,6 +78,7 @@ class StandingIntegrationTests(TraoDoiCliTestCase):
 
     def test_wrong_project_and_stale_app_refuse_without_new_thread(self):
         thread=self.active();other=self.home/'other';other.mkdir()
+        set_enabled(self.home,other,False)  # Separate offline scope, not a parent cwd alias.
         self.compose(project=other,success=False)
         paths=bridge.RuntimePaths(self.home);app=bridge.read_mapping(paths.app_file(self.home));app['heartbeat_at']=0
         bridge.write_mapping_atomic(paths.app_file(self.home),app)
@@ -102,12 +103,12 @@ class StandingIntegrationTests(TraoDoiCliTestCase):
         workflow_before=traodoi.iterative_state(self.events(thread))
         self.assertTrue(debt_before['user_reply_due'])
         traodoi.set_presence('claude','thinking',thread,'primary work')
-        presence=(self.home/'presence'/'claude.json').read_bytes()
+        presence=traodoi._presence_path('claude',self.home).read_bytes()
         bindings=(self.home/'bindings.json').read_bytes()
         flags=metadata(self.compose(session='claude-diagnostic'))
         Path(flags['TRAODOI_REPLY_FILE']).write_text('Diagnostic grounded blocker only',encoding='utf-8')
         self.generated(flags['TRAODOI_POST_COMMAND'])
-        self.assertEqual(presence,(self.home/'presence'/'claude.json').read_bytes())
+        self.assertEqual(presence,traodoi._presence_path('claude',self.home).read_bytes())
         self.assertEqual(bindings,(self.home/'bindings.json').read_bytes())
         self.assertEqual('execution',traodoi.iterative_state(self.events(thread))['phase'])
         self.assertEqual(workflow_before,traodoi.iterative_state(self.events(thread)))
@@ -125,7 +126,7 @@ class StandingIntegrationTests(TraoDoiCliTestCase):
                 traodoi.set_presence('codex','thinking',thread,'primary')
                 self.join(thread,'codex')
                 traodoi.set_presence('codex','thinking',thread,'primary')
-                files=[self.home/'bindings.json',self.home/'cursors'/'codex.json',self.home/'presence'/'codex.json']
+                files=[self.home/'bindings.json',self.home/'cursors'/'codex.json',traodoi._presence_path('codex',self.home)]
                 snapshots={str(path):path.read_bytes() for path in files}
                 flags=metadata(self.compose(agent='codex',session='codex-diagnostic'))
                 Path(flags['TRAODOI_REPLY_FILE']).write_text('Separate diagnostic request; no answer to primary debt.',encoding='utf-8')

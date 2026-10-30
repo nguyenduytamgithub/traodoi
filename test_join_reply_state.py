@@ -141,10 +141,11 @@ class JoinReplyStateTests(TraoDoiCliTestCase):
     def test_bind_in_another_project_cannot_take_the_existing_session(self):
         self.new_thread()
         paths=bridge.RuntimePaths(self.home)
-        app=paths.app_file(self.home).read_bytes()
-        bindings=paths.bindings_file.read_bytes()
         other=self.home/'other-project'
         other.mkdir()
+        bridge._remember_binding(paths, bridge.canonical_project(other), None, None)
+        app=paths.app_file(self.home).read_bytes()
+        bindings=paths.bindings_file.read_bytes()
         result=self.run_cli('join','--as','codex','--project',str(other),
                             '--session','different-session','--bind', success=False)
         self.assertIn('TRAODOI_JOIN_ERROR=',result.stdout + result.stderr)

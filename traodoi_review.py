@@ -20,6 +20,9 @@ review chéo kết quả chung. Cần sửa thì assignee gốc sửa hoặc bá
 báo vòng mới để review lại. Không mang pass vòng cũ sang vòng mới; không đồng ý cho xong.
 Mọi report vòng mới cần 3 mục cấp cao không rỗng: KẾT QUẢ, BẰNG CHỨNG, CÒN VƯỚNG.
 Ghi đúng file UTF-8 và chạy nguyên generated command một lần, giữ decision-index/cycle.
+Nếu có *_CHECK_COMMAND, ghi đúng body/JSON rồi chạy lệnh kiểm đó trước khi nộp.
+TRAODOI_REPORT_CHECKED với ready=true/saved=false chỉ xác nhận kiểm đầu vào, chưa lưu
+review. Có thể sửa file và kiểm lại; chỉ chạy *_COMMAND nộp một lần sau khi kiểm đạt.
 Chỉ xác nhận lưu khi exit 0 và TRAODOI_REPORT_SAVED khớp thread/sender/decision/cycle/
 report_type và verdict nếu review. Thiếu receipt hoặc lỗi: không tự gửi lại.
 Chỉ dùng NEEDS_USER khi cần quyền/dữ liệu/quyết định bên ngoài, nêu rõ việc chủ cần làm;
@@ -40,6 +43,8 @@ thay đổi liên quan trong phạm vi, không lấy một tệp đại diện c
 Review sao chép nguyên TRAODOI_REVIEW_ARTIFACTS là hợp đầy đủ executor vòng hiện tại.
 PASS tự kiểm lại đúng bản; có ít nhất một log/kết quả reviewer tự chạy được app sao lưu.
 Ngoài ba mục cấp cao, review phải có TỰ KIỂM, PHẢN VÍ DỤ, CHƯA CHỨNG MINH không rỗng.
+Mỗi mục phải có nội dung trực tiếp trước tiêu đề kế tiếp; TỰ KIỂM không tự được
+tính là nội dung của BẰNG CHỨNG. Không để một tiêu đề rỗng rồi nối ngay mục khác.
 TỰ KIỂM nêu tiêu chí, tự đọc/chạy gì, bản nào, lệnh/kết quả và log/artifact đính kèm.
 PHẢN VÍ DỤ xét lỗi/dữ liệu cũ-hỏng/restart/tương thích và nơi khác cùng đọc/ghi;
 trả lời: ai khác cùng đọc/ghi dữ liệu đang dựa vào; hợp đồng môi trường đích nào

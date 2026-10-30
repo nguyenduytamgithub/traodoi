@@ -170,7 +170,7 @@ def import_bytes(home, name, data):
         raise AttachmentError("Cannot store attachment") from exc
 
 
-def import_files(home, sources):
+def import_files(home, sources, *, check_only=False):
     """Validate an entire batch before copying; never modify its source files."""
     if isinstance(sources, (str, bytes, Path)):
         raise AttachmentError("Attachment sources must be a collection of paths")
@@ -193,6 +193,13 @@ def import_files(home, sources):
             payloads.append((name, data))
     except (TypeError, OSError, RuntimeError) as exc:
         raise AttachmentError("Cannot read attachment source") from exc
+    if check_only:
+        # In-memory descriptors only. These paths are never persisted or claimed
+        # as stored attachments; cmd_report --check returns no saved report.
+        return [dict(version=1, name=name,
+                     path='attachments/check-' + hashlib.sha256(data).hexdigest() + '.bin',
+                     size=len(data), sha256=hashlib.sha256(data).hexdigest(),
+                     media_type=_media_type(name)) for name, data in payloads]
     records = []
     try:
         for name, data in payloads:
