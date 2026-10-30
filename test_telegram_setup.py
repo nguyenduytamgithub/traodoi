@@ -117,6 +117,43 @@ class TelegramSetupTests(unittest.TestCase):
         self.assertEqual(1, spawn.call_count)
         self.assertEqual({'at': 200, 'attempts': 1}, self.store.read('worker-launch'))
 
+    def test_exhausted_launch_budget_expires_after_cooldown_without_running_worker(self):
+        # Sự cố 20/10: mạng chập rồi máy khởi động lại, bộ đếm kẹt ở 3 với trạng thái
+        # 'error'; mười ngày sau GUI vẫn không bao giờ dựng lại worker.
+        setup = self.actions()
+        setup.verify_token(TOKEN)
+        setup.begin_pairing()
+        self.store.write('worker-launch', {'at': 100, 'attempts': 3})
+        self.store.write('worker-status', {'at': 101, 'state': 'error', 'pid': 72936})
+        spawn = Mock()
+        later = 100 + 10 * 86400
+        self.assertTrue(ui.ensure_worker(core, self.store, spawn=spawn, now=later))
+        self.assertEqual(1, spawn.call_count)
+        self.assertEqual({'at': later, 'attempts': 1}, self.store.read('worker-launch'))
+        self.assertNotIn(TOKEN, repr(spawn.call_args_list))
+
+    def test_cooldown_restart_keeps_three_launch_cap_per_window(self):
+        setup = self.actions()
+        setup.verify_token(TOKEN)
+        setup.begin_pairing()
+        self.store.write('worker-launch', {'at': 100, 'attempts': 3})
+        self.store.write('worker-status', {'at': 101, 'state': 'error', 'pid': 72936})
+        spawn = Mock()
+        cooldown = ui.WORKER_BUDGET_COOLDOWN
+        self.assertGreaterEqual(cooldown, 60)
+        self.assertFalse(ui.ensure_worker(core, self.store, spawn=spawn, now=100 + cooldown - 1))
+        start = 100 + cooldown
+        for now in (start, start + 60, start + 120):
+            self.assertTrue(ui.ensure_worker(core, self.store, spawn=spawn, now=now))
+        self.assertEqual(3, spawn.call_count)
+        self.assertEqual({'at': start + 120, 'attempts': 3}, self.store.read('worker-launch'))
+        for now in (start + 180, start + 120 + cooldown - 1):
+            self.assertFalse(ui.ensure_worker(core, self.store, spawn=spawn, now=now))
+        self.assertEqual(3, spawn.call_count)
+        self.assertTrue(ui.ensure_worker(core, self.store, spawn=spawn, now=start + 120 + cooldown))
+        self.assertEqual(4, spawn.call_count)
+        self.assertEqual({'at': start + 120 + cooldown, 'attempts': 1}, self.store.read('worker-launch'))
+
     def test_worker_cli_is_explicit_and_uses_selected_home(self):
         args = core.build_parser().parse_args(['--home', str(self.store.home), 'telegram-worker'])
         self.assertEqual('telegram-worker', args.cmd)

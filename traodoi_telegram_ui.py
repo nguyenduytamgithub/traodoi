@@ -14,6 +14,9 @@ from traodoi_owner import OwnerActions
 from traodoi_suffixes import save_setting
 from traodoi_telegram_api import BotAPI
 
+# Seconds after the third failed worker launch before a new three-launch budget.
+WORKER_BUDGET_COOLDOWN = 300
+
 
 class SetupActions:
     def __init__(self, store, project, *, api_factory=BotAPI):
@@ -84,10 +87,16 @@ def ensure_worker(core, store, *, force=False, now=None, spawn=None):
             write_mapping_atomic(store._path('worker-launch'), previous)
         if not force and 0 <= now - status.get('at', 0) < 30:
             return False
-        if not force and (now - previous.get('at', -100) < 60 or previous.get('attempts', 0) >= 3):
+        since_launch = now - previous.get('at', -100)
+        # Three failed launches pause retries, but only for one cooldown window:
+        # a transient outage or reboot must not leave the channel dead until
+        # someone clicks on this PC.
+        fresh_budget = force or (previous.get('attempts', 0) >= 3
+                                 and since_launch >= WORKER_BUDGET_COOLDOWN)
+        if not fresh_budget and (since_launch < 60 or previous.get('attempts', 0) >= 3):
             return False
         write_mapping_atomic(store._path('worker-launch'), {'at': now,
-            'attempts': 1 if force else previous.get('attempts', 0) + 1})
+            'attempts': 1 if fresh_budget else previous.get('attempts', 0) + 1})
         compiled = bool(getattr(core, '__compiled__', False))
         # Standalone Nuitka keeps a CPython sys.executable that is not shipped.
         command = [str(Path(sys.argv[0]).resolve()) if compiled else sys.executable]
