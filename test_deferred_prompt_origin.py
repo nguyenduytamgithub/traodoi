@@ -188,6 +188,22 @@ class DeferredPromptOriginTests(unittest.TestCase):
         removed = json.loads(install.merge_claude_command(merged, command, remove=True))
         self.assertEqual([{'matcher': 'Bash', 'hooks': [unrelated]}], removed['hooks']['PreToolUse'])
 
+    def test_installer_session_start_has_no_listener_and_drops_legacy_one(self):
+        # Incident 2026-10-28: Claude Code holds a session's first prompt until every
+        # SessionStart hook exits, asyncRewake included; Stop alone arms the listener.
+        command = install.command_spec(Path(r'C:\Users\Fixture\AppData\Local\TraoDoi\app\TraoDoi.exe'),
+                                       self.paths.home)
+        legacy = {'type': 'command', 'command': str(command.executable),
+                  'args': ['--home', str(command.home), 'hook', '--listen'],
+                  'timeout': 32400, 'asyncRewake': True}
+        raw = json.dumps({'hooks': {'SessionStart': [{'hooks': [legacy]}]}}).encode()
+        merged = json.loads(install.merge_claude_command(raw, command))
+        start = [hook for group in merged['hooks']['SessionStart'] for hook in group['hooks']]
+        self.assertEqual([['--home', str(command.home), 'hook']], [hook['args'] for hook in start])
+        self.assertFalse(any(hook.get('asyncRewake') for hook in start))
+        stop = [hook for group in merged['hooks']['Stop'] for hook in group['hooks']]
+        self.assertEqual([True], [hook.get('asyncRewake') for hook in stop])
+
 
 class DeferredWorktreeScopeTests(unittest.TestCase):
     setUp = worktree_fixture.HookWorktreeTests.setUp

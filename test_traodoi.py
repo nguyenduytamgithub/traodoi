@@ -1528,7 +1528,9 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             bindings["projects"][project]["claude_session"],
         )
 
-    def test_async_start_ignores_history_then_wakes_for_later_post(self):
+    def test_legacy_async_start_returns_at_once_without_history_wake(self):
+        # Incident 2026-10-28: settings from older installers still run SessionStart
+        # --listen, and Claude Code holds the first prompt until it exits.
         self.new_thread("listen"); self.app("listen")
         prompted = self.hook({
             "hook_event_name": "UserPromptSubmit",
@@ -1537,19 +1539,13 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             "prompt": "hello",
         })
         self.assertEqual(0, prompted.returncode, prompted.stderr)
-        payload = json.dumps({"hook_event_name": "SessionStart", "cwd": str(self.home),
-                              "session_id": "claude-listen"})
-        command = [sys.executable, str(self.script), "--home", str(self.home),
-                   "hook", "--listen", "--timeout", "2"]
-        listener = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE, text=True, encoding="utf-8", env=self.env, cwd=self.script.parent)
-        listener.stdin.write(payload); listener.stdin.close(); time.sleep(.2)
-        self.assertIsNone(listener.poll(), "old history caused a startup wake")
-        self.run_cli("post", "listen", "--from", "user", "--text", "new batch")
-        # Drain stderr while waiting: the startup policy/command context exceeds a pipe buffer.
-        listener.stdin = None  # The JSON input stream was already closed above.
-        _, error = listener.communicate(timeout=3)
-        self.assertEqual(2, listener.returncode); self.assertIn("join --as claude", error)
+        payload = {"hook_event_name": "SessionStart", "cwd": str(self.home),
+                   "session_id": "claude-listen"}
+        started = time.monotonic()
+        result = self.hook(payload, "--listen", "--timeout", "30")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertNotIn("join --as claude", result.stderr)
+        self.assertLess(time.monotonic() - started, 5)
 
     def test_active_stop_wakes_for_arrival_after_previous_wake(self):
         # The old test required waiting for another post, masking mid-turn loss.
@@ -2295,11 +2291,19 @@ class TraoDoiInstallerTests(unittest.TestCase):
             "command": "C:/old/python.exe",
             "args": ["C:/old/traodoi.py", "--home", "C:/old/home", "hook"],
         }
+        legacy_listener = {
+            "type": "command",
+            "command": str(python_exe),
+            "args": [str(script), "--home", str(home), "hook", "--listen"],
+            "timeout": 32400,
+            "asyncRewake": True,
+        }
         original = {
             "theme": "dark",
             "custom": {"keep": True},
             "hooks": {
-                "SessionStart": [{"matcher": "all", "hooks": [unrelated, old_owned]}],
+                "SessionStart": [{"matcher": "all",
+                                  "hooks": [unrelated, old_owned, legacy_listener]}],
                 "Stop": [{"hooks": [unrelated]}],
                 "UserPromptSubmit": [{"hooks": [unrelated]}],
                 "Other": [{"hooks": [unrelated]}],
@@ -2330,18 +2334,14 @@ class TraoDoiInstallerTests(unittest.TestCase):
         session_owned = [
             hook for hook in session_hooks if installer.owned_claude_hook(hook)
         ]
-        self.assertEqual(2, len(session_owned))
-        fast = next(hook for hook in session_owned if "--listen" not in hook["args"])
-        listener = next(hook for hook in session_owned if "--listen" in hook["args"])
+        # Claude Code holds the first prompt until SessionStart hooks exit, asyncRewake
+        # included; the long listener belongs to Stop only (incident 2026-10-28).
+        self.assertEqual(1, len(session_owned))
+        fast = session_owned[0]
         self.assertEqual([str(script), "--home", str(home), "hook"], fast["args"])
         self.assertEqual(10, fast["timeout"])
         self.assertNotIn("asyncRewake", fast)
-        self.assertEqual(
-            [str(script), "--home", str(home), "hook", "--listen"],
-            listener["args"],
-        )
-        self.assertEqual(32400, listener["timeout"])
-        self.assertTrue(listener["asyncRewake"])
+        self.assertNotIn(legacy_listener, session_hooks)
         self.assertIn(unrelated, session_hooks)
         self.assertTrue(data["hooks"]["Stop"][-1]["hooks"][0]["asyncRewake"])
         self.assertIn("SessionStart", json.loads(installer.merge_claude(None, python_exe, script, home))["hooks"])
@@ -2619,8 +2619,7 @@ class TraoDoiInstallerTests(unittest.TestCase):
             claude = json.loads(paths["claude"].read_text("utf-8"))
             for event in ("SessionStart", "Stop", "UserPromptSubmit"):
                 hooks = [hook for group in claude["hooks"][event] for hook in group["hooks"]]
-                expected = 2 if event == "SessionStart" else 1
-                self.assertEqual(expected, sum(installer.owned_claude_hook(hook) for hook in hooks))
+                self.assertEqual(1, sum(installer.owned_claude_hook(hook) for hook in hooks))
             self.assertIn(unrelated, claude["hooks"]["Stop"][0]["hooks"])
             codex = paths["codex"].read_text("utf-8")
             self.assertEqual(1, codex.count(installer.CODEX_START))

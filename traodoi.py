@@ -2670,9 +2670,12 @@ def cmd_hook(args):
             return finish("prompt_complete")
         prompt_guard.close()  # Never hold the prompt lock during an idle listener wait.
         # The short synchronous SessionStart hook must not block task startup.
-        # Its separately installed --listen peer owns the long async wait below.
         if event == "SessionStart" and not args.listen:
             return finish("session_start_sync")
+        # Claude Code holds a session's first prompt until every SessionStart hook
+        # exits, asyncRewake included (incident 2026-10-28). A --listen peer left by
+        # older installers therefore checks once; only Stop holds the long wait.
+        timeout = 0 if event == "SessionStart" else args.timeout
         # SessionStart never changes ownership. A resumed interactive session
         # may re-arm only when it already matches the persisted binding below;
         # scheduled and stale sessions therefore remain unable to take over.
@@ -2691,7 +2694,7 @@ def cmd_hook(args):
                     if channel and (event == "SessionStart" or active_stop) else 0)
         if channel and active_stop:
             baseline = claude_wake_baseline(paths, project, session, channel, fallback=baseline)
-        wake = wait_for_unread(paths, project, session, timeout=args.timeout, after=baseline,
+        wake = wait_for_unread(paths, project, session, timeout=timeout, after=baseline,
                            exclusive=True, channel=channel,
                            should_continue=lambda: not _is_scheduled_session(paths, project, session),
                            trace=trace, recover_baseline=bool(active_stop and initially_unavailable and not channel))

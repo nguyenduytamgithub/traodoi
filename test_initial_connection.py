@@ -193,10 +193,19 @@ class InitialConnectionTests(unittest.TestCase):
         self.assertFalse(bridge.wait_for_unread(self.paths, self.project, "claude-new",
             timeout=0, channel="", exclusive=True))
 
-    def test_async_session_start_can_rearm_owned_empty_app(self):
+    def test_legacy_async_session_start_checks_once_without_waiting(self):
+        # Incident 2026-10-28: Claude Code holds a session's first prompt until every
+        # SessionStart hook exits, asyncRewake included, so a waiting listener here
+        # froze resumed bound sessions. Only the Stop hook may hold the long wait.
         self.hook("UserPromptSubmit", prompt="hello")
+        with patch.object(bridge.time, "sleep", side_effect=AssertionError("must not wait")):
+            self.assertEqual((0, "", ""), self.hook("SessionStart", listen=True))
+        self.assert_bound("claude", "claude-new")
+        holder = bridge.session_lock(self.paths, "claude-new")
+        self.assertIsNotNone(holder)
+        holder.close()
         with patch.object(bridge.time, "sleep", side_effect=lambda _: self.new_work()):
-            self.assertEqual(2, self.hook("SessionStart", listen=True)[0])
+            self.assertEqual(2, self.hook("Stop")[0])
 
     def test_closing_app_stops_empty_listener_and_reopening_accepts_new_owner(self):
         self.hook("UserPromptSubmit", prompt="hello")

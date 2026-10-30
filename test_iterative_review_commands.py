@@ -300,6 +300,23 @@ class IterativeCommandTests(fixtures.TraoDoiCliTestCase):
                 self.assertIn('[TRAODOI_WAKE]', result.stderr)
                 self.assertEqual(before, self.events(thread))
 
+    def test_legacy_session_start_listener_wakes_pending_review_once_without_waiting(self):
+        # Older settings still run SessionStart --listen, and Claude Code holds the first
+        # prompt until it exits (2026-10-28). It checks once: an un-notified review wakes,
+        # the repeat finds the receipt and exits at once instead of waiting.
+        thread = self.create('codex', 'hook-start')
+        for agent in ('codex', 'claude'):
+            self.flags(thread, agent)
+        self.report(thread, 'codex')
+        self.flags(thread, 'claude')
+        payload = dict(hook_event_name='SessionStart', cwd=str(self.home), session_id='claude-1')
+        command = [*self.program(), '--home', str(self.home), 'hook', '--listen', '--timeout', '30']
+        for expected in (2, 0):
+            result = subprocess.run(command, input=json.dumps(payload), env=self.env,
+                capture_output=True, text=True, encoding='utf-8', timeout=15)
+            self.assertEqual(expected, result.returncode, result.stdout + result.stderr)
+            self.assertEqual(expected == 2, '[TRAODOI_WAKE]' in result.stderr)
+
     def test_pending_owner_decision_starts_cycle_and_none_is_not_a_workflow(self):
         thread = self.new_thread()
         traodoi._append(traodoi._thread_path(thread), {'kind': 'meta_update', 'status': 'awaiting_decision'})

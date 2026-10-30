@@ -129,17 +129,14 @@ def owned_claude_hook(hook):
     )
 
 
-def _claude_hook_command(command, *, stop=False, listen=False):
+def _claude_hook_command(command, *, stop=False):
     hook = {
         "type": "command",
         "command": str(command.executable),
-        "args": [
-            *command.prefix_args, "--home", str(command.home), "hook",
-            *(["--listen"] if listen else []),
-        ],
-        "timeout": 32400 if stop or listen else 10,
+        "args": [*command.prefix_args, "--home", str(command.home), "hook"],
+        "timeout": 32400 if stop else 10,
     }
-    if stop or listen:
+    if stop:
         hook["asyncRewake"] = True
     return hook
 
@@ -181,10 +178,10 @@ def merge_claude_command(raw, command, *, remove=False):
                 clone["hooks"] = kept
                 clean.append(clone)
         if not remove:
-            installed = [_claude_hook_command(command, stop=event == "Stop")]
-            if event == "SessionStart":
-                installed.append(_claude_hook_command(command, listen=True))
-            clean.append({"hooks": installed})
+            # No SessionStart listener: Claude Code holds a session's first prompt
+            # until every SessionStart hook exits, asyncRewake included. Stop arms
+            # the long wait; the legacy "--listen" form stays owned so it is removed.
+            clean.append({"hooks": [_claude_hook_command(command, stop=event == "Stop")]})
         if clean:
             hooks[event] = clean
         else:

@@ -326,12 +326,15 @@ class ExeHookMigrationTests(unittest.TestCase):
                 "args": ["--home", str(home), "hook"],
                 "timeout": 10,
             }
+            old_listener = dict(old_exe, args=["--home", str(home), "hook", "--listen"],
+                                timeout=32400, asyncRewake=True)
             original = {
                 "theme": "dark",
                 "custom": {"preserve": [1, 2, 3]},
                 "hooks": {
                     "SessionStart": [
-                        {"matcher": "all", "hooks": [unrelated, old_python, old_exe]}
+                        {"matcher": "all",
+                         "hooks": [unrelated, old_python, old_exe, old_listener]}
                     ],
                     "Stop": [{"hooks": [old_python, unrelated, old_exe]}],
                     "UserPromptSubmit": [{"hooks": [unrelated, old_python, old_exe]}],
@@ -361,19 +364,16 @@ class ExeHookMigrationTests(unittest.TestCase):
             session_owned = [
                 hook for hook in session_hooks if installer.owned_claude_hook(hook)
             ]
-            self.assertEqual(2, len(session_owned))
-            fast = next(hook for hook in session_owned if "--listen" not in hook["args"])
-            listener = next(hook for hook in session_owned if "--listen" in hook["args"])
+            # Claude Code holds the first prompt until SessionStart hooks exit,
+            # asyncRewake included; only Stop owns the long listener (2026-10-28).
+            self.assertEqual(1, len(session_owned))
+            fast = session_owned[0]
             self.assertEqual(["--home", str(home.resolve()), "hook"], fast["args"])
             self.assertEqual(10, fast["timeout"])
-            self.assertEqual(
-                ["--home", str(home.resolve()), "hook", "--listen"],
-                listener["args"],
-            )
-            self.assertEqual(32400, listener["timeout"])
-            self.assertTrue(listener["asyncRewake"])
+            self.assertNotIn("asyncRewake", fast)
             self.assertIn(unrelated, session_hooks)
             self.assertNotIn(old_python, session_hooks)
+            self.assertNotIn(old_listener, session_hooks)
             self.assertTrue(self.hooks_for(data, "Stop")[-1]["asyncRewake"])
 
     def test_command_keeps_lexical_installed_paths(self):
@@ -772,7 +772,7 @@ class ExeInstallTransactionTests(unittest.TestCase):
         for event in ("SessionStart", "Stop", "UserPromptSubmit"):
             hooks = [hook for group in claude["hooks"][event] for hook in group["hooks"]]
             owned = [hook for hook in hooks if self.installer.owned_claude_hook(hook)]
-            self.assertEqual(2 if event == "SessionStart" else 1, len(owned))
+            self.assertEqual(1, len(owned))
             for hook in owned:
                 self.assertEqual(str(self.paths["app"] / "TraoDoi.exe"), hook["command"])
                 self.assertNotIn("traodoi.py", json.dumps(hook).casefold())
