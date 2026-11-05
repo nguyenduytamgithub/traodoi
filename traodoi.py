@@ -1899,6 +1899,22 @@ def cmd_decide(args):
 
 
 @_locked_thread_command
+def cmd_audit_stop(args):
+    """An explicit owner operation stops new scans, preserving CHỐT work."""
+    _require_operator(args)
+    from traodoi_audit import audit_state
+    events=_read_events(args.thread)
+    audit=audit_state(events,args.scope)
+    if (not audit or audit['origin']!=args.origin or audit['audit_stopped']
+            or audit['phase'] in ('cancelled','stopped','complete')):
+        raise SystemExit('Audit/mục tiêu đã đổi hoặc không còn chạy; xem trước lại.')
+    _append(_thread_path(args.thread),dict(kind='audit_stop',**{'from':'user'},at=_now(),
+        origin=audit['origin']))
+    print('Đã dừng mở đợt rà mới; CHỐT và công việc đã giao vẫn giữ nguyên, chưa nghiệm thu.')
+    return 0
+
+
+@_locked_thread_command
 def cmd_close(args):
     return _close_work(args)
 

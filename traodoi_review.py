@@ -62,6 +62,17 @@ ITERATIVE_GUIDANCE += "\n" + EVIDENCE_GUIDANCE
 
 def iterative_state(events):
     """Fold the latest owner's iterative decision and its valid reports."""
+    events=list(events or ())
+    from traodoi_audit import audit_state
+    audit=audit_state(events,'review')
+    if audit is not None:
+        messages=[event for event in events if isinstance(event,dict) and event.get('kind') in ('message','decision')]
+        index=audit['origin']['owner_index']
+        phase={'preparing':'audit_preparing','scanning':'audit_scanning'}.get(audit['phase'],audit['phase'])
+        return dict(decision=messages[index-1],decision_index=index,cycle=audit['cycle'],phase=phase,
+            assignees=audit['assignees'],reviewers=audit['participants'],executions=audit['executions'],
+            reviews=audit['findings'],feedback=[report for report in audit['findings'].values()
+                if report.get('verdict')=='changes_requested'],trigger=audit['trigger'],audit=audit)
     status, index = 'open', 0
     state = None
     for event in events or ():

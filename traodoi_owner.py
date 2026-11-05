@@ -19,7 +19,7 @@ from traodoi_suffixes import append_suffix, load_setting
 PLANS = ('Codex', 'Claude', 'Kết hợp cả hai', 'Tôi tự quyết')
 ASSIGNEES = {'Codex': 'codex', 'Claude': 'claude', 'Cả hai': 'both',
              'Chưa giao - chỉ ghi nhận': 'none'}
-ACTIONS = frozenset(('chat', 'discussion', 'decision', 'new', 'close', 'reopen', 'allow', 'extend', 'autonomy'))
+ACTIONS = frozenset(('chat', 'discussion', 'decision', 'new', 'close', 'reopen', 'allow', 'extend', 'autonomy','audit_stop'))
 _STAMP = ContextVar('traodoi_owner_action', default=None)
 
 
@@ -58,9 +58,12 @@ def decision_payload(body, plan, assignee, setting):
 
 def control_revision(events):
     # Agent replies/reports must not invalidate an owner's pending chat.
-    controls = [e for e in events or [] if e.get('kind') in ('meta', 'meta_update', 'decision')]
-    intent = next((e.get('owner_intent', 'chat') for e in reversed(events or [])
-                   if e.get('kind') == 'message' and e.get('from') == 'user'), 'chat')
+    controls = [e for e in events or [] if e.get('kind') in ('meta', 'meta_update', 'decision','audit_stop')]
+    latest = next((e for e in reversed(events or [])
+                   if e.get('kind') == 'message' and e.get('from') == 'user'), {})
+    intent = latest.get('owner_intent','chat')
+    if latest.get('audit_level',1)!=1:
+        intent=[intent,latest['audit_level'],latest.get('owner_action_id')]
     return digest([controls, intent])
 
 
@@ -81,7 +84,7 @@ class OwnerActions:
 
     def prepare(self, project, thread, action, *, body='', plan='Codex', assignee='Codex',
                 on=True, discussion=False, action_id=None, attachments=None, launch_mode='current',
-                launch_source='local'):
+                launch_source='local',audit_level=1,audit_scope=None):
         if action not in ACTIONS:
             raise ValueError('Thao tác không được hỗ trợ.')
         if launch_mode not in ('current', 'claude', 'codex', 'both'):
@@ -112,6 +115,10 @@ class OwnerActions:
                 self._capture_replacing(req)
         kind = ('discussion' if action == 'discussion' or (action == 'new' and discussion)
                 else 'decision' if action == 'decision' else None)
+        from traodoi_audit import normalize_level
+        audit_level=normalize_level(audit_level)
+        if audit_level!=1 and (kind is None or kind=='decision' and ASSIGNEES.get(assignee) not in ('claude','codex','both')):
+            raise ValueError('Mức rà sâu chỉ dành cho Thảo luận hoặc CHỐT giao agent.')
         setting = load_setting(self.core.BUS, kind, self.core.DISCUSSION_REQUIREMENTS) if kind else None
         if kind:
             req['suffix'] = {'kind': kind, 'revision': digest(setting)}
@@ -134,6 +141,16 @@ class OwnerActions:
             req['payload'] = {'on': on}
         elif action == 'close':
             req['requires_confirmation'] = bool(self.core.pending_report_agents(state))
+        elif action == 'audit_stop':
+            from traodoi_audit import audit_state
+            if audit_scope not in ('discussion','review'):
+                raise ValueError('Chọn đúng audit Thảo luận hoặc CHỐT để dừng.')
+            audit=audit_state(state['events'],audit_scope)
+            if not audit or audit['phase'] in ('cancelled','stopped','complete') or audit['audit_stopped']:
+                raise ValueError('Không có audit đang chạy trong phạm vi này.')
+            req['payload']={'scope':audit_scope,'origin':audit['origin']}
+        if audit_level!=1:
+            req['payload']['audit_level']=audit_level
         if records:
             req['payload']['attachments'] = records
         if launch_mode != 'current':
@@ -255,6 +272,8 @@ class OwnerActions:
             kind = event.get('kind')
             primary = ((action in ('chat', 'discussion', 'new') and kind == 'message' and event.get('from') == 'user')
                 or (action == 'decision' and kind == 'decision' and event.get('from') == 'user')
+                or (action == 'audit_stop' and kind == 'audit_stop' and event.get('from')=='user'
+                    and event.get('origin')==req['payload']['origin'])
                 or (kind == 'meta_update' and (
                     (action == 'close' and event.get('status') == 'closed')
                     or (action == 'reopen' and event.get('status') == 'open')
@@ -333,7 +352,10 @@ class OwnerActions:
             except OSError:
                 return result('uncertain', 'Không đọc được trạng thái thao tác; chưa gửi lại.')
             write_mapping_atomic(journal, {'fingerprint': req['fingerprint'], 'state': 'applying'})
-            token = _STAMP.set({'owner_action_id': req['action_id'], 'owner_action_hash': req['fingerprint']})
+            stamp={'owner_action_id': req['action_id'], 'owner_action_hash': req['fingerprint']}
+            if req['payload'].get('audit_level',1)!=1:
+                stamp['audit_level']=req['payload']['audit_level']
+            token = _STAMP.set(stamp)
             try:
                 with redirect_stdout(io.StringIO()):
                     applied = self._apply(req, launch=True) if _publish_launch else self._apply(req)
@@ -372,6 +394,9 @@ class OwnerActions:
             args.text, args.assignee, args.review_until_done = p['text'], p['assignee'], True
             args.review_contract = 'evidence_v1'
             c.cmd_decide(args)
+        elif action == 'audit_stop':
+            args.scope,args.origin=p['scope'],p['origin']
+            c.cmd_audit_stop(args)
         elif action == 'new':
             args.title, args.id, args.text = p['title'], req['thread'], p['text']
             args.max_rounds = args.decider = None
