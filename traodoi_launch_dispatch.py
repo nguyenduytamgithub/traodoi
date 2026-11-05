@@ -7,7 +7,7 @@ import re
 import subprocess
 import time
 
-from traodoi_bridge import (InvalidStateError, _project_state_transaction, canonical_project,
+from traodoi_bridge import (InvalidStateError, _project_state_transaction, _read_app, canonical_project,
     read_mapping, write_mapping_atomic)
 from traodoi_launch import LaunchManager
 from traodoi_launch_native import (verify_claude_desktop_context,
@@ -96,6 +96,55 @@ class LaunchDispatcher:
                     or self._dispatch(record, agent, item) is not None):
                 return None
             return self._identity(record, agent, item['attempt_id'])
+
+    def claude_child_wait(self, project, session, *, token=None):
+        """Read-only permission to retain Stop's listener, never to bind or act.
+
+        Verify native provenance on entry. Subsequent checks retain that exact
+        request/attempt/receipt while the normal publication path independently
+        verifies the transcript again. A stopped app may resume the same request.
+        """
+        try:
+            with _project_state_transaction(self.paths, project):
+                record = self.manager._read(project)
+                if (not record or record['status'] in ('cancelled','published')
+                        or time.time() >= record['deadline']):
+                    return None
+                self._request(record,check=False)
+                app = _read_app(self.paths,project)
+                if (app.get('binding_revision',0) != record['binding_revision']
+                        or any(app.get(key) != value for key,value in record['previous'].items())):
+                    return None
+                item = record['agents'].get('claude')
+                if not item or item['status'] not in ('pending','ready','uncertain'):
+                    return None
+                dispatch = self._dispatch(record,'claude',item)
+                if (not dispatch or dispatch['state'] not in ('claimed','created','uncertain')
+                        or dispatch.get('session_id') not in (None,session)
+                        or session in record['previous'].values()):
+                    return None
+                identity = self._identity(record,'claude',item['attempt_id'])
+                ready = self._read_result(dispatch['ready_file'])
+                if isinstance(ready.get('project'),str):
+                    ready['project'] = canonical_project(ready['project'])
+                if (type(ready.get('binding_revision')) is not int
+                        or any(ready.get(key) != value for key,value in identity.items())
+                        or ready.get('bootstrap_received') is not True
+                        or ready.get('session_id') != session):
+                    return None
+                current = dict(identity,session_id=session,
+                    bootstrap_sha256=dispatch['bootstrap_sha256'],claimed_at=dispatch['claimed_at'])
+                if token is not None:
+                    return current if current == token else None
+                bootstrap = self._read_result(dispatch['bootstrap_file']).get('text')
+                if (not isinstance(bootstrap,str) or hashlib.sha256(bootstrap.encode('utf-8')).hexdigest()
+                        != dispatch['bootstrap_sha256']):
+                    return None
+                verify_claude_desktop_context(project,session,bootstrap_text=bootstrap,
+                    created_at=dispatch['claimed_at'],deadline=record['deadline'])
+                return current
+        except (ValueError,OSError,InvalidStateError):
+            return None
 
     def claim(self, project, request_id, agent, attempt_id, parent_session):
         with _project_state_transaction(self.paths, project):

@@ -2567,7 +2567,10 @@ def cmd_desktop_launch(args):
             print('Đọc JSON bootstrap, dùng nguyên trường text làm đầu vào DUY NHẤT của một '
                   'phiên Desktop mới, đúng thư mục project. Codex: dùng công cụ create_thread '
                   'native trong dự án hiện có, environment local, không fork. Claude: chỉ dùng '
-                  'khả năng Desktop đã có và kiểm đúng folder/composer trước gửi một lần. '
+                  'khả năng Desktop đã có. Windows: đường đã kiểm là claude://code/new?q= '
+                  '(chỉ q, không folder), chọn Folder → Open folder… và đúng thư mục project; '
+                  'kiểm tooltip đường dẫn đầy đủ, Worktree tắt và nguyên bootstrap trong composer '
+                  'trước Send đúng một lần. start_session bị chặn ở lượt nền thì không vượt chặn. '
                   'Không dùng terminal chat, không đổi quyền, không bấm Trust/confirmation bảo mật. '
                   'Không có khả năng hợp lệ thì không gọi create/send. Không gắn quyền CHỐT cũ '
                   'vào bootstrap. Ghi JSON UTF-8 vào RESULT_FILE rồi chạy FINISH_COMMAND nguyên '
@@ -2874,12 +2877,24 @@ def cmd_hook(args):
         # scheduled and stale sessions therefore remain unable to take over.
         if _is_scheduled_session(paths, project, session):
             return finish("scheduled")
-        channel = bound_channel(paths, "claude", project, session, trace=trace)
-        initially_unavailable = channel is None
-        if channel is None:
-            channel = owned_channel(paths, "claude", project, session)
+        from traodoi_bridge import _project_state_transaction
+        with _project_state_transaction(paths,project):
+            channel = bound_channel(paths, "claude", project, session, trace=trace)
+            initially_unavailable = channel is None
+            launch_wait = None
             if channel is None:
-                return finish("unbound")
+                channel = owned_channel(paths, "claude", project, session)
+                if channel is None:
+                    if event == 'Stop':
+                        from traodoi_launch_dispatch import LaunchDispatcher
+                        from traodoi_owner import OwnerActions
+                        dispatch = LaunchDispatcher(paths,owner=OwnerActions(sys.modules[__name__]))
+                        token = dispatch.claude_child_wait(project,session)
+                        if token:
+                            launch_wait = lambda: dispatch.claude_child_wait(project,session,token=token)
+                            trace('launch_child_wait',request_id=token['request_id'],attempt_id=token['attempt_id'])
+                    if launch_wait is None:
+                        return finish("unbound")
         if event not in ("SessionStart", "Stop"):
             return finish("unsupported_event")
         active_stop = event == "Stop" and payload.get("stop_hook_active")
@@ -2891,6 +2906,7 @@ def cmd_hook(args):
                            exclusive=True, channel=channel,
                            should_continue=lambda: not _is_scheduled_session(paths, project, session),
                            launch_pending=lambda: _take_desktop_launch_notification(paths,project,session),
+                           launch_wait=launch_wait,
                            trace=trace, recover_baseline=bool(active_stop and initially_unavailable and not channel))
         if wake:
             if (_is_scheduled_session(paths, project, session)

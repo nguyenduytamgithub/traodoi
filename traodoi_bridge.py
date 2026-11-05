@@ -12,7 +12,7 @@ import time
 import uuid
 from collections.abc import Mapping
 from collections import namedtuple
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -806,7 +806,8 @@ def _notify_hook_trace(trace, phase, **fields):
 
 def wait_for_unread(paths, project, session, *, timeout=32390, interval=2,
                     after=0, exclusive=False, channel=None,
-                    should_continue=None, trace=None, recover_baseline=False, launch_pending=None):
+                    should_continue=None, trace=None, recover_baseline=False, launch_pending=None,
+                    launch_wait=None):
     holder = session_lock(paths, session) if exclusive else None
     if exclusive and holder is None:
         _notify_hook_trace(trace, "lock_busy")
@@ -829,9 +830,16 @@ def wait_for_unread(paths, project, session, *, timeout=32390, interval=2,
                 if should_continue is not None and not should_continue():
                     _notify_hook_trace(trace, "scheduled")
                     return False
-                current = bound_channel(paths, "claude", project, session, trace=availability_trace)
+                # A publication can change both the reservation and binding.
+                # Observe them together so its just-published child cannot exit
+                # between an old unbound read and a new consumed reservation.
+                with (_project_state_transaction(paths,project) if launch_wait is not None else nullcontext()):
+                    current = bound_channel(paths, "claude", project, session, trace=availability_trace)
+                    retained = (current is not None
+                        or owned_channel(paths, "claude", project, session) is not None
+                        or launch_wait is not None and launch_wait())
                 if current is None:
-                    if owned_channel(paths, "claude", project, session) is None:
+                    if not retained:
                         return False
                     recover_baseline = True
                     remaining = deadline - time.monotonic()
