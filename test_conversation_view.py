@@ -47,6 +47,20 @@ class ConversationViewTests(unittest.TestCase):
         self.assertEqual([message, 'Dòng 1 có dấu\n  thụt lề'], self.copied)
         self.assertNotIn('```', self.plain())
 
+    def test_unclosed_fence_block_copies_every_trailing_character(self):
+        # Review GĐ2 (Codex, e64bac9): rstrip() before splitting lost the block's tail.
+        message = '```text\n  tiếng Việt có dấu  \n\n'
+        self.conv.render('t1', ['T'], [event('codex', message)], [])
+        self.conv.copy_message(0)
+        self.conv.copy_block(0, 0)
+        self.assertEqual([message, '  tiếng Việt có dấu  \n\n'], self.copied)
+
+    def test_closed_fence_block_keeps_inner_trailing_spaces_and_blank_line(self):
+        message = 'Lệnh:\n```\n  a  \n\n```\n'
+        self.conv.render('t1', ['T'], [event('codex', message)], [])
+        self.conv.copy_block(0, 0)
+        self.assertEqual(['  a  \n'], self.copied)
+
     def test_append_only_inserts_new_events_before_footer(self):
         self.conv.render('t1', ['T'], [event('claude', 'một')], ['chân cũ'])
         first_header = self.text.search('CLAUDE', '1.0')

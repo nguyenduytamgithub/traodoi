@@ -140,16 +140,19 @@ class ConversationView:
             self._link('Sao chép', f'copymsg{index}', lambda i=index: self.copy_message(i))
             self._put('\n')
             body_start = self.text.index(_MARK)
-            for kind_name, content in view.split_message_blocks(message.rstrip()):
+            # Split the ORIGINAL text: a block's copy must keep every character (an
+            # unclosed fence runs to the end, trailing spaces/newlines included).
+            # Only the display drops trailing blank lines.
+            for kind_name, content in view.split_message_blocks(message):
                 if kind_name == 'code':
                     number = len(self.blocks[index])
                     self.blocks[index].append(content)
                     self._link('Sao chép khối', f'copyblk{index}_{number}',
                                lambda i=index, n=number: self.copy_block(i, n))
                     self._put('\n')
-                    self._put(content + '\n', 'code')
+                    self._put(content.rstrip('\n') + '\n', 'code')
                 else:
-                    self._put(content + '\n', 'body')
+                    self._put(content.rstrip() + '\n', 'body')
             for line in self.extra_lines(event):
                 self._put(line + '\n', 'meta')
             fold = view.fold_point(message.rstrip())

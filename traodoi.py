@@ -4173,11 +4173,9 @@ def cmd_view(args):
             if drawn == "full":
                 new_msg_btn.place_forget()
                 if switched or at_bottom:
+                    # Khung giãn sau lần vẽ đầu do <Configure> + view_follow lo, và chỉ khi
+                    # người đọc vẫn đang ở cuối; không hẹn giờ kéo xuống (review GĐ2).
                     text.see("end")
-                    # Lần vẽ đầu có thể xảy ra trước khi khung giãn đủ cỡ; neo lại cuối
-                    # khi bố cục đã ổn định (chỉ khi vẫn đang xem đúng việc này).
-                    root.after(250, lambda shown=thread_id: text.see("end")
-                               if conversation.thread == shown else None)
                 else:
                     text.yview_moveto(y_top)
             elif at_bottom:
