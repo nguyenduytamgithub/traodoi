@@ -80,9 +80,13 @@ class OwnerActions:
         return state
 
     def prepare(self, project, thread, action, *, body='', plan='Codex', assignee='Codex',
-                on=True, discussion=False, action_id=None, attachments=None):
+                on=True, discussion=False, action_id=None, attachments=None, launch_mode='current'):
         if action not in ACTIONS:
             raise ValueError('Thao tác không được hỗ trợ.')
+        if launch_mode not in ('current', 'claude', 'codex', 'both'):
+            raise ValueError('Lựa chọn phiên Desktop không hợp lệ.')
+        if action != 'new' and launch_mode != 'current':
+            raise ValueError('Chỉ Việc mới được chọn mở phiên Desktop.')
         project = canonical_project(project)
         action_id = action_id or secrets.token_hex(16)
         if not isinstance(action_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', action_id):
@@ -129,6 +133,17 @@ class OwnerActions:
             req['requires_confirmation'] = bool(self.core.pending_report_agents(state))
         if records:
             req['payload']['attachments'] = records
+        if launch_mode != 'current':
+            from traodoi_bridge import RuntimePaths, _app_live, _project_state_transaction, _read_app
+            paths = RuntimePaths(Path(self.core.BUS))
+            with _project_state_transaction(paths, project):
+                app = _read_app(paths, project)
+                if not _app_live(app):
+                    raise ValueError('Cửa sổ dự án chưa sẵn sàng; giữ bản nháp và kết nối cũ.')
+                req['launch_snapshot'] = {key: app.get(key, 0 if key == 'binding_revision' else None)
+                    for key in ('channel', 'claude_session', 'codex_session', 'binding_revision')}
+            req['payload']['launch_mode'] = launch_mode
+            req['requires_confirmation'] = True
         req['confirmation'] = secrets.token_hex(16)
         req['fingerprint'] = self._fingerprint(req)
         return req
@@ -164,6 +179,43 @@ class OwnerActions:
                 raise ValueError('Trao đổi không giới hạn lượt, không cần thêm lượt. Hãy mở lại Cấu hình.')
         from traodoi_attachments import validate_attachments
         validate_attachments(self.core.BUS, req['payload'].get('attachments', []))
+        if 'launch_snapshot' in req:
+            from traodoi_bridge import RuntimePaths, _app_live, _read_app
+            app = _read_app(RuntimePaths(Path(self.core.BUS)), req['project'])
+            current = {key: app.get(key, 0 if key == 'binding_revision' else None)
+                       for key in req['launch_snapshot']}
+            if not _app_live(app) or current != req['launch_snapshot']:
+                raise ValueError('Dự án/việc/kết nối đã thay đổi; giữ nháp và xem trước lại.')
+
+    def _stage_launch(self, req):
+        """Persist the confirmed preview; readiness alone cannot publish owner work."""
+        from traodoi_bridge import RuntimePaths, _project_state_transaction
+        from traodoi_launch import LaunchManager
+        paths = RuntimePaths(Path(self.core.BUS))
+        action_file = paths.home / 'launch_actions' / (digest(req['action_id']) + '.json')
+        with _project_state_transaction(paths, req['project']):
+            self._check(req)
+            stored = read_mapping(action_file)
+            if stored and stored != {'request': req}:
+                raise ValueError('Bản xem trước mở phiên đã đổi/hỏng; không tự gửi lại.')
+            if not stored:
+                write_mapping_atomic(action_file, {'request': req})
+            mode = req['payload']['launch_mode']
+            agents = ['claude', 'codex'] if mode == 'both' else [mode]
+            manager = LaunchManager(paths)
+            record = manager.prepare(req['project'], req['action_id'],
+                req['thread'], agents, owner_action_hash=req['fingerprint'])
+            if record['status'] != 'cancelled':
+                manager._check_snapshot(req['project'], record)
+        status = 'preparing' if record['status'] == 'pending' else record['status']
+        messages = {'preparing': 'Đang chuẩn bị phiên Desktop; giữ bản nháp và việc cũ.',
+                    'ready': 'Các phiên đã sẵn sàng; chưa công bố việc hoặc chuyển kết nối.',
+                    'failed': 'Có phiên mở lỗi; giữ bản nháp và kết nối cũ.',
+                    'uncertain': 'Kết quả mở phiên chưa rõ; cần đối chiếu, không tự gửi lại.',
+                    'cancelled': 'Đã hủy chuẩn bị phiên; giữ bản nháp và việc cũ.'}
+        return dict(status=status, action_id=req['action_id'], thread=req['thread'],
+                    request_id=record['request_id'], action_file=str(action_file),
+                    message=messages[status])
 
     def _receipt(self, req):
         if req['action'] == 'autonomy':
@@ -220,6 +272,8 @@ class OwnerActions:
                 if old:
                     return old.get('result') or result('uncertain', 'Thao tác trước chưa có biên nhận; cần đối chiếu, không tự gửi lại.')
                 self._check(req)
+                if req['action'] == 'new' and req['payload'].get('launch_mode', 'current') != 'current':
+                    return self._stage_launch(req)
             except (ValueError, SystemExit) as exc:
                 return result('rejected', str(exc))
             except OSError:
