@@ -106,6 +106,106 @@ class ViewScrollTests(unittest.TestCase):
         self.assertEqual(0.0, seen['after_user_scroll'])
         self.assertLess(seen['later'], 0.2, 'the reader was pulled back to the end')
 
+    def drive(self, steps):
+        """Run cmd_view; each (delay_ms, step(root, reading_text)) runs after the previous."""
+        import tkinter as tk
+        root = tk.Tk()
+        root.withdraw()
+        original_loop = root.mainloop
+        seen = {}
+
+        def widgets(parent):
+            for child in parent.winfo_children():
+                yield child
+                yield from widgets(child)
+
+        def reading_text():
+            return next(w for w in widgets(root) if w.winfo_class() == 'Text'
+                        and str(w.cget('state')) == 'disabled' and w.get('1.0', 'end').count('Đoạn') > 100)
+
+        def run(index):
+            try:
+                seen.update(steps[index][1](root, reading_text()) or {})
+                if index + 1 < len(steps):
+                    root.after(steps[index + 1][0], run, index + 1)
+                    return
+            except Exception as error:  # surface in the test, never hang the loop
+                seen['error'] = repr(error)
+            for pending in root.tk.splitlist(root.tk.call('after', 'info')):
+                root.after_cancel(pending)
+            root.tk.call(root.protocol('WM_DELETE_WINDOW'))
+
+        root.mainloop = lambda: (root.after(steps[0][0], run, 0), original_loop())
+        with patch('tkinter.Tk', return_value=root), \
+                patch('traodoi_view_ui.system_prefers_dark', return_value=False):
+            traodoi.cmd_view(argparse.Namespace(interval=1, project=str(self.project)))
+        self.assertNotIn('error', seen)
+        return seen
+
+    def test_resize_after_an_unreported_scroll_does_not_pull_the_reader(self):
+        # Review GĐ2 (Codex, b13ba17 on macOS): <Configure> arrived after the reader had
+        # scrolled up but before yscrollcommand reported it; the queued see("end") still ran.
+        def scroll_then_resize(_root, text):
+            text.yview_moveto(0.0)            # reported to yscrollcommand only when idle
+            text.master.event_generate('<Configure>')
+            return {'after_user_scroll': text.yview()[0]}
+
+        seen = self.drive([
+            (900, lambda _root, text: {'settled': text.yview()[1]}),
+            (0, scroll_then_resize),
+            (400, lambda _root, text: {'later': text.yview()[0]}),
+        ])
+        self.assertGreaterEqual(seen['settled'], 0.999)
+        self.assertEqual(0.0, seen['after_user_scroll'])
+        self.assertLess(seen['later'], 0.2, 'the reader was pulled back to the end')
+
+    def test_smaller_reading_area_reported_before_the_resize_handler_stays_at_the_end(self):
+        # The macOS order: the smaller view is reported (not at the end any more) before the
+        # deferred handler runs. The reader did not scroll, so the view returns to the end.
+        # Tk 8.6 on Windows keeps the end on a real window/pane resize, so a larger pady
+        # stands in for it: Tk moves the top line down but leaves the view short of the end.
+        def shrink_view(root, text):
+            text.configure(pady=text.winfo_height() // 3)
+            root.update_idletasks()           # yscrollcommand now reports "not at the end"
+            shrunk = text.yview()[1]
+            text.master.event_generate('<Configure>')
+            return {'shrunk': shrunk}
+
+        seen = self.drive([
+            (900, lambda _root, text: {'settled': text.yview()[1]}),
+            (0, shrink_view),
+            (400, lambda _root, text: {'later': text.yview()[1]}),
+        ])
+        self.assertGreaterEqual(seen['settled'], 0.999)
+        self.assertLess(seen['shrunk'], 0.999, 'setup did not move the view off the end')
+        self.assertGreaterEqual(seen['later'], 0.999, 'a reader at the end lost the latest message')
+
+    def test_window_resize_at_the_end_keeps_the_latest_message(self):
+        def shrink_window(root, _text):
+            root.geometry(f'{root.winfo_width()}x{max(400, root.winfo_height() - 160)}')
+
+        seen = self.drive([
+            (900, lambda _root, text: {'settled': text.yview()[1]}),
+            (0, shrink_window),
+            (500, lambda _root, text: {'later': text.yview()[1]}),
+        ])
+        self.assertGreaterEqual(seen['settled'], 0.999)
+        self.assertGreaterEqual(seen['later'], 0.999)
+
+    def test_reader_who_scrolled_up_stays_put_when_the_window_resizes(self):
+        def scroll_up(_root, text):
+            text.yview_moveto(0.0)
+
+        def shrink_window(root, _text):
+            root.geometry(f'{root.winfo_width()}x{max(400, root.winfo_height() - 160)}')
+
+        seen = self.drive([
+            (900, scroll_up),
+            (200, shrink_window),
+            (500, lambda _root, text: {'later': text.yview()[0]}),
+        ])
+        self.assertLess(seen['later'], 0.2)
+
 
 if __name__ == '__main__':
     unittest.main()

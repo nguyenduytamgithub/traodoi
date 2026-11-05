@@ -3329,18 +3329,33 @@ def cmd_view(args):
                             bg=colors["new_bg"], fg=colors["badge_fg"],
                             activebackground=colors["focus"], activeforeground=colors["badge_fg"])
 
-    view_follow = {"bottom": True}
+    # "bottom": người đọc đang bám tin cuối. "top": dòng đầu khung lúc còn ở cuối.
+    # Đổi cỡ chỉ dời dòng đầu XUỐNG (Tk giữ đáy) hoặc về đầu dòng hiển thị chứa nó;
+    # người đọc cuộn lên mới làm dòng đầu nằm TRƯỚC mốc này.
+    view_follow = {"bottom": True, "top": None}
+
+    def scrolled_up():
+        top = view_follow["top"]
+        return top is not None and text.compare("@0,0", "<", f"{top} display linestart")
 
     def on_text_scroll(first, last):
         scroll.set(first, last)
-        view_follow["bottom"] = float(last) >= 0.999
+        at_end = float(last) >= 0.999
+        # Khung đổi cỡ mà người đọc chưa cuộn lên thì vẫn bám cuối, dù Tk báo trước khi neo.
+        view_follow["bottom"] = at_end or (view_follow["bottom"] and not scrolled_up())
+        if at_end:
+            view_follow["top"] = text.index("@0,0")
         if view_follow["bottom"]:
             new_msg_btn.place_forget()
 
-    # Đang ở cuối mà đổi cỡ cửa sổ/khung thì vẫn ở cuối (Configure chạy trước khi
-    # yscrollcommand cập nhật nên view_follow còn là trạng thái trước khi đổi cỡ).
-    right.bind("<Configure>", lambda _event: text.after_idle(text.see, "end")
-               if view_follow["bottom"] else None, add="+")
+    def keep_latest_after_resize():
+        # Kiểm lúc CHẠY, không phải lúc xếp hàng: cuộn có thể tới giữa hai thời điểm
+        # mà yscrollcommand chưa kịp báo (review GĐ2, macOS).
+        if view_follow["bottom"] and not scrolled_up():
+            text.see("end")
+
+    right.bind("<Configure>", lambda _event: text.after_idle(keep_latest_after_resize),
+               add="+")
 
     def jump_to_latest():
         text.see("end")
