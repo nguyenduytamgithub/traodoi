@@ -2,6 +2,7 @@
 import argparse
 import io
 import json
+import os
 import subprocess
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -198,7 +199,7 @@ class DiscussionAuthorityTests(unittest.TestCase):
         output = self.cli('compose', '--as', 'claude', '--project', str(self.home), '--session', 'claude-1')
         flags = dict(line.split('=', 1) for line in output.splitlines() if line.startswith('TRAODOI_'))
         Path(flags['TRAODOI_REPLY_FILE']).write_text('Thêm bằng chứng mới', encoding='utf-8')
-        posted = subprocess.run(flags['TRAODOI_POST_COMMAND'], capture_output=True,
+        posted = subprocess.run(flags['TRAODOI_POST_COMMAND'], shell=os.name != 'nt', capture_output=True,
                                 text=True, encoding='utf-8', timeout=30)
         self.assertEqual(0, posted.returncode, posted.stdout + posted.stderr)
         self.assertIn('TRAODOI_POST_SAVED', posted.stdout + posted.stderr)

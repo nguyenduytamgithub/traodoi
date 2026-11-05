@@ -1,6 +1,7 @@
 """Real Tk controls in disposable fixtures; never the owner's app or history."""
 import ast
 import io
+import os
 from contextlib import redirect_stdout
 from pathlib import Path
 import tempfile
@@ -62,7 +63,8 @@ class SuffixUITests(unittest.TestCase):
         dialog, editor, buttons = self.editor(self.decision)
         value='[YÊU CẦU]\nđã, gõ, thì, gì, kì 🙂\n  giữ khoảng trắng'
         editor.delete('1.0','end'); editor.insert('1.0',value)
-        self.assertIsNotNone(editor._unicode_char_guard)
+        if os.name == 'nt':  # The WM_CHAR guard exists only for Windows Tk.
+            self.assertIsNotNone(editor._unicode_char_guard)
         buttons['Lưu'].invoke()
         self.assertFalse(dialog.winfo_exists())
         self.assertEqual(value,self.decision.text)

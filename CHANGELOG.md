@@ -1,16 +1,52 @@
 # Thay đổi phiên bản
 
-## 2.2.6 — 2026-10-21
+## 3.2.8 — 2026-11-05 (Windows và macOS)
+
+- Hợp nhất nguồn Windows 2.2.6, các vá SessionStart/ClaudeTele và phục hồi ngân sách worker Telegram với dòng Mac 3.2.7. Hai hệ điều hành dùng chung phiên bản và source commit.
+- SessionStart chỉ cài hook đồng bộ; khi nâng cấp nhận diện và gỡ listener cũ. Stop giữ asyncRewake. Giữ bộ lọc hook riêng của macOS để không đổi cấu hình ngoài TraoDoi.
+- Giữ Keychain, clipboard AppKit, đường dẫn/khóa POSIX và wake Codex ngắn theo tệp SHA256 của Mac. Chưa có tính năng 4.0.
+
+## 3.2.7 — 2026-10-26 (macOS)
+
+- Bản vá giao diện riêng macOS; nguồn Windows vẫn là 2.2.6. Chỉ đổi bố cục cửa sổ dự án, không đổi logic gửi, CHỐT, wake hay quyền.
+- Ô đọc nội dung cao gần gấp đôi: cửa sổ 1280×780 từ 156 lên 284 điểm, 1440×860 từ 201 lên 329 điểm. Phần "Bạn nói" và "CHỐT" gọn lại:
+  - "Thêm yêu cầu khi…", "Sửa…" và đính kèm tệp nằm chung một dòng.
+  - Lời giải thích THẢO LUẬN nằm dưới cụm nút GỬI.
+  - Thông báo CHỐT chung dòng với nút TỰ THẢO LUẬN, thông báo dài tự xuống dòng.
+  - Ô nhập Bạn nói 3 dòng, ô CHỐT 2 dòng.
+- Ô nhập Bạn nói và CHỐT có khung viền xám rõ, chuyển viền xanh khi đang gõ; ô đọc có viền nhạt và lề trong.
+- Nút hàng CHỐT thu vừa chữ dài nhất. Ở cửa sổ tối thiểu 900×600, ô CHỐT rộng từ 118 lên 223 điểm và ô Bạn nói không còn bị che mất; mọi nút vẫn hiển thị đủ.
+
+## 3.2.6 — 2026-10-21 (macOS)
+
+- Nâng theo Windows 2.2.6: merge nguồn snapshot `official-2.2.6-notice-codex-20261021` (build `91d3ed481df30709b0ea5d94`, nhánh `upstream/windows`, commit `74813e3`) vào `macos/3.x`. Dòng Mac 3.x.y bám Windows 2.x.y.
+- Gồm mọi thay đổi 2.2.5/2.2.6 bên dưới: presence và cảnh báo theo từng dự án, cursor và bindings an toàn khi nhiều dự án đọc đồng thời, thông báo phiên nhận tin chính.
+- Rút gọn tin đánh thức Codex: lưu nguyên hướng dẫn vào tệp UTF-8 theo SHA256,
+  gửi thông báo ngắn thay cho bubble gần 10.000 ký tự. Giữ tệp của wake cũ,
+  chống gửi trùng và không queue khi ghi tệp lỗi. Xem
+  [hồ sơ điều tra và kiểm lại khi nâng cấp](docs/diagnostics/2026-10-21-codex-wake-scroll.md).
+
+## 2.2.6 — 2026-10-21 (Windows, nguồn được merge)
 
 - Bối cảnh join/wake của phiên đã gắn báo "phiên này đã là phiên nhận tin chính của dự án"; dòng "primary recipient binding is still required" chỉ còn cho phiên chưa gắn hoặc phiên phụ. Thông báo app vắng/cũ giữ nguyên.
 - Hướng dẫn ACK chỉ áp dụng khi output có TRAODOI_ACK_COMMAND sinh sẵn; không đổi logic quyền hay điều kiện sinh lệnh ACK.
 
-## 2.2.5 — 2026-10-21
+## 2.2.5 — 2026-10-21 (Windows, nguồn được merge)
 
 - Presence và cảnh báo theo từng cặp agent/dự án; mở dự án khác không xóa trạng thái dự án đang làm. Bản ghi presence cũ thiếu dự án không chứng minh agent đang xử lý dự án cụ thể.
 - Cursor dùng khóa ngắn khi commit sau xuất nội dung thành công, gộp đúng các mục vừa giao bằng giá trị lớn nhất; hai dự án đọc đồng thời không làm mất hoặc lùi cursor.
 - Bindings đọc-sửa-ghi trong khóa chung, giữ kết nối các dự án khác. Heartbeat không đổi dự án mở gần nhất và không ghi lại file khi dữ liệu không đổi.
 - Thư mục con không Git tìm dự án cha gần nhất đúng phiên, giữ ranh giới dự án con riêng kể cả offline. Luồng nền không giành phiên; chỉ tin trực tiếp đã xác minh mới được gắn phiên mới.
+
+## 3.0.0 — 2026-10-21 (macOS)
+
+- Dòng macOS đầu tiên, tách khỏi Windows 2.x.x, xây từ working tree 2.2.4 (import `1c44203`, base `dd4f56a`). Cài bằng `INSTALL-MAC.command` / `install_mac.py`, chạy từ mã nguồn bằng Python.org 3.14 + Tk 9 và mở từ ứng dụng trong `~/Applications`.
+- Khóa phiên dùng `fcntl.flock` (độc quyền theo handle như Windows); định danh dự án theo đúng tên lưu trên đĩa qua `F_GETPATH`, đường dẫn khác hoa thường trên APFS không tách kênh.
+- Đính kèm chấp nhận tệp dưới TMPDIR (`/var` → `/private/var`), vẫn chặn symlink do người dùng tạo.
+- Tìm Codex CLI trong ChatGPT.app; hướng dẫn và lệnh sinh sẵn cho agent dùng POSIX shell.
+- Token Telegram lưu trong Keychain qua Security.framework; clipboard ảnh và tệp đọc từ AppKit (Command+V).
+- Phục hồi cửa sổ cũ kiểm image tiến trình (libproc) và đúng `traodoi.py view` của bản cài trước khi gửi SIGTERM.
+- Bộ test có runner đóng stdin, watchdog cho từng test; các test riêng của bộ cài và EXE Windows được đánh dấu Windows-only kèm lý do.
 
 ## 2.2.4 — 2026-10-19
 

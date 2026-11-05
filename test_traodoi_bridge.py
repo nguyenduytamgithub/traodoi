@@ -49,6 +49,52 @@ class RuntimePathsTests(unittest.TestCase):
         self.assertEqual(override, paths.home)
 
 
+@unittest.skipUnless(sys.platform == "darwin", "macOS on-disk path spelling")
+class MacProjectIdentityTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.paths = RuntimePaths(self.root / "bus")
+
+    def test_case_and_unicode_aliases_of_one_folder_share_one_key(self):
+        project = self.root / "Dự Án Mac"
+        project.mkdir()
+        aliases = [project, self.root / "dự án mac", self.root / "DỰ ÁN MAC"]
+        keys = {traodoi_bridge.canonical_project(alias) for alias in aliases}
+        self.assertEqual({str(traodoi_bridge.canonical_project(project))}, keys)
+        self.assertTrue(next(iter(keys)).endswith("/Dự Án Mac"))
+        files = {self.paths.app_file(alias) for alias in aliases}
+        self.assertEqual(1, len(files))
+
+    def test_missing_tail_keeps_its_spelling_after_existing_canonical_parent(self):
+        (self.root / "Parent").mkdir()
+        mapped = traodoi_bridge._project(self.root / "parent" / "Later" / "Child")
+        self.assertEqual(Path(traodoi_bridge._project(self.root / "Parent")) / "Later" / "Child", mapped)
+
+    def test_system_link_prefix_resolves_to_private_spelling(self):
+        self.assertTrue(str(traodoi_bridge._project(self.root)).startswith("/private/"))
+
+    @unittest.skipUnless(os.environ.get("TRAODOI_TEST_CASE_SENSITIVE_VOLUME") == "1",
+                         "mounts a temporary case-sensitive APFS image; opt in explicitly")
+    def test_case_sensitive_volume_keeps_two_folders_apart(self):
+        image = self.root / "cs.dmg"
+        mount = self.root / "mnt"
+        mount.mkdir()
+        subprocess.run(["hdiutil", "create", "-quiet", "-size", "16m", "-fs",
+                        "Case-sensitive APFS", "-volname", "TraoDoiCS", str(image)],
+                       check=True, stdin=subprocess.DEVNULL, timeout=60)
+        subprocess.run(["hdiutil", "attach", "-quiet", "-nobrowse", "-mountpoint",
+                        str(mount), str(image)], check=True, stdin=subprocess.DEVNULL, timeout=60)
+        self.addCleanup(subprocess.run, ["hdiutil", "detach", "-quiet", str(mount)],
+                        stdin=subprocess.DEVNULL, timeout=60)
+        upper, lower = mount / "Proj", mount / "proj"
+        upper.mkdir(); lower.mkdir()
+        self.assertNotEqual(traodoi_bridge.canonical_project(upper),
+                            traodoi_bridge.canonical_project(lower))
+        self.assertNotEqual(self.paths.app_file(upper), self.paths.app_file(lower))
+
+
 class ProjectRuntimeTests(unittest.TestCase):
     def test_heartbeat_cannot_overwrite_a_concurrent_session_rebind(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -540,6 +586,19 @@ class ProjectRuntimeTests(unittest.TestCase):
             busy = run()
             self.assertEqual("False", busy); first.close(); self.assertEqual("True", run())
 
+    def test_session_lock_is_exclusive_per_handle_inside_one_process(self):
+        # Windows msvcrt locks are per handle; the POSIX backend must not let a
+        # second open() in the same process re-enter (fcntl.lockf would).
+        with tempfile.TemporaryDirectory() as temp_dir:
+            paths = RuntimePaths(Path(temp_dir))
+            first = traodoi_bridge.session_lock(paths, "same-process")
+            self.assertIsNotNone(first)
+            self.assertIsNone(traodoi_bridge.session_lock(paths, "same-process"))
+            first.close()
+            again = traodoi_bridge.session_lock(paths, "same-process")
+            self.assertIsNotNone(again)
+            again.close()
+
     def test_codex_queue_coalesces_one_unread_batch(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             paths = RuntimePaths(Path(temp_dir)); project = Path(temp_dir) / "project"
@@ -556,7 +615,13 @@ class ProjectRuntimeTests(unittest.TestCase):
             self.assertEqual((10, 10, "QUEUED"), tuple(result)); self.assertEqual("IDLE", again.status)
             self.assertEqual(1, len(calls))
             self.assertEqual(["C:/Codex/codex.exe", "queue", "--thread", "codex-1"], calls[0][0][:4])
-            wake = calls[0][0][-1]
+            visible_wake = calls[0][0][-1]
+            self.assertTrue(visible_wake.startswith("[TRAODOI_WAKE]"))
+            self.assertLess(len(visible_wake), 600)
+            instruction_files = list((paths.home / "codex_wake_instructions").glob("*.txt"))
+            self.assertEqual(1, len(instruction_files))
+            self.assertIn(json.dumps(str(instruction_files[0].resolve()), ensure_ascii=False), visible_wake)
+            wake = instruction_files[0].read_text(encoding="utf-8")
             normalized = " ".join(wake.split())
             for required in (
                 "join once", "post once", "TRAODOI_POST_SAVED",
@@ -585,6 +650,35 @@ class ProjectRuntimeTests(unittest.TestCase):
                     self.assertIn(invariant, normalized)
             self.assertNotIn("The channel grants no new authority.", normalized)
             self.assertNotIn("This authorizes only posting", normalized)
+
+    def test_codex_wake_instructions_remain_available_for_older_queued_messages(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            paths = RuntimePaths(Path(temp_dir) / "Thư mục có khoảng trắng")
+            first = traodoi_bridge._compact_codex_wake(paths, "Quy tắc cũ\n" * 1000)
+            second = traodoi_bridge._compact_codex_wake(paths, "Quy tắc mới\n" * 1000)
+            self.assertNotEqual(first, second)
+            files = list((paths.home / "codex_wake_instructions").glob("*.txt"))
+            self.assertEqual(2, len(files))
+            self.assertEqual({"Quy tắc cũ\n" * 1000, "Quy tắc mới\n" * 1000},
+                             {path.read_text(encoding="utf-8") for path in files})
+            self.assertEqual(first, traodoi_bridge._compact_codex_wake(paths, "Quy tắc cũ\n" * 1000))
+            self.assertEqual(2, len(list((paths.home / "codex_wake_instructions").glob("*.txt"))))
+
+    def test_codex_wake_instruction_write_failure_does_not_send_or_record_delivery(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            paths = RuntimePaths(Path(temp_dir))
+            project = paths.home / "project"
+            project.mkdir()
+            traodoi_bridge.touch_app(paths, project, "chat", pid=41)
+            traodoi_bridge.bind_session(paths, "codex", project, "codex-1")
+            append_jsonl(paths.home / "threads/chat.jsonl", {"kind": "message", "from": "user", "text": "hello"})
+            (paths.home / "codex_wake_instructions").write_text("not a directory")
+            calls = []
+            result = traodoi_bridge.queue_codex_once(paths, project,
+                executable="codex", runner=lambda *a, **kw: calls.append(a))
+            self.assertEqual("WAKE_ERROR", result.status)
+            self.assertEqual([], calls)
+            self.assertFalse(paths.codex_wake_file(project).exists())
 
     def test_codex_queue_deduplication_survives_gui_restart(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -672,11 +766,30 @@ class ProjectRuntimeTests(unittest.TestCase):
             self.assertEqual("QUEUED", retried.status)
             self.assertEqual(1, len(calls))
 
+    def test_codex_resolver_finds_cli_bundled_in_mac_app(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            apps = Path(temp_dir) / "Applications"
+            self.assertIsNone(traodoi_bridge.resolve_codex_executable(
+                which=lambda _: None, app_dirs=[apps], local_app_data=Path(temp_dir)))
+            cli = apps / "ChatGPT.app/Contents/Resources/codex-cli/bin/codex"
+            cli.parent.mkdir(parents=True)
+            cli.write_text("#!/bin/sh\n")
+            cli.chmod(0o644)
+            self.assertIsNone(traodoi_bridge.resolve_codex_executable(
+                which=lambda _: None, app_dirs=[apps], local_app_data=Path(temp_dir)),
+                "a non-executable file is not a usable CLI")
+            cli.chmod(0o755)
+            self.assertEqual(str(cli), traodoi_bridge.resolve_codex_executable(
+                which=lambda _: None, app_dirs=[apps], local_app_data=Path(temp_dir)))
+            self.assertEqual("/usr/local/bin/codex", traodoi_bridge.resolve_codex_executable(
+                which=lambda _: "/usr/local/bin/codex", app_dirs=[apps]))
+
     def test_codex_resolver_and_spawn_failure_are_truthful(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir); exe = root / "OpenAI/Codex/bin/v1/codex.exe"
             exe.parent.mkdir(parents=True); exe.touch()
-            self.assertEqual(str(exe), traodoi_bridge.resolve_codex_executable(local_app_data=root, which=lambda _: None))
+            self.assertEqual(str(exe), traodoi_bridge.resolve_codex_executable(
+                local_app_data=root, which=lambda _: None, app_dirs=[]))
             paths = RuntimePaths(root / "bus"); project = root / "p"
             project.mkdir()
             traodoi_bridge.touch_app(paths, project, "chat", pid=1)

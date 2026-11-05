@@ -11,6 +11,17 @@ Mốc nguồn Windows: nhánh `claude/gd0-windows-328` (worktree riêng `.worktr
 | `adbd81f` | `dd4f56a` | máy chính | Ngân sách khởi động worker Telegram hết hạn sau cooldown | GIỮ | Merge `e835a78`; chỉ đổi `traodoi_telegram_ui.py`, `test_telegram_setup.py` |
 | `142192e`…`b1cd3a0` | `cfb370b` | máy chính, GitHub `claude/telegram-mirror` | Toàn bộ dòng ClaudeTele | GIỮ đầy đủ | Từ `cfb370b` dòng này chỉ thêm `claude_tele/` (3 tệp), không đổi tệp TraoDoi nào |
 | `db59c6f` | `b1cd3a0` | máy phụ 1 | ClaudeTele bỏ listener SessionStart | GIỮ | Merge `ClaudeTele line` cùng `b1cd3a0`; test ClaudeTele 57/57 |
+| `e2785e82734f88fa4914f593ffb2f5c046ff3c3c` | dòng Mac nhập Windows qua `74813e3`/`5a3a1a2` | MacBook | POSIX locks/path spelling, Keychain, AppKit clipboard, installer Mac, bố cục 3.2.7 | GIỮ và merge lịch sử vào mốc Windows `4822dd9` | Trước sửa: Mac checkout sạch, 242 tệp tracked đã băm; 23/23 tệp runtime3.2.7 khớp manifest và nguồn. Bundle/JSON bảo toàn đã kiểm SHA ở Mac và máy chính. |
+| `cf8b1bc`, `565f10c` (đã trong dòng `e2785e8`) | dòng Mac | MacBook | Wake Codex ngắn, hướng dẫn UTF-8 theo SHA256; test giữ tệp cũ và không queue khi ghi lỗi | GIỮ, không tạo lại vá hoặc reset cursor | Giữ AGENTS.md và hồ sơ `docs/diagnostics/2026-10-21-codex-wake-scroll.md`; chạy lại nhóm test wake trên bản hợp nhất. |
+
+## Tích hợp Windows/Mac và danh tính chung
+
+- Nhánh Codex `codex/traodoi-gd0-union` bắt đầu đúng `4822dd98cc667bd2dd1086e65d8fb65d0379b419`; merge toàn lịch sử Mac `e2785e8`, không chép đè toàn cây Windows bằng snapshot Mac.
+- Core giữ `merge_claude_command(..., owned=...)` và caller `owned_mac_hook`; phần bỏ SessionStart listener của `a7e14d7` giữ nguyên. Test Mac cũ được đổi sang một hook sync, Stop vẫn asyncRewake32400. Test nâng cấp bắt đầu từ cấu hình có listener cũ, giữ hook/cấu hình bên ngoài và kiểm cài lại/gỡ.
+- Kiểm hồi quy mới đã chạy trên Mac **trước hợp nhất**: thất bại đúng `1 != 2` hook SessionStart (0,003giây). Log gốc ở `/Users/tam/.traodoi/evidence/decision29/mac-upgrade-red.log`; không lấy thất bại này làm bằng chứng bản hợp nhất đã đạt.
+- Danh tính chung chuyển thành `3.2.8` (Windows file version `3.2.8.0`), không còn hai version Windows/Mac; bản vá chưa gồm tính năng4.0. README-MAC phân biệt quy trình mới và lịch sử nhánh riêng cũ.
+- Các xung đột test chỉ khác cách chạy lệnh POSIX và đóng stdin được giữ theo nhánh Mac; bộ test Windows tiếp tục chạy launcher trực tiếp với `shell=False`.
+- Kết quả test sau hợp nhất, commit bàn giao, source SHA và receipt cài đặt được ghi riêng sau khi thực sự chạy; chưa có build/cài ở thời điểm thêm mục này.
 
 ## Vá loại hoặc đã được thay thế
 

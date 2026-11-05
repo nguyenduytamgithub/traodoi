@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 import traodoi as core
+import telegram_test_secrets  # noqa: F401  (macOS: in-memory token store)
 from traodoi_telegram_state import TelegramStore
 from traodoi_owner import OwnerActions
 from traodoi_bridge import canonical_project

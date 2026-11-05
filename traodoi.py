@@ -63,6 +63,13 @@ EVENTS = os.path.join(BUS, "events.log")
 AGENTS = ("claude", "codex", "user")
 DEFAULTS = {"decider": "user"}
 THREAD_WRITE_TIMEOUT = 5.0
+# How agents must run TRAODOI_*_COMMAND values; see _shell_command.
+GENERATED_COMMAND_GUIDANCE = (
+    "  Windows: launcher powershell.exe -NoProfile -NonInteractive -EncodedCommand "
+    "chạy PowerShell từ cả Git Bash và PowerShell; không tự đổi cú pháp hoặc giải mã để chạy lại."
+    if os.name == "nt" else
+    "  macOS: lệnh sinh sẵn là lệnh POSIX shell, đường dẫn đã được trích dẫn sẵn; "
+    "chạy nguyên văn một lần trong shell, không tự đổi cú pháp, không thêm cờ.")
 CONSENSUS_SECTIONS = (
     "CHỐT", "BẰNG CHỨNG", "ĐÃ LOẠI", "CHƯA CHẮC", "CHỦ DỰ ÁN CẦN LÀM",
 )
@@ -383,8 +390,7 @@ def context_banner(state):
         "  NGHĨA VỤ TRẢ LỜI:",
         "  Phiên đã kết nối tiếp nhận tin cần trả lời ngay trong lượt này; không hỏi chọn phiên mới hay cũ.",
         "  Không ACK thay phản hồi cho câu hỏi/bằng chứng mới cần xử lý; không chờ chủ nhắc đọc tin lần hai.",
-        "  Windows: launcher powershell.exe -NoProfile -NonInteractive -EncodedCommand "
-        "chạy PowerShell từ cả Git Bash và PowerShell; không tự đổi cú pháp hoặc giải mã để chạy lại.",
+        GENERATED_COMMAND_GUIDANCE,
         "  Ghi nội dung UTF-8 vào TRAODOI_REPLY_FILE bằng công cụ ghi file, không nhúng vào shell.",
         "  Chạy nguyên TRAODOI_POST_COMMAND một lần; giữ mốc --reply-through đã đóng băng.",
         "  Nếu đồng thuận, dùng TRAODOI_CONSENSUS_COMMAND thay POST; có --agree sẵn.",
@@ -2990,9 +2996,73 @@ def terminate_windows_process(pid):
         kernel32.CloseHandle(handle)
 
 
+def _darwin_process_image(pid):
+    import ctypes
+    libproc = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+    libproc.proc_pidpath.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
+    libproc.proc_pidpath.restype = ctypes.c_int
+    buffer = ctypes.create_string_buffer(4096)  # PROC_PIDPATHINFO_MAXSIZE
+    size = libproc.proc_pidpath(int(pid), buffer, len(buffer))
+    if size <= 0:
+        raise OSError(ctypes.get_errno(), "Không đọc được file tiến trình cửa sổ cũ")
+    return os.fsdecode(buffer.raw[:size])
+
+
+def process_image_path(pid):
+    """Executable image of a running process (Windows: full image name)."""
+    if os.name == "nt":
+        return windows_process_image(pid)
+    if sys.platform == "darwin":
+        return _darwin_process_image(pid)
+    raise OSError("Chưa hỗ trợ xác minh tiến trình cửa sổ trên hệ điều hành này")
+
+
+def process_command(pid):
+    """Full command line of a process, for checking it is this app's GUI view."""
+    if os.name == "nt":
+        raise OSError("Windows xác minh cửa sổ bằng TraoDoi-GUI.exe")
+    result = subprocess.run(["/bin/ps", "-ww", "-o", "command=", "-p", str(int(pid))],
+                            stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                            encoding="utf-8", errors="replace", timeout=5)
+    if result.returncode != 0 or not result.stdout.strip():
+        raise OSError("Không đọc được dòng lệnh của tiến trình cửa sổ cũ")
+    return result.stdout.strip()
+
+
+def terminate_process(pid, *, timeout=3.0):
+    """Stop one process and report whether it is gone (False: still running)."""
+    if os.name == "nt":
+        return terminate_windows_process(pid)
+    import signal
+    try:
+        os.kill(int(pid), signal.SIGTERM)
+    except ProcessLookupError as exc:
+        raise OSError(exc.errno, "Tiến trình cửa sổ cũ không còn để đóng") from exc
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            finished, _status = os.waitpid(int(pid), os.WNOHANG)
+            if finished:
+                return True
+        except ChildProcessError:
+            pass  # Not our child: poll existence instead.
+        try:
+            os.kill(int(pid), 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def _owner_runs_this_view(command):
+    script = str(Path(__file__).resolve())
+    return script in command and " view" in command[command.index(script) + len(script):]
+
+
 def terminate_project_window_owner(paths, project, expected_owner, *,
-                                   process_image=windows_process_image,
-                                   terminator=terminate_windows_process):
+                                   process_image=process_image_path,
+                                   terminator=terminate_process,
+                                   process_command=process_command):
     try:
         current = read_project_window_owner(paths, project)
     except (InvalidStateError, OSError, json.JSONDecodeError) as exc:
@@ -3003,7 +3073,7 @@ def terminate_project_window_owner(paths, project, expected_owner, *,
     if any(current.get(field) != expected_owner.get(field) for field in identity_fields):
         return False, "Owner cửa sổ đã thay đổi; không đóng tiến trình."
     expected_executable = _canonical_executable(current["executable"])
-    if Path(expected_executable).name.casefold() != "traodoi-gui.exe":
+    if os.name == "nt" and Path(expected_executable).name.casefold() != "traodoi-gui.exe":
         return False, "Owner không phải TraoDoi-GUI.exe; không đóng tiến trình."
     try:
         live_executable = process_image(current["pid"])
@@ -3011,6 +3081,15 @@ def terminate_project_window_owner(paths, project, expected_owner, *,
         return False, f"Không xác minh được tiến trình cửa sổ cũ: {exc}"
     if _canonical_executable(live_executable) != expected_executable:
         return False, "File tiến trình đang chạy không khớp owner; không đóng tiến trình."
+    if os.name != "nt":
+        # macOS runs the GUI under the shared Python image, so the PID must
+        # also be running this installation's traodoi.py view.
+        try:
+            command = process_command(current["pid"])
+        except OSError as exc:
+            return False, f"Không xác minh được dòng lệnh cửa sổ cũ: {exc}"
+        if not _owner_runs_this_view(command):
+            return False, "Tiến trình không phải cửa sổ TraoDoi của bản cài này; không đóng."
     try:
         if not terminator(current["pid"]):
             return False, "Tiến trình cửa sổ cũ chưa dừng; không nhận khóa dự án."
@@ -3022,8 +3101,9 @@ def terminate_project_window_owner(paths, project, expected_owner, *,
 def claim_project_window(paths, project, *, pid, executable, confirm_recovery,
                          show_error, lock_factory=project_window_lock,
                          ack_waiter=wait_for_project_focus_ack,
-                         process_image=windows_process_image,
-                         terminator=terminate_windows_process,
+                         process_image=process_image_path,
+                         terminator=terminate_process,
+                         process_command=process_command,
                          instance_id_factory=None, focus_timeout=3.0,
                          release_timeout=3.0, sleeper=time.sleep,
                          monotonic=time.monotonic):
@@ -3050,7 +3130,7 @@ def claim_project_window(paths, project, *, pid, executable, confirm_recovery,
             return None
         stopped, reason = terminate_project_window_owner(
             paths, project, owner, process_image=process_image,
-            terminator=terminator,
+            terminator=terminator, process_command=process_command,
         )
         if not stopped:
             show_error(reason)
@@ -3139,8 +3219,11 @@ def cmd_view(args):
         if not project:
             root.destroy()
             return 0
+        # macOS: record the live image (Python.app), which is what a later
+        # window sees through proc_pidpath; sys.executable is the bin/ stub.
         claimed = claim_project_window(
-            bridge_paths, project, pid=os.getpid(), executable=sys.executable,
+            bridge_paths, project, pid=os.getpid(),
+            executable=sys.executable if os.name == "nt" else process_image_path(os.getpid()),
             confirm_recovery=lambda owner: messagebox.askyesno(
                 "Cửa sổ cũ không phản hồi",
                 "Cửa sổ TraoDoi đang giữ dự án không xác nhận yêu cầu mở lại.\n\n"
@@ -3207,10 +3290,18 @@ def cmd_view(args):
                          font=("Segoe UI", 12))
     listbox.pack(fill="both", expand=True)
 
+    # Vien ro cho o doc va o nhap: tren macOS o Text mac dinh khong co vien,
+    # trung mau nen nen chu du an khong biet cho nao de go. O nhap doi vien
+    # sang xanh khi dang go.
+    read_border = dict(borderwidth=0, highlightthickness=1, padx=8, pady=6,
+                       highlightbackground="#b8b8b8", highlightcolor="#b8b8b8")
+    input_border = dict(borderwidth=0, highlightthickness=2, padx=8, pady=6,
+                        highlightbackground="#8c8c8c", highlightcolor="#1a6fb5")
+
     right = tk.Frame(body)
     right.pack(side="left", fill="both", expand=True, padx=(8, 0))
     text = tk.Text(right, wrap="word", font=("Consolas", 12), spacing1=2,
-                   spacing3=4)
+                   spacing3=4, **read_border)
     scroll = tk.Scrollbar(right, command=text.yview)
     text.configure(yscrollcommand=scroll.set, state="disabled")
     scroll.pack(side="right", fill="y")
@@ -3227,24 +3318,33 @@ def cmd_view(args):
                          text="Bạn nói (cả Claude và Codex đều nghe)",
                          font=("Segoe UI", 11, "bold"))
     chat.pack(fill="x", padx=8, pady=(0, 4))
-    discussion_suffix = SuffixControls(chat, BUS, 'discussion', DISCUSSION_REQUIREMENTS)
+    # Bo cuc gon de nhuong cho o doc: hang 1 = o nhap + cot nut (loi giai
+    # thich nam duoi nut), hang 2 = hau to + dinh kem tren cung mot dong.
     crow = tk.Frame(chat)
-    crow.pack(fill="x", padx=6, pady=5)
+    crow.pack(fill="x", padx=6, pady=(4, 2))
     saybox = tk.Frame(crow)
     saybox.pack(side="left", fill="both", expand=True, padx=(0, 6))
-    say = tk.Text(saybox, font=("Segoe UI", 13), width=1, height=4, wrap="word",
-                  undo=True)
+    say = tk.Text(saybox, font=("Segoe UI", 13), width=1, height=3, wrap="word",
+                  undo=True, **input_border)
     from traodoi_input import preserve_unicode_wm_char
     preserve_unicode_wm_char(say)
     saysb = tk.Scrollbar(saybox, command=say.yview)
     say.configure(yscrollcommand=saysb.set)
     saysb.pack(side="right", fill="y")
     say.pack(side="left", fill="both", expand=True)
+    say_actions = tk.Frame(crow)
+    say_actions.pack(side="left", fill="y")
+    say_buttons = tk.Frame(say_actions)
+    say_buttons.pack(anchor="w")
+    chat_tools = tk.Frame(chat)
+    chat_tools.pack(fill="x", padx=6, pady=(0, 2))
+    discussion_suffix = SuffixControls(chat_tools, BUS, 'discussion', DISCUSSION_REQUIREMENTS)
+    discussion_suffix.frame.pack(side="left", fill="y", padx=(0, 8), pady=0)
     chat_msg_var = tk.StringVar(value="")
     from traodoi_attachment_ui import AttachmentControls
-    chat_attachments = AttachmentControls(chat, say, BUS,
+    chat_attachments = AttachmentControls(chat_tools, say, BUS,
         on_error=lambda error: chat_msg_var.set(f'LỖI: {error}'))
-    chat_attachments.frame.pack(fill='x', padx=6, pady=(0, 3))
+    chat_attachments.frame.pack(side="left", fill="x", expand=True)
 
     def send_say(_event=None, *, discussion=False):
         """Enter = gui. Shift+Enter = xuong dong."""
@@ -3330,16 +3430,21 @@ def cmd_view(args):
 
     say.bind("<Return>", _on_return)
     say.bind("<Shift-Return>", lambda e: None)   # xuong dong binh thuong
-    send_btn = tk.Button(crow, text="GỬI", command=send_say, width=10,
+    send_btn = tk.Button(say_buttons, text="GỬI", command=send_say, width=10,
                          height=2)
     send_btn.pack(side="left")
     discussion_btn = tk.Button(
-        crow, text="THẢO LUẬN", command=lambda: send_say(discussion=True),
+        say_buttons, text="THẢO LUẬN", command=lambda: send_say(discussion=True),
         width=12, height=2,
     )
     discussion_btn.pack(side="left", padx=(6, 0))
-    tk.Label(chat, text="THẢO LUẬN: không giới hạn lượt, chỉ bạn dừng/chốt/đóng. "
-             "GỬI dừng chế độ; THẢO LUẬN bật lại.", anchor="w").pack(fill="x", padx=6)
+    say_hint = tk.Label(say_actions, text="THẢO LUẬN: không giới hạn lượt, chỉ bạn dừng/chốt/đóng. "
+                        "GỬI dừng chế độ; THẢO LUẬN bật lại.", anchor="w", justify="left",
+                        fg="#555555", font=("Segoe UI", 10), wraplength=300)
+    say_hint.pack(fill="x", pady=(4, 0))
+    # Loi giai thich gap dong dung bang cot nut, khong keo cot rong ra.
+    say_buttons.bind("<Configure>", lambda event: say_hint.configure(
+        wraplength=max(200, event.width)), add="+")
     def arm_new():
         if state_ref.get('switch_draft'):
             state_ref['switch_draft']((state_ref.get('current'), True))
@@ -3365,7 +3470,7 @@ def cmd_view(args):
         else:
             arm_new()
 
-    tk.Button(crow, text="Việc mới", width=10, height=2,
+    tk.Button(say_buttons, text="Việc mới", width=10, height=2,
               command=toggle_new).pack(side="left", padx=(6, 0))
     chat_msg = tk.Label(chat, textvariable=chat_msg_var, anchor="w",
                         fg="#157a3a", font=("Segoe UI", 12, "bold"))
@@ -3375,11 +3480,10 @@ def cmd_view(args):
                            text="CHỐT: chọn phương án và giao việc",
                            font=("Segoe UI", 12, "bold"))
     bottom.pack(fill="x", padx=8, pady=(0, 6))
-    decision_suffix = SuffixControls(bottom, BUS, 'decision', DISCUSSION_REQUIREMENTS)
     # Hai lua chon RIENG: theo phuong an cua ai, va giao cho ai lam. Truoc day
     # chi co mot o "nguoi quyet dinh" - de nham la nguoi thuc hien.
     pick = tk.Frame(bottom)
-    pick.pack(fill="x", padx=6, pady=(6, 2))
+    pick.pack(fill="x", padx=6, pady=(4, 2))
     tk.Label(pick, text="LÀM THEO phương án của:",
              font=("Segoe UI", 12, "bold")).pack(side="left")
     plan = ttk.Combobox(
@@ -3396,17 +3500,27 @@ def cmd_view(args):
     doer.pack(side="left", padx=6)
 
     row = tk.Frame(bottom)
-    row.pack(fill="x", padx=6, pady=4)
-    entry = tk.Text(row, font=("Segoe UI", 13), width=1, height=3, wrap="word",
-                    undo=True)
+    row.pack(fill="x", padx=6, pady=2)
+    entry = tk.Text(row, font=("Segoe UI", 13), width=1, height=2, wrap="word",
+                    undo=True, **input_border)
     preserve_unicode_wm_char(entry)
-    entry.pack(side="left", fill="both", expand=True, padx=6)
+    entry.pack(side="left", fill="both", expand=True, padx=(0, 6))
+    decision_tools = tk.Frame(bottom)
+    decision_tools.pack(fill="x", padx=6, pady=2)
+    decision_suffix = SuffixControls(decision_tools, BUS, 'decision', DISCUSSION_REQUIREMENTS)
+    decision_suffix.frame.pack(side="left", fill="y", padx=(0, 8), pady=0)
     msg_var = tk.StringVar(value="")
-    decision_attachments = AttachmentControls(bottom, entry, BUS,
+    decision_attachments = AttachmentControls(decision_tools, entry, BUS,
         on_error=lambda error: msg_var.set(f'LỖI: {error}'))
-    decision_attachments.frame.pack(fill='x', padx=6, pady=(0, 3))
-    tk.Label(bottom, textvariable=msg_var, anchor="w",
-             fg="#b00020").pack(fill="x", padx=6)
+    decision_attachments.frame.pack(side="left", fill="x", expand=True)
+    # Thong bao va nut TU THAO LUAN chung mot dong; thong bao dai thi gap dong.
+    status_row = tk.Frame(bottom)
+    status_row.pack(fill="x", padx=6, pady=(0, 4))
+    msg_label = tk.Label(status_row, textvariable=msg_var, anchor="w",
+                         justify="left", fg="#b00020")
+    msg_label.pack(side="left", fill="x", expand=True)
+    msg_label.bind("<Configure>", lambda event: msg_label.configure(
+        wraplength=max(200, event.width - 4)), add="+")
 
     def do_decide():
         thread_id = state_ref["current"]
@@ -3436,7 +3550,9 @@ def cmd_view(args):
         except (SystemExit, OSError, ValueError) as exc:
             msg_var.set(str(exc))
 
-    decide_btn = tk.Button(row, text="CHỐT", command=do_decide, width=10)
+    # Do rong nut vua chu dai nhat cua tung nut (+2 ky tu) de o nhap CHOT con
+    # du cho khi cua so hep.
+    decide_btn = tk.Button(row, text="CHỐT", command=do_decide, width=8)
     decide_btn.pack(side="left")
 
     autonomy_var = tk.StringVar(value="")
@@ -3448,7 +3564,9 @@ def cmd_view(args):
             state_ref["sig"] = None
         except (ValueError, OSError, SystemExit) as exc:
             msg_var.set(str(exc))
-    tk.Button(bottom, textvariable=autonomy_var, command=toggle_autonomy).pack(anchor="w", padx=6)
+    # Xep truoc thong bao (before=) de nut luon du cho khi cua so hep.
+    tk.Button(status_row, textvariable=autonomy_var, command=toggle_autonomy).pack(
+        side="right", padx=(8, 0), before=msg_label)
 
     def toggle_debate():
         thread_id = state_ref.get("current")
@@ -3465,7 +3583,7 @@ def cmd_view(args):
         except SystemExit as exc:
             msg_var.set(str(exc))
 
-    debate_btn = tk.Button(row, text="CHO HAI ĐỨA TRAO ĐỔI", width=22,
+    debate_btn = tk.Button(row, text="CHO HAI ĐỨA TRAO ĐỔI", width=19,
                            command=toggle_debate)
     debate_btn.pack(side="left", padx=(6, 0))
 
@@ -3525,10 +3643,10 @@ def cmd_view(args):
         except (SystemExit, OSError) as exc:
             msg_var.set(str(exc))
 
-    close_btn = tk.Button(row, text="ĐÓNG VIỆC", width=14,
+    close_btn = tk.Button(row, text="ĐÓNG VIỆC", width=11,
                           command=close_item)
     close_btn.pack(side="left", padx=(6, 0))
-    reopen_btn = tk.Button(row, text="MỞ LẠI", width=18,
+    reopen_btn = tk.Button(row, text="MỞ LẠI", width=15,
                            command=reopen_item)
     reopen_btn.pack(side="left", padx=(6, 0))
 
@@ -3544,7 +3662,7 @@ def cmd_view(args):
         msg_var.set("Đã quay về việc đang mở.")
 
     back_active_btn = tk.Button(
-        row, text="QUAY VỀ VIỆC ĐANG MỞ", width=22,
+        row, text="QUAY VỀ VIỆC ĐANG MỞ", width=20,
         command=return_to_active_item,
     )
 

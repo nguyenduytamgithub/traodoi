@@ -4,6 +4,7 @@ import argparse
 from contextlib import redirect_stdout
 import io
 import json
+import os
 import subprocess
 import unittest
 
@@ -77,8 +78,8 @@ class GreetingHandoverTests(unittest.TestCase):
         self.assertFalse((self.paths.home / 'cursors/claude.json').exists())
         self.assertNotIn('TRAODOI_POST_COMMAND=', context)
         # Run the exact generated launcher; do not reconstruct its arguments.
-        result = subprocess.run(commands[0], capture_output=True, text=True,
-                                encoding='utf-8', timeout=15)
+        result = subprocess.run(commands[0], shell=os.name != 'nt', capture_output=True,
+                                text=True, encoding='utf-8', timeout=15)
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertIn('USER_REPLY_DUE=YES', result.stdout)
         self.assertIn('TRAODOI_POST_COMMAND=', result.stdout)

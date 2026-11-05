@@ -62,8 +62,8 @@ class WorktreeDiagnosticTests(TraoDoiCliTestCase):
         return result.stdout
 
     def generated(self, command, *, success=True):
-        result = subprocess.run(command, env=self.env, capture_output=True, text=True,
-                                encoding='utf-8', timeout=30)
+        result = subprocess.run(command, shell=sys.platform != 'win32', env=self.env,
+                                capture_output=True, text=True, encoding='utf-8', timeout=30)
         self.assertEqual(success, result.returncode == 0, result.stdout + result.stderr)
         return result.stdout + result.stderr
 

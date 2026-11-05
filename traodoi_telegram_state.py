@@ -5,14 +5,17 @@ import binascii
 from contextlib import contextmanager
 from copy import deepcopy
 import ctypes
-from ctypes import wintypes
 import hashlib
 import os
 from pathlib import Path
 import re
 import secrets
+import sys
 import threading
 import time
+
+if os.name == "nt":
+    from ctypes import wintypes
 
 from traodoi_bridge import (InvalidStateError, RuntimePaths, canonical_project,
                             read_mapping, session_lock, write_mapping_atomic)
@@ -30,13 +33,13 @@ def _positive_id(value):
     return type(value) is int and value > 0
 
 
-class _DataBlob(ctypes.Structure):
-    _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_byte))]
-
-
 def _dpapi(data, *, decrypt=False):
     if os.name != "nt":
         raise ValueError("Windows user encryption is unavailable")
+
+    class _DataBlob(ctypes.Structure):
+        _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_byte))]
+
     crypt = ctypes.WinDLL("crypt32", use_last_error=True)
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     operation = crypt.CryptUnprotectData if decrypt else crypt.CryptProtectData
@@ -64,6 +67,63 @@ def _dpapi(data, *, decrypt=False):
     finally:
         if outgoing.pbData:
             kernel.LocalFree(ctypes.cast(outgoing.pbData, ctypes.c_void_p))
+
+
+KEYCHAIN_SERVICE = "TraoDoi Telegram"
+# Tests install an in-memory store here; production leaves it None.
+SECRET_STORE_OVERRIDE = None
+
+
+class _DpapiSecretStore:
+    """Windows: the protected blob itself lives in telegram/secret.json."""
+    record_keys = frozenset({"blob"})
+
+    def save(self, account, secret):
+        return {"blob": base64.b64encode(_dpapi(secret)).decode("ascii")}
+
+    def load(self, account, record):
+        if not isinstance(record["blob"], str):
+            raise ValueError("Invalid stored token")
+        return _dpapi(base64.b64decode(record["blob"], validate=True), decrypt=True)
+
+    def delete(self, account, record):
+        pass
+
+
+class _KeychainSecretStore:
+    """macOS: the token lives in the login keychain; the file only names it."""
+    record_keys = frozenset({"keychain"})
+
+    def __init__(self, service=None):
+        self.service = service or KEYCHAIN_SERVICE
+
+    def save(self, account, secret):
+        import traodoi_keychain
+        traodoi_keychain.set_password(self.service, account, secret)
+        return {"keychain": account}
+
+    def load(self, account, record):
+        import traodoi_keychain
+        if record["keychain"] != account:
+            raise ValueError("Stored Telegram token belongs to another home")
+        secret = traodoi_keychain.get_password(self.service, account)
+        if secret is None:
+            raise ValueError("Stored Telegram token is missing from the keychain")
+        return secret
+
+    def delete(self, account, record):
+        import traodoi_keychain
+        traodoi_keychain.delete_password(self.service, account)
+
+
+def _secret_store():
+    if SECRET_STORE_OVERRIDE is not None:
+        return SECRET_STORE_OVERRIDE
+    if os.name == "nt":
+        return _DpapiSecretStore()
+    if sys.platform == "darwin":
+        return _KeychainSecretStore()
+    raise ValueError("No user secret store is available on this platform")
 
 
 class TelegramStore:
@@ -149,26 +209,37 @@ class TelegramStore:
         with self._locked(name):
             self._path(name).unlink(missing_ok=True)
 
+    def _secret_account(self):
+        # One keychain item per TraoDoi home; the file never holds the token.
+        return hashlib.sha256(str(self.home.resolve()).encode("utf-8")).hexdigest()
+
     def set_token(self, token):
         BotAPI(token)  # Syntax only; construction performs no request.
-        blob = base64.b64encode(_dpapi(token.encode("utf-8"))).decode("ascii")
-        self.write("secret", {"blob": blob})
+        record = _secret_store().save(self._secret_account(), token.encode("utf-8"))
+        self.write("secret", record)
 
     def get_token(self):
         try:
             if not self._path("secret").exists():
                 return None
             value = self.read("secret")
-            if set(value) != {"blob"} or not isinstance(value["blob"], str):
+            store = _secret_store()
+            if set(value) != store.record_keys:
                 raise ValueError("Invalid stored token")
-            data = base64.b64decode(value["blob"], validate=True)
-            token = _dpapi(data, decrypt=True).decode("utf-8")
+            token = store.load(self._secret_account(), value).decode("utf-8")
             BotAPI(token)
             return token
         except (InvalidStateError, ValueError, UnicodeError, binascii.Error, OSError):
             raise ValueError("Stored Telegram token is invalid") from None
 
     def clear_token(self):
+        try:
+            value = self.read("secret")
+            store = _secret_store()
+            if set(value) == store.record_keys:
+                store.delete(self._secret_account(), value)
+        except (InvalidStateError, ValueError, OSError):
+            pass  # Removing the record below still disables the stored token.
         self.remove("secret")
 
     def _validated_settings(self, value, *, require_token):

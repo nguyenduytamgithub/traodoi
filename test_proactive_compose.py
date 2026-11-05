@@ -1,5 +1,6 @@
 """Quiet-discussion regression; all commands run against a disposable home."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -40,8 +41,8 @@ class ProactiveComposeTests(fixtures.TraoDoiCliTestCase):
         return result.stdout + result.stderr
 
     def generated(self, command, success=True):
-        result = subprocess.run(command, env=self.env, capture_output=True,
-                                text=True, encoding='utf-8', timeout=30)
+        result = subprocess.run(command, shell=os.name != 'nt', env=self.env,
+                                capture_output=True, text=True, encoding='utf-8', timeout=30)
         self.assertEqual(success, result.returncode == 0, result.stdout + result.stderr)
         return result.stdout + result.stderr
 
@@ -96,7 +97,7 @@ class ProactiveComposeTests(fixtures.TraoDoiCliTestCase):
     def test_concurrent_generated_posts_save_only_one(self):
         thread = self.quiet()
         command = self.prepared()['TRAODOI_POST_COMMAND']
-        processes = [subprocess.Popen(command, env=self.env, stdout=subprocess.PIPE,
+        processes = [subprocess.Popen(command, shell=os.name != 'nt', env=self.env, stdout=subprocess.PIPE,
                                       stderr=subprocess.PIPE) for _ in range(2)]
         for process in processes:
             process.communicate(timeout=30)

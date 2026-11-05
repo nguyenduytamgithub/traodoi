@@ -57,8 +57,10 @@ class IterativeCommandTests(fixtures.TraoDoiCliTestCase):
         path = Path(flags[file_key])
         self.assertTrue(path.resolve().is_relative_to(self.home.resolve()))
         path.write_text(body, encoding='utf-8')
-        result = subprocess.run(flags[key], env=self.env, capture_output=True,
-                                text=True, encoding='utf-8', timeout=30)
+        # Generated commands are shell source: a PowerShell launcher on Windows,
+        # POSIX shell words elsewhere (what an agent pastes into its shell).
+        result = subprocess.run(flags[key], shell=os.name != 'nt', env=self.env,
+                                capture_output=True, text=True, encoding='utf-8', timeout=30)
         self.assertEqual(success, result.returncode == 0, result.stdout + result.stderr)
         return result.stdout + result.stderr
 

@@ -3,12 +3,18 @@
 PNG conversion uses only the standard library. Unsupported DIB compression,
 indexed pixels and color profiles are rejected rather than guessed.
 """
+import base64
+import binascii
 import ctypes
-from ctypes import wintypes
-from pathlib import PureWindowsPath
+from ctypes import wintypes  # Importable on POSIX too; only Windows calls use it.
+import json
+from pathlib import PurePosixPath, PureWindowsPath
 import struct
+import subprocess
 import sys
 import zlib
+
+_PLATFORM = sys.platform
 
 MAX_PIXELS = 20_000_000
 MAX_IMAGE_BYTES = 25 * 1024 * 1024
@@ -287,12 +293,78 @@ def _global_bytes(user32, kernel32, format_id, limit):
         kernel32.GlobalUnlock(handle)
 
 
+# Read-only AppKit pasteboard query (JXA). File URLs come first: a file copied in
+# Finder also carries its icon as an image, which must not be pasted instead.
+_MAC_PASTEBOARD = """(function () {
+  ObjC.import("AppKit");
+  var board = $.NSPasteboard.generalPasteboard;
+  var options = $.NSMutableDictionary.alloc.init;
+  options.setObjectForKey($.NSNumber.numberWithBool(true), $.NSPasteboardURLReadingFileURLsOnlyKey);
+  var urls = board.readObjectsForClassesOptions($.NSArray.arrayWithObject($.NSURL), options);
+  if (urls && !urls.isNil() && Number(urls.count) > 0) {
+    var paths = [];
+    for (var i = 0; i < Number(urls.count) && i < 11; i++) paths.push(urls.objectAtIndex(i).path.js);
+    return JSON.stringify({files: paths});
+  }
+  var data = board.dataForType($.NSPasteboardTypePNG);
+  if (!data || data.isNil() || Number(data.length) === 0) {
+    var tiff = board.dataForType($.NSPasteboardTypeTIFF);
+    if (tiff && !tiff.isNil() && Number(tiff.length) > 0) {
+      var rep = $.NSBitmapImageRep.imageRepWithData(tiff);
+      if (rep && !rep.isNil()) {
+        data = rep.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $.NSDictionary.dictionary);
+      }
+    }
+  }
+  if (data && !data.isNil() && Number(data.length) > 0) {
+    if (Number(data.length) > %d) return JSON.stringify({error: "size"});
+    return JSON.stringify({png: data.base64EncodedStringWithOptions(0).js});
+  }
+  return JSON.stringify({});
+})()""" % MAX_IMAGE_BYTES
+
+
+def _mac_clipboard_payload(run=subprocess.run):
+    try:
+        result = run(["/usr/bin/osascript", "-l", "JavaScript", "-e", _MAC_PASTEBOARD],
+                     stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                     encoding="utf-8", timeout=10)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ClipboardError("Không đọc được clipboard macOS; hãy thử dán lại.") from exc
+    if result.returncode != 0:
+        raise ClipboardError("Không đọc được clipboard macOS; hãy thử dán lại.")
+    try:
+        payload = json.loads(result.stdout.strip() or "{}")
+    except ValueError as exc:
+        raise ClipboardError("Clipboard macOS trả dữ liệu không hợp lệ.") from exc
+    if not isinstance(payload, dict):
+        raise ClipboardError("Clipboard macOS trả dữ liệu không hợp lệ.")
+    if "error" in payload:
+        raise ClipboardError("Ảnh clipboard vượt giới hạn 25 MiB.")
+    if "files" in payload:
+        paths = payload["files"]
+        if (not isinstance(paths, list) or not 1 <= len(paths) <= 10 or
+                any(not isinstance(path, str) or not PurePosixPath(path).is_absolute()
+                    for path in paths)):
+            raise ClipboardError("Clipboard cần từ 1 đến 10 file có đường dẫn tuyệt đối.")
+        return "files", paths
+    if "png" in payload:
+        try:
+            data = base64.b64decode(payload["png"], validate=True)
+        except (TypeError, ValueError, binascii.Error) as exc:
+            raise ClipboardError("Ảnh clipboard macOS không hợp lệ.") from exc
+        return "image", _validate_png(data)
+    return None
+
+
 def clipboard_payload(owner_hwnd=None):
     """Return ('image', PNG), ('files', paths), or None for ordinary text paste.
 
     Reads only: no EmptyClipboard, SetClipboardData, or ownership transfer.
     Callers should display ClipboardError and retain their unsent draft.
     """
+    if _PLATFORM == "darwin":
+        return _mac_clipboard_payload()
     user32, kernel32 = _windows_libraries()
     _signatures(user32, kernel32)
     if not user32.OpenClipboard(owner_hwnd):

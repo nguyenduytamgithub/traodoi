@@ -31,8 +31,9 @@ class BrandContractTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             paths = install.layout(env={'USERPROFILE': tmp, 'LOCALAPPDATA': tmp,
                                         'TRAODOI_DESKTOP': tmp})
-            self.assertEqual(Path(tmp)/'TraoDoi'/'app', paths['app'])
-            self.assertEqual(Path(tmp)/'.traodoi', paths['home'])
+            # layout() resolves; macOS temp dirs sit under /var -> /private/var.
+            self.assertEqual(Path(tmp).resolve()/'TraoDoi'/'app', paths['app'])
+            self.assertEqual(Path(tmp).resolve()/'.traodoi', paths['home'])
             self.assertEqual(DISPLAY+'.lnk', paths['shortcut'].name)
         self.assertEqual('TraoDoi', traodoi_exe.PRODUCT)
         self.assertEqual(DISPLAY, brand.DISPLAY_NAME)

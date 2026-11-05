@@ -72,8 +72,8 @@ class ReplySessionTests(unittest.TestCase):
         before = self.protected()
         key = {'post':'TRAODOI_POST_COMMAND', 'consensus':'TRAODOI_CONSENSUS_COMMAND',
                'ack':'TRAODOI_ACK_COMMAND'}[action]
-        result = subprocess.run(flags[key], env=self.env, capture_output=True, text=True,
-                                encoding='utf-8', timeout=35)
+        result = subprocess.run(flags[key], shell=os.name != 'nt', env=self.env,
+                                capture_output=True, text=True, encoding='utf-8', timeout=35)
         output = result.stdout + result.stderr
         self.assertEqual(success, result.returncode == 0, output)
         if not success:
@@ -176,7 +176,7 @@ class ReplySessionTests(unittest.TestCase):
                 self.assertNotEqual(old['TRAODOI_REPORT_FILE'],new['TRAODOI_REPORT_FILE'])
                 body='KẾT QUẢ: Fixture done.\nBẰNG CHỨNG: Actual disposable CLI check.\nCÒN VƯỚNG: None.'
                 Path(old['TRAODOI_REPORT_FILE']).write_text(body,encoding='utf-8')
-                result=subprocess.run(old['TRAODOI_REPORT_COMMAND'],env=self.env,
+                result=subprocess.run(old['TRAODOI_REPORT_COMMAND'],shell=os.name!='nt',env=self.env,
                     capture_output=True,text=True,encoding='utf-8',timeout=30)
                 self.assertEqual(0,result.returncode,result.stdout+result.stderr)
                 self.assertIn('TRAODOI_REPORT_SAVED',result.stdout+result.stderr)

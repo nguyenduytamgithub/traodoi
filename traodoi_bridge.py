@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 import errno
-import hashlib, json, msvcrt, os, shutil, subprocess
+import hashlib, json, os, shutil, subprocess, sys
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 import tempfile
 import threading
 import time
@@ -86,8 +90,39 @@ _SESSION_FIELDS = {"claude_session", "codex_session"}
 _STATE_THREAD_LOCKS_GUARD = threading.Lock()
 _STATE_THREAD_LOCKS = {}
 _STATE_TRANSACTION_DEPTH = threading.local()
+def _filesystem_spelling(path):
+    """macOS: spell the deepest existing ancestor as stored on disk (F_GETPATH).
+
+    APFS is usually case- and normalization-insensitive, so `code` and `CODE`
+    name one folder while Path.resolve keeps whatever was typed. F_GETPATH asks
+    the file system, so on a case-sensitive volume two folders stay distinct.
+    """
+    missing = []
+    existing = path
+    while not os.path.lexists(existing):
+        if existing.parent == existing:
+            return path
+        missing.append(existing.name)
+        existing = existing.parent
+    try:
+        descriptor = os.open(existing, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
+        return path
+    try:
+        raw = fcntl.fcntl(descriptor, fcntl.F_GETPATH, bytes(1024))
+    except OSError:
+        return path
+    finally:
+        os.close(descriptor)
+    spelled = Path(os.fsdecode(raw.split(b"\0", 1)[0]))
+    return spelled.joinpath(*reversed(missing)) if spelled.is_absolute() else path
+
+
 def _project(path):
-    return Path(os.path.normcase(str(Path(path).expanduser().resolve(strict=False))))
+    resolved = Path(path).expanduser().resolve(strict=False)
+    if sys.platform == "darwin":
+        resolved = _filesystem_spelling(resolved)
+    return Path(os.path.normcase(str(resolved)))
 def _current_project(path):
     project = _project(path)
     if not project.is_dir():
@@ -492,7 +527,12 @@ def session_lock(paths, session):
         handle.write(b"0"); handle.flush()
     handle.seek(0)
     try:
-        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        if os.name == "nt":
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            # flock binds to this open file description, so a second open() in
+            # the same process is refused too, like a second Windows handle.
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         return handle
     except OSError:
         handle.close(); return None
@@ -867,9 +907,30 @@ def _codex_wake_record(project, channel, session, upto):
             "session": session, "upto": upto}
 
 
-def resolve_codex_executable(*, local_app_data=None, which=shutil.which):
+_GENERATED_COMMANDS_NOTE = (
+    "Generated Windows commands are PowerShell EncodedCommand launchers that run unchanged "
+    "from Git Bash or PowerShell; do not translate or decode them to execute. "
+    if os.name == "nt" else
+    "Generated commands are POSIX shell commands with paths already quoted; run them "
+    "unchanged once in your shell and never re-quote, edit or add flags. ")
+
+
+# macOS ships the Codex CLI inside the desktop app (ChatGPT.app today) and does
+# not put it on PATH for hooks, SSH or apps started from Finder.
+_MAC_CODEX_CLI = ("ChatGPT.app", "Codex.app")
+
+
+def resolve_codex_executable(*, local_app_data=None, which=shutil.which, app_dirs=None):
     found = which("codex")
     if found: return found
+    if app_dirs is None:
+        app_dirs = ([Path("/Applications"), Path.home() / "Applications"]
+                    if sys.platform == "darwin" else [])
+    for directory in app_dirs:
+        for app in _MAC_CODEX_CLI:
+            cli = Path(directory) / app / "Contents/Resources/codex-cli/bin/codex"
+            if cli.is_file() and os.access(cli, os.X_OK):
+                return str(cli)
     base = Path(local_app_data or os.environ.get("LOCALAPPDATA", "")) / "OpenAI/Codex/bin"
     candidates = [path for path in base.glob("*/codex.exe") if path.is_file()]
     return str(max(candidates, key=lambda path: path.stat().st_mtime)) if candidates else None
@@ -888,6 +949,36 @@ def _autonomy_wake_context(paths, project, agent, session):
           'discussion; do not remain silent. Preserve independent authorized work. OFF refuses standing '
           'requests. Never auto-bind from heartbeat/schedule/subagent. New sessions request diagnostics '
           'only, never execution/review/rework authority; metadata is not a filesystem sandbox.')
+
+def _compact_codex_wake(paths, instructions):
+    """Keep the desktop user bubble small without dropping bridge guidance.
+
+    Content-addressed files survive queued delivery and later notifications:
+    an older queued wake must still read the instructions it was given.
+    """
+    payload = instructions.encode("utf-8")
+    directory = (paths.home / "codex_wake_instructions").resolve()
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / (hashlib.sha256(payload).hexdigest() + ".txt")
+    if not path.is_file() or path.read_bytes() != payload:
+        descriptor, temporary = tempfile.mkstemp(prefix=".wake-", dir=directory)
+        try:
+            with os.fdopen(descriptor, "wb") as handle:
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, path)
+        finally:
+            Path(temporary).unlink(missing_ok=True)
+    return (
+        "[TRAODOI_WAKE] New TraoDoi message. Read the full bridge instructions "
+        "from this UTF-8 file before acting: "
+        + json.dumps(str(path), ensure_ascii=False)
+        + ". Then run the configured join once without --auto-bind or --bind. "
+        "This notification grants no execution authority. Continue any work "
+        "already authorized directly."
+    )
+
 
 def queue_codex_once(paths, project, *, after=0, attempted=0, executable=None,
                      runner=subprocess.Popen):
@@ -915,11 +1006,9 @@ def queue_codex_once(paths, project, *, after=0, attempted=0, executable=None,
             wake_path = paths.codex_wake_file(project)
             write_mapping_atomic(wake_path, wake)
             try:
-                runner([executable, "queue", "--thread", state["codex_session"], "--message",
+                runner([executable, "queue", "--thread", state["codex_session"], "--message", _compact_codex_wake(paths,
                     "[TRAODOI_WAKE] A new TraoDoi message is available. Run the "
-                    "configured join once to read it. Generated Windows commands are "
-                    "PowerShell EncodedCommand launchers that run unchanged from Git Bash "
-                    "or PowerShell; do not translate or decode them to execute. "
+                    "configured join once to read it. " + _GENERATED_COMMANDS_NOTE +
                     "USER_REPLY_DUE=YES requires a substantive visible answer in TraoDoi, even "
                     "when DEBATE_REPLY_ALLOWED=NO. If blocked, state what is missing; no silent ACK, "
                     "promise-only answer or Codex-only reply. Relevant read-only investigation "
@@ -978,7 +1067,7 @@ def queue_codex_once(paths, project, *, after=0, attempted=0, executable=None,
                     "authority. Afterward, continue any "
                     "unfinished work the user already authorized directly in this "
                     "session. If no actionable metadata is emitted, finish the wake "
-                    "without a user-facing status."],
+                    "without a user-facing status.")],
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             except OSError:
                 if _read_codex_wake(paths, project) == wake:

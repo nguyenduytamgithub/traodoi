@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import unittest
+import sys as _sys_for_skip
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -24,6 +25,8 @@ def sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+WINDOWS_ONLY = unittest.skipUnless(_sys_for_skip.platform == 'win32', 'Windows installer/EXE pipeline (install.py, Nuitka, .lnk); macOS installer is covered by test_install_mac')
+
 class EntrypointTests(unittest.TestCase):
     def test_entrypoint_forwards_argv_and_exact_exit_code(self):
         traodoi_exe = importlib.import_module("traodoi_exe")
@@ -34,6 +37,7 @@ class EntrypointTests(unittest.TestCase):
         self.assertEqual(2, result)
         traodoi_main.assert_called_once_with(["--home", "X", "hook"])
 
+    @WINDOWS_ONLY
     def test_compiled_hook_rewrites_wake_to_single_executable_command(self):
         traodoi_exe = importlib.import_module("traodoi_exe")
         traodoi = importlib.import_module("traodoi")
@@ -99,6 +103,7 @@ class EntrypointTests(unittest.TestCase):
         self.assertEqual(structured, json.loads(stdout.getvalue()))
         self.assertEqual("", stderr.getvalue())
 
+    @WINDOWS_ONLY
     def test_compiled_join_uses_stderr_delivery_and_exe_reply_prefix(self):
         traodoi_exe = importlib.import_module("traodoi_exe")
         launcher = Path(r"C:\Program Files\TraoDoi\TraoDoi.exe")
@@ -301,6 +306,7 @@ class ExeHookMigrationTests(unittest.TestCase):
     def hooks_for(data, event):
         return [hook for group in data["hooks"][event] for hook in group["hooks"]]
 
+    @WINDOWS_ONLY
     def test_merge_removes_both_owned_forms_and_preserves_unrelated_structure(self):
         import install as installer
 
@@ -376,6 +382,7 @@ class ExeHookMigrationTests(unittest.TestCase):
             self.assertNotIn(old_listener, session_hooks)
             self.assertTrue(self.hooks_for(data, "Stop")[-1]["asyncRewake"])
 
+    @WINDOWS_ONLY
     def test_command_keeps_lexical_installed_paths(self):
         import install as installer
 
@@ -494,6 +501,7 @@ class ExeShortcutTests(unittest.TestCase):
             with self.subTest(required=required):
                 self.assertIn(required, text)
 
+    @WINDOWS_ONLY
     def test_exe_shortcut_round_trips_unicode_target_and_arguments(self):
         import install as installer
 
@@ -804,6 +812,7 @@ class ExeInstallTransactionTests(unittest.TestCase):
         self.assertFalse(self.paths["app"].exists())
         self.assertFalse((self.home / "backups").exists())
 
+    @WINDOWS_ONLY
     def test_fresh_install_copies_exact_manifest_and_integrates_exe(self):
         result = self.install()
 
@@ -887,6 +896,7 @@ class ExeInstallTransactionTests(unittest.TestCase):
 
         self.assertFalse(previous.exists())
 
+    @WINDOWS_ONLY
     def test_python_install_upgrades_to_one_exe_integration(self):
         self.seed_python_install()
 
@@ -895,6 +905,7 @@ class ExeInstallTransactionTests(unittest.TestCase):
         self.assert_exe_integration("build-a")
         self.assertFalse((self.paths["app"] / "traodoi.py").exists())
 
+    @WINDOWS_ONLY
     def test_same_build_rerun_is_idempotent_and_new_build_updates(self):
         self.install()
         first_config = self.paths["claude"].read_bytes(), self.paths["codex"].read_bytes()
@@ -926,6 +937,7 @@ class ExeInstallTransactionTests(unittest.TestCase):
         self.assertFalse(self.paths["app"].with_name("app.installing").exists())
         self.assertFalse((self.home / "backups").exists())
 
+    @WINDOWS_ONLY
     def test_locked_previous_is_best_effort_for_same_build_but_blocks_new_build(self):
         self.seed_python_install()
 
@@ -969,6 +981,7 @@ class ExeInstallTransactionTests(unittest.TestCase):
         self.assertEqual(changed, self.paths["claude"].read_bytes())
         self.assertEqual("build-a", self.traodoi_exe.verify_runtime(self.paths["app"])["build_id"])
 
+    @WINDOWS_ONLY
     def test_failure_after_promotion_keeps_recoverable_state_and_rerun_finishes(self):
         self.seed_python_install()
 
@@ -1155,6 +1168,7 @@ class ExeInstallTransactionTests(unittest.TestCase):
 
 
 class BuildContractTests(unittest.TestCase):
+    @WINDOWS_ONLY
     def test_nuitka_calls_isolate_both_zig_caches_and_preserve_parent_environment(self):
         import os
         with tempfile.TemporaryDirectory() as root, patch.object(

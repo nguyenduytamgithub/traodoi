@@ -5,15 +5,27 @@ import re
 import sys
 from traodoi_brand import DISPLAY_NAME
 
-VERSION = "2.2.6"
-RELEASE_DATE = "2026-10-21"
+# Windows and macOS share one release identity from the 3.2.8 union onward.
+VERSION = "3.2.8"
+RELEASE_DATE = "2026-11-05"
 RELEASE_NOTES = (
+    'Bản vá hợp nhất 3.2.8 dùng chung nguồn và phiên bản cho Windows/macOS; giữ các vá riêng của từng hệ điều hành.',
+    'SessionStart chỉ cài hook đồng bộ; cài lại gỡ listener cũ và listener còn sót không chờ dài. Stop giữ asyncRewake.',
+    'Phục hồi ngân sách mở worker Telegram sau thời gian chờ; giữ bản vá SessionStart của ClaudeTele.',
+    'Bản macOS 3.2.7 (nguồn Windows vẫn là 2.2.6): ô đọc nội dung cao gần gấp đôi; ô nhập Bạn nói và CHỐT có khung viền rõ, viền xanh khi đang gõ; hậu tố và đính kèm gom chung một dòng.',
+    'Bản macOS 3.2.6 tương đương Windows 2.2.6 (dòng Mac 3.x.y bám Windows 2.x.y), giữ các thay đổi riêng của macOS bên dưới.',
+    'Tin đánh thức Codex ngắn; hướng dẫn đầy đủ nằm trong tệp theo SHA256, tránh bubble gần 10.000 ký tự làm Codex bật vị trí cuộn.',
     'Phiên đã gắn đọc tin được báo đúng là phiên nhận tin chính; chỉ phiên chưa gắn mới thấy lời nhắc cần gắn.',
     'Hướng dẫn ACK chỉ áp dụng khi output có TRAODOI_ACK_COMMAND sinh sẵn; không tự tạo lệnh ACK.',
     'Giữ trạng thái Claude/Codex và cảnh báo chưa trả lời riêng cho từng dự án.',
     'Đọc tin đồng thời ở nhiều dự án không làm mất hoặc lùi cursor; cập nhật kết nối giữ nguyên các dự án khác.',
     'Heartbeat không đổi dự án mở gần nhất và không ghi lại bindings khi kết nối không đổi.',
     'Phiên ở thư mục con không Git tìm đúng dự án cha gần nhất; giữ ranh giới dự án riêng và quyền của phiên đã gắn.',
+    'macOS 3.0.0: chạy từ mã nguồn bằng Python.org 3.14 với Tk 9; cài bằng install_mac.py, mở từ ứng dụng trong ~/Applications hoặc liên kết trên Desktop.',
+    'Khóa trạng thái dùng fcntl.flock; định danh dự án theo đúng tên lưu trên đĩa (F_GETPATH), nên Desktop/code và Desktop/CODE là cùng một kênh.',
+    'Tìm Codex CLI trong ChatGPT.app; lệnh sinh sẵn cho agent là lệnh POSIX shell, chạy nguyên văn một lần.',
+    'Token Telegram lưu trong Keychain của người dùng macOS; Command+V dán ảnh hoặc tệp từ clipboard macOS.',
+    'Phục hồi cửa sổ cũ chỉ đóng đúng tiến trình đang chạy traodoi.py view của bản cài này.',
     'Tách file nháp theo phiên nguồn; POST, đồng thuận và ACK kiểm binding đã lưu, từ chối lệnh của phiên cũ sau chuyển kết nối.',
     'Lệnh trả lời thiếu session báo rõ chưa lưu và cần join lại; mốc đã trả lời hoặc xác nhận được báo đúng lý do.',
     'Heartbeat cũ hoặc đổi việc đang xem không thu hồi quyền phiên đã gắn; report một chiều và compose chẩn đoán giữ hợp đồng riêng.',

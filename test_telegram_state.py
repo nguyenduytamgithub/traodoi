@@ -1,10 +1,13 @@
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 import threading
 import unittest
 
+import telegram_test_secrets
+import traodoi_telegram_state
 from traodoi_telegram_state import TelegramStore
 from traodoi_bridge import InvalidStateError
 
@@ -92,6 +95,52 @@ class TelegramStateTests(unittest.TestCase):
             self.store.get_token()
         self.store.clear_token()
         self.assertIsNone(self.store.get_token())
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS Keychain record")
+    def test_macos_token_lives_in_secret_store_not_in_files(self):
+        secrets = traodoi_telegram_state.SECRET_STORE_OVERRIDE
+        self.assertIsInstance(secrets, telegram_test_secrets.MemorySecretStore)
+        self.store.set_token(TOKEN)
+        self.assertEqual(TOKEN, self.store.get_token())
+        record = json.loads((self.home / "telegram" / "secret.json").read_text())
+        self.assertEqual({"keychain"}, set(record))
+        self.assertEqual(64, len(record["keychain"]))
+        self.assertEqual(TOKEN.encode(), secrets.items[record["keychain"]])
+        for path in (self.home / "telegram").iterdir():
+            self.assertNotIn(TOKEN, path.read_text(encoding="utf-8"))
+        other = TelegramStore(self.home / "other-home")
+        self.assertIsNone(other.get_token())
+        self.store.write("secret", {"keychain": "0" * 64})
+        with self.assertRaises(ValueError):
+            self.store.get_token()
+        self.store.write("secret", {"blob": "AAAA"})
+        with self.assertRaises(ValueError):
+            self.store.get_token()
+        self.store.set_token(TOKEN)
+        self.store.clear_token()
+        self.assertIsNone(self.store.get_token())
+        self.assertNotIn(record["keychain"], secrets.items)
+
+    @unittest.skipUnless(sys.platform == "darwin" and os.environ.get("TRAODOI_TEST_KEYCHAIN") == "1",
+                         "writes the real login keychain under the test service; opt in explicitly")
+    def test_real_keychain_roundtrip_under_test_service(self):
+        import traodoi_keychain as keychain
+        service = telegram_test_secrets.TEST_KEYCHAIN_SERVICE
+        account = "integration-" + os.urandom(8).hex()
+        self.addCleanup(keychain.delete_password, service, account)
+        self.assertIsNone(keychain.get_password(service, account))
+        keychain.set_password(service, account, TOKEN.encode())
+        self.assertEqual(TOKEN.encode(), keychain.get_password(service, account))
+        keychain.set_password(service, account, b"updated")
+        self.assertEqual(b"updated", keychain.get_password(service, account))
+        self.assertTrue(keychain.delete_password(service, account))
+        self.assertIsNone(keychain.get_password(service, account))
+        self.assertFalse(keychain.delete_password(service, account))
+        real = traodoi_telegram_state._KeychainSecretStore(service)
+        record = real.save(account, TOKEN.encode())
+        self.assertEqual(TOKEN.encode(), real.load(account, record))
+        real.delete(account, record)
+        self.assertIsNone(keychain.get_password(service, account))
 
     def test_settings_require_token_owner_and_canonical_projects(self):
         project = self.home / "project"
