@@ -97,5 +97,5 @@ def enable_file_drop(root, widgets, on_paths):
             root.tk.call('tkdnd::drop_target', 'register', widget._w, 'DND_Files')
             root.tk.call('bind', widget._w, '<<Drop:DND_Files>>', command + ' %D')
         return True, f'tkdnd {version}'
-    except (tkinter.TclError, OSError, ValueError) as exc:
+    except Exception as exc:  # Any Tk/loader failure only disables drop, visibly.
         return False, f'Không nạp được kéo thả tệp: {exc}'

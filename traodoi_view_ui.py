@@ -181,6 +181,79 @@ def apply_font_sizes(fonts, prefs):
         fonts[key].configure(size=options['size'])
 
 
+def bind_zoom(root, widgets, callback):
+    """Ctrl(+Command on Mac) + wheel / = / - / 0 call callback(+1 / -1 / 0).
+
+    Wheel bindings sit on the given widgets too and return 'break', so zooming
+    over the reading pane does not also scroll it.
+    """
+    modifiers = ['Control'] + (['Command'] if sys.platform == 'darwin' else [])
+
+    def wheel(event):
+        callback(1 if event.delta > 0 else -1)
+        return 'break'
+
+    def step(delta):
+        return lambda _event: (callback(delta), 'break')[1]
+
+    for modifier in modifiers:
+        for widget in widgets:
+            widget.bind(f'<{modifier}-MouseWheel>', wheel)
+        root.bind_all(f'<{modifier}-MouseWheel>', wheel)
+        for key in ('plus', 'equal', 'KP_Add'):
+            root.bind_all(f'<{modifier}-{key}>', step(1))
+        for key in ('minus', 'KP_Subtract'):
+            root.bind_all(f'<{modifier}-{key}>', step(-1))
+        for key in ('Key-0', 'KP_0'):
+            root.bind_all(f'<{modifier}-{key}>', step(0))
+
+
+def apply_theme(root, colors, *, ttk_base, dark):
+    """Recolour classic Tk widgets under root; ttk uses clam for dark, the OS theme for light."""
+    import tkinter
+    from tkinter import ttk
+    style = ttk.Style(root)
+    try:
+        style.theme_use('clam' if dark else ttk_base)
+    except tkinter.TclError:
+        pass
+    if dark:
+        style.configure('.', background=colors['panel'], foreground=colors['fg'],
+                        fieldbackground=colors['bg'], bordercolor=colors['border'])
+        style.map('TCombobox', fieldbackground=[('readonly', colors['bg'])],
+                  foreground=[('readonly', colors['fg'])])
+    groups = {
+        ('Frame', 'Panedwindow', 'Tk', 'Toplevel'): dict(background=colors['panel']),
+        ('Labelframe',): dict(background=colors['panel'], foreground=colors['fg']),
+        ('Label',): dict(background=colors['panel'], foreground=colors['fg']),
+        ('Button',): dict(background=colors['panel'], foreground=colors['fg'],
+                          activebackground=colors['select'], activeforeground=colors['fg'],
+                          highlightbackground=colors['panel']),
+        ('Radiobutton', 'Checkbutton'): dict(background=colors['panel'], foreground=colors['fg'],
+                                             activebackground=colors['select'],
+                                             activeforeground=colors['fg'],
+                                             selectcolor=colors['select']),
+        ('Text',): dict(background=colors['bg'], foreground=colors['fg'],
+                        insertbackground=colors['fg']),
+        ('Listbox',): dict(background=colors['bg'], foreground=colors['fg'],
+                           selectbackground=colors['select'], selectforeground=colors['fg']),
+    }
+
+    def walk(widget):
+        cls = widget.winfo_class()
+        for classes, options in groups.items():
+            if cls in classes:
+                for name, value in options.items():
+                    try:
+                        widget.configure(**{name: value})
+                    except tkinter.TclError:
+                        pass
+        for child in widget.winfo_children():
+            walk(child)
+
+    walk(root)
+
+
 def system_prefers_dark():
     """Best effort OS appearance; any failure means light."""
     try:

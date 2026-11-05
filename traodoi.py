@@ -3171,10 +3171,14 @@ def cmd_view(args):
     root.update_idletasks()
     scr_w = root.winfo_screenwidth()
     scr_h = root.winfo_screenheight()
-    win_w = min(1280, max(900, scr_w - 80))
-    win_h = min(900, max(620, scr_h - 120))   # 120px chua taskbar + vien
-    root.geometry(f"{win_w}x{win_h}+{max(0, (scr_w - win_w) // 2)}+20")
-    root.minsize(900, 600)
+    # GĐ2: man hinh thap (1366x768 o 150% chi con ~911x512 diem) khong duoc
+    # bi minsize co dinh day khung duoi ra ngoai man hinh.
+    min_w, min_h = min(900, scr_w - 20), min(600, scr_h - 60)
+    win_w = min(1280, max(min_w, scr_w - 80))
+    win_h = min(900, max(min_h, scr_h - 120))   # 120px chua taskbar + vien
+    root.geometry(f"{win_w}x{win_h}+{max(0, (scr_w - win_w) // 2)}+{0 if scr_h < 700 else 20}")
+    root.minsize(min_w, min_h)
+    compact = scr_h < 700  # Màn thấp: ô nhập 2 dòng, dòng trạng thái chỉ hiện khi có tin.
 
     def bring_to_front():
         """Bat len la phai THAY duoc.
@@ -3260,20 +3264,24 @@ def cmd_view(args):
     tk.Button(version_header, text="MỞ DỰ ÁN KHÁC...", command=lambda: open_project()).pack(
         side="right", padx=8)
 
-    # Hai khung duoi duoc xep TRUOC va ghim day (side="bottom"): trong Tk,
-    # widget xep truoc duoc chia cho truoc, nen chung luon hien du man hinh
-    # co hep. Phan hoi thoai an not cho con lai.
-    bottom_holder = tk.Frame(root)
-    bottom_holder.pack(side="bottom", fill="x")
-    chat_holder = tk.Frame(root)
-    chat_holder.pack(side="bottom", fill="x")
+    # GĐ2: khung kéo giãn. Dọc: hội thoại | composer (composer có chiều cao tối
+    # thiểu nên ô nhập và nút luôn thấy, kể cả cửa sổ thấp). Ngang: danh sách
+    # việc | hội thoại; danh sách thu gọn/kéo rộng được.
+    from traodoi_view_ui import (apply_font_sizes, load_view_prefs, make_fonts, palette,
+                                 resolve_theme, save_view_prefs, system_prefers_dark, zoomed)
+    from traodoi_conversation import ConversationView
+    view_prefs = {"value": load_view_prefs(BUS)}
+    system_dark = system_prefers_dark()
+    colors = palette(resolve_theme(view_prefs["value"]["theme"], system_dark=system_dark))
+    fonts = make_fonts(root, view_prefs["value"])
+    panes = tk.PanedWindow(root, orient="vertical", sashwidth=6, sashrelief="flat", bd=0)
+    panes.pack(fill="both", expand=True, padx=8)
+    body = tk.PanedWindow(panes, orient="horizontal", sashwidth=6, sashrelief="flat", bd=0)
+    composer_holder = tk.Frame(panes)
+    panes.add(body, stretch="always", minsize=100)
+    panes.add(composer_holder, stretch="never", minsize=150)
 
-    body = tk.Frame(root)
-    body.pack(fill="both", expand=True, padx=8)
-
-    left = tk.Frame(body, width=340)
-    left.pack(side="left", fill="y")
-    left.pack_propagate(False)
+    left = tk.Frame(body)
     tk.Label(left, text="Các việc", anchor="w",
              font=("Segoe UI", 12, "bold")).pack(fill="x")
     filter_mode = tk.StringVar(value="open")
@@ -3286,58 +3294,119 @@ def cmd_view(args):
             indicatoron=False, font=("Segoe UI", 9, "bold"),
             command=lambda: state_ref.__setitem__("ids", []),
         ).pack(side="left", fill="x", expand=True)
-    listbox = tk.Listbox(left, exportselection=False,
-                         font=("Segoe UI", 12))
+    # height=1: danh sách và ô đọc chỉ xin tối thiểu rồi giãn theo khung, để
+    # composer luôn nhận đủ chiều cao nó cần.
+    listbox = tk.Listbox(left, exportselection=False, font=fonts["read"], height=1,
+                         activestyle="none", borderwidth=0, highlightthickness=1)
     listbox.pack(fill="both", expand=True)
+    right = tk.Frame(body)
+    body.add(left, minsize=170, width=300, stretch="never")
+    body.add(right, minsize=320, stretch="always")
+    list_shown = {"on": True}
+
+    def toggle_list():
+        if list_shown["on"]:
+            body.forget(left)
+        else:
+            body.add(left, before=right, minsize=170, width=300, stretch="never")
+        list_shown["on"] = not list_shown["on"]
+        list_btn.configure(text="ẨN DANH SÁCH" if list_shown["on"] else "HIỆN DANH SÁCH")
+
+    list_btn = tk.Button(version_header, text="ẨN DANH SÁCH", command=toggle_list)
+    list_btn.pack(side="right", padx=5)
 
     # Vien ro cho o doc va o nhap: tren macOS o Text mac dinh khong co vien,
     # trung mau nen nen chu du an khong biet cho nao de go. O nhap doi vien
     # sang xanh khi dang go.
-    read_border = dict(borderwidth=0, highlightthickness=1, padx=8, pady=6,
-                       highlightbackground="#b8b8b8", highlightcolor="#b8b8b8")
+    read_border = dict(borderwidth=0, highlightthickness=1, padx=10, pady=8,
+                       highlightbackground=colors["border"], highlightcolor=colors["border"])
     input_border = dict(borderwidth=0, highlightthickness=2, padx=8, pady=6,
-                        highlightbackground="#8c8c8c", highlightcolor="#1a6fb5")
+                        highlightbackground=colors["border"], highlightcolor=colors["focus"])
 
-    right = tk.Frame(body)
-    right.pack(side="left", fill="both", expand=True, padx=(8, 0))
-    text = tk.Text(right, wrap="word", font=("Consolas", 12), spacing1=2,
-                   spacing3=4, **read_border)
+    text = tk.Text(right, wrap="word", spacing1=2, spacing3=4, height=1, **read_border)
     scroll = tk.Scrollbar(right, command=text.yview)
-    text.configure(yscrollcommand=scroll.set, state="disabled")
+    new_msg_btn = tk.Button(right, text="↓ Tin mới", relief="flat", padx=10,
+                            bg=colors["new_bg"], fg=colors["badge_fg"],
+                            activebackground=colors["focus"], activeforeground=colors["badge_fg"])
+
+    def on_text_scroll(first, last):
+        scroll.set(first, last)
+        if float(last) >= 0.999:
+            new_msg_btn.place_forget()
+
+    def jump_to_latest():
+        text.see("end")
+        new_msg_btn.place_forget()
+
+    new_msg_btn.configure(command=jump_to_latest)
+    text.configure(yscrollcommand=on_text_scroll, state="disabled")
     scroll.pack(side="right", fill="y")
     text.pack(side="left", fill="both", expand=True)
-    text.tag_configure("claude", foreground="#1a6fb5")
-    text.tag_configure("codex", foreground="#b5651a")
-    text.tag_configure("user", foreground="#157a3a")
-    text.tag_configure("head", font=("Consolas", 13, "bold"))
-    text.tag_configure("warn", foreground="#b00020",
-                       font=("Consolas", 12, "bold"))
 
-    # --- O CHAT cua chu du an: noi luc nao cung duoc, ca hai agent deu nghe ---
-    chat = tk.LabelFrame(chat_holder,
-                         text="Bạn nói (cả Claude và Codex đều nghe)",
-                         font=("Segoe UI", 11, "bold"))
-    chat.pack(fill="x", padx=8, pady=(0, 4))
-    # Bo cuc gon de nhuong cho o doc: hang 1 = o nhap + cot nut (loi giai
-    # thich nam duoi nut), hang 2 = hau to + dinh kem tren cung mot dong.
-    crow = tk.Frame(chat)
-    crow.pack(fill="x", padx=6, pady=(4, 2))
-    saybox = tk.Frame(crow)
-    saybox.pack(side="left", fill="both", expand=True, padx=(0, 6))
-    say = tk.Text(saybox, font=("Segoe UI", 13), width=1, height=3, wrap="word",
-                  undo=True, **input_border)
+    def copy_text(value):
+        # Chuỗi gốc, không thêm nhãn; Tk đưa xuống dòng theo clipboard của OS.
+        root.clipboard_clear()
+        root.clipboard_append(value)
+        chat_msg.configure(fg=colors["user"])
+        chat_msg_var.set("Đã sao chép vào clipboard.")
+
+    def event_kind_label(event):
+        if event.get("kind") == "report":
+            label = report_label(event)
+            role = "REVIEW" if event.get("report_type") == "review" else "BÁO CÁO"
+            tag = review_result_label(event) or f"{role} {label} · CHỐT #{event.get('decision_index')}"
+            if "cycle" in event:
+                tag += f" · VÒNG {event['cycle']}"
+            return tag
+        return "CHỐT" if event.get("kind") == "decision" else (
+            "ĐỒNG Ý" if event.get("agree") else f"vòng {event.get('round')}")
+
+    def event_attachment_lines(event):
+        from traodoi_attachments import attachment_lines
+        return attachment_lines(BUS, event.get("attachments", []))
+
+    conversation = ConversationView(text, fonts, colors, copy=copy_text,
+                                    kind_label=event_kind_label,
+                                    extra_lines=event_attachment_lines)
+
+    # --- COMPOSER duy nhất: Chat / Thảo luận / CHỐT. Hai ô nhập riêng (say,
+    # entry) giữ nguyên nháp, đính kèm và hậu tố của từng loại; composer chỉ
+    # hiện ô của chế độ đang chọn nên ô đọc rộng hơn.
+    composer = tk.LabelFrame(composer_holder,
+                             text="Bạn nói (cả Claude và Codex đều nghe)",
+                             font=("Segoe UI", 11, "bold"))
+    composer.pack(fill="both", expand=True, pady=(4, 2))
+    chat = composer  # Thông báo của ô chat nằm trong composer.
+    mode_var = tk.StringVar(value="chat")
+    mode_row = tk.Frame(composer)
+    mode_row.pack(fill="x", padx=6, pady=(2, 2))
+    for mode_label, mode_value in (("Chat", "chat"), ("Thảo luận", "discussion"),
+                                   ("CHỐT", "decision")):
+        tk.Radiobutton(mode_row, text=mode_label, value=mode_value, variable=mode_var,
+                       indicatoron=False, padx=12, font=("Segoe UI", 10, "bold"),
+                       command=lambda: show_mode()).pack(side="left", padx=(0, 4))
+    mode_hint = tk.Label(mode_row, anchor="w", justify="left", font=("Segoe UI", 9))
+    mode_hint.pack(side="left", fill="x", expand=True, padx=(8, 0))
+    mode_hint.bind("<Configure>", lambda event: mode_hint.configure(
+        wraplength=max(200, event.width - 4)), add="+")
+    pick = tk.Frame(composer)  # LÀM THEO / GIAO CHO, chỉ hiện ở chế độ CHỐT.
+    input_row = tk.Frame(composer)
+    input_row.pack(fill="both", expand=True, padx=6, pady=(2, 2))
+    input_box = tk.Frame(input_row)
+    input_box.pack(side="left", fill="both", expand=True, padx=(0, 6))
+    primary_box = tk.Frame(input_row)
+    primary_box.pack(side="left", fill="y")
+    saybox = tk.Frame(input_box)
+    say = tk.Text(saybox, font=fonts["compose"], width=1, height=2 if compact else 3,
+                  wrap="word", undo=True, **input_border)
     from traodoi_input import preserve_unicode_wm_char
     preserve_unicode_wm_char(say)
     saysb = tk.Scrollbar(saybox, command=say.yview)
     say.configure(yscrollcommand=saysb.set)
     saysb.pack(side="right", fill="y")
     say.pack(side="left", fill="both", expand=True)
-    say_actions = tk.Frame(crow)
-    say_actions.pack(side="left", fill="y")
-    say_buttons = tk.Frame(say_actions)
-    say_buttons.pack(anchor="w")
-    chat_tools = tk.Frame(chat)
-    chat_tools.pack(fill="x", padx=6, pady=(0, 2))
+    say_buttons = primary_box
+    chat_tools = tk.Frame(composer)
     discussion_suffix = SuffixControls(chat_tools, BUS, 'discussion', DISCUSSION_REQUIREMENTS)
     discussion_suffix.frame.pack(side="left", fill="y", padx=(0, 8), pady=0)
     chat_msg_var = tk.StringVar(value="")
@@ -3345,6 +3414,12 @@ def cmd_view(args):
     chat_attachments = AttachmentControls(chat_tools, say, BUS,
         on_error=lambda error: chat_msg_var.set(f'LỖI: {error}'))
     chat_attachments.frame.pack(side="left", fill="x", expand=True)
+    # Xếp trước (before=composer) nên thanh nút và dòng trạng thái luôn được cấp
+    # chỗ trước; khung thấp thì ô nhập co lại, nút không bị cắt.
+    status_row = tk.Frame(composer_holder)
+    status_row.pack(side="bottom", fill="x", pady=(0, 4), before=composer)
+    toolbar = tk.Frame(composer_holder)
+    toolbar.pack(side="bottom", fill="x", pady=(0, 2), before=composer)
 
     def send_say(_event=None, *, discussion=False):
         """Enter = gui. Shift+Enter = xuong dong."""
@@ -3373,7 +3448,7 @@ def cmd_view(args):
             current = fold(_read_events(thread_id)) or {}
             if current.get("status") == "closed":
                 say.insert("1.0", draft_text)
-                chat_msg.configure(fg="#b00020")
+                chat_msg.configure(fg=colors["warn"])
                 chat_msg_var.set(
                     "LỖI: việc này ĐÃ ĐÓNG. Chọn việc khác đang mở, hoặc bấm "
                     "'Việc mới' nếu muốn mở việc mới."
@@ -3381,7 +3456,7 @@ def cmd_view(args):
                 return "break"
         if not thread_id and not want_new:
             say.insert("1.0", draft_text)
-            chat_msg.configure(fg="#b00020")
+            chat_msg.configure(fg=colors["warn"])
             chat_msg_var.set(
                 "LỖI: chưa chọn việc nào. Bấm vào một việc bên trái, hoặc bấm "
                 "'Việc mới'."
@@ -3395,7 +3470,7 @@ def cmd_view(args):
                     replacement_warning(conflict_states), parent=root,
                     default="no"):
                 say.insert("1.0", draft_text)
-                chat_msg.configure(fg="#b00020")
+                chat_msg.configure(fg=colors["warn"])
                 chat_msg_var.set("Đã giữ nguyên việc đang hoạt động; chưa tạo việc mới.")
                 return "break"
         try:
@@ -3404,7 +3479,7 @@ def cmd_view(args):
                     thread=thread_id, sender="user", agree=False,
                     text=payload, file=None, discussion=discussion,
                     attachments=chat_attachments.records()))
-                chat_msg.configure(fg="#157a3a")
+                chat_msg.configure(fg=colors["user"])
                 chat_msg_var.set("Đã gửi. Hai agent sẽ thấy ở lượt đọc kế tiếp.")
             else:
                 cmd_new(argparse.Namespace(
@@ -3416,35 +3491,33 @@ def cmd_view(args):
                 state_ref["ids"] = []          # buoc ve lai danh sach
                 state_ref["current"] = thread_ids_for_project(state_ref["project"])[-1]
                 state_ref["pending_new"] = False
-                chat_msg.configure(fg="#157a3a")
+                chat_msg.configure(fg=colors["user"])
                 chat_msg_var.set("Đã mở việc mới từ tin của bạn.")
             chat_attachments.clear()
         except (SystemExit, OSError) as exc:
             say.insert("1.0", draft_text)  # tra lai chu, khong mat
-            chat_msg.configure(fg="#b00020")
+            chat_msg.configure(fg=colors["warn"])
             chat_msg_var.set(f"LỖI: {exc}")
 
     def _on_return(event):
-        send_say()
+        # Enter làm đúng việc của chế độ đang chọn: Chat gửi thường, Thảo luận gửi thảo luận.
+        send_say(discussion=mode_var.get() == "discussion")
         return "break"          # chan Tk chen them dong moi sau khi gui
 
     say.bind("<Return>", _on_return)
     say.bind("<Shift-Return>", lambda e: None)   # xuong dong binh thuong
-    send_btn = tk.Button(say_buttons, text="GỬI", command=send_say, width=10,
+    send_btn = tk.Button(say_buttons, text="GỬI", command=send_say, width=12,
                          height=2)
-    send_btn.pack(side="left")
     discussion_btn = tk.Button(
         say_buttons, text="THẢO LUẬN", command=lambda: send_say(discussion=True),
         width=12, height=2,
     )
-    discussion_btn.pack(side="left", padx=(6, 0))
-    say_hint = tk.Label(say_actions, text="THẢO LUẬN: không giới hạn lượt, chỉ bạn dừng/chốt/đóng. "
-                        "GỬI dừng chế độ; THẢO LUẬN bật lại.", anchor="w", justify="left",
-                        fg="#555555", font=("Segoe UI", 10), wraplength=300)
-    say_hint.pack(fill="x", pady=(4, 0))
-    # Loi giai thich gap dong dung bang cot nut, khong keo cot rong ra.
-    say_buttons.bind("<Configure>", lambda event: say_hint.configure(
-        wraplength=max(200, event.width)), add="+")
+    mode_hints = {
+        "chat": "Enter gửi · Shift+Enter xuống dòng · GỬI dừng Thảo luận · kéo thả tệp chỉ thêm vào nháp.",
+        "discussion": ("THẢO LUẬN: không giới hạn lượt, chỉ bạn dừng/chốt/đóng. "
+                       "GỬI dừng chế độ; THẢO LUẬN bật lại."),
+        "decision": "Chọn LÀM THEO, GIAO CHO, ghi lý do/phạm vi rồi bấm CHỐT (Enter chỉ xuống dòng).",
+    }
     def arm_new():
         if state_ref.get('switch_draft'):
             state_ref['switch_draft']((state_ref.get('current'), True))
@@ -3455,7 +3528,7 @@ def cmd_view(args):
         send_btn.configure(state="normal")
         discussion_btn.configure(state="normal")
         say.focus_set()
-        chat_msg.configure(fg="#157a3a")
+        chat_msg.configure(fg=colors["user"])
         chat_msg_var.set("ĐÃ BẬT chế độ VIỆC MỚI - gõ rồi bấm GỬI hoặc THẢO LUẬN. "
                          "Bấm lại nút này để hủy.")
 
@@ -3465,27 +3538,22 @@ def cmd_view(args):
                 state_ref['switch_draft']((state_ref.get('current'), False))
             state_ref["pending_new"] = False
             state_ref["sig"] = None
-            chat_msg.configure(fg="#157a3a")
+            chat_msg.configure(fg=colors["user"])
             chat_msg_var.set("Đã hủy chế độ việc mới; tin sẽ vào việc đang chọn.")
         else:
             arm_new()
 
-    tk.Button(say_buttons, text="Việc mới", width=10, height=2,
-              command=toggle_new).pack(side="left", padx=(6, 0))
-    chat_msg = tk.Label(chat, textvariable=chat_msg_var, anchor="w",
-                        fg="#157a3a", font=("Segoe UI", 12, "bold"))
-    chat_msg.pack(fill="x", padx=6)
+    tk.Button(toolbar, text="Việc mới", command=toggle_new).pack(side="left")
+    chat_msg = tk.Label(status_row, textvariable=chat_msg_var, anchor="w", justify="left",
+                        fg=colors["user"], font=("Segoe UI", 11, "bold"))
+    chat_msg.pack(side="left", fill="x", expand=True)
+    chat_msg.bind("<Configure>", lambda event: chat_msg.configure(
+        wraplength=max(200, event.width - 4)), add="+")
 
-    bottom = tk.LabelFrame(bottom_holder,
-                           text="CHỐT: chọn phương án và giao việc",
-                           font=("Segoe UI", 12, "bold"))
-    bottom.pack(fill="x", padx=8, pady=(0, 6))
     # Hai lua chon RIENG: theo phuong an cua ai, va giao cho ai lam. Truoc day
     # chi co mot o "nguoi quyet dinh" - de nham la nguoi thuc hien.
-    pick = tk.Frame(bottom)
-    pick.pack(fill="x", padx=6, pady=(4, 2))
     tk.Label(pick, text="LÀM THEO phương án của:",
-             font=("Segoe UI", 12, "bold")).pack(side="left")
+             font=("Segoe UI", 11, "bold")).pack(side="left")
     plan = ttk.Combobox(
         pick, width=22, state="readonly",
         values=["Codex", "Claude", "Kết hợp cả hai", "Tôi tự quyết"])
@@ -3499,14 +3567,12 @@ def cmd_view(args):
     doer.set("Codex")
     doer.pack(side="left", padx=6)
 
-    row = tk.Frame(bottom)
-    row.pack(fill="x", padx=6, pady=2)
-    entry = tk.Text(row, font=("Segoe UI", 13), width=1, height=2, wrap="word",
-                    undo=True, **input_border)
+    decision_box = tk.Frame(input_box)  # Ô lý do/phạm vi CHỐT, cùng chỗ với ô chat.
+    entry = tk.Text(decision_box, font=fonts["compose"], width=1, height=2 if compact else 3,
+                    wrap="word", undo=True, **input_border)
     preserve_unicode_wm_char(entry)
-    entry.pack(side="left", fill="both", expand=True, padx=(0, 6))
-    decision_tools = tk.Frame(bottom)
-    decision_tools.pack(fill="x", padx=6, pady=2)
+    entry.pack(side="left", fill="both", expand=True)
+    decision_tools = tk.Frame(composer)
     decision_suffix = SuffixControls(decision_tools, BUS, 'decision', DISCUSSION_REQUIREMENTS)
     decision_suffix.frame.pack(side="left", fill="y", padx=(0, 8), pady=0)
     msg_var = tk.StringVar(value="")
@@ -3514,10 +3580,8 @@ def cmd_view(args):
         on_error=lambda error: msg_var.set(f'LỖI: {error}'))
     decision_attachments.frame.pack(side="left", fill="x", expand=True)
     # Thong bao va nut TU THAO LUAN chung mot dong; thong bao dai thi gap dong.
-    status_row = tk.Frame(bottom)
-    status_row.pack(fill="x", padx=6, pady=(0, 4))
     msg_label = tk.Label(status_row, textvariable=msg_var, anchor="w",
-                         justify="left", fg="#b00020")
+                         justify="left", fg=colors["warn"])
     msg_label.pack(side="left", fill="x", expand=True)
     msg_label.bind("<Configure>", lambda event: msg_label.configure(
         wraplength=max(200, event.width - 4)), add="+")
@@ -3552,8 +3616,7 @@ def cmd_view(args):
 
     # Do rong nut vua chu dai nhat cua tung nut (+2 ky tu) de o nhap CHOT con
     # du cho khi cua so hep.
-    decide_btn = tk.Button(row, text="CHỐT", command=do_decide, width=8)
-    decide_btn.pack(side="left")
+    decide_btn = tk.Button(say_buttons, text="CHỐT", command=do_decide, width=12, height=2)
 
     autonomy_var = tk.StringVar(value="")
     def toggle_autonomy():
@@ -3564,9 +3627,9 @@ def cmd_view(args):
             state_ref["sig"] = None
         except (ValueError, OSError, SystemExit) as exc:
             msg_var.set(str(exc))
-    # Xep truoc thong bao (before=) de nut luon du cho khi cua so hep.
-    tk.Button(status_row, textvariable=autonomy_var, command=toggle_autonomy).pack(
-        side="right", padx=(8, 0), before=msg_label)
+    # Nut TU THAO LUAN o dau phai thanh nut: khong ton them mot dong rieng.
+    tk.Button(toolbar, textvariable=autonomy_var, command=toggle_autonomy).pack(
+        side="right", padx=(8, 0))
 
     def toggle_debate():
         thread_id = state_ref.get("current")
@@ -3583,7 +3646,7 @@ def cmd_view(args):
         except SystemExit as exc:
             msg_var.set(str(exc))
 
-    debate_btn = tk.Button(row, text="CHO HAI ĐỨA TRAO ĐỔI", width=19,
+    debate_btn = tk.Button(toolbar, text="CHO HAI ĐỨA TRAO ĐỔI",
                            command=toggle_debate)
     debate_btn.pack(side="left", padx=(6, 0))
 
@@ -3643,10 +3706,10 @@ def cmd_view(args):
         except (SystemExit, OSError) as exc:
             msg_var.set(str(exc))
 
-    close_btn = tk.Button(row, text="ĐÓNG VIỆC", width=11,
+    close_btn = tk.Button(toolbar, text="ĐÓNG VIỆC",
                           command=close_item)
     close_btn.pack(side="left", padx=(6, 0))
-    reopen_btn = tk.Button(row, text="MỞ LẠI", width=15,
+    reopen_btn = tk.Button(toolbar, text="MỞ LẠI",
                            command=reopen_item)
     reopen_btn.pack(side="left", padx=(6, 0))
 
@@ -3662,9 +3725,132 @@ def cmd_view(args):
         msg_var.set("Đã quay về việc đang mở.")
 
     back_active_btn = tk.Button(
-        row, text="QUAY VỀ VIỆC ĐANG MỞ", width=20,
+        toolbar, text="QUAY VỀ VIỆC ĐANG MỞ",
         command=return_to_active_item,
     )
+
+    def show_mode():
+        mode = mode_var.get()
+        decision = mode == "decision"
+        composer.configure(text="CHỐT: chọn phương án và giao việc" if decision
+                           else "Bạn nói (cả Claude và Codex đều nghe)")
+        mode_hint.configure(text=mode_hints[mode])
+        if decision:
+            pick.pack(fill="x", padx=6, pady=(2, 0), before=input_row)
+        else:
+            pick.pack_forget()
+        for frame, shown in ((saybox, not decision), (decision_box, decision)):
+            if shown:
+                frame.pack(fill="both", expand=True)
+            else:
+                frame.pack_forget()
+        for frame, shown in ((chat_tools, not decision), (decision_tools, decision)):
+            if shown:
+                # side=bottom và xếp trước ô nhập: khung thấp thì ô nhập co, công cụ vẫn thấy.
+                frame.pack(side="bottom", fill="x", padx=6, pady=(0, 2), before=input_row)
+            else:
+                frame.pack_forget()
+        for button, shown in ((send_btn, mode == "chat"), (discussion_btn, mode == "discussion"),
+                              (decide_btn, decision)):
+            if shown:
+                button.pack(fill="x")
+            else:
+                button.pack_forget()
+        (entry if decision else say).focus_set()
+        fit_composer()
+
+    def fit_composer():
+        # Composer phải đủ cao cho ô nhập, công cụ, thanh nút và dòng trạng thái
+        # của chế độ đang chọn; thiếu thì dời thanh chia lên, phần hội thoại co lại.
+        panes.update_idletasks()
+        total = panes.winfo_height()
+        need = composer_holder.winfo_reqheight()
+        if total > 1 and composer_holder.winfo_height() < need:
+            panes.sash_place(0, 0, max(100, total - need - int(panes.cget("sashwidth"))))
+
+    def sync_status_row(*_args):
+        # Dòng trạng thái chỉ chiếm chỗ khi có thông báo (quan trọng ở màn thấp).
+        has_text = bool(chat_msg_var.get().strip() or msg_var.get().strip())
+        if has_text and not status_row.winfo_manager():
+            status_row.pack(side="bottom", fill="x", pady=(0, 4), before=toolbar)
+            fit_composer()
+        elif not has_text and status_row.winfo_manager():
+            status_row.pack_forget()
+
+    chat_msg_var.trace_add("write", sync_status_row)
+    msg_var.trace_add("write", sync_status_row)
+    sync_status_row()
+    show_mode()
+    root.after(80, fit_composer)
+
+    # Zoom chữ đọc/soạn (10–28, bước 1): Ctrl+lăn chuột, Ctrl+= / Ctrl+- / Ctrl+0;
+    # trên Mac thêm Command. Cỡ chữ lưu ở preferences/view.json, mở lại vẫn giữ.
+    from traodoi_view_ui import apply_theme, bind_zoom
+
+    def apply_zoom(delta):
+        view_prefs["value"] = zoomed(view_prefs["value"], delta)
+        apply_font_sizes(fonts, view_prefs["value"])
+        try:
+            save_view_prefs(BUS, view_prefs["value"])
+            chat_msg.configure(fg=colors["user"])
+            chat_msg_var.set(f"Cỡ chữ: đọc {view_prefs['value']['read']}, soạn "
+                             f"{view_prefs['value']['compose']} (Ctrl+0 về mặc định).")
+        except OSError as exc:
+            chat_msg.configure(fg=colors["warn"])
+            chat_msg_var.set(f"LỖI: chưa lưu được cỡ chữ: {exc}")
+
+    bind_zoom(root, (text, say, entry, listbox), apply_zoom)
+
+    ttk_base = ttk.Style(root).theme_use()
+
+    def set_theme(name, *, save):
+        colors.update(palette(name))
+        apply_theme(root, colors, ttk_base=ttk_base, dark=name == "dark")
+        conversation.apply_colors(colors)
+        for widget in (say, entry):
+            widget.configure(highlightbackground=colors["border"], highlightcolor=colors["focus"])
+        text.configure(highlightbackground=colors["border"], highlightcolor=colors["border"])
+        new_msg_btn.configure(bg=colors["new_bg"], fg=colors["badge_fg"],
+                              activebackground=colors["focus"])
+        chat_msg.configure(fg=colors["user"])
+        msg_label.configure(fg=colors["warn"])
+        theme_btn.configure(text="NỀN SÁNG" if name == "dark" else "NỀN TỐI")
+        state_ref["ids"] = []  # Vẽ lại danh sách với màu mới.
+        if save:
+            view_prefs["value"] = {**view_prefs["value"], "theme": name}
+            try:
+                save_view_prefs(BUS, view_prefs["value"])
+            except OSError as exc:
+                chat_msg_var.set(f"LỖI: chưa lưu được nền: {exc}")
+
+    theme_btn = tk.Button(version_header, text="NỀN TỐI", command=lambda: set_theme(
+        "light" if resolve_theme(view_prefs["value"]["theme"], system_dark=system_dark) == "dark"
+        else "dark", save=True))
+    theme_btn.pack(side="right", padx=5)
+    if resolve_theme(view_prefs["value"]["theme"], system_dark=system_dark) == "dark":
+        set_theme("dark", save=False)
+
+    # Kéo thả tệp: chỉ thêm vào nháp của chế độ đang chọn, không tự gửi. Không
+    # nạp được thì báo rõ, không âm thầm bỏ.
+    from traodoi_drop import enable_file_drop
+
+    def on_files_dropped(paths):
+        decision = mode_var.get() == "decision"
+        target = decision_attachments if decision else chat_attachments
+        before = len(target.records())
+        target.add_files(paths)
+        added = len(target.records()) - before
+        if added:
+            chat_msg.configure(fg=colors["user"])
+            chat_msg_var.set(f"Đã thêm {added} tệp vào nháp {'CHỐT' if decision else 'chat'}; chưa gửi.")
+        elif not getattr(target, "_enabled", True):
+            chat_msg.configure(fg=colors["warn"])
+            chat_msg_var.set("LỖI: việc này không nhận tệp lúc này; chưa thêm tệp nào.")
+
+    drop_ok, drop_detail = enable_file_drop(root, (say, entry, composer, text), on_files_dropped)
+    if not drop_ok:
+        chat_msg.configure(fg=colors["warn"])
+        chat_msg_var.set(drop_detail)
 
     def open_project():
         chosen = filedialog.askdirectory(parent=root, title="Chọn dự án")
@@ -3829,7 +4015,7 @@ def cmd_view(args):
                 mark = work_item_mark(st)
                 listbox.insert("end", f"[{mark}] {st['title'][:30]}")
                 if st["status"] != "closed":
-                    listbox.itemconfig("end", foreground="#0a6b2f")
+                    listbox.itemconfig("end", foreground=colors["user"])
             if keep in ids:
                 listbox.selection_set(ids.index(keep))
             state_ref["sig"] = None      # danh sach doi -> buoc ve lai
@@ -3875,6 +4061,7 @@ def cmd_view(args):
                                         "dự án khác vẫn còn; đổi dự án để xem.")
             text.insert("end", empty + chr(10), "head")
             text.configure(state="disabled")
+            conversation.thread = None  # Lần vẽ việc kế tiếp phải vẽ lại toàn bộ.
             state_ref["sig"] = None
         thread_id = state_ref["current"]
         try:
@@ -3935,62 +4122,31 @@ def cmd_view(args):
                 y_top, y_bottom = 0.0, 1.0
             at_bottom = y_bottom >= 0.999
             state_ref["sig"] = sig
-            text.configure(state="normal")
-            text.delete("1.0", "end")
-            text.insert("end", f"{st['title']}\n", "head")
-            text.insert(
-                "end",
-                f"{thread_id}  |  {st['status']}  |  {round_limit_label(st)}  |  người chốt: "
-                f"{st['decider']}")
+            meta = (f"{thread_id}  |  {st['status']}  |  {round_limit_label(st)}  |  người chốt: "
+                    f"{st['decider']}")
             if iterative_state(st["events"]):
-                text.insert("end", "  |  " + work_item_mark(st))
+                meta += "  |  " + work_item_mark(st)
             elif st["reports"]:
                 label = report_label(st["reports"][-1])
                 role = "review" if st["reports"][-1].get("report_type") == "review" else "báo cáo"
-                text.insert("end", f"  |  {role}: {label}")
-            text.insert("end", "\n\n")
-            for event in st["timeline"]:
-                sender = str(event.get("from") or "?")
-                if event.get("kind") == "report":
-                    label = report_label(event)
-                    role = "REVIEW" if event.get("report_type") == "review" else "BÁO CÁO"
-                    tag = review_result_label(event) or f"{role} {label} · CHỐT #{event.get('decision_index')}"
-                    if "cycle" in event:
-                        tag += f" · VÒNG {event['cycle']}"
-                else:
-                    tag = "CHỐT" if event.get("kind") == "decision" else (
-                        "ĐỒNG Ý" if event.get("agree") else f"vòng {event.get('round')}")
-                text.insert("end", f"[{sender}] {event.get('at')}  ({tag})\n",
-                            (sender if sender in ("claude", "codex", "user")
-                             else "head"))
-                text.insert("end", (event.get("text") or "").rstrip() + "\n\n")
-                from traodoi_attachments import attachment_lines
-                for line in attachment_lines(BUS, event.get('attachments', [])):
-                    text.insert('end', line + '\n')
+                meta += f"  |  {role}: {label}"
+            footer = []
             if (st["reports"] and st["reports"][-1].get("status") == "needs_user"
                     and st.get("status") == "closed"):
-                text.insert(
-                    "end", ">>> Agent cần bạn phản hồi. Bấm MỞ LẠI để tiếp tục chat. <<<\n",
-                    "warn",
-                )
+                footer.append(">>> Agent cần bạn phản hồi. Bấm MỞ LẠI để tiếp tục chat. <<<")
             if st.get("status") == "closed":
-                text.insert(
-                    "end", ">>> CHỈ XEM — việc đã đóng, ô chat bị khóa. <<<\n",
-                    "warn",
-                )
+                footer.append(">>> CHỈ XEM — việc đã đóng, ô chat bị khóa. <<<")
             if discussion_active(st):
                 debate_btn.configure(text="DỪNG THẢO LUẬN")
-                text.insert("end", ">>> THẢO LUẬN không giới hạn lượt. GỬI để dừng; "
-                            "THẢO LUẬN để bật lại. <<<\n", "warn")
+                footer.append(">>> THẢO LUẬN không giới hạn lượt. GỬI để dừng; "
+                              "THẢO LUẬN để bật lại. <<<")
             elif st.get("debate_allowed"):
                 debate_btn.configure(text="DỪNG TRAO ĐỔI")
             else:
                 debate_btn.configure(text="CHO HAI ĐỨA TRAO ĐỔI")
-                text.insert("end", ">>> Hai agent CHƯA được phép phản biện nhau; chúng chỉ trả lời bạn. <<<\n", "warn")
+                footer.append(">>> Hai agent CHƯA được phép phản biện nhau; chúng chỉ trả lời bạn. <<<")
             if st["status"] == "awaiting_decision" and not discussion_active(st):
-                text.insert("end",
-                            ">>> ĐANG CHỜ NGƯỜI CHỐT <<<\n",
-                            "warn")
+                footer.append(">>> ĐANG CHỜ NGƯỜI CHỐT <<<")
             for agent in ("claude", "codex"):
                 info = get_presence(agent, state_ref['project'])
                 if (info.get("state") == "thinking"
@@ -3999,12 +4155,25 @@ def cmd_view(args):
                         status = f"{agent} đang suy nghĩ"
                     else:
                         status = f"{agent} ĐANG XỬ LÝ QUÁ 5 PHÚT"
-                    text.insert("end", f"\n... {status} ...\n", "warn")
-            text.configure(state="disabled")
-            if at_bottom:
+                    footer.append(f"... {status} ...")
+            # Vẽ tăng dần: chỉ thêm tin mới; đang đọc ở trên thì giữ nguyên chỗ
+            # và hiện nút "↓ Tin mới" thay vì kéo người đọc xuống cuối.
+            switched = thread_id != conversation.thread
+            drawn = conversation.render(thread_id, [st["title"], meta], st["timeline"], footer)
+            if drawn == "full":
+                new_msg_btn.place_forget()
+                if switched or at_bottom:
+                    text.see("end")
+                    # Lần vẽ đầu có thể xảy ra trước khi khung giãn đủ cỡ; neo lại cuối
+                    # khi bố cục đã ổn định (chỉ khi vẫn đang xem đúng việc này).
+                    root.after(250, lambda shown=thread_id: text.see("end")
+                               if conversation.thread == shown else None)
+                else:
+                    text.yview_moveto(y_top)
+            elif at_bottom:
                 text.see("end")
-            else:
-                text.yview_moveto(y_top)
+            elif drawn == "append":
+                new_msg_btn.place(relx=1.0, rely=1.0, x=-28, y=-12, anchor="se")
         root.after(max(1000, int(args.interval) * 1000), safe_refresh)
 
     def safe_refresh():

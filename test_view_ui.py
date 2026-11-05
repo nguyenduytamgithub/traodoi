@@ -99,5 +99,51 @@ class PaletteTests(unittest.TestCase):
         self.assertNotEqual(light['bg'], dark['bg'])
 
 
+class TkBindingTests(unittest.TestCase):
+    def setUp(self):
+        import tkinter as tk
+        self.tk = tk
+        self.root = tk.Tk()
+        self.root.withdraw()
+
+    def tearDown(self):
+        self.root.destroy()
+
+    def test_ctrl_wheel_zooms_without_scrolling_and_keys_are_bound(self):
+        text = self.tk.Text(self.root)
+        text.pack()
+        text.insert('1.0', '\n'.join(str(i) for i in range(200)))
+        self.root.update()
+        steps = []
+        view.bind_zoom(self.root, [text], steps.append)
+        top = text.index('@0,0')
+        text.event_generate('<Control-MouseWheel>', delta=120)
+        text.event_generate('<Control-MouseWheel>', delta=-120)
+        self.root.update()
+        self.assertEqual([1, -1], steps)
+        self.assertEqual(top, text.index('@0,0'))
+        for sequence in ('<Control-equal>', '<Control-plus>', '<Control-minus>', '<Control-Key-0>'):
+            self.assertTrue(self.root.bind_all(sequence), sequence)
+
+    def test_dark_theme_recolors_classic_widgets(self):
+        from tkinter import ttk
+        frame = self.tk.Frame(self.root)
+        label = self.tk.Label(frame, text='x')
+        text = self.tk.Text(frame)
+        listbox = self.tk.Listbox(frame)
+        for widget in (frame, label, text, listbox):
+            widget.pack()
+        base = ttk.Style(self.root).theme_use()
+        colors = view.palette('dark')
+        view.apply_theme(self.root, colors, ttk_base=base, dark=True)
+        self.assertEqual(colors['panel'], str(frame.cget('background')))
+        self.assertEqual(colors['fg'], str(label.cget('foreground')))
+        self.assertEqual(colors['bg'], str(text.cget('background')))
+        self.assertEqual(colors['bg'], str(listbox.cget('background')))
+        self.assertEqual('clam', ttk.Style(self.root).theme_use())
+        view.apply_theme(self.root, view.palette('light'), ttk_base=base, dark=False)
+        self.assertEqual(base, ttk.Style(self.root).theme_use())
+
+
 if __name__ == '__main__':
     unittest.main()
