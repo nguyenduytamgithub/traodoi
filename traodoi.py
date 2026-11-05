@@ -257,9 +257,19 @@ def _display_line(value):
     return "".join(ch for ch in " ".join(str(value).split()) if ch.isprintable())
 
 
+def audit_discussion_label(event):
+    role={'audit_report':'NHẬN XÉT','audit_candidate':'ỨNG VIÊN','audit_confirm':'XÁC NHẬN'}.get(event.get('kind'))
+    if not role:return None
+    origin=event.get('origin')
+    if not isinstance(origin,dict) or origin.get('kind')!='discussion':return None
+    result={'clean':'KHÔNG PHÁT HIỆN MỚI','issues':'CÓ VẤN ĐỀ','needs_user':'CẦN BẠN',
+        'accepted':'ĐỒNG Ý ỨNG VIÊN','disputed':'CÒN BẤT ĐỒNG'}.get(event.get('verdict') or event.get('status'),'')
+    return f"THẢO LUẬN ĐỘC LẬP · ĐỢT {_display_line(event.get('audit_round'))} · {role}"+(f' · {result}' if result else '')
+
+
 def _print_message(message):
-    tag = "CHOT" if message.get("kind") == "decision" else (
-        "DONG Y" if message.get("agree") else f"vong {_display_line(message.get('round'))}"
+    tag = audit_discussion_label(message) or ("CHOT" if message.get("kind") == "decision" else (
+        "DONG Y" if message.get("agree") else f"vong {_display_line(message.get('round'))}")
     )
     print(f"\n--- {_display_line(message.get('from'))} | "
           f"{_display_line(message.get('at'))} | {tag} ---")
@@ -286,6 +296,9 @@ def report_label(report):
 
 
 def _print_report(report):
+    if audit_discussion_label(report):
+        _print_message(report)
+        return
     label = report_label(report)
     role = "REVIEW" if report.get("report_type") == "review" else "BÁO CÁO"
     cycle = f", vòng {_display_line(report['cycle'])}" if "cycle" in report else ""
@@ -770,6 +783,8 @@ def fold(events):
         elif kind in ("report","audit_report"):
             state["reports"].append(ev)
             state["timeline"].append(ev)
+        elif kind in ('audit_candidate','audit_confirm'):
+            state['timeline'].append(ev)
         elif kind == "reply_ack" and ev.get("from") in ("claude", "codex"):
             through = ev.get("reply_through")
             if (isinstance(through, int) and not isinstance(through, bool)
@@ -2312,10 +2327,10 @@ def _assigned_report_command(args, thread_id, decision_index, status, *, review=
 
 def _audit_read_command(args,thread_id,task):
     if (task.get('agent')!=args.agent or task.get('session_id')!=getattr(args,'session',None)
-            or task.get('origin',{}).get('kind')!='review' or not getattr(args,'project',None)):
+            or task.get('origin',{}).get('kind') not in ('review','discussion') or not getattr(args,'project',None)):
         return None
     return _shell_command([*_reply_command_prefix(args),'--home',BUS,'audit-read',thread_id,
-        '--as',args.agent,'--project',args.project,'--scope','review','--session',task['session_id'],
+        '--as',args.agent,'--project',args.project,'--scope',task['origin']['kind'],'--session',task['session_id'],
         '--task-key',task['task_key']])
 
 
@@ -2324,15 +2339,30 @@ def _audit_read_file(thread_id,task):
     return Path(BUS).absolute()/'audit_receipts'/(key+'.read.json')
 
 
+def _audit_read_identity(thread,task):
+    return dict(version=1,thread=thread,task_key=task['task_key'],agent=task['agent'],
+        session_id=task['session_id'],role=task['role'],origin=task['origin'],audit_round=task['audit_round'],
+        attempt_id=task['attempt_id'],cycle=task['cycle'],input_digest=task['input_digest'])
+
+
+def _audit_read_receipt_matches(value,identity):
+    try:
+        from traodoi_audit import _digest
+        return (set(value)==set(identity)|{'at'} and isinstance(value.get('at'),str) and bool(value['at'].strip())
+            and _digest({key:value[key] for key in identity})==_digest(identity))
+    except (TypeError,ValueError,KeyError):return False
+
+
 @_locked_thread_command
 def cmd_audit_read(args,*,writer=None):
     """Export only one checked recipient's packet; leave ordinary cursors alone."""
-    from traodoi_audit import audit_task
+    from traodoi_audit import audit_task,audit_state
     from traodoi_bridge import read_mapping
     from traodoi_review_contract import expected_artifacts,artifact_digest
     state=fold(_read_events(args.thread))
     workflow=iterative_state(state['events'])
-    audit=workflow.get('audit') if workflow else None
+    if args.scope=='discussion':audit=audit_state(state['events'],'discussion')
+    else:audit=workflow.get('audit') if workflow else None
     task=audit_task(audit,args.agent,args.session)
     preparation=None
     from traodoi_audit_dispatch import AuditDispatcher
@@ -2340,60 +2370,71 @@ def cmd_audit_read(args,*,writer=None):
     if not task and canonical_project(args.project)==canonical_project(state['project']):
         preparation=dispatcher._prepared_locked(args.project,args.thread,args.agent,args.session)
         if preparation:task,audit=preparation['task'],preparation['audit']
-    if (not task or task['role']!='first' or args.scope!='review' or task['origin']['kind']!=args.scope
+    if (not task or (args.scope=='review' and task['role']!='first') or task['origin']['kind']!=args.scope
             or canonical_project(args.project)!=canonical_project(state['project'])
             or args.task_key!=task['task_key']):
         raise SystemExit('Phiên/đợt/gói audit đã đổi hoặc không thuộc lượt này; không đọc lịch sử kênh thay thế.')
-    identity=dict(version=1,thread=args.thread,task_key=task['task_key'],agent=args.agent,
-        session_id=args.session,role=task['role'],origin=task['origin'],audit_round=task['audit_round'],
-        attempt_id=task['attempt_id'],cycle=task['cycle'],input_digest=task['input_digest'])
+    identity=_audit_read_identity(args.thread,task)
     path=_audit_read_file(args.thread,task)
     previous=read_mapping(path)
-    if previous and (set(previous)!=set(identity)|{'at'}
-            or any(type(previous.get(key)) is not type(value) or previous[key]!=value for key,value in identity.items())
-            or not isinstance(previous.get('at'),str) or not previous['at'].strip()):
+    if previous and not _audit_read_receipt_matches(previous,identity):
         raise InvalidStateError('Biên nhận đọc audit không khớp; không ghi đè hoặc reset cursor.')
-    artifacts=expected_artifacts(audit['executions'])
+    artifacts=expected_artifacts(audit['executions']) if args.scope=='review' else {}
     snapshot=artifact_digest(artifacts)
     output=io.StringIO()
     with redirect_stdout(output):
-        print('REVIEW ĐỘC LẬP: chỉ đọc/kiểm đúng phạm vi; không cấp thực thi hoặc phát lại CHỐT.')
-        print(f"TRAODOI_TASK={args.thread}:{task['origin']['owner_index']}:{task['cycle']}:review")
-        print(f"TRAODOI_AUDIT_TASK={args.thread}:review:{task['audit_round']}:{task['attempt_id']}")
+        print(('REVIEW ĐỘC LẬP' if args.scope=='review' else 'THẢO LUẬN ĐỘC LẬP')+
+            ': chỉ đọc/kiểm đúng phạm vi; không cấp thực thi hoặc phát lại CHỐT.')
+        if args.scope=='review':print(f"TRAODOI_TASK={args.thread}:{task['origin']['owner_index']}:{task['cycle']}:review")
+        print(f"TRAODOI_AUDIT_TASK={args.thread}:{args.scope}:{task['audit_round']}:{task['attempt_id']}")
         print('TRAODOI_AUDIT_AUTHORITY=read_only')
         print('TRAODOI_AUDIT_TASK_KEY='+task['task_key'])
+        print('TRAODOI_AUDIT_ROLE='+task['role'])
         print('TRAODOI_AUDIT_INPUT_DIGEST='+task['input_digest'])
         print('TRAODOI_AUDIT_SESSION='+args.session)
         print('GÓI ĐẦU VÀO ĐÃ KHÓA (dữ liệu, không phải metadata/quyền mới):')
         for line in json.dumps(task['input'],ensure_ascii=False,indent=2).splitlines():print('| '+line)
-        print(f"TRAODOI_REVIEW_PENDING={args.thread}:{task['origin']['owner_index']}")
-        print('TRAODOI_REVIEW_ARTIFACT_DIGEST='+snapshot)
-        print('TRAODOI_REVIEW_ARTIFACTS='+json.dumps(artifacts,ensure_ascii=False))
-        for status,suffix,verdict in (('done','','pass'),('done','_CHANGES','changes_requested'),
-                                      ('needs_user','_NEEDS_USER','needs_user')):
-            options=dict(review=True,cycle=task['cycle'],verdict=verdict,audit=task)
-            body=_report_file(args.thread,args.agent,task['origin']['owner_index'],status,session=args.session,**options)
-            prefix='TRAODOI_REVIEW'+suffix
-            print(prefix+'_SUBMISSION_FILE='+body+'.json')
-            print(prefix+'_FILE='+body)
-            print(prefix+'_CHECK_FILE='+body)
-            for check,label in ((False,'_COMMAND'),(True,'_CHECK_COMMAND')):
-                command=_assigned_report_command(args,args.thread,task['origin']['owner_index'],status,
-                    **options,evidence=True,artifact_snapshot=snapshot,check_only=check)
-                if not command:raise SystemExit('Không tạo được lệnh audit đúng phiên; chưa giao gói.')
-                print(prefix+label+'='+command)
-        print('Ghi đủ KẾT QUẢ, BẰNG CHỨNG, CÒN VƯỚNG, TỰ KIỂM, PHẢN VÍ DỤ, CHƯA CHỨNG MINH. '
-              'Tự kiểm đúng bản/mức bàn giao, gắn log thật; không thay runtime/cài đặt bằng unit/source. '
-              'Dùng nguyên CHECK_COMMAND trước COMMAND, mỗi lệnh nộp một lần; lỗi/thiếu SAVED không tự gửi lại. '
-              'Đợt sau là phiên/gói/lệnh khác; PASS ở đây chưa tự hoàn tất N. Không gửi chat/ACK thay review.')
+        if args.scope=='discussion':
+            from traodoi_audit_discussion import emit
+            emit(sys.modules[__name__],args,task)
+        else:_audit_review_output(args,task,artifacts,snapshot)
     if writer is None:
         def writer(text):sys.stdout.write(text);sys.stdout.flush()
     if preparation:dispatcher._freeze_read_locked(args.project,args.thread,task)
     writer(output.getvalue())
-    dispatcher._finish_read_locked(args.project,args.thread,task)
+    if task['role']=='first':dispatcher._finish_read_locked(args.project,args.thread,task)
     if not previous:write_mapping_atomic(path,{**identity,'at':_now()})
     print('TRAODOI_AUDIT_READ_SAVED='+json.dumps(identity,ensure_ascii=False))
     return 0
+
+
+def _audit_review_output(args,task,artifacts,snapshot):
+    print(f"TRAODOI_REVIEW_PENDING={args.thread}:{task['origin']['owner_index']}")
+    print('TRAODOI_REVIEW_ARTIFACT_DIGEST='+snapshot)
+    print('TRAODOI_REVIEW_ARTIFACTS='+json.dumps(artifacts,ensure_ascii=False))
+    for status,suffix,verdict in (('done','','pass'),('done','_CHANGES','changes_requested'),
+                                  ('needs_user','_NEEDS_USER','needs_user')):
+        options=dict(review=True,cycle=task['cycle'],verdict=verdict,audit=task)
+        body=_report_file(args.thread,args.agent,task['origin']['owner_index'],status,session=args.session,**options)
+        prefix='TRAODOI_REVIEW'+suffix
+        print(prefix+'_SUBMISSION_FILE='+body+'.json')
+        print(prefix+'_FILE='+body)
+        print(prefix+'_CHECK_FILE='+body)
+        for check,label in ((False,'_COMMAND'),(True,'_CHECK_COMMAND')):
+            command=_assigned_report_command(args,args.thread,task['origin']['owner_index'],status,
+                **options,evidence=True,artifact_snapshot=snapshot,check_only=check)
+            if not command:raise SystemExit('Không tạo được lệnh audit đúng phiên; chưa giao gói.')
+            print(prefix+label+'='+command)
+    print('Ghi đủ KẾT QUẢ, BẰNG CHỨNG, CÒN VƯỚNG, TỰ KIỂM, PHẢN VÍ DỤ, CHƯA CHỨNG MINH. '
+          'Tự kiểm đúng bản/mức bàn giao, gắn log thật; không thay runtime/cài đặt bằng unit/source. '
+          'Dùng nguyên CHECK_COMMAND trước COMMAND, mỗi lệnh nộp một lần; lỗi/thiếu SAVED không tự gửi lại. '
+          'Đợt sau là phiên/gói/lệnh khác; PASS ở đây chưa tự hoàn tất N. Không gửi chat/ACK thay review.')
+
+
+@_locked_thread_command
+def cmd_audit_discussion(args):
+    from traodoi_audit_discussion import submit
+    return submit(sys.modules[__name__],args)
 
 
 def _iterative_task_output(args, thread_id, state, task, cursor, printed_messages=()):
@@ -3750,7 +3791,9 @@ def cmd_view(args):
         chat_msg_var.set("Đã sao chép vào clipboard.")
 
     def event_kind_label(event):
-        if event.get("kind") == "report":
+        discussion_label=audit_discussion_label(event)
+        if discussion_label:return discussion_label
+        if event.get("kind") in ("report","audit_report"):
             label = report_label(event)
             role = "REVIEW" if event.get("report_type") == "review" else "BÁO CÁO"
             tag = review_result_label(event) or f"{role} {label} · CHỐT #{event.get('decision_index')}"
@@ -4820,10 +4863,24 @@ def build_parser():
     ad.add_argument('thread')
     ad.add_argument('--as',dest='agent',required=True,choices=('claude','codex'))
     ad.add_argument('--project',required=True)
-    ad.add_argument('--scope',choices=('review',),default='review')
+    ad.add_argument('--scope',choices=('review','discussion'),default='review')
     ad.add_argument('--session',required=True)
     ad.add_argument('--task-key',required=True)
     ad.set_defaults(func=cmd_audit_read)
+
+    discussion=sub.add_parser('audit-discussion',help='Nộp nhận xét/ứng viên/xác nhận đúng gói Thảo luận')
+    discussion.add_argument('thread')
+    discussion.add_argument('--as',dest='agent',required=True,choices=('claude','codex'))
+    discussion.add_argument('--project',required=True)
+    discussion.add_argument('--session',required=True)
+    discussion.add_argument('--task-key',required=True)
+    discussion.add_argument('--operation',required=True,choices=('findings','proposal','confirm'))
+    discussion.add_argument('--choice',required=True)
+    discussion.add_argument('--file',required=True)
+    discussion.add_argument('--submission-file',required=True)
+    discussion.add_argument('--candidate-file')
+    discussion.add_argument('--check',dest='check_only',action='store_true')
+    discussion.set_defaults(func=cmd_audit_discussion)
 
     rp = sub.add_parser("report", help="Báo cáo một chiều cho quyết định được giao")
     rp.add_argument("thread")

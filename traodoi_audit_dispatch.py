@@ -296,7 +296,7 @@ class AuditDispatcher(LaunchDispatcher):
             read=self.core._audit_read_file(thread,task)
             previous=read_mapping(read)
             if previous:
-                if previous.get('task_key')!=task['task_key'] or previous.get('session_id')!=session:
+                if not self.core._audit_read_receipt_matches(previous,self.core._audit_read_identity(thread,task)):
                     raise InvalidStateError('Biên nhận đọc audit không khớp task; không ghi đè.')
                 return None
             path=read.with_suffix('.notify.json')

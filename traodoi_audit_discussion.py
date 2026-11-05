@@ -1,0 +1,106 @@
+"""Read-only Discussion submissions, bound to one independently read packet."""
+import json
+from pathlib import Path
+
+from traodoi_audit import _digest,audit_state,audit_task,package_digest
+from traodoi_bridge import InvalidStateError,canonical_project,read_mapping
+from traodoi_review_contract import verify_artifact
+
+
+def _files(core,thread,task,operation,choice):
+    key=_digest([thread,task['task_key'],operation,choice])
+    body=Path(core.BUS).absolute()/'audit_replies'/(key+'.txt')
+    return str(body),str(body)+'.json',str(body)+'.candidate.json'
+
+
+def emit(core,args,task):
+    options=(('findings',value,'TRAODOI_AUDIT_FINDINGS_'+value.upper())
+        for value in ('clean','issues','needs_user')) if task['role']=='first' else (
+        ('proposal','proposal','TRAODOI_AUDIT_PROPOSAL'),
+        ('confirm','accepted','TRAODOI_AUDIT_CONFIRM_ACCEPTED'),
+        ('confirm','disputed','TRAODOI_AUDIT_CONFIRM_DISPUTED'),
+        ('confirm','needs_user','TRAODOI_AUDIT_CONFIRM_NEEDS_USER'))
+    for operation,choice,prefix in options:
+        body,submission,candidate=_files(core,args.thread,task,operation,choice)
+        print(prefix+'_FILE='+body)
+        print(prefix+'_CHECK_FILE='+body)
+        print(prefix+'_SUBMISSION_FILE='+submission)
+        if operation=='proposal':print(prefix+'_CANDIDATE_FILE='+candidate)
+        words=[*core._reply_command_prefix(args),'--home',core.BUS,'audit-discussion',args.thread,
+            '--as',args.agent,'--project',args.project,'--session',task['session_id'],
+            '--task-key',task['task_key'],'--operation',operation,'--choice',choice,
+            '--file',body,'--submission-file',submission]
+        if operation=='proposal':words+=['--candidate-file',candidate]
+        print(prefix+'_COMMAND='+core._shell_command(words))
+        print(prefix+'_CHECK_COMMAND='+core._shell_command([*words,'--check']))
+    print('Thảo luận chỉ đọc: ghi KẾT QUẢ, BẰNG CHỨNG, CÒN VƯỚNG có nội dung; '
+          'SUBMISSION_FILE là JSON {"attach": [đường dẫn log/tệp bằng chứng]}. '
+          'Chạy CHECK_COMMAND trước COMMAND nguyên vẹn một lần; chưa có SAVED thì không tự gửi lại. '
+          'Đề xuất dùng CANDIDATE_FILE JSON gồm request gốc, spec và artifacts đầy đủ; không sửa sản phẩm. '
+          'Sau đề xuất phải đọc lại gói so sánh mới trước xác nhận. Xác nhận chỉ ứng viên đúng digest, '
+          'không biến thành CHỐT, review PASS hay quyền thực thi.')
+
+
+def submit(core,args):
+    events=core._read_events(args.thread)
+    state=core.fold(events)
+    audit=audit_state(events,'discussion')
+    task=audit_task(audit,args.agent,args.session)
+    expected_role='first' if args.operation=='findings' else 'compare'
+    choices={'findings':('clean','issues','needs_user'),'proposal':('proposal',),
+        'confirm':('accepted','disputed','needs_user')}
+    if (not task or task['role']!=expected_role or task['task_key']!=args.task_key
+            or args.choice not in choices.get(args.operation,())
+            or canonical_project(args.project)!=canonical_project(state['project'])):
+        raise SystemExit('Lượt/phiên/ứng viên Thảo luận đã đổi hoặc không thuộc thao tác này.')
+    receipt=read_mapping(core._audit_read_file(args.thread,task))
+    if not core._audit_read_receipt_matches(receipt,core._audit_read_identity(args.thread,task)):
+        raise SystemExit('Chưa có biên nhận đọc đúng gói riêng hiện tại; không nhận báo cáo/xác nhận thay thế.')
+    imported=[]
+    try:
+        body=Path(args.file).read_text(encoding='utf-8-sig').strip()
+        core._validate_sections(body,('KẾT QUẢ','BẰNG CHỨNG','CÒN VƯỚNG'),'Thảo luận độc lập')
+        submission=json.loads(Path(args.submission_file).read_text(encoding='utf-8-sig'))
+        if (not isinstance(submission,dict) or set(submission)!={'attach'}
+                or not isinstance(submission['attach'],list)
+                or any(not isinstance(path,str) for path in submission['attach'])):
+            raise ValueError('Discussion submission only accepts attach paths')
+        common={key:task[key] for key in ('origin','audit_round','attempt_id','cycle','input_digest','session_id')}
+        event=dict(common,at=core._now(),text=body)
+        if args.choice in ('clean','accepted'):
+            package=audit['package'] if args.operation=='findings' else audit['candidate']
+            for artifact in package['artifacts'].values():verify_artifact(artifact)
+        if args.operation=='findings':
+            event.update(kind='audit_report',**{'from':args.agent},report_type='discussion',verdict=args.choice,
+                status='needs_user' if args.choice=='needs_user' else 'done')
+        elif args.operation=='proposal':
+            if not args.candidate_file:raise ValueError('Candidate file is required')
+            package=json.loads(Path(args.candidate_file).read_text(encoding='utf-8-sig'))
+            candidate=package_digest(package)
+            if package['request']!=audit['request'] or candidate==audit['candidate_digest']:
+                raise ValueError('Keep original request; unchanged candidate needs confirmation, not another proposal')
+            for artifact in package['artifacts'].values():verify_artifact(artifact)
+            event.update(kind='audit_candidate',**{'from':'app'},proposed_by=args.agent,
+                package=package,candidate_digest=candidate)
+        else:
+            event.update(kind='audit_confirm',**{'from':args.agent},status=args.choice,
+                candidate_digest=audit['candidate_digest'])
+        from types import SimpleNamespace
+        attachments=core._attachment_fields(SimpleNamespace(attach=submission['attach'],attachments=None),
+            check_only=args.check_only)
+        if not args.check_only:imported=attachments.get('attachments',[])
+        event.update(attachments)
+        identity=dict(thread=args.thread,sender=args.agent,operation=args.operation,choice=args.choice,
+            task_key=task['task_key'],origin=task['origin'],audit_round=task['audit_round'],
+            attempt_id=task['attempt_id'],session_id=args.session,input_digest=task['input_digest'])
+        if args.check_only:
+            print('TRAODOI_AUDIT_CHECKED='+json.dumps(dict(identity,ready=True,saved=False),ensure_ascii=False))
+            return 0
+        core._append(core._thread_path(args.thread),event)
+        imported=[]
+        print('TRAODOI_AUDIT_SAVED='+json.dumps(identity,ensure_ascii=False))
+        return 0
+    except (OSError,ValueError,InvalidStateError) as error:
+        from traodoi_attachments import resolve_attachment
+        for record in imported:resolve_attachment(core.BUS,record).unlink(missing_ok=True)
+        raise SystemExit('Không lưu thao tác Thảo luận: '+type(error).__name__) from error

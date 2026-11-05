@@ -178,11 +178,14 @@ def _confirm(state,event):
     agent=event.get('from')
     if (state['kind']!='discussion' or state['phase']!='comparing' or not _bound(state,event)
             or not _session(state,event) or event.get('candidate_digest')!=state['candidate_digest']
-            or agent in state['confirmations'] or event.get('status') not in ('accepted','disputed')
+            or agent in state['confirmations'] or event.get('status') not in ('accepted','disputed','needs_user')
             or not isinstance(event.get('text'),str) or not event['text'].strip()):
         return
     state['confirmations'][agent]=copy.deepcopy(event)
     state['trigger']=event
+    if event['status']=='needs_user':
+        state['phase']='needs_user'
+        return
     if len(state['confirmations'])!=len(state['participants']):return
     accepted=all(item['status']=='accepted' for item in state['confirmations'].values())
     clean=all(item['verdict']=='clean' for item in state['findings'].values())
