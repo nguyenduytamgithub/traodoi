@@ -15,8 +15,9 @@ class ViewScrollTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.home = Path(self.temp.name)
+        previous_bus = traodoi.BUS
+        self.addCleanup(traodoi._set_bus, previous_bus)
         traodoi._set_bus(self.home)
-        self.addCleanup(traodoi._set_bus, traodoi.BUS)
         self.project = self.home / 'du-an'
         self.project.mkdir()
         with contextlib.redirect_stdout(io.StringIO()):
