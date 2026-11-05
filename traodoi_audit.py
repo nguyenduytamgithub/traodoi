@@ -1,0 +1,243 @@
+"""Event-derived independent audit progress, without IO, grants or dispatch.
+
+Only the command/dispatch boundary can establish native identity, owner intent
+and current on-disk artifacts. Valid-looking synthetic events are not runtime
+proof. This fold records their checked identities; it never creates a round,
+changes a binding, replays an execution grant or sends a message by itself.
+"""
+import copy
+import hashlib
+import json
+import re
+
+_AGENTS=('claude','codex')
+_SHA=re.compile(r'[0-9a-f]{64}\Z')
+_ID=re.compile(r'[A-Za-z0-9_-]{1,128}\Z')
+
+
+def _digest(value):
+    return hashlib.sha256(json.dumps(value,ensure_ascii=False,sort_keys=True,
+        separators=(',',':'),allow_nan=False).encode('utf-8')).hexdigest()
+
+
+def package_digest(package):
+    if (not isinstance(package,dict) or set(package)!={'request','spec','artifacts'}
+            or any(not isinstance(package[key],str) or not package[key].strip()
+                   for key in ('request','spec')) or not isinstance(package['artifacts'],dict)):
+        raise ValueError('Audit input needs the original request, SPEC and complete artifact map.')
+    return _digest(package)
+
+
+def _id(value):return isinstance(value,str) and _ID.fullmatch(value) is not None
+def _sha(value):return isinstance(value,str) and _SHA.fullmatch(value) is not None
+def _integer(value):return type(value) is int
+
+
+def _origin(state,event):
+    value=event.get('origin')
+    return (isinstance(value,dict) and set(value)==set(state['origin'])
+        and all(type(value[key]) is type(expected) and value[key]==expected
+                for key,expected in state['origin'].items()))
+
+
+def _new(event,index,kind,closed):
+    level=event.get('audit_level',1)
+    if type(level) is bool or level not in (2,3,'N') or not _id(event.get('owner_action_id')):
+        return None
+    assignee=event.get('assignee')
+    if kind=='review':
+        if event.get('review_policy')!='iterative_v1' or assignee not in (*_AGENTS,'both'):
+            return None
+        assignees=_AGENTS if assignee=='both' else (assignee,)
+        participants=_AGENTS if assignee=='both' else ('claude' if assignee=='codex' else 'codex',)
+    else:
+        assignees,participants=(),_AGENTS
+    return dict(kind=kind,level=level,origin=dict(kind=kind,owner_index=index,
+        owner_action_id=event['owner_action_id'],owner_digest=_digest(event)),
+        request=event.get('text',''),participants=participants,assignees=assignees,
+        audit_round=0,cycle=1,phase='cancelled' if closed else 'execution' if kind=='review' else 'preparing',
+        executions={},artifacts={},findings={},confirmations={},contexts={},used_sessions=[],
+        pass_streak=0,pass_digest=None,accepted_digest=None,candidate_digest=None,
+        package=None,input_digest=None,attempt_id=None,history=[])
+
+
+def _room(state):
+    return state['level']=='N' or state['audit_round']<state['level']
+
+
+def _bound(state,event):
+    return (_origin(state,event)
+        and _integer(event.get('audit_round')) and event['audit_round']==state['audit_round']
+        and event.get('attempt_id')==state['attempt_id'])
+
+
+def _session(state,event):
+    return (event.get('from') in state['participants']
+        and event.get('session_id')==state['contexts'].get(event['from'],{}).get('session_id'))
+
+
+def _start(state,event):
+    if (state['phase']!='preparing' or not _room(state) or event.get('from')!='app'
+            or not _origin(state,event) or not _integer(event.get('audit_round'))
+            or event['audit_round']!=state['audit_round']+1
+            or not _integer(event.get('cycle')) or event['cycle']!=state['cycle']
+            or not _id(event.get('attempt_id'))
+            or any(item['attempt_id']==event['attempt_id'] for item in state['history'])):
+        return
+    package=event.get('package')
+    try:
+        valid=(package_digest(package)==event.get('input_digest')
+            and package['request']==state['request']
+            and (state['kind']!='review' or package['artifacts']==state['artifacts']))
+    except (ValueError,TypeError):
+        return
+    contexts=event.get('contexts')
+    if not valid or not isinstance(contexts,dict) or set(contexts)!=set(state['participants']):
+        return
+    sessions=[]
+    for item in contexts.values():
+        if (not isinstance(item,dict) or not _id(item.get('session_id'))
+                or not _sha(item.get('bootstrap_sha256')) or not _sha(item.get('native_transcript_sha256'))
+                or item['session_id'] in state['used_sessions'] or item['session_id'] in sessions):
+            return
+        sessions.append(item['session_id'])
+    state.update(audit_round=event['audit_round'],attempt_id=event['attempt_id'],phase='scanning',
+        contexts=copy.deepcopy(contexts),package=copy.deepcopy(package),input_digest=event['input_digest'],
+        candidate=copy.deepcopy(package),candidate_digest=event['input_digest'],findings={},confirmations={},
+        used_sessions=[*state['used_sessions'],*sessions])
+
+
+def _review_finished(state):
+    passed=all(item['verdict']=='pass' for item in state['findings'].values())
+    state['history'].append(dict(audit_round=state['audit_round'],attempt_id=state['attempt_id'],
+        cycle=state['cycle'],input_digest=state['input_digest'],result='pass' if passed else 'changes_requested'))
+    if not passed:
+        state.update(pass_streak=0,pass_digest=None,cycle=state['cycle']+1,
+            phase='execution',executions={},artifacts={})
+        return
+    same=state['pass_digest']==state['input_digest']
+    state['pass_streak']=state['pass_streak']+1 if same else 1
+    state['pass_digest']=state['input_digest']
+    state['phase']=('complete' if state['pass_streak']>=2 else 'preparing') if state['level']=='N' else (
+        'preparing' if _room(state) else 'complete')
+
+
+def _execution(state,event):
+    agent=event.get('from')
+    if (state['kind']!='review' or state['phase']!='execution' or agent not in state['assignees']
+            or agent in state['executions'] or event.get('report_type')!='execution'
+            or not _integer(event.get('decision_index')) or event['decision_index']!=state['origin']['owner_index']
+            or not _integer(event.get('cycle')) or event['cycle']!=state['cycle'] or 'verdict' in event):
+        return
+    if event.get('status')=='needs_user':
+        state['phase']='needs_user'
+        return
+    artifacts=event.get('artifacts')
+    if event.get('status')!='done' or not isinstance(artifacts,dict) or set(artifacts)!={agent}:
+        return
+    state['executions'][agent]=copy.deepcopy(event)
+    if len(state['executions'])==len(state['assignees']):
+        state['artifacts']={who:state['executions'][who]['artifacts'][who] for who in state['assignees']}
+        state['phase']='preparing' if _room(state) else 'exhausted'
+
+
+def _report(state,event):
+    agent=event.get('from')
+    if (state['phase']!='scanning' or not _bound(state,event) or not _session(state,event)
+            or not _integer(event.get('cycle')) or event['cycle']!=state['cycle']
+            or event.get('input_digest')!=state['input_digest'] or agent in state['findings']
+            or not isinstance(event.get('text'),str) or not event['text'].strip()):
+        return
+    verdict=event.get('verdict')
+    if verdict=='needs_user':
+        state['findings'][agent]=copy.deepcopy(event)
+        state['phase']='needs_user'
+        return
+    if verdict not in (('clean','issues') if state['kind']=='discussion' else ('pass','changes_requested')):
+        return
+    state['findings'][agent]=copy.deepcopy(event)
+    if len(state['findings'])==len(state['participants']):
+        if state['kind']=='review':_review_finished(state)
+        else:state['phase']='comparing'
+
+
+def _confirm(state,event):
+    agent=event.get('from')
+    if (state['kind']!='discussion' or state['phase']!='comparing' or not _bound(state,event)
+            or not _session(state,event) or event.get('candidate_digest')!=state['candidate_digest']
+            or agent in state['confirmations'] or event.get('status') not in ('accepted','disputed')
+            or not isinstance(event.get('text'),str) or not event['text'].strip()):
+        return
+    state['confirmations'][agent]=copy.deepcopy(event)
+    if len(state['confirmations'])!=len(state['participants']):return
+    accepted=all(item['status']=='accepted' for item in state['confirmations'].values())
+    clean=all(item['verdict']=='clean' for item in state['findings'].values())
+    unchanged=(state['accepted_digest']==state['input_digest']==state['candidate_digest'])
+    state['history'].append(dict(audit_round=state['audit_round'],attempt_id=state['attempt_id'],
+        cycle=state['cycle'],input_digest=state['input_digest'],candidate_digest=state['candidate_digest'],
+        result='accepted' if accepted else 'disputed',clean=clean))
+    if accepted:state['accepted_digest']=state['candidate_digest']
+    if state['level']=='N':state['phase']='complete' if accepted and clean and unchanged else 'preparing'
+    else:state['phase']='preparing' if _room(state) else 'complete' if accepted else 'exhausted'
+
+
+def audit_state(events,kind):
+    """Reconstruct one owner scope. Normal1 and legacy events stay untouched."""
+    if kind not in ('discussion','review'):raise ValueError('Unknown audit scope')
+    state,index,closed=None,0,False
+    for event in events or ():
+        if not isinstance(event,dict):continue
+        event_kind=event.get('kind')
+        if event_kind in ('message','decision'):index+=1
+        if event_kind=='meta_update' and 'status' in event:
+            closed=event['status']=='closed'
+            if closed and state:state['phase']='cancelled'
+            continue
+        if event.get('from')=='user' and event_kind in ('message','decision'):
+            discussion=event_kind=='message' and event.get('owner_intent')=='discussion'
+            starts=event_kind=='decision' if kind=='review' else discussion
+            if starts:state=_new(event,index,kind,closed)
+            elif state and kind=='discussion':state['phase']='cancelled'
+            continue
+        if (state and state['kind']=='review' and event_kind=='audit_invalidate'
+                and state['phase'] not in ('cancelled','stopped','needs_user','artifact_changed')
+                and event.get('from')=='app' and _bound(state,event)
+                and event.get('input_digest')==state['input_digest']
+                and _sha(event.get('observed_digest')) and event['observed_digest']!=state['input_digest']
+                and isinstance(event.get('text'),str) and event['text'].strip()):
+            # A read-only observation can withdraw stale acceptance, but cannot
+            # create execution/rework authority or pretend to review the new map.
+            state.update(phase='artifact_changed',pass_streak=0,pass_digest=None,
+                invalidation=copy.deepcopy(event))
+            continue
+        if not state or state['phase'] in ('cancelled','stopped','needs_user','complete','exhausted','artifact_changed'):
+            continue
+        if event_kind=='audit_stop' and event.get('from')=='user' and _origin(state,event):
+            state['phase']='stopped'
+        elif event_kind=='report':_execution(state,event)
+        elif event_kind=='audit_round':_start(state,event)
+        elif event_kind=='audit_report':_report(state,event)
+        elif event_kind=='audit_confirm':_confirm(state,event)
+        elif (event_kind=='audit_candidate' and state['kind']=='discussion' and state['phase']=='comparing'
+                and event.get('from')=='app' and _bound(state,event)):
+            package=event.get('package')
+            try:
+                valid=(package_digest(package)==event.get('candidate_digest') and package['request']==state['request'])
+            except (ValueError,TypeError):valid=False
+            if valid and event['candidate_digest']!=state['candidate_digest']:
+                state.update(candidate=copy.deepcopy(package),candidate_digest=event['candidate_digest'],confirmations={})
+    return state
+
+
+def private_input(state,agent):
+    """First input contains no peer conclusions or previous conversation."""
+    if (not state or agent not in state['participants'] or state['package'] is None
+            or state['phase'] not in ('scanning','comparing')):
+        return None
+    value={key:copy.deepcopy(state[key]) for key in
+        ('origin','audit_round','attempt_id','cycle','package','input_digest')}
+    if agent in state['findings']:
+        value['peer_findings']={who:copy.deepcopy(report) for who,report in state['findings'].items() if who!=agent}
+        if state['kind']=='discussion':
+            value.update(candidate=copy.deepcopy(state['candidate']),candidate_digest=state['candidate_digest'])
+    return value

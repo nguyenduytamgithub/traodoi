@@ -1,0 +1,21 @@
+# Independent audit rounds — approved V5 items6–9
+
+Owner decision29 already approves this behavior. Preserve Python/Tk/ttk and the existing JSONL/locks, OwnerActions, native launch/identity and evidence contracts. No new service, scheduler, framework or terminal substitute. Source tests do not accept Desktop/runtime/install criteria. Do not expose an operational audit selector until its native dispatch and report path is complete.
+
+## State and authority
+
+Normal1 keeps the current workflow. Levels2/3/N are frozen in the real owner Discussion/decision action, including confirmation/fingerprint and Telegram callback target. A derived audit event references that operation; it never invents a user message, replays a decision, changes the original executor assignment or turns a diagnostic bootstrap into an execution grant.
+
+Use an event-derived helper for audit state, with audit_round separate from execution repair cycle. Preparing/failed launch is not a counted scan. A trusted dispatch event may start the next round only after fresh native contexts and a frozen input package are ready. Count every actual new independent scan, including findings with errors and an unchanged digest. No automatic K+1. A fresh scan after repair is a new round. Stop audit explicitly; ordinary Chat stops Discussion only and does not cancel CHỐT execution/review/rework. Close/replacement cancels old offers. Fold restart reconstructs progress; no stored PASS replay, cursor reset or automatic uncertain resend.
+
+The input package contains original request, current SPEC/criteria, complete artifact map/candidate and canonical digest. New contexts receive no old transcript or peer findings before their own first report. Native/source checks are separate from the pure event fold. Discussion comparison can then produce a candidate and two explicit confirmations of the same digest. N Discussion stops only on a new clean independent scan of the previously accepted unchanged candidate (the owner's2/3/4 examples). N review needs all assigned reviewers to PASS twice consecutively on the same full map/digest. Failure or artifact change resets that streak; an unreviewed repair cannot complete. Finite review requires a real PASS on the final artifact, while exhausting K with defects remains incomplete.
+
+## Integration sequence and ledger
+
+1. [x] Add pure event state and20 behavioral cases for the owner's finite/N examples, separate cycles, missing reviewer, repeated/stale/foreign identity, changed artifact, STOP/Chat/close/replacement and restart.20new+9legacy state tests29passed0.044s. Additional counterexamples first failed before fixes: a changed artifact left a completed PASS chain valid; boolean owner_index impersonated integer1. Observation now withdraws stale acceptance without a new repair grant, and origin scalar types must match exactly. The helper is not yet imported by the live product and does not prove native/runtime behavior or grant authority.
+2. [ ] Freeze owner-level selection through existing OwnerActions, GUI and Telegram, with progress/exhausted/stopped presentation. Default1 must keep legacy behavior.
+3. [ ] Reuse durable native dispatch/identity for per-round contexts and scoped audit recipients; keep primary execution/ownership and product grants distinct. Native Mac capability remains a gate: do not mark unavailable fresh-context evidence passed or substitute terminals.
+4. [ ] Generate round/attempt/session/digest-bound read/report commands and first-private/then-comparison input. Keep evidence_v1 attachment/log checks. Existing report duplicate guards must distinguish audit rounds within one repair cycle. Bind wake/receipt revision separately from the message cursor and notify each actual obligation once.
+5. [ ] Integrate the iterative review fold without changing legacy semantics. Add restart/generated-command/race checks, then actual native Desktop round proof on both OS and peer review. Finish GĐ4 only after all required native/install/DPI/drop criteria, not on these state tests.
+
+Current foundation work starts after actual Windows Codex child receive/POST proof and source listener fix383. Claude source-GUI native check is delegated to the original Claude assignee on a frozen checkout. Mac native Desktop test remains owner-action blocked, while independent source/state work continues.
