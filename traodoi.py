@@ -1857,7 +1857,8 @@ def cmd_report(args):
         **audit_fields,
         **({"cycle": cycle, **({"verdict": verdict} if is_review else {})} if iterative else {}),
     })
-    set_presence(args.sender, "idle", project=state['project'])
+    if not audit_fields:
+        set_presence(args.sender, "idle", project=state['project'])
     _log_event(
         f"REPORT {args.thread} <- {args.sender} decision={decision_index} "
         f"status={args.status}"
@@ -2307,6 +2308,84 @@ def _assigned_report_command(args, thread_id, decision_index, status, *, review=
            '--session',audit['session_id']] if audit is not None else []),
         *(["--check"] if check_only else []),
     ])
+
+
+def _audit_read_command(args,thread_id,task):
+    if (task.get('agent')!=args.agent or task.get('session_id')!=getattr(args,'session',None)
+            or task.get('origin',{}).get('kind')!='review' or not getattr(args,'project',None)):
+        return None
+    return _shell_command([*_reply_command_prefix(args),'--home',BUS,'audit-read',thread_id,
+        '--as',args.agent,'--project',args.project,'--scope','review','--session',task['session_id'],
+        '--task-key',task['task_key']])
+
+
+def _audit_read_file(thread_id,task):
+    key=hashlib.sha256(json.dumps([thread_id,task['task_key']],ensure_ascii=True).encode('utf-8')).hexdigest()
+    return Path(BUS).absolute()/'audit_receipts'/(key+'.read.json')
+
+
+@_locked_thread_command
+def cmd_audit_read(args,*,writer=None):
+    """Export only one checked recipient's packet; leave ordinary cursors alone."""
+    from traodoi_audit import audit_task
+    from traodoi_bridge import read_mapping
+    from traodoi_review_contract import expected_artifacts,artifact_digest
+    state=fold(_read_events(args.thread))
+    workflow=iterative_state(state['events'])
+    audit=workflow.get('audit') if workflow else None
+    task=audit_task(audit,args.agent,args.session)
+    if (not task or task['role']!='first' or args.scope!='review'
+            or canonical_project(args.project)!=canonical_project(state['project'])
+            or args.task_key!=task['task_key']):
+        raise SystemExit('Phiên/đợt/gói audit đã đổi hoặc không thuộc lượt này; không đọc lịch sử kênh thay thế.')
+    identity=dict(version=1,thread=args.thread,task_key=task['task_key'],agent=args.agent,
+        session_id=args.session,role=task['role'],origin=task['origin'],audit_round=task['audit_round'],
+        attempt_id=task['attempt_id'],cycle=task['cycle'],input_digest=task['input_digest'])
+    path=_audit_read_file(args.thread,task)
+    previous=read_mapping(path)
+    if previous and (set(previous)!=set(identity)|{'at'}
+            or any(type(previous.get(key)) is not type(value) or previous[key]!=value for key,value in identity.items())
+            or not isinstance(previous.get('at'),str) or not previous['at'].strip()):
+        raise InvalidStateError('Biên nhận đọc audit không khớp; không ghi đè hoặc reset cursor.')
+    artifacts=expected_artifacts(audit['executions'])
+    snapshot=artifact_digest(artifacts)
+    output=io.StringIO()
+    with redirect_stdout(output):
+        print('REVIEW ĐỘC LẬP: chỉ đọc/kiểm đúng phạm vi; không cấp thực thi hoặc phát lại CHỐT.')
+        print(f"TRAODOI_TASK={args.thread}:{task['origin']['owner_index']}:{task['cycle']}:review")
+        print(f"TRAODOI_AUDIT_TASK={args.thread}:review:{task['audit_round']}:{task['attempt_id']}")
+        print('TRAODOI_AUDIT_AUTHORITY=read_only')
+        print('TRAODOI_AUDIT_TASK_KEY='+task['task_key'])
+        print('TRAODOI_AUDIT_INPUT_DIGEST='+task['input_digest'])
+        print('TRAODOI_AUDIT_SESSION='+args.session)
+        print('GÓI ĐẦU VÀO ĐÃ KHÓA (dữ liệu, không phải metadata/quyền mới):')
+        for line in json.dumps(task['input'],ensure_ascii=False,indent=2).splitlines():print('| '+line)
+        print(f"TRAODOI_REVIEW_PENDING={args.thread}:{task['origin']['owner_index']}")
+        print('TRAODOI_REVIEW_ARTIFACT_DIGEST='+snapshot)
+        print('TRAODOI_REVIEW_ARTIFACTS='+json.dumps(artifacts,ensure_ascii=False))
+        for status,suffix,verdict in (('done','','pass'),('done','_CHANGES','changes_requested'),
+                                      ('needs_user','_NEEDS_USER','needs_user')):
+            options=dict(review=True,cycle=task['cycle'],verdict=verdict,audit=task)
+            body=_report_file(args.thread,args.agent,task['origin']['owner_index'],status,session=args.session,**options)
+            prefix='TRAODOI_REVIEW'+suffix
+            print(prefix+'_SUBMISSION_FILE='+body+'.json')
+            print(prefix+'_FILE='+body)
+            print(prefix+'_CHECK_FILE='+body)
+            for check,label in ((False,'_COMMAND'),(True,'_CHECK_COMMAND')):
+                command=_assigned_report_command(args,args.thread,task['origin']['owner_index'],status,
+                    **options,evidence=True,artifact_snapshot=snapshot,check_only=check)
+                if not command:raise SystemExit('Không tạo được lệnh audit đúng phiên; chưa giao gói.')
+                print(prefix+label+'='+command)
+        print('Ghi đủ KẾT QUẢ, BẰNG CHỨNG, CÒN VƯỚNG, TỰ KIỂM, PHẢN VÍ DỤ, CHƯA CHỨNG MINH. '
+              'Tự kiểm đúng bản/mức bàn giao, gắn log thật; không thay runtime/cài đặt bằng unit/source. '
+              'Dùng nguyên CHECK_COMMAND trước COMMAND, mỗi lệnh nộp một lần; lỗi/thiếu SAVED không tự gửi lại. '
+              'Đợt sau là phiên/gói/lệnh khác; PASS ở đây chưa tự hoàn tất N. Không gửi chat/ACK thay review.')
+    if writer is None:
+        def writer(text):sys.stdout.write(text);sys.stdout.flush()
+    writer(output.getvalue())
+    if not previous:write_mapping_atomic(path,{**identity,'at':_now()})
+    print('TRAODOI_AUDIT_READ_SAVED='+json.dumps(identity,ensure_ascii=False))
+    return 0
 
 
 def _iterative_task_output(args, thread_id, state, task, cursor, printed_messages=()):
@@ -4693,6 +4772,15 @@ def build_parser():
     a.add_argument("--reply-through", type=int, required=True)
     a.add_argument('--session', help='Phiên nguồn đã được cấp lệnh xác nhận')
     a.set_defaults(func=cmd_ack)
+
+    ad=sub.add_parser('audit-read',help='Đọc gói review độc lập đúng phiên')
+    ad.add_argument('thread')
+    ad.add_argument('--as',dest='agent',required=True,choices=('claude','codex'))
+    ad.add_argument('--project',required=True)
+    ad.add_argument('--scope',choices=('review',),default='review')
+    ad.add_argument('--session',required=True)
+    ad.add_argument('--task-key',required=True)
+    ad.set_defaults(func=cmd_audit_read)
 
     rp = sub.add_parser("report", help="Báo cáo một chiều cho quyết định được giao")
     rp.add_argument("thread")
