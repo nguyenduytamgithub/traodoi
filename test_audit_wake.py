@@ -1,0 +1,127 @@
+"""Per-task audit wakes reuse the exclusive listener, never ordinary cursors."""
+import argparse,io,json,re,unittest
+from pathlib import Path
+from unittest.mock import patch
+import test_audit_dispatch as fixtures
+import test_launch_claude_wait as listeners
+import traodoi as core
+import traodoi_bridge as bridge
+
+
+class AuditWakeTests(unittest.TestCase):
+    setUp=fixtures.AuditDispatchTests.setUp
+    events=fixtures.AuditDispatchTests.events
+    begin_round=fixtures.AuditDispatchTests.begin_round
+    stage=fixtures.AuditDispatchTests.stage
+    ready=fixtures.AuditDispatchTests.ready
+    stop=listeners.ClaudeLaunchWaitTests.stop
+    later=listeners.ClaudeLaunchWaitTests.later
+
+    def test_task_wake_is_typed_compact_private_and_once_across_restart(self):
+        self.ready();wake=self.dispatch.take_wake(self.project,'claude','audit-claude-1')
+        self.assertIsInstance(wake,bridge.AuditWake)
+        self.assertLess(len(wake.bubble),600)
+        self.assertIn('audit-read',wake.bubble)
+        path=Path(json.loads(re.search(r'(".*")',wake.bubble)[1]))
+        instructions=path.read_text(encoding='utf-8')
+        self.assertIn('TRAODOI_AUDIT_READ_COMMAND=',instructions)
+        self.assertNotIn('TRAODOI_DECISION=',instructions)
+        self.assertNotIn('Review exactly this file',instructions)
+        from traodoi_audit_dispatch import AuditDispatcher
+        self.assertIsNone(AuditDispatcher(self.paths,core=core).take_wake(self.project,'claude','audit-claude-1'))
+        self.assertEqual(self.before,(self.paths.app_file(self.project).read_bytes(),self.paths.bindings_file.read_bytes()))
+
+    def test_already_read_packet_and_foreign_recipient_do_not_get_a_wake(self):
+        self.ready();offer=self.dispatch.prepared(self.project,'test','claude','audit-claude-1')
+        args=core.build_parser().parse_args(['audit-read','test','--as','claude','--project',str(self.project),
+            '--session','audit-claude-1','--task-key',offer['task']['task_key']])
+        core.cmd_audit_read(args,writer=lambda _:None)
+        self.assertIsNone(self.dispatch.take_wake(self.project,'claude','audit-claude-1'))
+        self.assertIsNone(self.dispatch.take_wake(self.project,'codex','audit-claude-1'))
+        self.assertIsNone(self.dispatch.take_wake(self.project,'claude','primary-claude'))
+
+    def test_instruction_storage_failure_precedes_notification_receipt(self):
+        self.ready()
+        with patch('traodoi_bridge.os.replace',side_effect=OSError('storage unavailable')):
+            with self.assertRaises(OSError):self.dispatch.take_wake(self.project,'claude','audit-claude-1')
+        self.assertFalse(list((self.home/'audit_receipts').glob('*.notify.json')))
+
+    def test_exclusive_listener_can_return_typed_audit_without_changing_normal_ownership(self):
+        self.ready()
+        result=bridge.wait_for_unread(self.paths,self.project,'audit-claude-1',timeout=.1,interval=.01,
+            exclusive=True,audit_pending=lambda:self.dispatch.take_wake(self.project,'claude','audit-claude-1'))
+        self.assertIsInstance(result,bridge.AuditWake)
+        self.assertIsNone(bridge.active_channel(self.paths,'claude',self.project,'audit-claude-1'))
+
+    def test_second_listener_cannot_claim_or_notify_the_same_task(self):
+        self.ready();holder=bridge.session_lock(self.paths,'audit-claude-1')
+        self.assertIsNotNone(holder)
+        try:
+            result=bridge.wait_for_unread(self.paths,self.project,'audit-claude-1',timeout=.01,exclusive=True,
+                audit_pending=lambda:(_ for _ in ()).throw(AssertionError('duplicate listener notified')))
+            self.assertFalse(result)
+        finally:holder.close()
+
+    def test_actual_Stop_renders_only_the_scoped_compact_wake(self):
+        self.ready();code,error=self.stop('audit-claude-1')
+        self.assertEqual(2,code)
+        self.assertIn('[TRAODOI_WAKE]',error)
+        self.assertIn('audit-read',error)
+        self.assertNotIn(' join --as claude',error)
+        self.assertFalse(self.paths.claude_wake_file(self.project).exists())
+        self.assertEqual(self.before,(self.paths.app_file(self.project).read_bytes(),self.paths.bindings_file.read_bytes()))
+
+    def test_child_listener_stays_until_late_native_collection_then_scoped_wakes(self):
+        self.ready();record=self.dispatch.manager.read(self.project)
+        item=record['agents']['claude']
+        item.update(status='pending',session=None);item['dispatch'].pop('native_proof')
+        self.dispatch.manager._save(self.project,record)
+        timer=self.later(lambda:self.dispatch.collect(self.project,record['request_id']),delay=.15)
+        code,error=self.stop('audit-claude-1');timer.join()
+        self.assertEqual([],self.action_errors)
+        self.assertEqual(2,code)
+        self.assertIn('audit-read',error)
+        self.assertEqual(self.before,(self.paths.app_file(self.project).read_bytes(),self.paths.bindings_file.read_bytes()))
+
+    def test_owner_Stop_does_not_wake_an_unread_current_recipient(self):
+        self.ready();offer=self.dispatch.prepared(self.project,'test','claude','audit-claude-1',freeze=True)
+        self.dispatch.activate(self.project,'test',offer['task'])
+        stop=self.owner.prepare(str(self.project),'test','audit_stop',audit_scope='review')
+        self.assertEqual('saved',self.owner.execute(stop)['status'])
+        self.assertIsNone(self.dispatch.take_wake(self.project,'claude','audit-claude-1'))
+        args=core.build_parser().parse_args(['audit-read','test','--as','claude','--project',str(self.project),
+            '--session','audit-claude-1','--task-key',offer['task']['task_key']])
+        with self.assertRaises(SystemExit):core.cmd_audit_read(args,writer=lambda _:None)
+
+    def codex_ready(self):
+        req=self.owner.prepare(str(self.project),'test','decision',body='Codex reviewer',assignee='Claude',audit_level=2)
+        self.assertEqual('saved',self.owner.execute(req,confirmation=req['confirmation'])['status'])
+        index=len(core.fold(self.events())['messages'])
+        core._append(core._thread_path('test'),dict(kind='report',**{'from':'claude'},decision_index=index,
+            cycle=1,report_type='execution',status='done',artifacts={'claude':self.artifact}))
+        record=self.stage()
+        claim=self.dispatch.claim(self.project,record['request_id'],'codex',
+            record['agents']['codex']['attempt_id'],'primary-codex')
+        import test_launch_dispatch
+        home=test_launch_dispatch.LaunchDispatchTests.native(self,claim,parent='primary-codex',session='audit-codex-1')
+        self.enterContext(patch.dict('os.environ',{'CODEX_HOME':str(home)}))
+        bridge.write_mapping_atomic(claim['ready_file'],{**claim['identity'],'session_id':'audit-codex-1','bootstrap_received':True})
+        self.dispatch.collect(self.project,record['request_id'])
+
+    def test_codex_queue_uses_exact_secondary_once_and_never_counts_delivery(self):
+        self.codex_ready();calls=[]
+        self.assertTrue(self.dispatch.queue_recipient(self.project,'audit-codex-1',executable='codex-fixture',
+            runner=lambda args,**kwargs:calls.append(args)))
+        self.assertEqual(['codex-fixture','queue','--thread','audit-codex-1'],calls[0][:4])
+        self.assertLess(len(calls[0][-1]),600)
+        self.assertFalse(self.dispatch.queue_recipient(self.project,'audit-codex-1',executable='codex-fixture',
+            runner=lambda *args,**kwargs:(_ for _ in ()).throw(AssertionError('duplicate queue'))))
+        from traodoi_audit import audit_state
+        self.assertEqual(0,audit_state(self.events(),'review')['audit_round'])
+
+    def test_uncertain_or_failed_queue_never_automatically_retries(self):
+        self.codex_ready()
+        def fail(*args,**kwargs):raise OSError('queue failed')
+        self.assertFalse(self.dispatch.queue_recipient(self.project,'audit-codex-1',executable='codex-fixture',runner=fail))
+        self.assertFalse(self.dispatch.queue_recipient(self.project,'audit-codex-1',executable='codex-fixture',
+            runner=lambda *args,**kwargs:(_ for _ in ()).throw(AssertionError('retry'))))

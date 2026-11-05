@@ -2349,6 +2349,8 @@ def cmd_audit_read(args,*,writer=None):
         attempt_id=task['attempt_id'],cycle=task['cycle'],input_digest=task['input_digest'])
     path=_audit_read_file(args.thread,task)
     previous=read_mapping(path)
+    if audit.get('audit_stopped') and not previous:
+        raise SystemExit('Chủ đã dừng audit; không giao thêm gói chưa đọc. Công việc đã giao giữ quyền riêng.')
     if previous and (set(previous)!=set(identity)|{'at'}
             or any(type(previous.get(key)) is not type(value) or previous[key]!=value for key,value in identity.items())
             or not isinstance(previous.get('at'),str) or not previous['at'].strip()):
@@ -3041,6 +3043,8 @@ def cmd_hook(args):
         if _is_scheduled_session(paths, project, session):
             return finish("scheduled")
         from traodoi_bridge import _project_state_transaction
+        from traodoi_audit_dispatch import AuditDispatcher
+        audit_dispatch=AuditDispatcher(paths,core=sys.modules[__name__])
         with _project_state_transaction(paths,project):
             channel = bound_channel(paths, "claude", project, session, trace=trace)
             initially_unavailable = channel is None
@@ -3049,9 +3053,7 @@ def cmd_hook(args):
                 channel = owned_channel(paths, "claude", project, session)
                 if channel is None:
                     if event == 'Stop':
-                        from traodoi_launch_dispatch import LaunchDispatcher
-                        from traodoi_owner import OwnerActions
-                        dispatch = LaunchDispatcher(paths,owner=OwnerActions(sys.modules[__name__]))
+                        dispatch = _desktop_dispatcher(paths,project)
                         token = dispatch.claude_child_wait(project,session)
                         if token:
                             launch_wait = lambda: dispatch.claude_child_wait(project,session,token=token)
@@ -3070,8 +3072,17 @@ def cmd_hook(args):
                            should_continue=lambda: not _is_scheduled_session(paths, project, session),
                            launch_pending=lambda: _take_desktop_launch_notification(paths,project,session),
                            launch_wait=launch_wait,
+                           audit_pending=lambda:audit_dispatch.take_wake(project,'claude',session),
                            trace=trace, recover_baseline=bool(active_stop and initially_unavailable and not channel))
         if wake:
+            from traodoi_bridge import AuditWake
+            if isinstance(wake,AuditWake):
+                current=audit_dispatch.current_task(project,'claude',session)
+                if (not current or current['task']['task_key']!=wake.task_key
+                        or _is_scheduled_session(paths,project,session)):
+                    return finish('audit_scope_changed_after_wait')
+                print(wake.bubble,file=sys.stderr)
+                return finish('audit_wake',2)
             if (_is_scheduled_session(paths, project, session)
                     or active_channel(paths, "claude", project, session) != wake.channel):
                 return finish("ownership_changed_after_wait")

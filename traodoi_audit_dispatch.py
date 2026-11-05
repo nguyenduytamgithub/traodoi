@@ -5,10 +5,12 @@ the private-read boundary appends one round after successful output. The primary
 bindings, channel and ordinary message cursors are never transferred here.
 """
 import copy
+import subprocess
+import time
 
 from traodoi_audit import _digest,audit_state,audit_task,package_digest
 from traodoi_bridge import (InvalidStateError,_project_state_transaction,canonical_project,
-    read_mapping,write_mapping_atomic)
+    read_mapping,write_mapping_atomic,_read_app,_app_live,AuditWake,_compact_codex_wake)
 from traodoi_launch_dispatch import LaunchDispatcher
 from traodoi_review_contract import verify_artifact
 
@@ -257,7 +259,7 @@ class AuditDispatcher(LaunchDispatcher):
                 if not kinds and thread!=pending:continue
                 for kind in ('review','discussion'):
                     state=audit_state(events,kind)
-                    task=audit_task(state,agent,session)
+                    task=audit_task(state,agent,session) if state and not state['audit_stopped'] else None
                     if task:return dict(thread=thread,task=task)
                 if thread==pending:
                     try:offer=self.prepared(project,thread,agent,session,check=False)
@@ -265,3 +267,87 @@ class AuditDispatcher(LaunchDispatcher):
                     if offer:return dict(thread=thread,task=offer['task'])
                 return dict(thread=thread,task=None)
             return dict(thread=pending,task=None) if pending else None
+
+    def current_task(self,project,agent,session):
+        """Cheap current-scope lookup for the existing listener/GUI tick."""
+        with _project_state_transaction(self.paths,project):
+            thread=_read_app(self.paths,project).get('channel')
+            if not thread:return None
+            events=self.core._read_events(thread)
+            for kind in ('review','discussion'):
+                state=audit_state(events,kind)
+                task=audit_task(state,agent,session) if state and not state['audit_stopped'] else None
+                if task:return dict(thread=thread,task=task)
+            try:offer=self.prepared(project,thread,agent,session,check=False)
+            except ValueError:offer=None
+            return dict(thread=thread,task=offer['task']) if offer else None
+
+    def take_wake(self,project,agent,session):
+        """Persist a separate task notification before any native wake/queue."""
+        from types import SimpleNamespace
+        with _project_state_transaction(self.paths,project):
+            if not _app_live(_read_app(self.paths,project)):return None
+            offer=self.current_task(project,agent,session)
+            if not offer:return None
+            thread,task=offer['thread'],offer['task']
+            command=self.core._audit_read_command(SimpleNamespace(agent=agent,session=session,
+                project=canonical_project(project)),thread,task)
+            if not command:return None
+            read=self.core._audit_read_file(thread,task)
+            previous=read_mapping(read)
+            if previous:
+                if previous.get('task_key')!=task['task_key'] or previous.get('session_id')!=session:
+                    raise InvalidStateError('Biên nhận đọc audit không khớp task; không ghi đè.')
+                return None
+            path=read.with_suffix('.notify.json')
+            identity=dict(project=canonical_project(project),thread=thread,task_key=task['task_key'],
+                agent=agent,session_id=session,role=task['role'])
+            notified=read_mapping(path)
+            if notified:
+                if set(notified)!={'identity','at'} or _digest(notified['identity'])!=_digest(identity):
+                    raise InvalidStateError('Biên nhận đánh thức audit hỏng; không gửi lại.')
+                return None
+            instructions=('TraoDoi audit: đây là đầu vào phần mềm, không phải tin chủ mới. '
+                'Chỉ nhận gói rà độc lập được chủ cho phép qua lệnh dưới, đúng phiên phụ; '
+                'không bind/auto-bind hoặc đọc lịch sử/kết luận peer trước báo cáo đầu của mình. '
+                'Bootstrap/wake không cấp thực thi, CHỐT hay REWORK; lệnh đọc phát phạm vi chỉ đọc '
+                'và các lệnh báo cáo đang hợp lệ. Không đổi command hoặc gửi lại khi kết quả chưa rõ.\n'
+                'TRAODOI_AUDIT_READ_COMMAND='+command+'\n')
+            bubble=_compact_codex_wake(self.paths,instructions,operation='audit-read')
+            write_mapping_atomic(path,dict(identity=identity,at=time.time()))
+            return AuditWake(canonical_project(project),thread,session,task['task_key'],bubble)
+
+    def queue_recipient(self,project,session,*,executable=None,runner=None):
+        from traodoi_bridge import resolve_codex_executable
+        with _project_state_transaction(self.paths,project):
+            executable=executable or resolve_codex_executable()
+            if not executable:return False
+            wake=self.take_wake(project,'codex',session)
+            if not wake:return False
+            try:
+                (runner or subprocess.Popen)([executable,'queue','--thread',session,'--message',wake.bubble],
+                    creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+            except OSError:return False  # Persisted notification prevents an automatic retry.
+            return True  # Queue invocation only; not native input/read/delivery proof.
+
+    def claude_child_wait(self,project,session,*,token=None):
+        try:
+            with _project_state_transaction(self.paths,project):
+                record=self.manager._read(project)
+                if not record or record.get('purpose')!='audit':return None
+                self._request(record,check=False)
+                app=_read_app(self.paths,project)
+                if (app.get('binding_revision',0)!=record['binding_revision']
+                        or any(app.get(key)!=value for key,value in record['previous'].items())):return None
+                state=audit_state(self.core._read_events(record['work_id']),record['audit_scope']['origin']['kind'])
+                if state and state['audit_stopped']:return None
+                if (state and state['phase'] in ('scanning','comparing') and state['attempt_id']==record['request_id']
+                        and state['contexts'].get('claude',{}).get('session_id')==session):
+                    item=record['agents']['claude'];dispatch=self._dispatch(record,'claude',item)
+                    if not dispatch:return None
+                    current=dict(self._identity(record,'claude',item['attempt_id']),session_id=session,
+                        bootstrap_sha256=dispatch['bootstrap_sha256'],claimed_at=dispatch['claimed_at'])
+                    return current if token is None or token==current else None
+                self._scope(record,self._request(record,check=False))
+                return super().claude_child_wait(project,session,token=token)
+        except (ValueError,OSError,InvalidStateError):return None

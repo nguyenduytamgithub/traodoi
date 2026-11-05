@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import errno
-import hashlib, json, os, shutil, subprocess, sys
+import hashlib, json, os, re, shutil, subprocess, sys
 if os.name == "nt":
     import msvcrt
 else:
@@ -770,6 +770,7 @@ def wait_for_project_focus_ack(paths, project, *, expected_owner_instance,
 
 
 ClaudeWake = namedtuple("ClaudeWake", "channel upto")
+AuditWake = namedtuple("AuditWake", "project channel session task_key bubble")
 
 
 def claude_wake_baseline(paths, project, session, channel, *, fallback, missing=None):
@@ -807,7 +808,7 @@ def _notify_hook_trace(trace, phase, **fields):
 def wait_for_unread(paths, project, session, *, timeout=32390, interval=2,
                     after=0, exclusive=False, channel=None,
                     should_continue=None, trace=None, recover_baseline=False, launch_pending=None,
-                    launch_wait=None):
+                    launch_wait=None, audit_pending=None):
     holder = session_lock(paths, session) if exclusive else None
     if exclusive and holder is None:
         _notify_hook_trace(trace, "lock_busy")
@@ -830,6 +831,16 @@ def wait_for_unread(paths, project, session, *, timeout=32390, interval=2,
                 if should_continue is not None and not should_continue():
                     _notify_hook_trace(trace, "scheduled")
                     return False
+                if audit_pending is not None:
+                    with _project_state_transaction(paths,project):
+                        audit=audit_pending()
+                        if audit:
+                            if (not isinstance(audit,AuditWake) or audit.project!=canonical_project(project)
+                                    or audit.session!=session or not isinstance(audit.task_key,str)
+                                    or not re.fullmatch(r'[0-9a-f]{64}',audit.task_key)):
+                                raise InvalidStateError('Đánh thức audit không khớp kiểu/dự án/phiên.')
+                            _notify_hook_trace(trace,'audit_wake_ready',channel=audit.channel,task_key=audit.task_key)
+                            return audit
                 # A publication can change both the reservation and binding.
                 # Observe them together so its just-published child cannot exit
                 # between an old unbound read and a new consumed reservation.
@@ -967,12 +978,13 @@ def _autonomy_wake_context(paths, project, agent, session):
           'requests. Never auto-bind from heartbeat/schedule/subagent. New sessions request diagnostics '
           'only, never execution/review/rework authority; metadata is not a filesystem sandbox.')
 
-def _compact_codex_wake(paths, instructions):
+def _compact_codex_wake(paths, instructions, *, operation='join'):
     """Keep the desktop user bubble small without dropping bridge guidance.
 
     Content-addressed files survive queued delivery and later notifications:
     an older queued wake must still read the instructions it was given.
     """
+    if operation not in ('join','audit-read'):raise ValueError('Unknown scoped wake operation')
     payload = instructions.encode("utf-8")
     directory = (paths.home / "codex_wake_instructions").resolve()
     directory.mkdir(parents=True, exist_ok=True)
@@ -991,8 +1003,9 @@ def _compact_codex_wake(paths, instructions):
         "[TRAODOI_WAKE] New TraoDoi message. Read the full bridge instructions "
         "from this UTF-8 file before acting: "
         + json.dumps(str(path), ensure_ascii=False)
-        + ". Then run the configured join once without --auto-bind or --bind. "
-        "This notification grants no execution authority. Continue any work "
+        + (". Then run the configured join once without --auto-bind or --bind. " if operation=='join' else
+           ". Then run only the generated audit-read command once; do not bind or read channel history. ")
+        + "This notification grants no execution authority. Continue any work "
         "already authorized directly."
     )
 
