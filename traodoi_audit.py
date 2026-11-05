@@ -256,3 +256,25 @@ def private_input(state,agent):
         if state['kind']=='discussion':
             value.update(candidate=copy.deepcopy(state['candidate']),candidate_digest=state['candidate_digest'])
     return value
+
+
+def audit_task(state,agent,session):
+    """A checked secondary recipient's obligation; never a product grant.
+
+    task_key is an independent receipt identity, not a message cursor or evidence
+    of delivery. The caller must check/store it before a real transport attempt.
+    """
+    if not state or agent not in state['participants'] or state['contexts'].get(agent,{}).get('session_id')!=session:
+        return None
+    if state['phase']=='scanning' and agent not in state['findings']:
+        role='first'
+    elif (state['kind']=='discussion' and state['phase']=='comparing'
+            and agent in state['findings'] and agent not in state['confirmations']):
+        role='compare'
+    else:return None
+    value={key:copy.deepcopy(state[key]) for key in
+        ('origin','audit_round','attempt_id','cycle','input_digest')}
+    value.update(agent=agent,session_id=session,role=role,authority='read_only')
+    value['task_key']=_digest([value,state['candidate_digest'] if role=='compare' else None])
+    value['input']=private_input(state,agent)
+    return value

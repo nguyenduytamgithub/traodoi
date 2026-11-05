@@ -449,7 +449,7 @@ def _pending_review(paths, agent, channel):
 def channel_message_count(paths, channel):
     # Wake revision differs from the message-only read cursor: a report can
     # create a review obligation without pretending to be a chat message.
-    return sum(event.get("kind") in {"message", "decision", "report"}
+    return sum(event.get("kind") in {"message", "decision", "report", "audit_report"}
                for event in _channel_events(paths, channel))
 def unread_info(paths, agent, channel, *, now=None):
     seen = _cursor_position(paths, agent, channel)
@@ -504,7 +504,7 @@ def _unread_upto(paths, agent, channel):
     # a new message or a review offer. Reports never become decision authority.
     events = _channel_events(paths, channel)
     messages = [event for event in events if event.get("kind") in {"message", "decision"}]
-    reports = [event for event in events if event.get("kind") == "report"]
+    reports = [event for event in events if event.get("kind") in {"report","audit_report"}]
     seen = _cursor_position(paths, agent, channel)
     report_seen = _cursor_position(paths, agent, report_cursor_key(channel)) if reports else 0
     unread = [message for index, message in enumerate(messages, 1)
@@ -521,7 +521,7 @@ def _unread_upto(paths, agent, channel):
     unread_ids = {id(event) for event in unread}
     revision = upto = 0
     for event in events:
-        if event.get("kind") in {"message", "decision", "report"}:
+        if event.get("kind") in {"message", "decision", "report", "audit_report"}:
             revision += 1
             if id(event) in unread_ids:
                 upto = revision

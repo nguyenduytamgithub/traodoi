@@ -767,7 +767,7 @@ def fold(events):
                 state["debate_allowed"] = False
             state["messages"].append(ev)
             state["timeline"].append(ev)
-        elif kind == "report":
+        elif kind in ("report","audit_report"):
             state["reports"].append(ev)
             state["timeline"].append(ev)
         elif kind == "reply_ack" and ev.get("from") in ("claude", "codex"):
@@ -1726,8 +1726,25 @@ def cmd_report(args):
     verdict = getattr(args, "verdict", None)
     iterative = decision.get("review_policy") == "iterative_v1"
     report_type = "review" if is_review else "execution"
+    audit_fields={}
+    audit_args=('audit_round','audit_attempt','audit_origin','audit_input_digest','session')
+    audit_requested=any(getattr(args,key,None) is not None for key in audit_args)
     if iterative:
-        task = iterative_pending(events, args.sender)
+        if audit_requested:
+            from traodoi_audit import audit_state,audit_task
+            audit=audit_state(events,'review')
+            offer=audit_task(audit,args.sender,getattr(args,'session',None))
+            if (not is_review or decision.get('review_contract')!='evidence_v1' or not offer
+                    or offer['role']!='first' or type(getattr(args,'audit_round',None)) is not int
+                    or args.audit_round!=offer['audit_round'] or args.audit_attempt!=offer['attempt_id']
+                    or args.audit_origin!=offer['origin']['owner_digest']
+                    or args.audit_input_digest!=offer['input_digest']
+                    or decision_index!=offer['origin']['owner_index'] or cycle!=offer['cycle']):
+                raise SystemExit('Đợt rà/phiên/input đã đổi hoặc không thuộc reviewer này; đọc audit đúng lượt.')
+            task=dict(decision_index=decision_index,cycle=cycle,role='review',executions=audit['executions'])
+            audit_fields={key:offer[key] for key in ('origin','audit_round','attempt_id','session_id','input_digest')}
+        else:
+            task = iterative_pending(events, args.sender)
         if (task is None or task["decision_index"] != decision_index
                 or type(cycle) is not int or cycle != task["cycle"]
                 or task["role"] != report_type):
@@ -1739,6 +1756,8 @@ def cmd_report(args):
         elif verdict is not None:
             raise SystemExit("Báo cáo thực hiện không nhận --verdict.")
     else:
+        if audit_requested:
+            raise SystemExit('Quyết định cũ không nhận định danh đợt audit.')
         if cycle is not None or verdict is not None:
             raise SystemExit("Quyết định cũ không nhận --cycle hoặc --verdict.")
         if is_review:
@@ -1757,6 +1776,8 @@ def cmd_report(args):
         and report.get("status") == args.status
         and report.get("report_type", "execution") == ("review" if is_review else "execution")
         and (not iterative or report.get("cycle") == cycle)
+        and (all(report.get(key)==value for key,value in audit_fields.items()) if audit_fields
+             else 'audit_round' not in report)
         for report in state["reports"]
     )
     if duplicate:
@@ -1822,16 +1843,18 @@ def cmd_report(args):
         print('TRAODOI_REPORT_CHECKED=' + json.dumps(dict(
             thread=args.thread, sender=args.sender, decision=decision_index,
             cycle=cycle, report_type=report_type, status=args.status, verdict=verdict,
+            **({key:audit_fields[key] for key in ('audit_round','attempt_id','session_id','input_digest')} if audit_fields else {}),
             saved=False, ready=True), ensure_ascii=False))
         return 0
     at = _now()
     _append(_thread_path(args.thread), {
-        "kind": "report", "from": args.sender, "at": at,
+        "kind": "audit_report" if audit_fields else "report", "from": args.sender, "at": at,
         "report_type": "review" if is_review else "execution",
         "decision_index": decision_index, "status": args.status,
         "text": body,
         **attachment_fields,
         **evidence_fields,
+        **audit_fields,
         **({"cycle": cycle, **({"verdict": verdict} if is_review else {})} if iterative else {}),
     })
     set_presence(args.sender, "idle", project=state['project'])
@@ -1845,6 +1868,9 @@ def cmd_report(args):
         + (" report_type=review" if is_review else "")
         + (f" cycle={cycle}" + (f" verdict={verdict}" if is_review else " report_type=execution")
            if iterative else "")
+        + (f" audit_round={args.audit_round} audit_attempt={args.audit_attempt} "
+           f"audit_origin={args.audit_origin} audit_input_digest={args.audit_input_digest} session={args.session}"
+           if audit_fields else '')
     )
     return 0
 
@@ -2251,26 +2277,34 @@ def _body_file(thread_id, agent, purpose, position, status="", *, session=None):
     return str(Path(BUS).absolute() / f"reply-{key}.txt")
 
 
-def _report_file(thread_id, agent, decision_index, status, *, review=False, cycle=None, verdict=None, session=None):
+def _report_file(thread_id, agent, decision_index, status, *, review=False, cycle=None, verdict=None, session=None,audit=None):
     purpose = "review" if review else "report"
     if cycle is not None:
         purpose += f":cycle:{cycle}:{verdict or ''}"
+    if audit is not None:
+        purpose += ':audit:'+audit['task_key']
     return _body_file(thread_id, agent, purpose, decision_index, status, session=session)
 
 
-def _assigned_report_command(args, thread_id, decision_index, status, *, review=False, cycle=None, verdict=None, evidence=False, artifact_snapshot=None, check_only=False):
+def _assigned_report_command(args, thread_id, decision_index, status, *, review=False, cycle=None, verdict=None, evidence=False, artifact_snapshot=None, check_only=False,audit=None):
+    if audit is not None and (audit.get('agent')!=args.agent
+            or audit.get('session_id')!=getattr(args,'session',None)):
+        return None
     return _shell_command([
         *_reply_command_prefix(args),
         "--home", BUS, "report", thread_id, "--from", args.agent,
         "--decision-index", str(decision_index), "--status", status,
         "--file", _report_file(thread_id, args.agent, decision_index, status,
-                               review=review, cycle=cycle, verdict=verdict, session=getattr(args, 'session', None)),
+                               review=review, cycle=cycle, verdict=verdict, session=getattr(args, 'session', None),audit=audit),
         *(["--submission-file", _report_file(thread_id, args.agent, decision_index, status,
-                review=review, cycle=cycle, verdict=verdict, session=getattr(args, 'session', None)) + ".json"] if evidence else []),
+                review=review, cycle=cycle, verdict=verdict, session=getattr(args, 'session', None),audit=audit) + ".json"] if evidence else []),
         *(["--artifact-digest", artifact_snapshot] if artifact_snapshot else []),
         *(["--review"] if review else []),
         *(["--cycle", str(cycle)] if cycle is not None else []),
         *(["--verdict", verdict] if verdict is not None else []),
+        *(['--audit-round',str(audit['audit_round']),'--audit-attempt',audit['attempt_id'],
+           '--audit-origin',audit['origin']['owner_digest'],'--audit-input-digest',audit['input_digest'],
+           '--session',audit['session_id']] if audit is not None else []),
         *(["--check"] if check_only else []),
     ])
 
@@ -4673,6 +4707,11 @@ def build_parser():
     rp.add_argument("--submission-file", help="JSON artifacts/verification_level/attach của hợp đồng evidence_v1")
     rp.add_argument("--artifact-digest", help=argparse.SUPPRESS)
     rp.add_argument("--cycle", type=int, help="Vòng đóng băng do bridge cấp")
+    rp.add_argument('--audit-round',type=int,help=argparse.SUPPRESS)
+    rp.add_argument('--audit-attempt',help=argparse.SUPPRESS)
+    rp.add_argument('--audit-origin',help=argparse.SUPPRESS)
+    rp.add_argument('--audit-input-digest',help=argparse.SUPPRESS)
+    rp.add_argument('--session',help=argparse.SUPPRESS)
     rp.add_argument("--verdict", choices=("pass", "changes_requested", "needs_user"))
     add_body(rp)
     rp.set_defaults(func=cmd_report)
