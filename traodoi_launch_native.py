@@ -10,6 +10,7 @@ import math
 import os
 from pathlib import Path
 import re
+from xml.sax.saxutils import unescape
 
 from traodoi_bridge import canonical_project
 
@@ -156,7 +157,7 @@ def verify_codex_desktop_context(project, session, *, parent_session,
                 output = payload.get('output')
                 match = _DELEGATION.fullmatch(output) if isinstance(output, str) else None
                 if (matched or payload.get('namespace') != 'codex_app' or not match
-                        or match.group(1) != parent_session or match.group(2) != bootstrap_text):
+                        or match.group(1) != parent_session or unescape(match.group(2)) != bootstrap_text):
                     raise ValueError('Bootstrap/phiên cha không khớp yêu cầu đã khóa.')
                 matched = True
             elif kind == 'message' and role == 'user':

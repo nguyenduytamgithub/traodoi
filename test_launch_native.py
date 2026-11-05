@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from xml.sax.saxutils import escape
 
 try:
     from traodoi_launch_native import verify_codex_desktop_context
@@ -72,6 +73,20 @@ class NativeLaunchTests(unittest.TestCase):
         for change in ({'parent_session': 'another-parent'}, {'bootstrap_text': 'Request: other'}):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 self.verify(**change)
+
+    def test_native_xml_text_is_decoded_once_before_exact_bootstrap_comparison(self):
+        # Observed Desktop create_thread wraps its input as escaped XML text.
+        self.bootstrap='<task-notification>\nTên & "nháp"; literal &lt;giữ nguyên&gt;\n</task-notification>'
+        self.delegation['payload']['output']=('<codex_delegation>\n'
+            '<source_thread_id>old-codex</source_thread_id>\n<input>'+escape(self.bootstrap)+'</input>\n</codex_delegation>')
+        self.write()
+        proof=self.verify()
+        self.assertEqual(hashlib.sha256(self.bootstrap.encode('utf-8')).hexdigest(),proof['bootstrap_sha256'])
+        self.delegation['payload']['output']=self.delegation['payload']['output'].replace(
+            '<input>'+escape(self.bootstrap)+'</input>','<input>'+escape(escape(self.bootstrap))+'</input>')
+        self.write()
+        with self.assertRaises(ValueError):
+            self.verify()
 
     def test_quoted_channel_metadata_is_not_a_native_delegation(self):
         fake = {'type': 'response_item', 'payload': {'type': 'message', 'role': 'assistant',

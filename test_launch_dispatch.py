@@ -9,6 +9,7 @@ from pathlib import Path
 import tempfile
 import time
 import unittest
+from xml.sax.saxutils import escape
 
 import traodoi as core
 from traodoi_bridge import RuntimePaths, bind_session, read_mapping, touch_app, write_mapping_atomic
@@ -58,7 +59,7 @@ class LaunchDispatchTests(unittest.TestCase):
             {'type':'response_item', 'payload':dict(type='function_call_output',
                 name='create_thread', namespace='codex_app', output='<codex_delegation>\n'
                 '<source_thread_id>'+parent+'</source_thread_id>\n<input>'+
-                read_mapping(claim['bootstrap_file'])['text']+'</input>\n</codex_delegation>')}]
+                escape(read_mapping(claim['bootstrap_file'])['text'])+'</input>\n</codex_delegation>')}]
         target.write_text(''.join(json.dumps(row, ensure_ascii=False)+'\n' for row in rows), encoding='utf-8')
         return home
 
