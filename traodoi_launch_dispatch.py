@@ -42,10 +42,10 @@ class LaunchDispatcher:
             self.owner._check(request)
         return request
 
-    def _current(self, project, request_id):
+    def _current(self, project, request_id, *, check=True):
         record = self.manager._current(project, request_id)
         self.manager._check_snapshot(project, record)
-        self._request(record)
+        self._request(record,check=check)
         if record['status']=='publishing':
             raise ValueError('Đang đối chiếu công bố việc; không đổi kết quả gửi phiên.')
         return record
@@ -277,7 +277,9 @@ class LaunchDispatcher:
 
     def collect(self, project, request_id, *, codex_home=None, claude_home=None):
         with _project_state_transaction(self.paths, project):
-            record = self._current(project, request_id)
+            # Collection is identity-only. Claim and final publication still do
+            # the complete owner/control/attachment validation at their boundary.
+            record = self._current(project, request_id,check=False)
             for agent in list(record['agents']):
                 item = record['agents'][agent]
                 dispatch = self._dispatch(record, agent, item)
@@ -383,12 +385,17 @@ class DesktopLaunchWorkflow:
     def _notify(self,req):
         from traodoi_bridge import _project_state_transaction
         with _project_state_transaction(self.paths,req['project']):
-            record=self._validate(req)
+            record=self._validate(req,check=False)
+            self.manager._check_snapshot(req['project'],record)
             for agent,item in record['agents'].items():
                 if item['status']=='pending' and not record['previous'][agent+'_session']:
                     record=self.manager.fail(req['project'],req['action_id'],agent,item['attempt_id'],
                         'Chưa có phiên '+agent+' Desktop kết nối để nhận yêu cầu; chưa gọi mở/gửi.')
-        self.notifier(req['project'])
+            codex=record['agents'].get('codex',{})
+            notify=(codex.get('status')=='pending' and codex.get('dispatch') is None
+                    and codex.get('notification') is None)
+        if notify:
+            self.notifier(req['project'])
 
     def _progress(self,req,record):
         status='preparing' if record['status']=='pending' else record['status']

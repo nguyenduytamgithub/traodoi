@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 import test_launch_dispatch as fixtures
 from traodoi_bridge import read_mapping, write_mapping_atomic
@@ -30,6 +31,26 @@ class LaunchWorkflowTests(unittest.TestCase):
         self.assertEqual('preparing',self.workflow().poll(self.req)['status'])
         self.assertEqual('cancelled',flow.cancel(self.req)['status'])
         self.assertIsNone(flow.pending(self.project))
+        self.assertEqual('old-work',read_mapping(self.paths.app_file(self.project))['channel'])
+
+    def test_claimed_pending_poll_does_not_rehash_owner_attachments_or_notify_again(self):
+        flow=self.workflow()
+        flow.start(self.req,confirmation=self.req['confirmation'])
+        self.claim('claude');self.claim('codex')
+        with patch('traodoi_attachments.validate_attachments') as validate,patch.object(flow,'notifier') as notify:
+            self.assertEqual('preparing',flow.poll(self.req)['status'])
+        validate.assert_not_called()
+        notify.assert_not_called()
+
+    def test_publication_still_revalidates_attachments_after_cheap_pending_poll(self):
+        flow=self.workflow()
+        self.req=self.owner.prepare(str(self.project),None,'new',body='Check again',launch_mode='codex')
+        flow.start(self.req,confirmation=self.req['confirmation'])
+        claim=self.claim();home=self.native(claim);self.ready(claim)
+        with patch('traodoi_attachments.validate_attachments',side_effect=ValueError('Attachment changed')) as validate:
+            answer=flow.poll(self.req,codex_home=home)
+        self.assertEqual('rejected',answer['status'])
+        validate.assert_called()
         self.assertEqual('old-work',read_mapping(self.paths.app_file(self.project))['channel'])
 
     def test_local_gui_resume_cannot_publish_a_telegram_request_without_its_account_checks(self):
