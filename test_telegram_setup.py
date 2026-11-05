@@ -188,6 +188,7 @@ class TelegramSetupTests(unittest.TestCase):
         app = Path(self.temp.name) / 'installed-source'
         app.mkdir()
         for name in install.RUNTIME_FILES:
+            (app / name).parent.mkdir(parents=True, exist_ok=True)  # vendor/tkdnd/...
             shutil.copy2(Path(core.__file__).parent / name, app / name)
         result = subprocess.run([sys.executable, '-B', str(app / 'traodoi.py'),
             '--home', str(self.store.home), 'telegram-worker'], cwd=app,
