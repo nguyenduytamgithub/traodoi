@@ -1,0 +1,2 @@
+# Vendored third-party bytes are pinned by SHA256 (traodoi_drop.PINNED_SHA256): never convert line endings.
+vendor/tkdnd/** -text
