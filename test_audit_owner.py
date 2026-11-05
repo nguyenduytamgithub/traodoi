@@ -28,6 +28,17 @@ class AuditOwnerTests(unittest.TestCase):
         self.assertNotIn('audit_level',self.events()[-1])
         self.assertIsNone(audit_state(self.events(),'discussion'))
 
+    def test_existing_owner_Stop_discussion_control_preserves_CHOT_execution(self):
+        decision=self.prepare('decision',body='Continue assigned execution',audit_level='N',assignee='Codex')
+        self.owner.execute(decision,confirmation=decision['confirmation'])
+        self.owner.execute(self.prepare('discussion',body='Independent Discussion',audit_level=2))
+        self.assertEqual('saved',self.owner.execute(self.prepare('allow',on=False))['status'])
+        self.assertEqual('stopped',audit_state(self.events(),'discussion')['phase'])
+        self.assertEqual('execution',audit_state(self.events(),'review')['phase'])
+        self.assertEqual('execution',iterative_pending(self.events(),'codex')['role'])
+        self.assertEqual('saved',self.owner.execute(self.prepare('allow',on=True))['status'])
+        self.assertEqual('stopped',audit_state(self.events(),'discussion')['phase'])
+
     def test_only_real_discussion_or_assigned_decision_accepts_deep_level(self):
         for level in (0,4,True,'infinite'):
             with self.subTest(level=level),self.assertRaises(ValueError):

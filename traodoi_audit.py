@@ -206,9 +206,13 @@ def audit_state(events,kind):
         if not isinstance(event,dict):continue
         event_kind=event.get('kind')
         if event_kind in ('message','decision'):index+=1
-        if event_kind=='meta_update' and 'status' in event:
-            closed=event['status']=='closed'
-            if closed and state:state['phase']='cancelled'
+        if event_kind=='meta_update':
+            if 'status' in event:
+                closed=event['status']=='closed'
+                if closed and state:state['phase']='cancelled'
+            if (not closed and state and kind=='discussion' and event.get('debate_allowed') is False
+                    and state['phase'] not in ('cancelled','stopped','needs_user','complete','exhausted','artifact_changed')):
+                state.update(phase='stopped',audit_stopped=True,trigger=event)
             continue
         if event.get('from')=='user' and event_kind in ('message','decision'):
             discussion=event_kind=='message' and event.get('owner_intent')=='discussion'

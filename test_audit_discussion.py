@@ -78,6 +78,8 @@ class AuditDiscussionTests(unittest.TestCase):
             task,fields,output=self.packet(agent)
             self.submit(fields,'TRAODOI_AUDIT_CONFIRM_ACCEPTED')
         self.assertEqual('complete',audit_state(self.events(),'discussion')['phase'])
+        self.owner.execute(self.owner.prepare(str(self.project),'test','allow',on=False))
+        self.assertEqual('complete',audit_state(self.events(),'discussion')['phase'])
 
     def test_candidate_change_invalidates_old_confirmation_and_reopens_both_comparison_keys(self):
         self.findings('claude');self.findings('codex')
