@@ -13,7 +13,7 @@ import re
 import secrets
 from types import SimpleNamespace
 
-from traodoi_bridge import canonical_project, read_mapping, write_mapping_atomic
+from traodoi_bridge import canonical_project, read_mapping, write_mapping_atomic, InvalidStateError
 from traodoi_suffixes import append_suffix, load_setting
 
 PLANS = ('Codex', 'Claude', 'Kết hợp cả hai', 'Tôi tự quyết')
@@ -221,7 +221,15 @@ class OwnerActions:
         if req['action'] == 'autonomy':
             return None
         events = self.core._read_events(req['thread']) or []
+        if not events:
+            return None
         action = req['action']
+        if action == 'new' and req['payload'].get('launch_mode', 'current') != 'current':
+            from traodoi_bridge import RuntimePaths
+            from traodoi_launch import LaunchManager
+            launch = LaunchManager(RuntimePaths(Path(self.core.BUS))).read(req['project'], req['action_id'])
+            if launch.get('status') != 'published' or launch.get('owner_action_hash') != req['fingerprint']:
+                return None
         if action in ('new', 'reopen'):
             target = Path(self.core._thread_path(req['thread'])).resolve()
             for recovery in Path(self.core.BUS).glob('replacement-recovery-*.json'):
@@ -252,7 +260,38 @@ class OwnerActions:
                             event_index=index, message='Đã lưu vào công việc.')
         return None
 
-    def execute(self, req, *, confirmation=None):
+    def publish_launch(self, req, *, confirmation=None):
+        if req.get('action') != 'new' or req.get('payload', {}).get('launch_mode', 'current') == 'current':
+            return dict(status='rejected', message='Không phải yêu cầu mở phiên Desktop mới.')
+        return self.execute(req, confirmation=confirmation, _publish_launch=True)
+
+    def retry_launch_publication(self, req, *, confirmation=None):
+        """Explicit owner retry after a saved rollback proof; never launch again."""
+        base = dict(action_id=req.get('action_id'),thread=req.get('thread'))
+        def result(status,message): return dict(base,status=status,message=message)
+        if (req.get('action') != 'new' or req.get('payload',{}).get('launch_mode','current') == 'current'
+                or req.get('fingerprint') != self._fingerprint(req)):
+            return result('rejected','Không phải yêu cầu mở phiên đã khóa.')
+        if not secrets.compare_digest(str(confirmation or ''),str(req.get('confirmation',''))):
+            return result('needs_confirmation','Xác nhận thử lưu lại; các phiên sẵn sàng được giữ nguyên.')
+        journal = Path(self.core.BUS)/'owner_actions'/(digest(req['action_id'])+'.json')
+        with self.core._history_write_lock('owner-action:'+req['action_id']):
+            try:
+                saved = read_mapping(journal)
+                if saved.get('fingerprint') != req['fingerprint'] or saved.get('state') != 'rolled_back':
+                    return result('rejected','Chưa có bằng chứng hoàn tác; không tự gửi/lưu lại.')
+                self._check(req)
+                staged = self._stage_launch(req)
+                if staged['status'] != 'ready':
+                    return staged
+                journal.unlink()
+            except (ValueError,SystemExit,InvalidStateError) as error:
+                return result('rejected',str(error))
+            except OSError:
+                return result('uncertain','Không đối chiếu được lần lưu cũ; chưa thử lại.')
+        return self.publish_launch(req,confirmation=confirmation)
+
+    def execute(self, req, *, confirmation=None, _publish_launch=False):
         base = dict(action_id=req.get('action_id'), thread=req.get('thread'))
         def result(status, message):
             return dict(base, status=status, message=message)
@@ -266,6 +305,14 @@ class OwnerActions:
                 old = read_mapping(journal)
                 if old and old.get('fingerprint') != req['fingerprint']:
                     return result('rejected', 'Mã thao tác đã dùng với nội dung khác.')
+                if _publish_launch:
+                    recovered = self.core.recover_launch_replacement(req)
+                    if recovered and recovered['status'] == 'uncertain':
+                        return result('uncertain',recovered['message'])
+                    if recovered and recovered['status'] == 'rolled_back':
+                        answer = result('rejected','Đã phục hồi việc/kết nối cũ; giữ nháp và xác nhận lại trước khi thử lưu.')
+                        write_mapping_atomic(journal,{'fingerprint':req['fingerprint'],'state':'rolled_back','result':answer})
+                        return answer
                 receipt = self._receipt(req)
                 if receipt:
                     return receipt
@@ -273,8 +320,10 @@ class OwnerActions:
                     return old.get('result') or result('uncertain', 'Thao tác trước chưa có biên nhận; cần đối chiếu, không tự gửi lại.')
                 self._check(req)
                 if req['action'] == 'new' and req['payload'].get('launch_mode', 'current') != 'current':
-                    return self._stage_launch(req)
-            except (ValueError, SystemExit) as exc:
+                    staged = self._stage_launch(req)
+                    if not _publish_launch or staged['status'] != 'ready':
+                        return staged
+            except (ValueError, SystemExit, InvalidStateError) as exc:
                 return result('rejected', str(exc))
             except OSError:
                 return result('uncertain', 'Không đọc được trạng thái thao tác; chưa gửi lại.')
@@ -282,7 +331,7 @@ class OwnerActions:
             token = _STAMP.set({'owner_action_id': req['action_id'], 'owner_action_hash': req['fingerprint']})
             try:
                 with redirect_stdout(io.StringIO()):
-                    applied = self._apply(req)
+                    applied = self._apply(req, launch=True) if _publish_launch else self._apply(req)
                 answer = applied or self._receipt(req) or result('uncertain', 'Chưa tìm được biên nhận lưu; cần đối chiếu.')
             except (OSError, ValueError, SystemExit) as exc:
                 try:
@@ -299,7 +348,7 @@ class OwnerActions:
                 pass  # The actual event receipt remains authoritative.
             return answer
 
-    def _apply(self, req):
+    def _apply(self, req, *, launch=False):
         c, p, action = self.core, req['payload'], req['action']
         args = SimpleNamespace(thread=req['thread'], by='user', sender='user', file=None,
                                attachments=p.get('attachments', []),
@@ -323,6 +372,8 @@ class OwnerActions:
             args.max_rounds = args.decider = None
             args.debate, args.project, args.from_gui = False, req['project'], True
             args.discussion = p['discussion']
+            if launch:
+                args._launch = dict(request_id=req['action_id'], owner_action_hash=req['fingerprint'])
             c.cmd_new(args, replacing=req['replacing'])
         elif action == 'reopen':
             c.cmd_reopen(args, replacing=req['replacing'])

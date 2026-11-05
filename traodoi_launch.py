@@ -4,17 +4,19 @@ Preparation never publishes work or transfers a binding. The caller must still
 validate native Desktop identity and commit the owner action separately.
 """
 import hashlib
+import copy
 import math
 import re
 import secrets
 import time
 
 from traodoi_bridge import (InvalidStateError, _app_live, _project,
-    _project_state_transaction, _read_app, read_mapping, write_mapping_atomic)
+    _project_state_transaction, _read_app, _read_bindings, _remember_binding,
+    _state_transaction, read_mapping, write_mapping_atomic)
 
 
 _AGENTS = {'claude', 'codex'}
-_OPEN = {'pending', 'ready', 'failed', 'uncertain'}
+_OPEN = {'pending', 'ready', 'failed', 'uncertain', 'publishing'}
 
 
 def _identifier(value):
@@ -72,7 +74,7 @@ class LaunchManager:
             and isinstance(record.get('agents'), dict) and bool(record['agents'])
             and not set(record['agents']) - _AGENTS
             and isinstance(record.get('status'), str)
-            and record.get('status') in _OPEN | {'cancelled'})
+            and record.get('status') in _OPEN | {'cancelled', 'published'})
         if valid:
             ready_sessions = set()
             for item in record['agents'].values():
@@ -93,7 +95,12 @@ class LaunchManager:
                         valid = False
                         break
                     ready_sessions.add(session)
-            if valid and record['status'] != 'cancelled' and record['status'] != _status(record['agents']):
+            if valid and record['status'] in {'publishing', 'published'}:
+                valid = _status(record['agents']) == 'ready'
+                if valid and record['status'] == 'published':
+                    valid = (type(record.get('published_binding_revision')) is int
+                             and record['published_binding_revision'] == record['binding_revision']+1)
+            elif valid and record['status'] != 'cancelled' and record['status'] != _status(record['agents']):
                 valid = False
         if not valid:
             raise InvalidStateError(f'Dữ liệu chuẩn bị phiên Desktop không hợp lệ: {self.request_file(project, request_id)}')
@@ -185,7 +192,7 @@ class LaunchManager:
         return item
 
     def _save(self, project, record):
-        if record['status'] != 'cancelled':
+        if record['status'] not in {'cancelled', 'publishing', 'published'}:
             record['status'] = _status(record['agents'])
         write_mapping_atomic(self.request_file(project, record['request_id']), record)
         return record
@@ -242,6 +249,8 @@ class LaunchManager:
             record = self._read(project)
             if not record or record['request_id'] != request_id:
                 raise ValueError('Yêu cầu không còn hiện hành.')
+            if record['status'] in {'publishing', 'published'}:
+                raise ValueError('Đang/đã công bố việc; không hủy như một yêu cầu chuẩn bị.')
             record['status'] = 'cancelled'
             return self._save(project, record)
 
@@ -260,3 +269,119 @@ def binding_reserved(paths, project):
     """Caller holds the project transaction; corruption must fail closed."""
     record = LaunchManager(paths)._read(project)
     return bool(record and record['status'] in _OPEN)
+
+
+class LaunchPublication:
+    """Called only inside the existing project/work/history transaction."""
+    def __init__(self, paths, project, request_id, owner_action_hash):
+        self.paths, self.project = paths, str(_project(project))
+        self.manager = LaunchManager(paths)
+        self.before_request = self.manager.require_ready(self.project, request_id,
+            owner_action_hash=owner_action_hash)
+        self.record = copy.deepcopy(self.before_request)
+        self.before_app = _read_app(paths, self.project)
+        self.before_binding = _read_bindings(paths)['projects'].get(self.project)
+        if self.before_binding != {key:self.before_app.get(key) for key in ('claude_session','codex_session')}:
+            raise ValueError('Kết nối đang dùng và kết nối nhớ không khớp; cần đối chiếu.')
+        self.after_app = dict(self.before_app, channel=self.record['work_id'],
+                              binding_revision=self.record['binding_revision']+1)
+        self.after_app.pop('incident_pending', None)
+        for agent, receipt in self.record['agents'].items():
+            self.after_app[agent+'_session'] = receipt['session']
+        self.started = False
+
+    def snapshot(self):
+        return dict(request=copy.deepcopy(self.before_request), before_app=self.before_app,
+                    after_app=self.after_app, before_binding=self.before_binding)
+
+    @classmethod
+    def from_snapshot(cls, paths, project, saved):
+        """Reconstruct only the exact immutable request left by this transaction."""
+        if not isinstance(saved, dict) or set(saved) != {'request','before_app','after_app','before_binding'}:
+            raise ValueError('Nhật ký chuyển phiên hỏng; không phục hồi bằng suy đoán.')
+        obj = cls.__new__(cls)
+        obj.paths, obj.project, obj.manager = paths, str(_project(project)), LaunchManager(paths)
+        request = saved['request']
+        if not isinstance(request, dict):
+            raise ValueError('Thiếu yêu cầu mở phiên trong nhật ký.')
+        obj.before_request = obj.manager._validate(request, obj.project, request.get('request_id'))
+        if request['status'] != 'ready':
+            raise ValueError('Nhật ký không xuất phát từ các phiên đã sẵn sàng.')
+        obj.record = obj.manager._read(obj.project,request['request_id'])
+        expected = dict(request, status=obj.record.get('status'))
+        if expected['status'] == 'published':
+            expected['published_binding_revision'] = request['binding_revision']+1
+        if obj.record != expected or expected['status'] not in {'ready','publishing','published'}:
+            raise ValueError('Yêu cầu đã đổi sau khi ngắt giao dịch; không ghi đè.')
+        if expected['status'] != 'published' and obj.manager._read(obj.project).get('request_id') != request['request_id']:
+            raise ValueError('Đã có reservation khác; không phục hồi yêu cầu mở cũ.')
+        obj.before_app, obj.after_app, obj.before_binding = (
+            saved['before_app'], saved['after_app'], saved['before_binding'])
+        if (not isinstance(obj.before_app, dict) or not isinstance(obj.after_app, dict)
+                or obj.before_app.get('project') != obj.project
+                or obj.before_app.get('binding_revision',0) != request['binding_revision']
+                or any(obj.before_app.get(key) != value for key,value in request['previous'].items())
+                or obj.before_binding != {key:obj.before_app.get(key) for key in ('claude_session','codex_session')}):
+            raise ValueError('Snapshot kết nối trước giao dịch không khớp yêu cầu.')
+        after = dict(obj.before_app, channel=request['work_id'], binding_revision=request['binding_revision']+1)
+        after.pop('incident_pending',None)
+        for agent,item in request['agents'].items():
+            after[agent+'_session'] = item['session']
+        if after != obj.after_app:
+            raise ValueError('Snapshot kết nối sau giao dịch không khớp biên nhận.')
+        obj.started = True
+        return obj
+
+    def begin(self):
+        self.started = True
+        self.record['status'] = 'publishing'
+        self.manager._save(self.project, self.record)
+
+    def commit(self):
+        self.manager._check_snapshot(self.project, self.record)
+        _remember_binding(self.paths, self.project, self.after_app['claude_session'],
+                          self.after_app['codex_session'], select=False)
+        # One atomic project file replaces the channel and both selected owners.
+        write_mapping_atomic(self.paths.app_file(self.project), self.after_app)
+        self.record.update(status='published',
+                           published_binding_revision=self.after_app['binding_revision'])
+        self.manager._save(self.project, self.record)
+
+    def rollback(self, *, preserve_liveness=False):
+        if not self.started:
+            return
+        current = _read_app(self.paths, self.project)
+        keys = ('channel', 'claude_session', 'codex_session', 'binding_revision')
+        if not any(all(current.get(key, 0 if key == 'binding_revision' else None)
+                       == expected.get(key, 0 if key == 'binding_revision' else None)
+                       for key in keys) for expected in (self.before_app, self.after_app)):
+            raise OSError('Kết nối đã đổi ngoài giao dịch; giữ nhật ký phục hồi, không ghi đè.')
+        restored = dict(self.before_app)
+        if preserve_liveness:
+            restored.update({key:current[key] for key in ('pid','heartbeat_at')})
+        write_mapping_atomic(self.paths.app_file(self.project), restored)
+        with _state_transaction(self.paths, 'bindings'):
+            bindings = _read_bindings(self.paths)
+            desired = {key:self.after_app[key] for key in ('claude_session','codex_session')}
+            if bindings['projects'].get(self.project) not in (self.before_binding, desired):
+                raise OSError('Kết nối nhớ đã đổi; không ghi đè phần của bên khác.')
+            if self.before_binding is None:
+                bindings['projects'].pop(self.project, None)
+            else:
+                bindings['projects'][self.project] = self.before_binding
+            # Keep every other project and the current last_project selection.
+            write_mapping_atomic(self.paths.bindings_file, bindings)
+        self.manager._save(self.project, copy.deepcopy(self.before_request))
+
+    def finish_recovery(self):
+        with _state_transaction(self.paths,'bindings'):
+            bindings = _read_bindings(self.paths)
+            desired = {key:self.after_app[key] for key in ('claude_session','codex_session')}
+            current = bindings['projects'].get(self.project)
+            if current not in (self.before_binding,desired):
+                raise ValueError('Kết nối nhớ đã đổi; giữ nguyên để đối chiếu.')
+            if current != desired:
+                bindings['projects'][self.project] = desired
+                write_mapping_atomic(self.paths.bindings_file,bindings)
+        self.record.update(status='published',published_binding_revision=self.after_app['binding_revision'])
+        self.manager._save(self.project,self.record)

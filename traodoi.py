@@ -1244,14 +1244,14 @@ def _require_operator(args):
 
 
 @contextmanager
-def _replace_active_work(project, target_id, replacing=(), *, new=False, check=None):
+def _replace_active_work(project, target_id, replacing=(), *, new=False, check=None, launch=None):
     """Undo only this operation's append-only tails while all writers are excluded.
 
     Lock order is project, then sorted thread paths. This is handled-failure
     rollback, not crash atomicity. Ordinary close/reopen still cancels review.
     """
     project = canonical_project(project)
-    from traodoi_bridge import _project_state_transaction
+    from traodoi_bridge import _project_state_transaction, write_mapping_atomic
     with _history_write_lock("project-work:" + project), _project_state_transaction(RuntimePaths(Path(BUS)), project), ExitStack() as stack:
         active = active_thread_ids(project, exclude=None if new else target_id)
         if set(active) - set(replacing):
@@ -1280,6 +1280,12 @@ def _replace_active_work(project, target_id, replacing=(), *, new=False, check=N
                 return
         if check is not None:
             check()
+        publication = None
+        if launch is not None:
+            if not new:
+                raise ValueError('Chuyển phiên Desktop chỉ dành cho việc mới.')
+            from traodoi_launch import LaunchPublication
+            publication = LaunchPublication(RuntimePaths(Path(BUS)), project, **launch)
         # Handles and recovery offsets are prepared before changing any history.
         # No cooperating writer can append until commit or rollback is complete.
         originals = {}
@@ -1291,9 +1297,13 @@ def _replace_active_work(project, target_id, replacing=(), *, new=False, check=N
         fd, recovery = tempfile.mkstemp(prefix="replacement-recovery-", suffix=".json", dir=BUS)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as record:
-                json.dump({"project": project, "target": str(target), "new": new,
-                    "original_sizes": {str(paths[item]): size for item, (_, size) in originals.items()}},
-                    record, ensure_ascii=False)
+                recovery_data = {"project": project, "target": str(target), "new": new,
+                    "original_sizes": {str(paths[item]): size for item, (_, size) in originals.items()}}
+                if publication:
+                    recovery_data['launch'] = publication.snapshot()
+                    recovery_data['original_sha256'] = {str(paths[item]):
+                        hashlib.sha256(paths[item].read_bytes()).hexdigest() for item in originals}
+                json.dump(recovery_data, record, ensure_ascii=False)
                 record.flush()
                 os.fsync(record.fileno())
         except BaseException:
@@ -1303,15 +1313,33 @@ def _replace_active_work(project, target_id, replacing=(), *, new=False, check=N
         owned_new = False
         keep_recovery = False
         try:
+            if publication:
+                publication.begin()
             if new:
                 # Ownership is established exclusively, never inferred from preflight.
                 with target.open("xb"):
                     owned_new = True
+                if publication:
+                    recovery_data['owned_new'] = True
+                    write_mapping_atomic(recovery,recovery_data)
             for item in active:
                 _close_work(argparse.Namespace(thread=item, by="user"))
             yield state
+            if publication:
+                payload = target.read_bytes()
+                recovery_data['new_prefix'] = dict(size=len(payload), sha256=hashlib.sha256(payload).hexdigest())
+                write_mapping_atomic(recovery, recovery_data)
+                publication.commit()
         except BaseException as original_error:
             failures = []
+            if publication:
+                try:
+                    publication.rollback()
+                except (OSError, ValueError) as error:
+                    # A possibly published app must never point to truncated work.
+                    keep_recovery = True
+                    raise OSError(f'{original_error}; không hoàn tác kết nối: {error}. '
+                                  f'Giữ thông tin phục hồi tại {recovery}') from original_error
             for item, (handle, size) in originals.items():
                 try:
                     handle.truncate(size)
@@ -1340,6 +1368,91 @@ def _replace_active_work(project, target_id, replacing=(), *, new=False, check=N
                 except OSError: pass
 
 
+def recover_launch_replacement(req):
+    """Reconcile a known launch journal; never replay a user event or native send."""
+    from traodoi_bridge import _project_state_transaction, _read_app, read_mapping, InvalidStateError
+    from traodoi_launch import LaunchPublication
+    project = canonical_project(req['project'])
+    expected_paths = {str(Path(_thread_path(item))):item for item in req.get('replacing',[])}
+    target = Path(_thread_path(req['thread']))
+    paths = RuntimePaths(Path(BUS))
+    with _history_write_lock('project-work:'+project), _project_state_transaction(paths,project), ExitStack() as stack:
+        candidates = []
+        try:
+            for file in Path(BUS).glob('replacement-recovery-*.json'):
+                data = read_mapping(file)
+                launch = data.get('launch')
+                if (isinstance(launch,dict) and isinstance(launch.get('request'),dict)
+                        and launch['request'].get('request_id') == req['action_id']):
+                    candidates.append((file,data))
+            if not candidates:
+                return None
+            if len(candidates) != 1:
+                raise ValueError('Có nhiều nhật ký chuyển phiên; cần đối chiếu.')
+            file,data = candidates[0]
+            if (data.get('project') != project or data.get('target') != str(target)
+                    or data.get('new') is not True or data.get('original_sizes',{}).keys() != expected_paths.keys()
+                    or data.get('original_sha256',{}).keys() != expected_paths.keys()):
+                raise ValueError('Nhật ký không khớp tập công việc đã xác nhận.')
+            publication = LaunchPublication.from_snapshot(paths,project,data['launch'])
+            if (publication.before_request['owner_action_hash'] != req['fingerprint']
+                    or publication.before_request['work_id'] != req['thread']):
+                raise ValueError('Nhật ký thuộc nội dung thao tác khác.')
+            all_paths = [Path(value) for value in expected_paths] + [target]
+            if any(value.is_symlink() or value.resolve().parent != Path(THREADS).resolve() for value in all_paths):
+                raise ValueError('Đường dẫn lịch sử phục hồi không hợp lệ.')
+            for item in sorted([*req.get('replacing',[]),req['thread']],
+                    key=lambda item:os.path.normcase(str(Path(_thread_path(item)).resolve()))):
+                stack.enter_context(_thread_write_transaction(item))
+            app = _read_app(paths,project)
+            keys = ('channel','claude_session','codex_session','binding_revision')
+            matches = lambda expected:all(app.get(key,0 if key=='binding_revision' else None)
+                == expected.get(key,0 if key=='binding_revision' else None) for key in keys)
+            payload = target.read_bytes() if target.exists() else None
+            if matches(publication.after_app) or publication.record['status'] == 'published':
+                prefix = data.get('new_prefix',{})
+                size = prefix.get('size')
+                if (type(size) is not int or size <= 0 or payload is None or len(payload) < size
+                        or hashlib.sha256(payload[:size]).hexdigest() != prefix.get('sha256')):
+                    raise ValueError('Thiếu prefix công việc đã commit; không suy từ kết nối mới.')
+                if publication.record['status'] != 'published':
+                    publication.finish_recovery()
+                file.unlink()
+                return {'status':'committed'}
+            if not matches(publication.before_app):
+                raise ValueError('Kết nối đã đổi ngoài giao dịch; không tự phục hồi.')
+            def own_tail(raw):
+                rows = [json.loads(line) for line in raw.splitlines() if line.strip()]
+                return all(isinstance(row,dict) and row.get('owner_action_id')==req['action_id']
+                    and row.get('owner_action_hash')==req['fingerprint'] for row in rows)
+            originals = []
+            for value in expected_paths:
+                history = Path(value)
+                raw = history.read_bytes()
+                size = data['original_sizes'][value]
+                if (type(size) is not int or size < 0 or len(raw)<size
+                        or hashlib.sha256(raw[:size]).hexdigest()!=data['original_sha256'][value]
+                        or not own_tail(raw[size:])):
+                    raise ValueError('Lịch sử cũ đã đổi ngoài giao dịch; không cắt dữ liệu.')
+                originals.append((history,size))
+            if payload is not None and (not data.get('owned_new') or not own_tail(payload)):
+                raise ValueError('Việc mới có dữ liệu ngoài thao tác; không xóa.')
+            # Open all needed handles before changing any surviving history.
+            handles = [(stack.enter_context(history.open('r+b')),size) for history,size in originals]
+            publication.rollback(preserve_liveness=True)
+            for handle,size in handles:
+                handle.truncate(size);handle.flush();os.fsync(handle.fileno())
+            if payload is not None:
+                target.unlink()
+            file.unlink()
+            return {'status':'rolled_back'}
+        except (OSError,ValueError,TypeError,KeyError,AttributeError,InvalidStateError) as error:
+            return {'status':'uncertain','message':str(error)}
+        finally:
+            for item in [*req.get('replacing',[]),req['thread']]:
+                _EVENTS_CACHE.pop(item,None)
+
+
 def cmd_new(args, *, replacing=()):
     if not getattr(args, "from_gui", False):
         raise SystemExit("Chỉ chủ dự án được tạo việc bằng nút VIỆC MỚI trong GUI.")
@@ -1366,7 +1479,8 @@ def cmd_new(args, *, replacing=()):
     }
     attachment_fields = _attachment_fields(args)
     with _replace_active_work(project, thread_id, replacing, new=True,
-                              check=getattr(args, '_owner_guard', None)):
+                              check=getattr(args, '_owner_guard', None),
+                              launch=getattr(args, '_launch', None)):
         if args.sender == "user":
             from traodoi_autonomy import resume_policy
             resume_policy(BUS, project)

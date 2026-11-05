@@ -130,6 +130,14 @@ class OwnerLaunchTests(unittest.TestCase):
         self.assertEqual('rejected', self.execute(req)['status'])
         self.assertEqual(before, self.snapshot())
 
+    def test_damaged_reservation_is_rejected_without_an_uncaught_adapter_error(self):
+        req=self.prepare()
+        self.execute(req)
+        write_mapping_atomic(self.manager.request_file(self.project,req['action_id']),{'version':1})
+        before=self.snapshot()
+        self.assertEqual('rejected',self.execute(req)['status'])
+        self.assertEqual(before,self.snapshot())
+
 
 if __name__ == '__main__':
     unittest.main()
