@@ -174,19 +174,20 @@ class ViewScrollTests(unittest.TestCase):
         self.assertEqual(0.0, seen['after_user_scroll'])
         self.assertLess(seen['later'], 0.2, 'the reader was pulled back to the end')
 
-    def test_smaller_reading_area_reported_before_the_resize_handler_stays_at_the_end(self):
-        # The macOS order: the smaller view is reported (not at the end any more) before the
-        # deferred handler runs. The reader did not scroll, so the view returns to the end.
-        # Tk 8.6 on Windows keeps the end on a real window/pane resize, so a larger pady
-        # stands in for it: Tk moves the top line down but leaves the view short of the end.
-        # With that pady, see("end") itself stops short of 1.0 on Tk 9 (Codex, macOS), so
-        # "back at the end" means: exactly where see("end") puts this view in this Tk.
-        def shrink_view(root, text):
-            text.configure(pady=text.winfo_height() // 3)
+    def test_view_pushed_off_the_end_before_the_resize_handler_returns_to_the_end(self):
+        # The macOS order: Tk reports "not at the end any more" before the deferred resize
+        # handler runs, though the reader did not scroll; the view must return to the end.
+        # Tk re-lays out a view that is at the end (resize, pady, font) by keeping the end,
+        # or (pady on Tk 9) exactly where see("end") would put it, so that cannot set this
+        # up everywhere. Lines inserted below the view do: Tk never follows inserted text.
+        def push_off_end(root, text):
+            text.configure(state='normal')
+            text.insert('conv_footer', ''.join(f'Dòng thêm {line}\n' for line in range(20)))
+            text.configure(state='disabled')
             root.update_idletasks()           # yscrollcommand now reports "not at the end"
-            shrunk = text.yview()[1]
+            pushed = text.yview()[1]
             text.master.event_generate('<Configure>')
-            return {'shrunk': shrunk}
+            return {'pushed': pushed}
 
         def look(root, text):
             later = text.yview()
@@ -196,11 +197,11 @@ class ViewScrollTests(unittest.TestCase):
 
         seen = self.drive([
             (900, lambda _root, text: {'settled': text.yview()[1]}),
-            (0, shrink_view),
+            (0, push_off_end),
             (400, look),
         ])
         self.assertGreaterEqual(seen['settled'], 0.999)
-        self.assertLess(seen['shrunk'], seen['see_end'][1], 'setup did not move the view off the end')
+        self.assertLess(seen['pushed'], seen['see_end'][1] - 0.001, 'setup did not move the view off the end')
         for got, end in zip(seen['later'], seen['see_end']):
             self.assertAlmostEqual(got, end, delta=0.001, msg='a reader at the end lost the latest message')
 
