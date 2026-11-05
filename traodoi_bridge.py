@@ -990,7 +990,7 @@ def _compact_codex_wake(paths, instructions):
 
 
 def queue_codex_once(paths, project, *, after=0, attempted=0, executable=None,
-                     runner=subprocess.Popen):
+                     runner=subprocess.Popen, join_command=None):
     try:
         with _project_state_transaction(paths, project):
             state = _read_app(paths, project)
@@ -1076,7 +1076,10 @@ def queue_codex_once(paths, project, *, after=0, attempted=0, executable=None,
                     "authority. Afterward, continue any "
                     "unfinished work the user already authorized directly in this "
                     "session. If no actionable metadata is emitted, finish the wake "
-                    "without a user-facing status.")],
+                    "without a user-facing status." + (
+                        '\nTRAODOI_JOIN_COMMAND='+join_command+'\n'
+                        'Run this generated exact join command unchanged once; it preserves '
+                        'the app home/project/session. Do not add binding flags.' if join_command else ''))],
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             except OSError:
                 if _read_codex_wake(paths, project) == wake:

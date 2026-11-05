@@ -318,6 +318,8 @@ class DesktopBridge:
         self.view_name = 'view-' + hashlib.sha256(self.project.encode()).hexdigest()[:24]
         self._thread = object()
         self.selection = secrets.token_hex(16)
+        from traodoi_launch_dispatch import DesktopLaunchWorkflow
+        self.launch=DesktopLaunchWorkflow(core)
 
     def publish(self, now=None):
         thread = self.get_thread()
@@ -352,11 +354,21 @@ class DesktopBridge:
             if (not isinstance(req, dict) or req.get('project') != self.project
                     or (req.get('action') != 'new' and req.get('thread') != thread)):
                 raise ValueError('Lệnh không thuộc dự án/công việc đang chọn.')
-            answer = OwnerActions(self.core).execute(req, confirmation=payload.get('confirmation'))
+            if req.get('payload',{}).get('launch_mode','current')!='current':
+                if req['payload'].get('launch_source')!='telegram':
+                    raise ValueError('Yêu cầu mở phiên không thuộc bản xem trước Telegram.')
+                answer=self.launch.start(req,confirmation=payload.get('confirmation'))
+            else:
+                answer = OwnerActions(self.core).execute(req, confirmation=payload.get('confirmation'))
             if answer['status'] == 'saved' and req['action'] in ('new', 'reopen'):
-                self.select_thread(req['thread'])
-                self.publish()
+                if req.get('payload',{}).get('launch_mode','current')!='current':
+                    self._select_launch_receipt(req)
+                else:
+                    self.select_thread(req['thread'])
+                    self.publish()
             return answer
+        if op in ('launch_cancel','launch_retry','launch_publish_retry'):
+            return self._launch_control(job)
         if op == 'select':
             thread = payload.get('thread')
             OwnerActions(self.core)._state(self.project, thread)
@@ -380,11 +392,100 @@ class DesktopBridge:
             raise ValueError('Thao tác Telegram không được hỗ trợ.')
         return dict(status='saved', message='Đã áp dụng trên máy tính.', thread=thread)
 
+    @staticmethod
+    def _launch_job(job):
+        req=job.get('payload',{}).get('request',{})
+        return (job.get('op')=='owner' and req.get('action')=='new'
+                and req.get('payload',{}).get('launch_mode','current')!='current')
+
+    def _launch_control(self,job):
+        payload=job['payload']
+        target=payload.get('target_job')
+        if not isinstance(target,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}',target):
+            raise ValueError('Định danh yêu cầu mở phiên không hợp lệ.')
+        original=self.store.read('job-'+target)
+        req=payload.get('request')
+        if (not self._launch_job(original) or original.get('id')!=target
+                or original.get('payload',{}).get('request')!=req
+                or req.get('project')!=self.project or req.get('fingerprint')!=OwnerActions._fingerprint(req)
+                or req.get('payload',{}).get('launch_source')!='telegram'
+                or any(original.get(key)!=job.get(key) for key in ('project','bot_id','user_id','chat_id'))):
+            raise ValueError('Lệnh không thuộc yêu cầu Desktop đã xác nhận.')
+        ident=original['id']
+        old=self.store.read('result-'+ident)
+        receipt=self.launch.owner._receipt(req)
+        if receipt:
+            answer=receipt
+        elif job['op']=='launch_cancel':
+            if self.launch.manager.request_file(self.project,req['action_id']).exists():
+                answer=self.launch.cancel(req)
+                if answer['status'] not in ('cancelled','saved'):
+                    raise ValueError(answer['message'])
+            else:
+                answer=dict(status='cancelled',message='Đã hủy trước khi mở phiên; giữ bản nháp.',thread=req['thread'])
+        elif job['op']=='launch_retry':
+            answer=self.launch.retry(req,payload.get('agent'),confirmation=payload.get('confirmation'))
+            if answer['status'] in ('rejected','needs_confirmation'):
+                raise ValueError(answer['message'])
+        else:
+            answer=self.launch.retry_publication(req,confirmation=payload.get('confirmation'))
+        if answer['status']=='saved':
+            answer={**answer,'launch_active':False,'can_retry_publication':False}
+            self._select_launch_receipt(req)
+        self.store.write('result-'+ident,{**old,'id':ident,'project':self.project,**answer})
+        return dict(status='control_applied',message='Đã cập nhật trạng thái yêu cầu mở phiên.',thread=req['thread'])
+
+    def _select_launch_receipt(self,req,*,now=None):
+        from traodoi_bridge import _project_state_transaction, _read_app
+        with _project_state_transaction(self.launch.paths,self.project):
+            app=_read_app(self.launch.paths,self.project)
+            record=self.launch.manager.read(self.project,req['action_id'])
+            if (app.get('channel')==req['thread'] and record.get('status')=='published'
+                    and app.get('binding_revision')==record.get('published_binding_revision')):
+                self.select_thread(req['thread'])
+                self.publish(now=now)
+
+    def _resume_launch(self,job,old,now):
+        req=job['payload']['request']
+        result=dict(old)
+        if (req.get('project')!=self.project or req.get('fingerprint')!=OwnerActions._fingerprint(req)
+                or req.get('payload',{}).get('launch_source')!='telegram'):
+            self.store.write('result-'+job['id'],{**result,'status':'rejected','launch_active':True,
+                'message':'Bản xem trước/dự án mở phiên đã đổi; chưa áp dụng hoặc đọc kết quả dự án khác.'})
+            return
+        try:
+            with self.store._locked('settings'):
+                # A saved event is evidence only; observing it performs no new action.
+                receipt=self.launch.owner._receipt(req)
+                if receipt:
+                    answer={**receipt,'launch_active':False,'can_retry_publication':False}
+                else:
+                    self._validate(job,now)
+                    if not self.launch.manager.request_file(self.project,req['action_id']).exists():
+                        answer=dict(status='uncertain',message='Lượt trước bị ngắt trước biên nhận chuẩn bị; không tự mở/gửi lại.')
+                    else:
+                        answer=self.launch.poll(req)
+                result.update(answer)
+                if answer['status']=='saved':
+                    self._select_launch_receipt(req,now=now)
+        except ValueError as error:
+            receipt=self.launch.owner._receipt(req)
+            if receipt:
+                result.update(receipt,launch_active=False,can_retry_publication=False)
+                self._select_launch_receipt(req,now=now)
+            else:
+                if self.launch.manager.request_file(self.project,req['action_id']).exists():
+                    self.launch.cancel(req)
+                result.update(status='rejected',message=str(error))
+        except (OSError,KeyError,TypeError,SystemExit):
+            result.update(status='uncertain',message='Chưa đối chiếu được mở phiên; không tự gửi lại, giữ bản nháp.')
+        self.store.write('result-'+job['id'],result)
+
     def process_jobs(self, now=None):
         now = time.time() if now is None else now
         self.publish(now=now)
         jobs = sorted(self.store.records('job-'),
-                      key=lambda row: (row[1].get('order', 0), row[1].get('created_at', 0), row[0]))
+                      key=lambda row: (row[1].get('op')!='launch_cancel',row[1].get('order', 0), row[1].get('created_at', 0), row[0]))
         for name, job in jobs:
             if job.get('project') != self.project:
                 continue
@@ -395,7 +496,9 @@ class DesktopBridge:
             with self.store._locked('dispatch-' + ident):
                 old = self.store.read(result_name)
                 if old:
-                    if old.get('status') == 'applying':
+                    if self._launch_job(job) and old.get('status') in ('applying','preparing','failed','uncertain','ready'):
+                        self._resume_launch(job,old,now)
+                    elif old.get('status') == 'applying':
                         self.store.write(result_name, {**old, 'status': 'uncertain',
                             'message': 'Lượt trước bị ngắt; cần đối chiếu, không tự gửi lại.'})
                     continue

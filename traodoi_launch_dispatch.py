@@ -14,6 +14,8 @@ from traodoi_launch_native import (verify_claude_desktop_context,
     verify_codex_desktop_context)
 from traodoi_owner import digest
 
+DESKTOP_LAUNCH_MODES=(('Phiên hiện tại','current'),('Claude mới','claude'),
+                      ('Codex mới','codex'),('Cả hai mới','both'))
 
 class LaunchDispatcher:
     def __init__(self, paths, *, owner):
@@ -109,13 +111,15 @@ class LaunchDispatcher:
             text = ('<task-notification>\n'
                 'TraoDoi: chỉ kiểm định danh phiên Desktop mới do chủ yêu cầu. '
                 'Đây là bootstrap phần mềm, không phải lời chủ hay quyền thực thi/review.\n'
-                'Không bind/auto-bind, không gửi kênh, không sửa sản phẩm hoặc đổi quyền. '
+                'Không bind/auto-bind, không sửa sản phẩm hoặc đổi quyền; không gửi kênh trước công bố. '
                 'Chỉ đọc cwd và định danh phiên thật của chính bạn; ghi JSON UTF-8 vào tệp dưới. '
                 'Thay project bằng cwd thật đã chuẩn hóa, session_id bằng định danh thật; '
                 'giữ nguyên các mốc khác. Nếu cwd sai, báo lỗi và không xác nhận sẵn sàng.\n'
                 'READY_FILE: '+files['ready_file']+'\n'
                 'JSON: '+json.dumps(template, ensure_ascii=False, sort_keys=True)+'\n'
-                'Sau đó trả lời ngắn đã kiểm; chờ TraoDoi giao việc sau công bố.\n'
+                'Sau đó trả lời ngắn đã kiểm; chờ TraoDoi giao việc sau công bố. '
+                'Khi có wake, dùng TRAODOI_JOIN_COMMAND sinh sẵn đúng home/project/phiên, '
+                'không thêm bind; xử lý tin cần trả lời sau công bố theo metadata thật.\n'
                 '</task-notification>')
             write_mapping_atomic(files['bootstrap_file'], {'text':text})
             item['dispatch'] = {**files, 'attempt_id':attempt_id, 'state':'claimed',
@@ -142,7 +146,7 @@ class LaunchDispatcher:
             self.manager._save(project,record)
             return True
 
-    def queue_codex(self, project, *, executable=None, runner=subprocess.Popen):
+    def queue_codex(self, project, *, executable=None, runner=subprocess.Popen, join_command=None):
         from traodoi_bridge import _read_app, _compact_codex_wake, resolve_codex_executable
         with _project_state_transaction(self.paths,project):
             app=_read_app(self.paths,project)
@@ -164,7 +168,9 @@ class LaunchDispatcher:
                 'Use the actual local Desktop capability; no terminal substitute or security changes. '
                 'Never repeat an uncertain create/send. This wake is software input, grants no '
                 'product execution/review/human authority and does not cancel existing authorized work. '
-                'Handle USER_REPLY_DUE and any original task/report independently as join instructs.')
+                'Handle USER_REPLY_DUE and any original task/report independently as join instructs.'+(
+                    '\nTRAODOI_JOIN_COMMAND='+join_command+'\n'
+                    'Run this generated exact join unchanged once; do not add binding flags.' if join_command else ''))
             if not self.take_notification(project,'codex',app['codex_session']):
                 return False
             try:
@@ -187,10 +193,16 @@ class LaunchDispatcher:
 
     def finish(self, project, request_id, agent, attempt_id, parent_session):
         with _project_state_transaction(self.paths, project):
-            record = self._current(project, request_id)
+            record=self.manager._read(project,request_id)
+            if record['status']=='published':
+                # A late parent acknowledgement is metadata only. Never borrow
+                # the active pointer/snapshot from a later owner request.
+                self._request(record,check=False)
+            else:
+                record = self._current(project, request_id)
             item = self.manager._agent(record, agent, attempt_id)
             dispatch = self._dispatch(record, agent, item)
-            if (not dispatch or dispatch['state'] != 'claimed' or item['status'] != 'pending'
+            if (not dispatch or dispatch['state'] != 'claimed' or item['status'] not in ('pending','ready')
                     or dispatch['parent_session'] != parent_session):
                 raise ValueError('Kết quả gửi đã có hoặc sai phiên/lượt; không ghi đè.')
             result = self._read_result(dispatch['result_file'])
@@ -201,6 +213,8 @@ class LaunchDispatcher:
                     or (result.get('session_id') is not None and not self.manager._session(result['session_id']))
                     or (status=='failed' and (result.get('session_id') is not None or result.get('no_send') is not True))):
                 raise ValueError('Kết quả mở Desktop không hợp lệ; không suy diễn đã gửi.')
+            if item['status']=='ready' and not (status=='created' and result['session_id']==item['session']):
+                raise ValueError('Biên nhận con đã được kiểm; kết quả cha muộn không được hạ/đổi phiên.')
             dispatch.update(state=status, session_id=result.get('session_id'), message=result['message'])
             if status in ('failed','uncertain'):
                 item.update(status=status, error=result['message'])
@@ -269,12 +283,35 @@ class DesktopLaunchWorkflow:
         self.paths=RuntimePaths(Path(core.BUS))
         self.dispatch=LaunchDispatcher(self.paths,owner=self.owner)
         self.manager=self.dispatch.manager
-        self.notifier=notifier or self.dispatch.queue_codex
+        self.notifier=notifier or self._queue_codex
 
-    @staticmethod
-    def _answer(req,status,message,**fields):
-        return dict(action_id=req.get('action_id'),thread=req.get('thread'),
-            status=status,message=message,**fields)
+    def _queue_codex(self,project):
+        from types import SimpleNamespace
+        from traodoi_bridge import _read_app
+        app=_read_app(self.paths,project)
+        join=self.core._shell_command([*self.core._reply_command_prefix(SimpleNamespace()),
+            '--home',str(self.paths.home),'join','--as','codex','--project',project,
+            '--session',app.get('codex_session') or ''])
+        return self.dispatch.queue_codex(project,join_command=join)
+
+    def _controls(self,req,answer):
+        active=False
+        retry=False
+        if req.get('payload',{}).get('launch_mode','current')!='current':
+            try:
+                path=self.manager.request_file(req['project'],req['action_id'])
+                record=read_mapping(path)
+                active=bool(record and record.get('owner_action_hash')==req.get('fingerprint')
+                    and record.get('status') not in ('published','cancelled'))
+                journal=read_mapping(self.paths.home/'owner_actions'/(digest(req['action_id'])+'.json'))
+                retry=active and journal.get('state')=='rolled_back' and journal.get('fingerprint')==req.get('fingerprint')
+            except (OSError,ValueError,KeyError,TypeError):
+                pass
+        return {**answer,'launch_active':active,'can_retry_publication':retry}
+
+    def _answer(self,req,status,message,**fields):
+        return self._controls(req,dict(action_id=req.get('action_id'),thread=req.get('thread'),
+            status=status,message=message,**fields))
 
     def _validate(self,req,*,check=True):
         if (req.get('action')!='new' or req.get('fingerprint')!=self.owner._fingerprint(req)
@@ -285,11 +322,14 @@ class DesktopLaunchWorkflow:
             raise ValueError('Yêu cầu Desktop đã đổi; không gửi/lưu lại.')
         return record
 
-    def pending(self,project):
+    def pending(self,project,*,source=None):
         record=self.manager.read(project)
         if not record or record['status'] in ('cancelled','published'):
             return None
-        return self.dispatch._request(record,check=False)
+        request=self.dispatch._request(record,check=False)
+        if source is not None and request['payload'].get('launch_source','local') != source:
+            return None
+        return request
 
     def _notify(self,req):
         from traodoi_bridge import _project_state_transaction
@@ -313,7 +353,7 @@ class DesktopLaunchWorkflow:
     def start(self,req,*,confirmation=None):
         answer=self.owner.execute(req,confirmation=confirmation)
         if answer['status'] not in ('preparing','ready','failed','uncertain'):
-            return answer
+            return self._controls(req,answer)
         try:
             self._notify(req)
             return self._progress(req,self.manager.read(req['project'],req['action_id']))
@@ -326,14 +366,14 @@ class DesktopLaunchWorkflow:
                 raise ValueError('Bản xem trước đã thay đổi; giữ nháp.')
             receipt=self.owner._receipt(req)
             if receipt:
-                return receipt
+                return self._controls(req,receipt)
             record=self._validate(req,check=False)
             if record['status'] in ('publishing','published'):
-                return self.owner.publish_launch(req,confirmation=req['confirmation'])
+                return self._controls(req,self.owner.publish_launch(req,confirmation=req['confirmation']))
             record=self.dispatch.collect(req['project'],req['action_id'],
                 codex_home=codex_home,claude_home=claude_home)
             if record['status']=='ready':
-                return self.owner.publish_launch(req,confirmation=req['confirmation'])
+                return self._controls(req,self.owner.publish_launch(req,confirmation=req['confirmation']))
             self._notify(req)
             return self._progress(req,self.manager.read(req['project'],req['action_id']))
         except (InvalidStateError,OSError,ValueError,KeyError,TypeError) as error:
@@ -342,8 +382,27 @@ class DesktopLaunchWorkflow:
     def cancel(self,req):
         try:
             self._validate(req,check=False)
+            recovered=self.core.recover_launch_replacement(req)
+            if recovered and recovered['status']=='uncertain':
+                return self._answer(req,'uncertain',recovered['message'])
+            receipt=self.owner._receipt(req)
+            if receipt:
+                return self._controls(req,receipt)
             self.manager.cancel(req['project'],req['action_id'])
             return self._answer(req,'cancelled','Đã hủy mở phiên; giữ bản nháp và việc/kết nối cũ.')
+        except (InvalidStateError,OSError,ValueError) as error:
+            return self._answer(req,'rejected',str(error))
+
+    def retry_publication(self,req,*,confirmation=None,codex_home=None,claude_home=None):
+        import secrets
+        if not secrets.compare_digest(str(confirmation or ''),str(req.get('confirmation',''))):
+            return self._answer(req,'needs_confirmation','Xác nhận thử lưu lại; không mở/gửi lại phiên.')
+        try:
+            self._validate(req)
+            record=self.dispatch.collect(req['project'],req['action_id'],codex_home=codex_home,claude_home=claude_home)
+            if record['status']!='ready':
+                return self._progress(req,record)
+            return self._controls(req,self.owner.retry_launch_publication(req,confirmation=confirmation))
         except (InvalidStateError,OSError,ValueError) as error:
             return self._answer(req,'rejected',str(error))
 

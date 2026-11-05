@@ -137,6 +137,33 @@ class LaunchDispatchTests(unittest.TestCase):
             self.finish(claim, 'failed', message='Biên nhận cha đến muộn')
         self.assertEqual('ready', self.manager.read(self.project)['agents']['codex']['status'])
 
+    def test_parent_created_result_after_child_ready_is_recorded_once_without_downgrade(self):
+        self.stage()
+        claim=self.claim()
+        self.ready(claim)
+        home=self.native(claim)
+        self.dispatch.collect(self.project,self.req['action_id'],codex_home=home)
+        record=self.finish(claim)
+        self.assertEqual(('ready','created'),(record['agents']['codex']['status'],record['agents']['codex']['dispatch']['state']))
+        with self.assertRaises(ValueError):
+            self.finish(claim)
+
+    def test_parent_result_after_publication_cannot_steal_a_later_reservation(self):
+        self.req=self.owner.prepare(str(self.project),None,'new',body='Nhanh',launch_mode='codex')
+        self.stage()
+        claim=self.claim()
+        self.ready(claim)
+        home=self.native(claim)
+        self.dispatch.collect(self.project,self.req['action_id'],codex_home=home)
+        self.assertEqual('saved',self.owner.publish_launch(self.req,confirmation=self.req['confirmation'])['status'])
+        later=self.owner.prepare(str(self.project),None,'new',body='Yêu cầu sau',launch_mode='claude')
+        self.assertEqual('preparing',self.owner.execute(later,confirmation=later['confirmation'])['status'])
+        pending=self.manager.read(self.project)
+        app=self.paths.app_file(self.project).read_bytes()
+        self.assertEqual('published',self.finish(claim)['status'])
+        self.assertEqual(pending,self.manager.read(self.project))
+        self.assertEqual(app,self.paths.app_file(self.project).read_bytes())
+
     def test_ready_context_redirected_before_publication_loses_readiness(self):
         self.stage()
         claim = self.claim()
@@ -270,6 +297,24 @@ class LaunchDispatchTests(unittest.TestCase):
         self.assertFalse(wait_for_unread(self.paths,self.project,'old-claude',timeout=0,
             launch_pending=lambda:self.dispatch.take_notification(self.project,'claude','old-claude')))
         self.assertEqual(histories,{p.name:p.read_bytes() for p in Path(core.THREADS).glob('*.jsonl')})
+
+    def test_both_launch_and_message_wakes_preserve_the_exact_isolated_home_join_command(self):
+        from traodoi_bridge import queue_codex_once
+        self.stage()
+        join=core._shell_command(['fixture-traodoi','--home',str(self.paths.home),
+            'join','--as','codex','--project',str(self.project),'--session','old-codex'])
+        calls=[]
+        result=queue_codex_once(self.paths,self.project,executable='fixture-codex',
+            runner=lambda arguments,**options:calls.append(arguments),join_command=join)
+        self.assertEqual('QUEUED',result.status)
+        self.assertTrue(self.dispatch.queue_codex(self.project,executable='fixture-codex',
+            runner=lambda arguments,**options:calls.append(arguments),join_command=join))
+        self.assertEqual(2,len(calls))
+        files=list((self.paths.home/'codex_wake_instructions').glob('*.txt'))
+        self.assertEqual(2,len(files))
+        for path in files:
+            self.assertIn('TRAODOI_JOIN_COMMAND='+join,path.read_text(encoding='utf-8'))
+        self.assertTrue(all(len(arguments[-1])<600 for arguments in calls))
 
 
 if __name__ == '__main__':

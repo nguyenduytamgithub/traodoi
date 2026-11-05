@@ -32,6 +32,14 @@ class LaunchWorkflowTests(unittest.TestCase):
         self.assertIsNone(flow.pending(self.project))
         self.assertEqual('old-work',read_mapping(self.paths.app_file(self.project))['channel'])
 
+    def test_local_gui_resume_cannot_publish_a_telegram_request_without_its_account_checks(self):
+        flow=self.workflow()
+        self.req=self.owner.prepare(str(self.project),None,'new',body='Từ điện thoại',
+            launch_mode='codex',launch_source='telegram')
+        flow.start(self.req,confirmation=self.req['confirmation'])
+        self.assertIsNone(flow.pending(self.project,source='local'))
+        self.assertEqual(self.req,flow.pending(self.project,source='telegram'))
+
     def test_proved_codex_context_is_published_once_only_after_same_request_validation(self):
         flow=self.workflow()
         self.req=self.owner.prepare(str(self.project),None,'new',body='Gửi đúng nháp',launch_mode='codex')
@@ -118,6 +126,38 @@ class LaunchWorkflowTests(unittest.TestCase):
         self.assertEqual('saved',answer['status'])
         self.assertEqual(before,{p.name:p.read_bytes() for p in Path(self.owner.core.THREADS).glob('*.jsonl')})
         self.assertFalse(list(self.paths.home.glob('replacement-recovery-*.json')))
+
+    def crashed_ready(self,*,after):
+        import test_launch_publication as publication_fixtures
+        from types import SimpleNamespace
+        flow=self.workflow()
+        self.req=self.owner.prepare(str(self.project),None,'new',body='Phục hồi rồi hủy',launch_mode='codex')
+        flow.start(self.req,confirmation=self.req['confirmation'])
+        claim=self.claim()
+        self.ready(claim)
+        home=self.native(claim)
+        self.dispatch.collect(self.project,self.req['action_id'],codex_home=home)
+        self.fixture=SimpleNamespace(temp=self.temp)
+        publication_fixtures.LaunchPublicationTests.crash_publication(self,self.req,after=after)
+        return flow,home
+
+    def test_cancel_reconciles_interrupted_publication_instead_of_releasing_partial_history(self):
+        flow,_=self.crashed_ready(after=False)
+        answer=flow.cancel(self.req)
+        self.assertEqual('cancelled',answer['status'])
+        self.assertFalse(list(self.paths.home.glob('replacement-recovery-*.json')))
+        self.assertEqual('open',self.owner.core.fold(self.owner.core._read_events('old-work'))['status'])
+        self.assertFalse((Path(self.owner.core.THREADS)/(self.req['thread']+'.jsonl')).exists())
+
+    def test_explicit_publication_retry_keeps_ready_sessions_and_never_queues_again(self):
+        flow,home=self.crashed_ready(after=False)
+        answer=flow.poll(self.req,codex_home=home)
+        self.assertTrue(answer['can_retry_publication'])
+        attempts=self.manager.read(self.project)['agents']
+        self.assertEqual('needs_confirmation',flow.retry_publication(self.req)['status'])
+        answer=flow.retry_publication(self.req,confirmation=self.req['confirmation'],codex_home=home)
+        self.assertEqual('saved',answer['status'])
+        self.assertEqual(attempts,self.manager.read(self.project)['agents'])
 
 
 if __name__=='__main__':

@@ -109,7 +109,7 @@ class TelegramController:
         context = draft.get('context') or {}
         cfg = self.store.settings()
         return (job.get('id') == ident and result.get('id') == ident
-            and result.get('status') == 'rejected' and result.get('notified') is True
+            and result.get('status') == 'rejected' and not result.get('launch_active') and result.get('notified') is True
             and result.get('project') == job.get('project') == context.get('project')
             and job.get('op') in ('owner', 'suffix_save')
             and all(job.get(k) == context.get(k) for k in ('instance_id', 'selection'))
@@ -174,10 +174,14 @@ class TelegramController:
             draft = self.store.read('session').get('draft')
             if draft:
                 self._session(draft={**draft, 'pending_job': ident})
-        self._emit('Đã xếp yêu cầu chờ GUI xác nhận lưu. Chưa phải kết quả thực hiện của agent.')
+        selected=(op=='owner' and payload.get('request',{}).get('payload',{}).get('launch_mode','current')!='current')
+        self._emit('Đã xếp yêu cầu chờ GUI xác nhận lưu. Chưa phải kết quả thực hiện của agent.',
+            [('Hủy mở phiên','launch_cancel',ident)] if selected else ())
 
     def _prepare(self, action, *, body='', force_confirmation=False, **kw):
         context = self._context()
+        if action=='new' and kw.get('launch_mode','current')!='current':
+            kw['launch_source']='telegram'
         request = self.owner.prepare(context['project'], context['thread'], action,
             body=body, action_id=_id(self.source, action), **kw)
         if action == 'chat' and not request['requires_confirmation'] and not force_confirmation:
@@ -189,6 +193,10 @@ class TelegramController:
             preview += self._attachment_summary(request['payload'].get('attachments', []))
             if request.get('replacing'):
                 preview += '\n\nSẽ thay thế: ' + ', '.join(request['replacing'])
+            if action=='new':
+                from traodoi_launch_dispatch import DESKTOP_LAUNCH_MODES
+                preview += '\n\nPhiên: '+next(label for label,mode in DESKTOP_LAUNCH_MODES
+                    if mode==request['payload'].get('launch_mode','current'))
             self._emit(preview, [(label, 'confirm', request), ('Hủy', 'cancel', None)])
 
     def _draft_preview(self):
@@ -204,7 +212,10 @@ class TelegramController:
         if draft['kind'] == 'decision':
             self._emit('Chọn phương án:', [(p, 'plan', p) for p in PLANS])
         elif draft['kind'] == 'new':
-            self._emit((body or 'Tệp đính kèm') + self._attachment_summary(records), [('Gửi', 'new_mode', False), ('Thảo luận', 'new_mode', True)])
+            from traodoi_launch_dispatch import DESKTOP_LAUNCH_MODES
+            label=next(label for label,mode in DESKTOP_LAUNCH_MODES if mode==draft.get('launch_mode','current'))
+            self._emit((body or 'Tệp đính kèm') + self._attachment_summary(records)+'\n\nPhiên: '+label,
+                [('Gửi', 'new_mode', False), ('Thảo luận', 'new_mode', True),('Chọn phiên','new_sessions',None)])
         else:
             self._prepare(draft['kind'], body=body, attachments=records or None, force_confirmation=draft['kind'] == 'chat')
 
@@ -384,6 +395,41 @@ class TelegramController:
             self._emit('Soạn nhiều phần hoặc gửi ảnh/tệp. Bấm Xem trước rồi Xác nhận khi hoàn tất.', [('Xem trước', 'preview', None), ('Hủy', 'cancel', None)])
         elif action == 'preview':
             self._draft_preview()
+        elif action in ('new_sessions','new_session_mode'):
+            from traodoi_launch_dispatch import DESKTOP_LAUNCH_MODES
+            draft=self.store.read('session').get('draft') or {}
+            if draft.get('kind')!='new' or draft.get('context')!=self._context() or draft.get('pending_job'):
+                raise ValueError('Bản nháp Việc mới đã đổi; xem lại trước khi chọn phiên.')
+            if action=='new_sessions':
+                self._emit('Chọn phiên cho Việc mới:',[(label,'new_session_mode',mode) for label,mode in DESKTOP_LAUNCH_MODES])
+            else:
+                if payload not in dict((mode,label) for label,mode in DESKTOP_LAUNCH_MODES):
+                    raise ValueError('Lựa chọn phiên không hợp lệ.')
+                self._session(draft={**draft,'launch_mode':payload})
+                self._draft_preview()
+        elif action in ('launch_cancel','launch_retry','launch_retry_confirm','launch_publish_retry','launch_publish_retry_confirm'):
+            ident=payload if action=='launch_cancel' else payload['job_id']
+            draft=self.store.read('session').get('draft') or {}
+            original=self.store.read('job-'+str(ident))
+            req=original.get('payload',{}).get('request',{})
+            if (draft.get('pending_job')!=ident or original.get('project')!=self._context()['project']
+                    or req.get('payload',{}).get('launch_source')!='telegram'):
+                raise ValueError('Yêu cầu mở phiên đã đổi; xem trạng thái mới.')
+            if action=='launch_publish_retry':
+                self._emit('Thử lưu lại việc sau phục hồi; không mở/gửi phiên lần nữa.',
+                    [('Xác nhận thử lưu lại','launch_publish_retry_confirm',payload)])
+            elif action=='launch_retry':
+                agent=payload.get('agent')
+                if agent not in ('claude','codex'):
+                    raise ValueError('Bên cần thử lại không hợp lệ.')
+                self._emit('Chỉ thử lại '+agent+' đã lỗi và chưa gửi; giữ phần đã sẵn sàng.',
+                    [('Xác nhận thử lại','launch_retry_confirm',payload)])
+            else:
+                operation=('launch_cancel' if action=='launch_cancel' else
+                    'launch_publish_retry' if action=='launch_publish_retry_confirm' else 'launch_retry')
+                self._job(operation,dict(request=req,target_job=ident,
+                    agent=payload.get('agent') if isinstance(payload,dict) else None,
+                    confirmation=req.get('confirmation')))
         elif action == 'plan':
             s = self.store.read('session')
             self._session(draft={**s['draft'], 'plan': payload})
@@ -393,7 +439,8 @@ class TelegramController:
             if action == 'assignee':
                 self._prepare('decision', body='\n'.join(d['parts']), plan=d['plan'], assignee=payload, attachments=d.get('attachments') or None)
             else:
-                self._prepare('new', body='\n'.join(d['parts']), discussion=payload, attachments=d.get('attachments') or None)
+                self._prepare('new', body='\n'.join(d['parts']), discussion=payload, attachments=d.get('attachments') or None,
+                    launch_mode=d.get('launch_mode','current'))
         elif action == 'confirm':
             self._job('owner', {'request': payload, 'confirmation': payload['confirmation']}, intent=payload['action_id'])
         elif action == 'control':
@@ -534,7 +581,7 @@ class TelegramController:
                 self._answer_callback(callback)
                 self._emit('Nút đã được dùng; kiểm tra trạng thái yêu cầu, không gửi lại.')
                 return
-            if (b['action'] in ('preview', 'plan', 'assignee', 'new_mode', 'confirm', 'open_confirm',
+            if (b['action'] in ('preview', 'plan', 'assignee', 'new_mode', 'new_sessions','new_session_mode','confirm', 'open_confirm',
                     'retarget_chat', 'resume_draft', 'cancel_draft_chat', 'cancel')
                     or b['action'].startswith('suffix_')):
                 if b.get('intent_revision') != self.store.read('session').get('intent_revision', 0):
@@ -809,21 +856,41 @@ class TelegramController:
                     updated[thread] = len(events)
                 self.store.write(name, {'tails': updated})
             for name, result in self.store.records('result-'):
-                if result.get('status') not in ('saved', 'rejected', 'uncertain', 'needs_confirmation'):
+                if result.get('status') not in ('saved', 'rejected', 'uncertain', 'needs_confirmation',
+                                               'preparing','ready','failed','cancelled'):
                     continue
-                if result.get('notified') or result.get('project') not in cfg['projects']:
+                if result.get('project') not in cfg['projects']:
                     continue
                 ident = result.get('id')
                 job = self.store.read('job-' + str(ident))
                 if not job or any(job.get(k) != cfg.get(v) for k, v in
                     [('bot_id', 'bot_id'), ('user_id', 'owner_user_id'), ('chat_id', 'chat_id')]):
                     continue
+                request=job.get('payload',{}).get('request',{})
+                launch=(job.get('op')=='owner' and request.get('action')=='new'
+                    and request.get('payload',{}).get('launch_mode','current')!='current')
+                revision=_id(result.get('status'),result.get('message'),result.get('agents'))
+                if (launch and result.get('notified_revision')==revision) or (not launch and result.get('notified')):
+                    continue
                 labels = {'saved': 'Đã lưu', 'rejected': 'Không lưu', 'uncertain': 'Chưa rõ kết quả',
-                    'needs_confirmation': 'Cần xác nhận'}
+                    'needs_confirmation': 'Cần xác nhận','preparing':'Đang chuẩn bị phiên',
+                    'ready':'Phiên sẵn sàng, chưa lưu việc','failed':'Mở phiên lỗi','cancelled':'Đã hủy mở phiên'}
+                buttons=[('Xem tin nhắn', 'conversation', None), ('Trạng thái', 'status', None)]
+                if launch and (result.get('launch_active') or result['status'] in ('preparing','ready','failed','uncertain')):
+                    buttons.insert(0,('Hủy mở phiên','launch_cancel',ident))
+                    for agent,status in result.get('agents',{}).items():
+                        if status=='failed':
+                            buttons.append(('Thử lại '+agent.title(),'launch_retry',dict(job_id=ident,agent=agent)))
+                    if result.get('can_retry_publication'):
+                        buttons.append(('Thử lưu việc lại','launch_publish_retry',dict(job_id=ident)))
                 self._emit(f"{Path(result['project']).name}\n{self._thread_title(result['thread']) if result.get('thread') else ''}\n"
                     f"{labels[result['status']]}: {result.get('message', '')}\n"
                     'Biên nhận lưu không phải báo cáo hoàn thành của agent.',
-                    [('Xem tin nhắn', 'conversation', None), ('Trạng thái', 'status', None)], key=_id('result', ident))
+                    buttons,key=_id('result',ident,revision) if launch else _id('result', ident))
+                if launch and result['status']=='cancelled':
+                    draft=self.store.read('session').get('draft') or {}
+                    if draft.get('pending_job')==ident:
+                        self._session(draft={key:value for key,value in draft.items() if key!='pending_job'})
                 if result.get('status') == 'saved':
                     self.store.write('last-confirmed', result)
                     draft = self.store.read('session').get('draft')
@@ -844,7 +911,7 @@ class TelegramController:
                     if job['op'] == 'suffix_save':
                         value = load_setting(self.core.BUS, job['payload']['kind'], self.core.DISCUSSION_REQUIREMENTS)
                         self._emit(f"Hậu tố đã lưu; bật={value['enabled']}\n{value['text']}", key=_id('suffix-result', ident))
-                self.store.write(name, {**result, 'notified': True})
+                self.store.write(name, {**result, 'notified': True,**({'notified_revision':revision} if launch else {})})
 
     def flush_outbox(self, *, now=None):
         with self.lock:

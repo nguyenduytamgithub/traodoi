@@ -80,11 +80,14 @@ class OwnerActions:
         return state
 
     def prepare(self, project, thread, action, *, body='', plan='Codex', assignee='Codex',
-                on=True, discussion=False, action_id=None, attachments=None, launch_mode='current'):
+                on=True, discussion=False, action_id=None, attachments=None, launch_mode='current',
+                launch_source='local'):
         if action not in ACTIONS:
             raise ValueError('Thao tác không được hỗ trợ.')
         if launch_mode not in ('current', 'claude', 'codex', 'both'):
             raise ValueError('Lựa chọn phiên Desktop không hợp lệ.')
+        if launch_source not in ('local','telegram'):
+            raise ValueError('Nguồn yêu cầu mở phiên không hợp lệ.')
         if action != 'new' and launch_mode != 'current':
             raise ValueError('Chỉ Việc mới được chọn mở phiên Desktop.')
         project = canonical_project(project)
@@ -144,6 +147,7 @@ class OwnerActions:
                     for key in ('channel', 'claude_session', 'codex_session', 'binding_revision')}
             req['payload']['launch_mode'] = launch_mode
             req['payload']['draft_text'] = body
+            req['payload']['launch_source'] = launch_source
             req['requires_confirmation'] = True
         req['confirmation'] = secrets.token_hex(16)
         req['fingerprint'] = self._fingerprint(req)

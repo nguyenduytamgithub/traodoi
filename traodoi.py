@@ -3632,8 +3632,120 @@ def cmd_view(args):
     toolbar = tk.Frame(composer_holder)
     toolbar.pack(side="bottom", fill="x", pady=(0, 2), before=composer)
 
+    from traodoi_launch_dispatch import DesktopLaunchWorkflow, DESKTOP_LAUNCH_MODES
+    desktop_launch=DesktopLaunchWorkflow(sys.modules[__name__])
+    state_ref['desktop_request']=None
+    desktop_mode=tk.StringVar(value='Phiên hiện tại')
+    desktop_panel=tk.Frame(composer_holder)
+
+    def desktop_controls(answer=None):
+        if answer is not None:
+            state_ref['desktop_answer']=answer
+        else:
+            answer=state_ref.get('desktop_answer')
+        busy=state_ref.get('desktop_request') is not None
+        launch_selector.configure(state='disabled' if busy else 'readonly')
+        if busy:
+            desktop_panel.pack(side='bottom',fill='x',before=composer)
+            say.configure(state='disabled')
+            chat_attachments.set_enabled(False)
+            send_btn.configure(state='disabled')
+            discussion_btn.configure(state='disabled')
+            decide_btn.configure(state='disabled')
+            entry.configure(state='disabled')
+        else:
+            desktop_panel.pack_forget()
+            entry.configure(state='normal')
+        agents=(answer or {}).get('agents',{})
+        for agent,button in desktop_retry.items():
+            button.configure(state='normal' if busy and agents.get(agent)=='failed' else 'disabled')
+        desktop_publish_retry.configure(state='normal' if busy and (answer or {}).get('can_retry_publication') else 'disabled')
+
+    def desktop_answer(req,answer):
+        if answer['status']=='saved':
+            say.configure(state='normal')
+            say.delete('1.0','end')
+            chat_attachments.clear()
+            state_ref.update(desktop_request=None,current=req['thread'],pending_new=False,ids=[],sig=None)
+            if state_ref.get('switch_draft'):
+                state_ref['switch_draft']((req['thread'],False))
+            listbox.selection_clear(0,'end')
+            desktop_mode.set('Phiên hiện tại')
+            chat_msg_var.set('Đã mở việc mới từ tin của bạn.' if req['payload'].get('launch_mode','current')=='current'
+                else 'Đã mở việc mới và nối các phiên đã chọn.')
+            chat_msg.configure(fg=colors['user'])
+        else:
+            chat_msg_var.set(answer['message'])
+            chat_msg.configure(fg=colors['warn'] if answer['status'] in ('failed','uncertain','rejected') else colors['user'])
+        desktop_controls(answer)
+
+    def begin_desktop_new(body,discussion):
+        from traodoi_owner import OwnerActions
+        owner=OwnerActions(sys.modules[__name__])
+        mode=dict(DESKTOP_LAUNCH_MODES)[desktop_mode.get()]
+        req=owner.prepare(state_ref['project'],None,'new',body=body,
+            discussion=discussion,attachments=chat_attachments.records(),launch_mode=mode)
+        warning='Phiên: '+desktop_mode.get()+'\n\n'+req['payload']['text'][:400]
+        if req['replacing']:
+            warning+='\n\n'+replacement_warning([fold(_read_events(item)) for item in req['replacing']])
+        if req['requires_confirmation'] and not messagebox.askyesno('Mở việc mới?',warning,parent=root,default='no'):
+            chat_msg_var.set('Chưa xác nhận; giữ nguyên bản nháp, việc và kết nối cũ.')
+            return
+        answer=desktop_launch.start(req,confirmation=req['confirmation'])
+        if mode!='current' and desktop_launch.pending(state_ref['project'],source='local')==req:
+            state_ref['desktop_request']=req
+        desktop_answer(req,answer)
+
+    def cancel_desktop_new():
+        req=state_ref.get('desktop_request')
+        if not req:
+            return
+        answer=desktop_launch.cancel(req)
+        if answer['status']=='cancelled':
+            state_ref['desktop_request']=None
+            apply_item_controls(fold(_read_events(state_ref['current'])) if state_ref['current'] else None)
+        desktop_answer(req,answer)
+
+    def retry_desktop_new(agent):
+        req=state_ref.get('desktop_request')
+        if req and messagebox.askyesno('Thử lại mở phiên?',
+                'Chỉ thử lại '+agent+' đã lỗi và chưa gửi; giữ bên đã sẵn sàng.',parent=root,default='no'):
+            desktop_answer(req,desktop_launch.retry(req,agent,confirmation=req['confirmation']))
+
+    def retry_desktop_publication():
+        req=state_ref.get('desktop_request')
+        if req and messagebox.askyesno('Thử lưu việc lại?',
+                'Đã phục hồi việc cũ. Kiểm lại các phiên đã mở rồi thử lưu; không mở/gửi phiên lần nữa.',parent=root,default='no'):
+            desktop_answer(req,desktop_launch.retry_publication(req,confirmation=req['confirmation']))
+
+    tk.Button(desktop_panel,text='Hủy mở phiên',command=cancel_desktop_new).pack(side='left')
+    desktop_retry={agent:tk.Button(desktop_panel,text='Thử lại '+agent.title(),
+        command=lambda agent=agent:retry_desktop_new(agent)) for agent in ('claude','codex')}
+    for button in desktop_retry.values():
+        button.pack(side='left',padx=(6,0))
+    desktop_publish_retry=tk.Button(desktop_panel,text='Thử lưu việc lại',command=retry_desktop_publication)
+    desktop_publish_retry.pack(side='left',padx=(6,0))
+
+    def poll_desktop_new():
+        req=state_ref.get('desktop_request')
+        if req is None:
+            req=desktop_launch.pending(state_ref['project'],source='local')
+            if req:
+                state_ref.update(desktop_request=req,pending_new=True,sig=None)
+                state_ref['switch_draft']((state_ref['current'],True))
+                say.configure(state='normal')
+                say.delete('1.0','end')
+                say.insert('1.0',req['payload'].get('draft_text',req['payload']['text']))
+                chat_attachments.restore(req['payload'].get('attachments',[]))
+                desktop_mode.set(next(label for label,value in DESKTOP_LAUNCH_MODES if value==req['payload']['launch_mode']))
+        if req:
+            desktop_answer(req,desktop_launch.poll(req))
+
     def send_say(_event=None, *, discussion=False):
         """Enter = gui. Shift+Enter = xuong dong."""
+        if state_ref.get('desktop_request'):
+            chat_msg_var.set('Đang chuẩn bị phiên; hủy mở phiên trước khi sửa/gửi bản nháp.')
+            return 'break'
         body_text = say.get("1.0", "end-1c")
         if not discussion:
             body_text = body_text.strip()
@@ -3642,6 +3754,13 @@ def cmd_view(args):
             body_text = 'Tệp đính kèm'
         if not body_text.strip():
             return "break"
+        if state_ref.get('pending_new'):
+            try:
+                begin_desktop_new(body_text,discussion)
+            except (InvalidStateError,ValueError,OSError,SystemExit) as error:
+                chat_msg_var.set('LỖI: '+str(error))
+                chat_msg.configure(fg=colors['warn'])
+            return 'break'
         payload = chat_payload(body_text, discussion=discussion,
                                setting=({'text': discussion_suffix.text, 'enabled': discussion_suffix.enabled.get()}
                                         if discussion else None))
@@ -3653,8 +3772,7 @@ def cmd_view(args):
         # CHI nut "Viec moi" moi duoc tao viec moi. Truoc day o chat tu mo
         # viec moi khi viec dang chon da dong -> go tiep la de ra mot loat
         # luong rac, khong noi tiep duoc trong luong cu.
-        want_new = bool(state_ref.get("pending_new"))
-        thread_id = None if want_new else state_ref.get("current")
+        thread_id = state_ref.get("current")
         if thread_id:
             current = fold(_read_events(thread_id)) or {}
             if current.get("status") == "closed":
@@ -3665,7 +3783,7 @@ def cmd_view(args):
                     "'Việc mới' nếu muốn mở việc mới."
                 )
                 return "break"
-        if not thread_id and not want_new:
+        if not thread_id:
             say.insert("1.0", draft_text)
             chat_msg.configure(fg=colors["warn"])
             chat_msg_var.set(
@@ -3673,37 +3791,13 @@ def cmd_view(args):
                 "'Việc mới'."
             )
             return "break"
-        if want_new:
-            conflict_ids = active_thread_ids(state_ref["project"])
-            conflict_states = [fold(_read_events(item_id)) for item_id in conflict_ids]
-            if conflict_ids and not messagebox.askyesno(
-                    "Đóng việc đang hoạt động?",
-                    replacement_warning(conflict_states), parent=root,
-                    default="no"):
-                say.insert("1.0", draft_text)
-                chat_msg.configure(fg=colors["warn"])
-                chat_msg_var.set("Đã giữ nguyên việc đang hoạt động; chưa tạo việc mới.")
-                return "break"
         try:
-            if thread_id:
-                cmd_post(argparse.Namespace(
-                    thread=thread_id, sender="user", agree=False,
-                    text=payload, file=None, discussion=discussion,
-                    attachments=chat_attachments.records()))
-                chat_msg.configure(fg=colors["user"])
-                chat_msg_var.set("Đã gửi. Hai agent sẽ thấy ở lượt đọc kế tiếp.")
-            else:
-                cmd_new(argparse.Namespace(
-                    title=body_text[:48], sender="user", id=None,
-                    max_rounds=None, decider=None, debate=False, text=payload,
-                    file=None, project=state_ref["project"], from_gui=True, discussion=discussion,
-                    attachments=chat_attachments.records()),
-                    replacing=conflict_ids)
-                state_ref["ids"] = []          # buoc ve lai danh sach
-                state_ref["current"] = thread_ids_for_project(state_ref["project"])[-1]
-                state_ref["pending_new"] = False
-                chat_msg.configure(fg=colors["user"])
-                chat_msg_var.set("Đã mở việc mới từ tin của bạn.")
+            cmd_post(argparse.Namespace(
+                thread=thread_id, sender="user", agree=False,
+                text=payload, file=None, discussion=discussion,
+                attachments=chat_attachments.records()))
+            chat_msg.configure(fg=colors["user"])
+            chat_msg_var.set("Đã gửi. Hai agent sẽ thấy ở lượt đọc kế tiếp.")
             chat_attachments.clear()
         except (SystemExit, OSError) as exc:
             say.insert("1.0", draft_text)  # tra lai chu, khong mat
@@ -3744,6 +3838,9 @@ def cmd_view(args):
                          "Bấm lại nút này để hủy.")
 
     def toggle_new():
+        if state_ref.get('desktop_request'):
+            chat_msg_var.set('Hủy mở phiên trước khi đổi chế độ Việc mới; bản nháp vẫn được giữ.')
+            return
         if state_ref.get("pending_new"):
             if state_ref.get('switch_draft'):
                 state_ref['switch_draft']((state_ref.get('current'), False))
@@ -3755,6 +3852,10 @@ def cmd_view(args):
             arm_new()
 
     tk.Button(toolbar, text="Việc mới", command=toggle_new).pack(side="left")
+    tk.Label(toolbar,text='Phiên:').pack(side='left',padx=(8,4))
+    launch_selector=ttk.Combobox(toolbar,textvariable=desktop_mode,state='readonly',
+        values=[label for label,_ in DESKTOP_LAUNCH_MODES],width=16)
+    launch_selector.pack(side='left')
     chat_msg = tk.Label(status_row, textvariable=chat_msg_var, anchor="w", justify="left",
                         fg=colors["user"], font=("Segoe UI", 11, "bold"))
     chat_msg.pack(side="left", fill="x", expand=True)
@@ -3798,6 +3899,9 @@ def cmd_view(args):
         wraplength=max(200, event.width - 4)), add="+")
 
     def do_decide():
+        if state_ref.get('desktop_request'):
+            msg_var.set('Đang chuẩn bị phiên mới; hủy mở phiên trước khi CHỐT việc khác.')
+            return
         thread_id = state_ref["current"]
         if not thread_id:
             msg_var.set("Chưa chọn việc nào.")
@@ -4160,8 +4264,10 @@ def cmd_view(args):
             back_active_btn.pack(side="left", padx=(6, 0))
         else:
             back_active_btn.pack_forget()
+        desktop_controls()
 
     def refresh():
+        poll_desktop_new()
         from traodoi_autonomy import read_policy
         policy = read_policy(BUS, state_ref["project"])
         autonomy_var.set("TỰ THẢO LUẬN DỰ ÁN: " + ("ON" if policy["enabled"] else "OFF")
@@ -4301,7 +4407,9 @@ def cmd_view(args):
         if thread_id:
             prior = state_ref["queued"].get(thread_id, QueueResult(0, 0, "IDLE"))
             queued = queue_codex_once(bridge_paths, state_ref["project"], after=prior.queued,
-                                      attempted=prior.attempted)
+                                      attempted=prior.attempted,
+                join_command=_shell_command([*_reply_command_prefix(args),'--home',BUS,'join',
+                    '--as','codex','--project',state_ref['project'],'--session',app_state.get('codex_session') or '']))
             if (queued.status, prior.status, queued.attempted) == \
                     ("IDLE", "WAKE_ERROR", prior.attempted): queued = prior
             state_ref["queued"][thread_id] = queued
