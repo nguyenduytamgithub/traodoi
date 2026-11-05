@@ -22,6 +22,88 @@ _MAX_NATIVE_BYTES = 8 * 1024 * 1024
 _HARNESS_KINDS = {'agents_md.instructions', 'environments.environment_context'}
 
 
+def verify_claude_desktop_context(project, session, *, bootstrap_text,
+        created_at, deadline, claude_home=None):
+    """Verify native identity only, even when Desktop labels software input human."""
+    if (not isinstance(session, str) or not _SESSION.fullmatch(session)
+            or not isinstance(bootstrap_text, str)
+            or not bootstrap_text.startswith('<task-notification>\n')
+            or not bootstrap_text.endswith('\n</task-notification>')
+            or any(type(value) not in (int, float) or not math.isfinite(value)
+                   for value in (created_at, deadline)) or created_at >= deadline):
+        raise ValueError('Thiếu bootstrap nền hoặc thời hạn mở phiên hợp lệ.')
+    project = canonical_project(project)
+    home = Path(claude_home or os.environ.get('CLAUDE_CONFIG_DIR') or Path.home()/'.claude').expanduser()
+    candidates = list((home/'projects').glob('*/'+session+'.jsonl'))
+    if len(candidates) != 1:
+        raise ValueError('Chưa xác định được duy nhất transcript native Claude mới.')
+    try:
+        with candidates[0].open('rb') as stream:
+            raw = stream.read(_MAX_NATIVE_BYTES+1)
+        if len(raw) > _MAX_NATIVE_BYTES:
+            raise ValueError('Transcript vượt giới hạn kiểm chứng phiên mới.')
+        rows = [json.loads(line) for line in raw.splitlines() if line.strip()]
+        if not rows or any(not isinstance(row, dict) for row in rows):
+            raise ValueError('Transcript native không hợp lệ.')
+        born, tools = None, set()
+        for row in rows:
+            if (row.get('isSidechain') or row.get('isCompactSummary')
+                    or any(row.get(key) for key in ('forkedFromSessionId', 'forked_from_id', 'sourceSessionId'))
+                    or row.get('type') == 'summary' or row.get('subtype') == 'compact_boundary'):
+                raise ValueError('Không nhận phiên nhánh, hội thoại cũ hoặc bản nén lịch sử.')
+            if ('sessionId' in row and row['sessionId'] != session
+                    or 'entrypoint' in row and row['entrypoint'] != 'claude-desktop'
+                    or 'cwd' in row and (not isinstance(row['cwd'], str)
+                        or not row['cwd'].strip() or canonical_project(row['cwd']) != project)):
+                raise ValueError('Transcript có nguồn phiên/app/dự án khác.')
+            kind = row.get('type')
+            if kind == 'user':
+                message = row.get('message')
+                if not isinstance(message, dict) or message.get('role') != 'user':
+                    raise ValueError('Envelope user native không hợp lệ.')
+                content = message.get('content')
+                if born is None:
+                    if (content != bootstrap_text or row.get('sessionId') != session
+                            or row.get('entrypoint') != 'claude-desktop'
+                            or row.get('clientPlatform') != 'desktop_app'
+                            or row.get('isMeta') or not isinstance(row.get('cwd'), str)):
+                        raise ValueError('Lượt đầu không phải bootstrap Desktop đúng yêu cầu.')
+                    stamp = row.get('timestamp')
+                    if not isinstance(stamp, str):
+                        raise ValueError('Thời gian bootstrap native không hợp lệ.')
+                    born = datetime.fromisoformat(stamp.replace('Z', '+00:00'))
+                    if born.tzinfo is None or not created_at <= born.timestamp() <= deadline:
+                        raise ValueError('Bootstrap nằm ngoài thời hạn mở phiên.')
+                elif (not isinstance(content, list) or not content
+                        or any(not isinstance(item, dict) or item.get('type') != 'tool_result'
+                               or item.get('tool_use_id') not in tools for item in content)):
+                    raise ValueError('Có lời chủ khác/kết quả tool không khớp trong phiên mới.')
+            elif kind == 'assistant':
+                if born is None:
+                    raise ValueError('Có nhận xét trước bootstrap; không nhận hội thoại cũ.')
+                message = row.get('message')
+                if not isinstance(message, dict) or message.get('role') != 'assistant':
+                    raise ValueError('Envelope assistant native không hợp lệ.')
+                content = message.get('content')
+                if isinstance(content, list):
+                    for item in content:
+                        if isinstance(item, dict) and item.get('type') == 'tool_use' and isinstance(item.get('id'), str):
+                            tools.add(item['id'])
+            elif born is None:
+                attachment = row.get('attachment')
+                hook = (kind == 'attachment' and isinstance(attachment, dict)
+                        and attachment.get('type') in {'hook_success', 'hook_additional_context'})
+                if not hook and kind not in {'queue-operation', 'file-history-snapshot'}:
+                    raise ValueError('Có ngữ cảnh chưa xác minh trước bootstrap.')
+        if born is None:
+            raise ValueError('Chưa thấy bootstrap native đúng yêu cầu.')
+    except (OSError, UnicodeError, KeyError, TypeError, json.JSONDecodeError) as error:
+        raise ValueError('Không đọc/xác minh được transcript native Claude mới.') from error
+    return dict(session_id=session, project=project, entrypoint='claude-desktop',
+        bootstrap_sha256=hashlib.sha256(bootstrap_text.encode('utf-8')).hexdigest(),
+        native_transcript_sha256=hashlib.sha256(raw).hexdigest(), native_created_at=born.timestamp())
+
+
 def verify_codex_desktop_context(project, session, *, parent_session,
         bootstrap_text, created_at, deadline, codex_home=None):
     """Return only a matching fresh Desktop identity; fail closed otherwise."""
