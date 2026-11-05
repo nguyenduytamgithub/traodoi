@@ -55,6 +55,20 @@ class NativeLaunchTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256(self.bootstrap.encode('utf-8')).hexdigest(), proof['bootstrap_sha256'])
         self.assertEqual(150, proof['native_created_at'])
 
+    def test_only_one_exact_post_bootstrap_controlled_input_is_permitted(self):
+        text='[TRAODOI_WAKE] Scoped software notification.'
+        wake=dict(type='response_item',payload=dict(type='message',role='user',
+            content=[dict(type='input_text',text=text)]))
+        self.write([*self.rows,wake])
+        with self.assertRaises(ValueError):self.verify()  # New-work verifier has no allowance.
+        self.verify(software_input=text)
+        for rows in ([self.header,wake,self.delegation],[*self.rows,wake,wake],
+                [*self.rows,dict(type='response_item',payload=dict(type='message',role='user',
+                    content=[dict(type='input_text',text=text+' peer conclusion')]))]):
+            with self.subTest(rows=rows):
+                self.write(rows)
+                with self.assertRaises(ValueError):self.verify(software_input=text)
+
     def test_wrong_native_header_never_verifies_as_fresh_desktop(self):
         for field, value in (('cwd', str(self.project.parent)), ('originator', 'Codex CLI'),
                 ('source', 'cli'), ('thread_source', 'user'), ('session_id', 'old-tree'),

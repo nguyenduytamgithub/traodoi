@@ -145,7 +145,8 @@ class LaunchDispatcher:
                         != dispatch['bootstrap_sha256']):
                     return None
                 verify_claude_desktop_context(project,session,bootstrap_text=bootstrap,
-                    created_at=dispatch['claimed_at'],deadline=record['deadline'])
+                    created_at=dispatch['claimed_at'],deadline=record['deadline'],
+                    **self._native_context_options(record,'claude',session))
                 return current
         except (ValueError,OSError,InvalidStateError):
             return None
@@ -282,6 +283,9 @@ class LaunchDispatcher:
                 error='Phiên/biên nhận đã thay đổi sau kiểm chứng; chưa chuyển kết nối.')
             self.manager._save(project,record)
 
+    def _native_context_options(self,record,agent,session):
+        return {}  # Ordinary new-work publication permits no later user input.
+
     def collect(self, project, request_id, *, codex_home=None, claude_home=None):
         with _project_state_transaction(self.paths, project):
             # Collection is identity-only. Claim and final publication still do
@@ -309,9 +313,9 @@ class LaunchDispatcher:
                 if (not isinstance(bootstrap,str) or hashlib.sha256(bootstrap.encode('utf-8')).hexdigest()
                         != dispatch['bootstrap_sha256']):
                     raise InvalidStateError('Bootstrap đã đổi; không nhận biên nhận Desktop.')
+                arguments = dict(bootstrap_text=bootstrap, created_at=dispatch['claimed_at'],
+                    deadline=record['deadline'],**self._native_context_options(record,agent,ready['session_id']))
                 try:
-                    arguments = dict(bootstrap_text=bootstrap, created_at=dispatch['claimed_at'],
-                                     deadline=record['deadline'])
                     if agent=='codex':
                         proof = verify_codex_desktop_context(project, ready['session_id'],
                             parent_session=dispatch['parent_session'], codex_home=codex_home, **arguments)

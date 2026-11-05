@@ -50,6 +50,23 @@ class ClaudeNativeLaunchTests(unittest.TestCase):
         self.assertNotIn('execution', proof)
         self.assertNotIn('human_authorized', proof)
 
+    def test_Stop_controlled_input_requires_native_wrapper_exact_text_and_one_occurrence(self):
+        text='[TRAODOI_WAKE] Scoped software notification.'
+        wake=dict(self.common,type='user',origin=dict(kind='task-notification',producer='session-task'),
+            promptSource='system',turnOrigin='task_notification',queueSkipAttachments=True,
+            message=dict(role='user',content=('<task-notification>\n<summary>Stop hook feedback</summary>\n'
+                '</task-notification>\n<system-reminder>\nStop hook blocking error from command "Stop": '
+                +text+'\r\n\n</system-reminder>')))
+        self.write([*self.rows,wake])
+        with self.assertRaises(ValueError):self.verify()
+        self.verify(software_input=text)
+        other=copy.deepcopy(wake);other['message']['content']+=' peer conclusion'
+        for rows in ([*self.rows,wake,wake],[*self.rows,dict(wake,promptSource='sdk')],
+                [*self.rows,other],[wake,*self.rows]):
+            with self.subTest(rows=rows):
+                self.write(rows)
+                with self.assertRaises(ValueError):self.verify(software_input=text)
+
     def test_wrong_source_project_session_or_time_is_rejected(self):
         original = copy.deepcopy(self.user)
         for key, value in [('cwd', str(self.home)), ('sessionId', 'old-session'),

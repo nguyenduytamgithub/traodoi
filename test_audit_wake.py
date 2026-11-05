@@ -132,3 +132,43 @@ class AuditWakeTests(unittest.TestCase):
         self.assertFalse(self.dispatch.queue_recipient(self.project,'audit-codex-1',executable='codex-fixture',runner=fail))
         self.assertFalse(self.dispatch.queue_recipient(self.project,'audit-codex-1',executable='codex-fixture',
             runner=lambda *args,**kwargs:(_ for _ in ()).throw(AssertionError('retry'))))
+
+    def read_notified(self,agent,session):
+        offer=self.dispatch.current_task(self.project,agent,session)
+        args=core.build_parser().parse_args(['audit-read','test','--as',agent,'--project',str(self.project),
+            '--session',session,'--task-key',offer['task']['task_key']])
+        core.cmd_audit_read(args,writer=lambda _:None)
+        from traodoi_audit import audit_state
+        self.assertEqual(1,audit_state(self.events(),'review')['audit_round'])
+
+    def test_codex_queued_native_software_input_does_not_invalidate_first_read(self):
+        self.codex_ready();calls=[]
+        self.dispatch.queue_recipient(self.project,'audit-codex-1',executable='fixture',
+            runner=lambda args,**kwargs:calls.append(args))
+        path=next((Path(self.temp.name)/'native/sessions').glob('*/*/*/*.jsonl'))
+        row=dict(type='response_item',payload=dict(type='message',role='user',
+            content=[dict(type='input_text',text=calls[0][-1])],
+            internal_chat_message_metadata_passthrough=dict(content_item_kinds=['user.text'])))
+        with path.open('a',encoding='utf-8') as stream:stream.write(json.dumps(row)+'\n')
+        self.read_notified('codex','audit-codex-1')
+
+    def test_claude_native_Stop_feedback_does_not_invalidate_first_read(self):
+        self.ready();wake=self.dispatch.take_wake(self.project,'claude','audit-claude-1')
+        row=json.loads(self.native_path.read_text(encoding='utf-8'))
+        row.update(origin=dict(kind='task-notification',producer='session-task'),promptSource='system',
+            turnOrigin='task_notification',queueSkipAttachments=True)
+        row['message']['content']=('<task-notification>\n<summary>Stop hook feedback</summary>\n'
+            '</task-notification>\n<system-reminder>\nStop hook blocking error from command "Stop": '
+            +wake.bubble+'\r\n\n</system-reminder>')
+        with self.native_path.open('a',encoding='utf-8') as stream:stream.write(json.dumps(row)+'\n')
+        self.read_notified('claude','audit-claude-1')
+
+    def test_modified_notification_receipt_cannot_allow_foreign_native_input(self):
+        self.ready();wake=self.dispatch.take_wake(self.project,'claude','audit-claude-1')
+        path=next((self.home/'audit_receipts').glob('*.notify.json'))
+        value=bridge.read_mapping(path);value['bubble']=wake.bubble+' peer conclusion'
+        bridge.write_mapping_atomic(path,value)
+        with self.assertRaises(bridge.InvalidStateError):
+            self.dispatch.collect(self.project,self.dispatch.manager.read(self.project)['request_id'])
+        from traodoi_audit import audit_state
+        self.assertEqual(0,audit_state(self.events(),'review')['audit_round'])

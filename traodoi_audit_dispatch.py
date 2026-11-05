@@ -5,6 +5,7 @@ the private-read boundary appends one round after successful output. The primary
 bindings, channel and ordinary message cursors are never transferred here.
 """
 import copy
+import math
 import subprocess
 import time
 
@@ -305,39 +306,57 @@ class AuditDispatcher(LaunchDispatcher):
             except ValueError:offer=None
             return dict(thread=thread,task=offer['task']) if offer else None
 
-    def take_wake(self,project,agent,session):
-        """Persist a separate task notification before any native wake/queue."""
+    def _wake_bubble(self,project,thread,task):
         from types import SimpleNamespace
+        command=self.core._audit_read_command(SimpleNamespace(agent=task['agent'],session=task['session_id'],
+            project=canonical_project(project)),thread,task)
+        if not command:raise InvalidStateError('Không tạo được lệnh đọc audit đúng phiên.')
+        instructions=('TraoDoi audit: đây là đầu vào phần mềm, không phải tin chủ mới. '
+            'Chỉ nhận gói rà độc lập được chủ cho phép qua lệnh dưới, đúng phiên phụ; '
+            'không bind/auto-bind hoặc đọc lịch sử/kết luận peer trước báo cáo đầu của mình. '
+            'Bootstrap/wake không cấp thực thi, CHỐT hay REWORK; lệnh đọc phát phạm vi chỉ đọc '
+            'và các lệnh báo cáo đang hợp lệ. Không đổi command hoặc gửi lại khi kết quả chưa rõ.\n'
+            'TRAODOI_AUDIT_READ_COMMAND='+command+'\n')
+        return _compact_codex_wake(self.paths,instructions,operation='audit-read')
+
+    def _notification(self,project,thread,task):
+        identity=dict(project=canonical_project(project),thread=thread,task_key=task['task_key'],
+            agent=task['agent'],session_id=task['session_id'],role=task['role'])
+        path=self.core._audit_read_file(thread,task).with_suffix('.notify.json')
+        notified=read_mapping(path)
+        if notified and (set(notified)!={'identity','at','bubble'}
+                or _digest(notified['identity'])!=_digest(identity)
+                or type(notified['at']) not in (int,float) or not math.isfinite(notified['at'])
+                or notified['bubble']!=self._wake_bubble(project,thread,task)):
+            raise InvalidStateError('Biên nhận đánh thức audit hỏng; không gửi lại hoặc nhận đầu vào khác.')
+        return path,identity,notified
+
+    def _native_context_options(self,record,agent,session):
+        # Rebuild the first task's key from the immutable scope, even if a
+        # partially written native transcript temporarily withdrew READY.
+        task=copy.deepcopy(record['audit_scope'])
+        task.update(attempt_id=record['request_id'],agent=agent,session_id=session,role='first',authority='read_only')
+        task['task_key']=_digest([task,None])
+        _,_,notified=self._notification(record['project'],record['work_id'],task)
+        return dict(software_input=notified['bubble']) if notified else {}
+
+    def take_wake(self,project,agent,session):
+        """Persist the exact controlled input before any native wake/queue."""
         with _project_state_transaction(self.paths,project):
             if not _app_live(_read_app(self.paths,project)):return None
             offer=self.current_task(project,agent,session)
             if not offer:return None
             thread,task=offer['thread'],offer['task']
-            command=self.core._audit_read_command(SimpleNamespace(agent=agent,session=session,
-                project=canonical_project(project)),thread,task)
-            if not command:return None
             read=self.core._audit_read_file(thread,task)
             previous=read_mapping(read)
             if previous:
                 if not self.core._audit_read_receipt_matches(previous,self.core._audit_read_identity(thread,task)):
                     raise InvalidStateError('Biên nhận đọc audit không khớp task; không ghi đè.')
                 return None
-            path=read.with_suffix('.notify.json')
-            identity=dict(project=canonical_project(project),thread=thread,task_key=task['task_key'],
-                agent=agent,session_id=session,role=task['role'])
-            notified=read_mapping(path)
-            if notified:
-                if set(notified)!={'identity','at'} or _digest(notified['identity'])!=_digest(identity):
-                    raise InvalidStateError('Biên nhận đánh thức audit hỏng; không gửi lại.')
-                return None
-            instructions=('TraoDoi audit: đây là đầu vào phần mềm, không phải tin chủ mới. '
-                'Chỉ nhận gói rà độc lập được chủ cho phép qua lệnh dưới, đúng phiên phụ; '
-                'không bind/auto-bind hoặc đọc lịch sử/kết luận peer trước báo cáo đầu của mình. '
-                'Bootstrap/wake không cấp thực thi, CHỐT hay REWORK; lệnh đọc phát phạm vi chỉ đọc '
-                'và các lệnh báo cáo đang hợp lệ. Không đổi command hoặc gửi lại khi kết quả chưa rõ.\n'
-                'TRAODOI_AUDIT_READ_COMMAND='+command+'\n')
-            bubble=_compact_codex_wake(self.paths,instructions,operation='audit-read')
-            write_mapping_atomic(path,dict(identity=identity,at=time.time()))
+            path,identity,notified=self._notification(project,thread,task)
+            if notified:return None
+            bubble=self._wake_bubble(project,thread,task)
+            write_mapping_atomic(path,dict(identity=identity,at=time.time(),bubble=bubble))
             return AuditWake(canonical_project(project),thread,session,task['task_key'],bubble)
 
     def queue_recipient(self,project,session,*,executable=None,runner=None):

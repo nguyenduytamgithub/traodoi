@@ -23,8 +23,24 @@ _MAX_NATIVE_BYTES = 8 * 1024 * 1024
 _HARNESS_KINDS = {'agents_md.instructions', 'environments.environment_context'}
 
 
+def _check_software_input(value):
+    if value is not None and (not isinstance(value,str) or not value.startswith('[TRAODOI_WAKE] ')
+            or len(value)>=600 or '\n' in value or '\r' in value):
+        raise ValueError('Tin nền phải là đúng thông báo audit ngắn đã khóa.')
+
+
+def _claude_stop_input(row,content,expected):
+    prefix=('<task-notification>\n<summary>Stop hook feedback</summary>\n'
+        '</task-notification>\n<system-reminder>\nStop hook blocking error from command "Stop": ')
+    return (expected is not None
+        and row.get('origin')==dict(kind='task-notification',producer='session-task')
+        and row.get('promptSource')=='system' and row.get('turnOrigin')=='task_notification'
+        and row.get('queueSkipAttachments') is True
+        and content in (prefix+expected+'\n\n</system-reminder>',prefix+expected+'\r\n\n</system-reminder>'))
+
+
 def verify_claude_desktop_context(project, session, *, bootstrap_text,
-        created_at, deadline, claude_home=None):
+        created_at, deadline, claude_home=None, software_input=None):
     """Verify native identity only, even when Desktop labels software input human."""
     if (not isinstance(session, str) or not _SESSION.fullmatch(session)
             or not isinstance(bootstrap_text, str)
@@ -33,6 +49,7 @@ def verify_claude_desktop_context(project, session, *, bootstrap_text,
             or any(type(value) not in (int, float) or not math.isfinite(value)
                    for value in (created_at, deadline)) or created_at >= deadline):
         raise ValueError('Thiếu bootstrap nền hoặc thời hạn mở phiên hợp lệ.')
+    _check_software_input(software_input)
     project = canonical_project(project)
     home = Path(claude_home or os.environ.get('CLAUDE_CONFIG_DIR') or Path.home()/'.claude').expanduser()
     candidates = list((home/'projects').glob('*/'+session+'.jsonl'))
@@ -46,7 +63,7 @@ def verify_claude_desktop_context(project, session, *, bootstrap_text,
         rows = [json.loads(line) for line in raw.splitlines() if line.strip()]
         if not rows or any(not isinstance(row, dict) for row in rows):
             raise ValueError('Transcript native không hợp lệ.')
-        born, tools = None, set()
+        born, tools, notified = None, set(), False
         for row in rows:
             if (row.get('isSidechain') or row.get('isCompactSummary')
                     or any(row.get(key) for key in ('forkedFromSessionId', 'forked_from_id', 'sourceSessionId'))
@@ -75,6 +92,8 @@ def verify_claude_desktop_context(project, session, *, bootstrap_text,
                     born = datetime.fromisoformat(stamp.replace('Z', '+00:00'))
                     if born.tzinfo is None or not created_at <= born.timestamp() <= deadline:
                         raise ValueError('Bootstrap nằm ngoài thời hạn mở phiên.')
+                elif not notified and _claude_stop_input(row,content,software_input):
+                    notified=True
                 elif (not isinstance(content, list) or not content
                         or any(not isinstance(item, dict) or item.get('type') != 'tool_result'
                                or item.get('tool_use_id') not in tools for item in content)):
@@ -106,7 +125,7 @@ def verify_claude_desktop_context(project, session, *, bootstrap_text,
 
 
 def verify_codex_desktop_context(project, session, *, parent_session,
-        bootstrap_text, created_at, deadline, codex_home=None):
+        bootstrap_text, created_at, deadline, codex_home=None, software_input=None):
     """Return only a matching fresh Desktop identity; fail closed otherwise."""
     if (not isinstance(session, str) or not _SESSION.fullmatch(session)
             or not isinstance(parent_session, str) or not _SESSION.fullmatch(parent_session)
@@ -115,6 +134,7 @@ def verify_codex_desktop_context(project, session, *, parent_session,
             or any(type(value) not in (int, float) or not math.isfinite(value)
                    for value in (created_at, deadline)) or created_at >= deadline):
         raise ValueError('Thiếu định danh hoặc snapshot yêu cầu mở phiên hợp lệ.')
+    _check_software_input(software_input)
     project = canonical_project(project)
     home = Path(codex_home or os.environ.get('CODEX_HOME') or Path.home() / '.codex').expanduser()
     candidates = list((home / 'sessions').glob('*/*/*/rollout-*' + session + '.jsonl'))
@@ -143,7 +163,7 @@ def verify_codex_desktop_context(project, session, *, parent_session,
         born = datetime.fromisoformat(timestamp.replace('Z', '+00:00'))
         if born.tzinfo is None or not created_at <= born.timestamp() <= deadline:
             raise ValueError('Phiên nằm ngoài thời hạn của yêu cầu mở mới.')
-        matched = False
+        matched, notified = False, False
         for row in rows[1:]:
             if row.get('type') == 'session_meta':
                 raise ValueError('Transcript có nhiều nguồn phiên; chưa xác minh.')
@@ -161,6 +181,11 @@ def verify_codex_desktop_context(project, session, *, parent_session,
                     raise ValueError('Bootstrap/phiên cha không khớp yêu cầu đã khóa.')
                 matched = True
             elif kind == 'message' and role == 'user':
+                content=payload.get('content')
+                if (matched and not notified and software_input is not None
+                        and content==[dict(type='input_text',text=software_input)]):
+                    notified=True
+                    continue
                 envelope = payload.get('internal_chat_message_metadata_passthrough')
                 kinds = envelope.get('content_item_kinds') if isinstance(envelope, dict) else None
                 if (not isinstance(kinds, list) or not kinds
