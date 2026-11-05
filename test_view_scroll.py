@@ -1,8 +1,10 @@
 """GĐ2: reading position in the real project window (Tk)."""
 import argparse
 import contextlib
+import gc
 import io
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -12,6 +14,9 @@ import traodoi
 
 class ViewScrollTests(unittest.TestCase):
     def setUp(self):
+        # Free each test's Tk interpreter here, not by a later garbage collection that can
+        # land inside the next window's Tcl call and crash the process (seen on 3.14).
+        self.addCleanup(gc.collect)
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.home = Path(self.temp.name)
@@ -84,7 +89,15 @@ class ViewScrollTests(unittest.TestCase):
                         and str(w.cget('state')) == 'disabled' and w.get('1.0', 'end').count('Đoạn') > 100)
 
         def scroll_up():
+            # A reader can only scroll a reading area that is on screen: wait for that
+            # (macOS maps the window later than Windows), then scroll at once.
             text = reading_text()
+            if not (text.winfo_viewable() and text.winfo_height() > 100):
+                if time.monotonic() - started > 5:
+                    seen['error'] = 'reading area never became visible'
+                    return check()
+                return root.after(10, scroll_up)
+            seen['scrolled_after_ms'] = round((time.monotonic() - started) * 1000)
             text.yview_moveto(0.0)
             seen['after_user_scroll'] = text.yview()[0]
             root.after(700, check)
@@ -96,13 +109,15 @@ class ViewScrollTests(unittest.TestCase):
             root.tk.call(root.protocol('WM_DELETE_WINDOW'))
 
         def loop():
-            root.after(60, scroll_up)
+            root.after(10, scroll_up)
             original_loop()
 
+        started = time.monotonic()
         root.mainloop = loop
         with patch('tkinter.Tk', return_value=root), \
                 patch('traodoi_view_ui.system_prefers_dark', return_value=False):
             traodoi.cmd_view(argparse.Namespace(interval=1, project=str(self.project)))
+        self.assertNotIn('error', seen)
         self.assertEqual(0.0, seen['after_user_scroll'])
         self.assertLess(seen['later'], 0.2, 'the reader was pulled back to the end')
 
@@ -164,6 +179,8 @@ class ViewScrollTests(unittest.TestCase):
         # deferred handler runs. The reader did not scroll, so the view returns to the end.
         # Tk 8.6 on Windows keeps the end on a real window/pane resize, so a larger pady
         # stands in for it: Tk moves the top line down but leaves the view short of the end.
+        # With that pady, see("end") itself stops short of 1.0 on Tk 9 (Codex, macOS), so
+        # "back at the end" means: exactly where see("end") puts this view in this Tk.
         def shrink_view(root, text):
             text.configure(pady=text.winfo_height() // 3)
             root.update_idletasks()           # yscrollcommand now reports "not at the end"
@@ -171,14 +188,21 @@ class ViewScrollTests(unittest.TestCase):
             text.master.event_generate('<Configure>')
             return {'shrunk': shrunk}
 
+        def look(root, text):
+            later = text.yview()
+            text.see('end')
+            root.update_idletasks()
+            return {'later': later, 'see_end': text.yview()}
+
         seen = self.drive([
             (900, lambda _root, text: {'settled': text.yview()[1]}),
             (0, shrink_view),
-            (400, lambda _root, text: {'later': text.yview()[1]}),
+            (400, look),
         ])
         self.assertGreaterEqual(seen['settled'], 0.999)
-        self.assertLess(seen['shrunk'], 0.999, 'setup did not move the view off the end')
-        self.assertGreaterEqual(seen['later'], 0.999, 'a reader at the end lost the latest message')
+        self.assertLess(seen['shrunk'], seen['see_end'][1], 'setup did not move the view off the end')
+        for got, end in zip(seen['later'], seen['see_end']):
+            self.assertAlmostEqual(got, end, delta=0.001, msg='a reader at the end lost the latest message')
 
     def test_window_resize_at_the_end_keeps_the_latest_message(self):
         def shrink_window(root, _text):
