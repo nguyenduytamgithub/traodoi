@@ -3329,10 +3329,18 @@ def cmd_view(args):
                             bg=colors["new_bg"], fg=colors["badge_fg"],
                             activebackground=colors["focus"], activeforeground=colors["badge_fg"])
 
+    view_follow = {"bottom": True}
+
     def on_text_scroll(first, last):
         scroll.set(first, last)
-        if float(last) >= 0.999:
+        view_follow["bottom"] = float(last) >= 0.999
+        if view_follow["bottom"]:
             new_msg_btn.place_forget()
+
+    # Đang ở cuối mà đổi cỡ cửa sổ/khung thì vẫn ở cuối (Configure chạy trước khi
+    # yscrollcommand cập nhật nên view_follow còn là trạng thái trước khi đổi cỡ).
+    right.bind("<Configure>", lambda _event: text.after_idle(text.see, "end")
+               if view_follow["bottom"] else None, add="+")
 
     def jump_to_latest():
         text.see("end")
@@ -3827,8 +3835,6 @@ def cmd_view(args):
         "light" if resolve_theme(view_prefs["value"]["theme"], system_dark=system_dark) == "dark"
         else "dark", save=True))
     theme_btn.pack(side="right", padx=5)
-    if resolve_theme(view_prefs["value"]["theme"], system_dark=system_dark) == "dark":
-        set_theme("dark", save=False)
 
     # Kéo thả tệp: chỉ thêm vào nháp của chế độ đang chọn, không tự gửi. Không
     # nạp được thì báo rõ, không âm thầm bỏ.
@@ -3847,10 +3853,14 @@ def cmd_view(args):
             chat_msg.configure(fg=colors["warn"])
             chat_msg_var.set("LỖI: việc này không nhận tệp lúc này; chưa thêm tệp nào.")
 
-    drop_ok, drop_detail = enable_file_drop(root, (say, entry, composer, text), on_files_dropped)
-    if not drop_ok:
-        chat_msg.configure(fg=colors["warn"])
-        chat_msg_var.set(drop_detail)
+    def setup_file_drop():
+        # Nạp tkdnd (~130 ms) sau khi cửa sổ đã vẽ, để mở cửa sổ không chờ phần này.
+        drop_ok, drop_detail = enable_file_drop(root, (say, entry, composer, text), on_files_dropped)
+        if not drop_ok:
+            chat_msg.configure(fg=colors["warn"])
+            chat_msg_var.set(drop_detail)
+
+    root.after(300, setup_file_drop)
 
     def open_project():
         chosen = filedialog.askdirectory(parent=root, title="Chọn dự án")
@@ -4221,6 +4231,9 @@ def cmd_view(args):
         root.destroy()
 
     root.protocol("WM_DELETE_WINDOW", close_view)
+    # Áp nền tối sau khi mọi widget (kể cả Telegram ở đầu cửa sổ) đã được tạo.
+    if resolve_theme(view_prefs["value"]["theme"], system_dark=system_dark) == "dark":
+        set_theme("dark", save=False)
     safe_refresh()
     root.mainloop()
     return 0
