@@ -1,0 +1,166 @@
+"""Reading helpers for the project window: message blocks, folding, headers,
+font sizes, palettes and their saved preferences (GĐ2)."""
+from __future__ import annotations
+
+from datetime import datetime
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+READ_DEFAULT, COMPOSE_DEFAULT = 14, 13
+SIZE_MIN, SIZE_MAX = 10, 28
+FOLD_OVER, FOLD_KEEP = 30, 12
+THEMES = ('system', 'light', 'dark')
+ROLE_LABELS = {'claude': 'CLAUDE', 'codex': 'CODEX', 'user': 'BẠN'}
+
+_PALETTES = {
+    'light': {
+        'bg': '#ffffff', 'fg': '#1f2328', 'panel': '#f3f5f7', 'muted': '#59636e',
+        'border': '#c9d1d9', 'focus': '#1a6fb5', 'select': '#cce5ff',
+        'claude': '#1a5fa8', 'codex': '#a8540f', 'user': '#157a3a', 'other': '#59636e',
+        'warn': '#b00020', 'code_bg': '#f2f4f7', 'code_fg': '#1f2328', 'link': '#0b62c4',
+        'badge_fg': '#ffffff', 'new_bg': '#1a6fb5',
+    },
+    'dark': {
+        'bg': '#16181d', 'fg': '#e6e8eb', 'panel': '#1f2329', 'muted': '#9aa4af',
+        'border': '#3a414b', 'focus': '#5aa2f0', 'select': '#26476b',
+        'claude': '#6cb0ff', 'codex': '#f0a35e', 'user': '#5fd08a', 'other': '#9aa4af',
+        'warn': '#ff6b7f', 'code_bg': '#22262d', 'code_fg': '#e6e8eb', 'link': '#7fb8ff',
+        'badge_fg': '#0d0f12', 'new_bg': '#3d8be0',
+    },
+}
+
+
+def split_message_blocks(text):
+    """Split ``` fenced code from prose. Code keeps its exact lines (no fences);
+    whitespace-only prose between blocks is dropped; an unclosed fence runs to the end."""
+    blocks, buffer, in_code = [], [], False
+    for line in str(text).split('\n'):
+        if line.lstrip().startswith('```'):
+            if in_code:
+                blocks.append(('code', '\n'.join(buffer)))
+            elif '\n'.join(buffer).strip():
+                blocks.append(('text', '\n'.join(buffer).strip('\n')))
+            buffer, in_code = [], not in_code
+            continue
+        buffer.append(line)
+    if in_code:
+        blocks.append(('code', '\n'.join(buffer)))
+    elif '\n'.join(buffer).strip():
+        blocks.append(('text', '\n'.join(buffer).strip('\n')))
+    return blocks
+
+
+def fold_point(text):
+    """(lines kept visible, total lines) for a long message, else None."""
+    total = str(text).count('\n') + 1
+    return (FOLD_KEEP, total) if total > FOLD_OVER else None
+
+
+def _time_label(value, now=None):
+    try:
+        moment = datetime.fromisoformat(str(value))
+    except ValueError:
+        return str(value)
+    now = now or datetime.now(moment.tzinfo)
+    if moment.tzinfo and now.tzinfo:
+        moment = moment.astimezone(now.tzinfo)
+    if moment.date() == now.date():
+        return moment.strftime('%H:%M:%S')
+    return moment.strftime('%d/%m %H:%M')
+
+
+def header_parts(event, *, now=None, report_label=None):
+    """(role key, role label, time label, message type) for one timeline event."""
+    sender = str(event.get('from') or '?')
+    role = sender if sender in ROLE_LABELS else 'other'
+    label = ROLE_LABELS.get(sender, sender.upper())
+    if event.get('kind') == 'report':
+        result = report_label(event) if report_label else ''
+        kind = 'REVIEW' if event.get('report_type') == 'review' else 'BÁO CÁO'
+        kind = f"{kind} {result}".strip() + f" · CHỐT #{event.get('decision_index')}"
+        if 'cycle' in event:
+            kind += f" · VÒNG {event['cycle']}"
+    elif event.get('kind') == 'decision':
+        kind = 'CHỐT'
+    elif event.get('agree'):
+        kind = 'ĐỒNG Ý'
+    else:
+        kind = f"vòng {event.get('round')}"
+    return role, label, _time_label(event.get('at'), now), kind
+
+
+def _clamp(value, default):
+    try:
+        return max(SIZE_MIN, min(SIZE_MAX, int(value)))
+    except (TypeError, ValueError):
+        return default
+
+
+def _prefs_path(home):
+    return Path(home) / 'preferences' / 'view.json'
+
+
+def _normalized(prefs):
+    prefs = prefs if isinstance(prefs, dict) else {}
+    theme = prefs.get('theme')
+    return {'read': _clamp(prefs.get('read'), READ_DEFAULT),
+            'compose': _clamp(prefs.get('compose'), COMPOSE_DEFAULT),
+            'theme': theme if theme in THEMES else 'system'}
+
+
+def load_view_prefs(home):
+    try:
+        return _normalized(json.loads(_prefs_path(home).read_text(encoding='utf-8')))
+    except (OSError, ValueError):
+        return _normalized({})
+
+
+def save_view_prefs(home, prefs):
+    from traodoi_bridge import write_mapping_atomic
+    path = _prefs_path(home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    value = _normalized(prefs)
+    write_mapping_atomic(path, value)
+    return value
+
+
+def zoomed(prefs, delta):
+    """One zoom step (+1/-1) for both reading and composing; 0 restores defaults."""
+    prefs = _normalized(prefs)
+    if delta == 0:
+        return {**prefs, 'read': READ_DEFAULT, 'compose': COMPOSE_DEFAULT}
+    step = 1 if delta > 0 else -1
+    if not SIZE_MIN <= prefs['read'] + step <= SIZE_MAX:
+        return prefs  # At a bound the step does nothing, keeping the read/compose gap.
+    return {**prefs, 'read': prefs['read'] + step,
+            'compose': _clamp(prefs['compose'] + step, COMPOSE_DEFAULT)}
+
+
+def system_prefers_dark():
+    """Best effort OS appearance; any failure means light."""
+    try:
+        if os.name == 'nt':
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                                r'Software\Microsoft\Windows\CurrentVersion\Themes\Personalize') as key:
+                return winreg.QueryValueEx(key, 'AppsUseLightTheme')[0] == 0
+        if sys.platform == 'darwin':
+            result = subprocess.run(['/usr/bin/defaults', 'read', '-g', 'AppleInterfaceStyle'],
+                                    capture_output=True, text=True, timeout=3, stdin=subprocess.DEVNULL)
+            return result.stdout.strip().lower() == 'dark'
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+    return False
+
+
+def resolve_theme(theme, *, system_dark):
+    if theme in ('light', 'dark'):
+        return theme
+    return 'dark' if system_dark else 'light'
+
+
+def palette(name):
+    return dict(_PALETTES['dark' if name == 'dark' else 'light'])
