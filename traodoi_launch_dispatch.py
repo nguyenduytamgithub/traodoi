@@ -18,11 +18,14 @@ DESKTOP_LAUNCH_MODES=(('Phiên hiện tại','current'),('Claude mới','claude'
                       ('Codex mới','codex'),('Cả hai mới','both'))
 
 class LaunchDispatcher:
+    purpose='new'
     def __init__(self, paths, *, owner):
         self.paths, self.owner = paths, owner
         self.manager = LaunchManager(paths)
 
     def _request(self, record, *, check=True):
+        if record.get('purpose','new')!=self.purpose:
+            raise ValueError('Mục đích chuẩn bị không khớp dispatcher; không nhận nhầm request.')
         if (type(record.get('created_at')) not in (int,float)
                 or not math.isfinite(record['created_at']) or record['created_at']>=record['deadline']):
             raise InvalidStateError('Thời gian chuẩn bị Desktop không hợp lệ.')
@@ -83,7 +86,8 @@ class LaunchDispatcher:
             return None
         with _project_state_transaction(self.paths, project):
             record = self.manager._read(project)
-            if not record or record['status'] not in ('pending','failed','uncertain'):
+            if (not record or record.get('purpose','new')!=self.purpose
+                    or record['status'] not in ('pending','failed','uncertain')):
                 return None
             try:
                 self.manager._check_snapshot(project, record)
@@ -243,7 +247,7 @@ class LaunchDispatcher:
     def finish(self, project, request_id, agent, attempt_id, parent_session):
         with _project_state_transaction(self.paths, project):
             record=self.manager._read(project,request_id)
-            if record['status']=='published':
+            if record['status'] in ('published','activated'):
                 # A late parent acknowledgement is metadata only. Never borrow
                 # the active pointer/snapshot from a later owner request.
                 self._request(record,check=False)
@@ -375,7 +379,8 @@ class DesktopLaunchWorkflow:
 
     def pending(self,project,*,source=None):
         record=self.manager.read(project)
-        if not record or record['status'] in ('cancelled','published'):
+        if (not record or record.get('purpose','new')!='new'
+                or record['status'] in ('cancelled','published')):
             return None
         request=self.dispatch._request(record,check=False)
         if source is not None and request['payload'].get('launch_source','local') != source:

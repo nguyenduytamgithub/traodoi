@@ -19,6 +19,18 @@ _AGENTS = {'claude', 'codex'}
 _OPEN = {'pending', 'ready', 'failed', 'uncertain', 'publishing'}
 
 
+def _audit_scope_valid(value):
+    if not isinstance(value,dict) or set(value)!={'origin','audit_round','cycle','input_digest'}:
+        return False
+    origin=value['origin']
+    return (isinstance(origin,dict) and set(origin)=={'kind','owner_index','owner_action_id','owner_digest'}
+        and origin['kind'] in ('discussion','review') and type(origin['owner_index']) is int and origin['owner_index']>=1
+        and isinstance(origin['owner_action_id'],str) and re.fullmatch(r'[A-Za-z0-9_-]{1,128}',origin['owner_action_id']) is not None
+        and isinstance(origin['owner_digest'],str) and re.fullmatch(r'[0-9a-f]{64}',origin['owner_digest']) is not None
+        and all(type(value[key]) is int and value[key]>=1 for key in ('audit_round','cycle'))
+        and isinstance(value['input_digest'],str) and re.fullmatch(r'[0-9a-f]{64}',value['input_digest']) is not None)
+
+
 def _identifier(value):
     if not isinstance(value, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,180}', value):
         raise ValueError('Mã yêu cầu/việc không hợp lệ.')
@@ -74,7 +86,10 @@ class LaunchManager:
             and isinstance(record.get('agents'), dict) and bool(record['agents'])
             and not set(record['agents']) - _AGENTS
             and isinstance(record.get('status'), str)
-            and record.get('status') in _OPEN | {'cancelled', 'published'})
+            and record.get('status') in _OPEN | {'cancelled', 'published','activated'}
+            and record.get('purpose','new') in ('new','audit')
+            and (('audit_scope' not in record) if record.get('purpose','new')=='new' else
+                (_audit_scope_valid(record.get('audit_scope')) and record['work_id']==record['previous']['channel'])))
         if valid:
             ready_sessions = set()
             for item in record['agents'].values():
@@ -95,8 +110,13 @@ class LaunchManager:
                         valid = False
                         break
                     ready_sessions.add(session)
-            if valid and record['status'] in {'publishing', 'published'}:
+            if valid and record['status']=='activated':
+                valid=(record.get('purpose')=='audit' and _status(record['agents'])=='ready'
+                    and isinstance(record.get('activation_digest'),str)
+                    and re.fullmatch(r'[0-9a-f]{64}',record['activation_digest']) is not None)
+            elif valid and record['status'] in {'publishing', 'published'}:
                 valid = _status(record['agents']) == 'ready'
+                valid = valid and record.get('purpose','new')=='new'
                 if valid and record['status'] == 'published':
                     valid = (type(record.get('published_binding_revision')) is int
                              and record['published_binding_revision'] == record['binding_revision']+1)
@@ -130,7 +150,7 @@ class LaunchManager:
             return self._read(project, request_id)
 
     def prepare(self, project, request_id, work_id, agents, *, owner_action_hash,
-                now=None, timeout=600):
+                now=None, timeout=600,purpose='new',audit_scope=None):
         _identifier(request_id)
         _identifier(work_id)
         if (not isinstance(agents, (list, tuple)) or not agents
@@ -139,6 +159,9 @@ class LaunchManager:
             raise ValueError('Chọn đúng Claude, Codex hoặc cả hai.')
         if not isinstance(owner_action_hash, str) or not re.fullmatch(r'[0-9a-f]{64}', owner_action_hash):
             raise ValueError('Thiếu dấu vân tay thao tác của chủ.')
+        if (purpose not in ('new','audit') or (purpose=='new' and audit_scope is not None)
+                or (purpose=='audit' and not _audit_scope_valid(audit_scope))):
+            raise ValueError('Mục đích/phạm vi chuẩn bị Desktop không hợp lệ.')
         stamp = _clock(now)
         if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0:
             raise ValueError('Thời hạn chuẩn bị không hợp lệ.')
@@ -147,7 +170,8 @@ class LaunchManager:
             active = self._read(project)
             if active and active['request_id'] == request_id:
                 if (active['work_id'] != work_id or set(active['agents']) != set(agents)
-                        or active['owner_action_hash'] != owner_action_hash):
+                        or active['owner_action_hash'] != owner_action_hash
+                        or active.get('purpose','new')!=purpose or active.get('audit_scope')!=audit_scope):
                     raise ValueError('Mã yêu cầu đã dùng với nội dung khác.')
                 return active  # A repeat does not launch again or renew a deadline.
             if active and active['status'] in _OPEN:
@@ -158,12 +182,15 @@ class LaunchManager:
             app = _read_app(self.paths, project)
             if not _app_live(app, stamp):
                 raise ValueError('Cửa sổ dự án chưa sẵn sàng; giữ nguyên việc và kết nối cũ.')
+            if purpose=='audit' and work_id!=app['channel']:
+                raise ValueError('Audit chỉ chuẩn bị phiên phụ cho đúng việc đang được chọn.')
             record = dict(version=1, project=canonical, request_id=request_id, work_id=work_id,
                 owner_action_hash=owner_action_hash, status='pending', created_at=stamp,
                 deadline=deadline, binding_revision=app.get('binding_revision', 0),
                 previous={key: app[key] for key in ('channel', 'claude_session', 'codex_session')},
                 agents={agent: dict(attempt_id=secrets.token_hex(16), status='pending',
                     session=None, attempts=[]) for agent in agents})
+            if purpose=='audit':record.update(purpose='audit',audit_scope=copy.deepcopy(audit_scope))
             write_mapping_atomic(path, record)
             write_mapping_atomic(self._active_file(project), {'request_id': request_id})
             return record
@@ -192,7 +219,7 @@ class LaunchManager:
         return item
 
     def _save(self, project, record):
-        if record['status'] not in {'cancelled', 'publishing', 'published'}:
+        if record['status'] not in {'cancelled', 'publishing', 'published','activated'}:
             record['status'] = _status(record['agents'])
         write_mapping_atomic(self.request_file(project, record['request_id']), record)
         return record
@@ -253,15 +280,17 @@ class LaunchManager:
             record = self._read(project)
             if not record or record['request_id'] != request_id:
                 raise ValueError('Yêu cầu không còn hiện hành.')
-            if record['status'] in {'publishing', 'published'}:
+            if record['status'] in {'publishing', 'published','activated'}:
                 raise ValueError('Đang/đã công bố việc; không hủy như một yêu cầu chuẩn bị.')
             record['status'] = 'cancelled'
             return self._save(project, record)
 
-    def require_ready(self, project, request_id, *, owner_action_hash, now=None):
+    def require_ready(self, project, request_id, *, owner_action_hash, now=None,purpose='new'):
         with _project_state_transaction(self.paths, project):
             record = self._current(project, request_id)
             self._check_snapshot(project, record, now)
+            if purpose not in ('new','audit') or record.get('purpose','new')!=purpose:
+                raise ValueError('Mục đích chuẩn bị không khớp; audit không được công bố như Việc mới.')
             if record['owner_action_hash'] != owner_action_hash:
                 raise ValueError('Nội dung thao tác đã thay đổi; cần xem trước lại.')
             if record['status'] != 'ready':
@@ -309,6 +338,8 @@ class LaunchPublication:
         if not isinstance(request, dict):
             raise ValueError('Thiếu yêu cầu mở phiên trong nhật ký.')
         obj.before_request = obj.manager._validate(request, obj.project, request.get('request_id'))
+        if request.get('purpose','new')!='new':
+            raise ValueError('Nhật ký Việc mới không được chuyển phiên audit thành phiên nhận chính.')
         if request['status'] != 'ready':
             raise ValueError('Nhật ký không xuất phát từ các phiên đã sẵn sàng.')
         obj.record = obj.manager._read(obj.project,request['request_id'])
