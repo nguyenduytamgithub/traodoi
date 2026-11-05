@@ -1,5 +1,6 @@
 import argparse
 import ast
+import traodoi_view_ui
 from contextlib import redirect_stdout
 import io
 import json
@@ -329,7 +330,8 @@ class TrustedDecisionTests(unittest.TestCase):
         function = next(n for n in view.body if isinstance(n, ast.FunctionDef) and n.name == name)
         controls = {'text':traodoi.DISCUSSION_REQUIREMENTS,
                     'enabled':Mock(get=Mock(return_value=True))}
-        env = dict(vars(traodoi), discussion_suffix=type('Control', (), controls)(),
+        env = dict(vars(traodoi), colors=traodoi_view_ui.palette('light'),
+                   discussion_suffix=type('Control', (), controls)(),
                    decision_suffix=type('Control', (), controls)(),
                    chat_attachments=SimpleNamespace(
                        records=lambda: [], clear=lambda: None, set_enabled=lambda enabled: None),

@@ -1,5 +1,6 @@
 """Real Tk controls in disposable fixtures; never the owner's app or history."""
 import ast
+import traodoi_view_ui
 import io
 import os
 from contextlib import redirect_stdout
@@ -101,7 +102,8 @@ class SuffixUITests(unittest.TestCase):
         view=next(n for n in ast.parse(Path(traodoi.__file__).read_text(encoding='utf-8')).body
                   if isinstance(n,ast.FunctionDef) and n.name=='cmd_view')
         node=next(n for n in view.body if isinstance(n,ast.FunctionDef) and n.name==name)
-        env=dict(vars(traodoi),discussion_suffix=self.discussion,decision_suffix=self.decision,
+        env=dict(vars(traodoi),colors=traodoi_view_ui.palette('light'),
+                 discussion_suffix=self.discussion,decision_suffix=self.decision,
                  chat_attachments=AttachmentControls(
                      self.root, bindings.get('say', tk.Text(self.root)), self.temp.name, on_error=self.fail),
                  decision_attachments=AttachmentControls(

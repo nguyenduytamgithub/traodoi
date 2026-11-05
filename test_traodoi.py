@@ -91,26 +91,50 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             for child in parent.winfo_children():
                 yield child
                 yield from widgets(child)
+        def inside(widget, label):
+            self.assertTrue(widget.winfo_ismapped(), label)
+            x = widget.winfo_rootx() - root.winfo_rootx()
+            y = widget.winfo_rooty() - root.winfo_rooty()
+            self.assertGreaterEqual(x, 0, label)
+            self.assertGreaterEqual(y, 0, label)
+            self.assertLessEqual(x + widget.winfo_width(), 900, label)
+            self.assertLessEqual(y + widget.winfo_height(), 600, label)
+
         def inspect():
+            # GĐ2: one composer switches Chat / Thảo luận / CHỐT. In every mode its
+            # primary button, its input and the work toolbar must be fully visible.
             try:
                 root.geometry('900x600')
                 root.update()
+                modes = {w.cget('text'): w for w in widgets(root)
+                         if w.winfo_class() == 'Radiobutton'
+                         and w.cget('text') in ('Chat', 'Thảo luận', 'CHỐT')}
+                self.assertEqual({'Chat', 'Thảo luận', 'CHỐT'}, set(modes))
                 found = set()
-                for widget in widgets(root):
-                    if widget.winfo_class() not in ('Button', 'TButton'):
-                        continue
-                    label = widget.cget('text')
-                    self.assertNotEqual('CHO THÊM 3 LƯỢT', label)
-                    if label not in expected:
-                        continue
-                    found.add(label)
-                    self.assertTrue(widget.winfo_ismapped(), label)
-                    x = widget.winfo_rootx() - root.winfo_rootx()
-                    y = widget.winfo_rooty() - root.winfo_rooty()
-                    self.assertGreaterEqual(x, 0, label)
-                    self.assertGreaterEqual(y, 0, label)
-                    self.assertLessEqual(x + widget.winfo_width(), 900, label)
-                    self.assertLessEqual(y + widget.winfo_height(), 600, label)
+                for mode_label, primary in (('Chat', 'GỬI'), ('Thảo luận', 'THẢO LUẬN'),
+                                            ('CHỐT', 'CHỐT')):
+                    modes[mode_label].invoke()
+                    root.update()
+                    shown = set()
+                    for widget in widgets(root):
+                        if widget.winfo_class() not in ('Button', 'TButton'):
+                            continue
+                        label = widget.cget('text')
+                        self.assertNotEqual('CHO THÊM 3 LƯỢT', label)
+                        if label in expected and widget.winfo_ismapped():
+                            inside(widget, f'{mode_label}: {label}')
+                            shown.add(label)
+                    self.assertIn(primary, shown, mode_label)
+                    self.assertTrue({'Việc mới', 'ĐÓNG VIỆC', 'MỞ LẠI', 'CHO HAI ĐỨA TRAO ĐỔI'} <= shown,
+                                    mode_label)
+                    composer = next(w for w in widgets(root) if w.winfo_class() == 'Labelframe'
+                                    and w.cget('text').startswith(('Bạn nói', 'CHỐT:')))
+                    inputs = [w for w in widgets(composer) if w.winfo_class() == 'Text'
+                              and w.winfo_ismapped()]
+                    self.assertTrue(inputs, mode_label)
+                    for widget in inputs:
+                        inside(widget, f'{mode_label}: ô nhập')
+                    found |= shown
                 self.assertEqual(expected, found)
             except Exception as exc:
                 failures.append(exc)
@@ -803,6 +827,8 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             def set(self, value):
                 self.value = value
 
+            def trace_add(self, *_args): pass
+
         class Widget:
             def __init__(self, *_args, **_kwargs):
                 self.value = ""
@@ -825,6 +851,11 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             def set(self, value): self.value = value
             def get(self, *_args): return self.value
             def update_idletasks(self): pass
+            # GĐ2 widgets (panes, tags, zoom, drop) only need inert calls here;
+            # sizes read like an unmapped real Tk window (1 pixel).
+            def winfo_height(self): return 1
+            def winfo_reqheight(self): return 1
+            def __getattr__(self, _name): return lambda *_args, **_kwargs: None
 
         class Root(Widget):
             def __init__(self):
@@ -867,7 +898,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         fake_tk.TclError = RuntimeError
         fake_tk.Tk = lambda: root
         for name in ("Frame", "Label", "Button", "LabelFrame", "Checkbutton",
-                     "Radiobutton",
+                     "Radiobutton", "PanedWindow",
                      "Listbox", "Text", "Scrollbar"):
             setattr(fake_tk, name, Widget)
         fake_tk.StringVar = Variable
@@ -875,7 +906,9 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         fake_tk.filedialog = types.SimpleNamespace(
             askdirectory=lambda **_kwargs: str(project))
         fake_tk.messagebox = types.SimpleNamespace(askyesno=lambda *_a, **_k: False)
-        fake_tk.ttk = types.SimpleNamespace(Combobox=Widget, Frame=Widget, Label=Widget, Button=Widget, Checkbutton=Widget)
+        fake_tk.ttk = types.SimpleNamespace(Combobox=Widget, Frame=Widget, Label=Widget, Button=Widget,
+                                            Checkbutton=Widget, Style=Widget)
+        fake_tk.font = types.SimpleNamespace(Font=Widget, nametofont=lambda *_a, **_k: Widget())
 
         def semantic_nudge(_agent, _project):
             if fail_refresh["now"]:
@@ -883,6 +916,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             return None
 
         with patch.dict(sys.modules, {"tkinter": fake_tk}), \
+                patch('traodoi_view_ui.system_prefers_dark', return_value=False), \
                 patch('traodoi_input.preserve_unicode_wm_char'), \
                 patch('traodoi_attachment_ui.AttachmentControls', EmptyAttachments), \
                 patch.object(traodoi, "semantic_nudge", side_effect=semantic_nudge):
@@ -2569,6 +2603,7 @@ class TraoDoiInstallerTests(unittest.TestCase):
             expected_hashes = {}
             for number, name in enumerate(installer.RUNTIME_FILES, start=1):
                 payload = f"# runtime {number}: {name}\n".encode()
+                (source / name).parent.mkdir(parents=True, exist_ok=True)  # vendor/tkdnd/...
                 (source / name).write_bytes(payload)
                 expected_hashes[name] = hashlib.sha256(payload).hexdigest()
             (source / "khong-duoc-copy.txt").write_text("extra", encoding="utf-8")
@@ -2584,7 +2619,8 @@ class TraoDoiInstallerTests(unittest.TestCase):
 
             self.assertEqual(
                 set(installer.RUNTIME_FILES) | {"install-manifest.json"},
-                {path.name for path in paths["app"].iterdir()},
+                {path.relative_to(paths["app"]).as_posix()
+                 for path in paths["app"].rglob("*") if path.is_file()},
             )
             manifest = json.loads((paths["app"] / "install-manifest.json").read_text("utf-8"))
             self.assertEqual(installer.VERSION, manifest["version"])
@@ -2654,6 +2690,7 @@ class TraoDoiInstallerTests(unittest.TestCase):
 
             def write_source(version):
                 for name in installer.RUNTIME_FILES:
+                    (source / name).parent.mkdir(parents=True, exist_ok=True)
                     (source / name).write_text(f"# {name} version {version}\n", encoding="utf-8")
 
             write_source("A")
@@ -2686,6 +2723,7 @@ class TraoDoiInstallerTests(unittest.TestCase):
             source = root / "Nguồn"
             source.mkdir()
             for name in installer.RUNTIME_FILES:
+                (source / name).parent.mkdir(parents=True, exist_ok=True)
                 (source / name).write_text(f"# complete {name}\n", encoding="utf-8")
             env = dict(
                 os.environ,
@@ -2763,7 +2801,8 @@ class TraoDoiInstallerTests(unittest.TestCase):
             package.mkdir()
             fake_bin.mkdir()
             for name in ("INSTALL.cmd", "README.md", *installer.RUNTIME_FILES):
-                shutil.copy2(Path(__file__).with_name(name), package / name)
+                (package / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(Path(__file__).parent / name, package / name)
             (fake_bin / "codex.cmd").write_bytes(b"@exit /b 0\r\n")
             (fake_bin / "py.cmd").write_bytes(
                 ('@echo off\r\nif "%~1"=="-0p" goto inventory\r\n'

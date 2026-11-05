@@ -164,6 +164,7 @@ class WakeOriginRegressions(unittest.TestCase):
         runtime = self.paths.home / 'source-runtime'
         runtime.mkdir(parents=True)
         for name in RUNTIME_FILES:
+            (runtime / name).parent.mkdir(parents=True, exist_ok=True)  # vendor/tkdnd/...
             shutil.copy2(Path(__file__).parent / name, runtime / name)
         payload = self.prompt()
         result = subprocess.run([sys.executable, '-I', '-c',

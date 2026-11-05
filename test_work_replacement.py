@@ -1,6 +1,7 @@
 """Failed GUI replacements preserve exact history and already granted reviews."""
 import argparse
 import ast
+import traodoi_view_ui
 from contextlib import redirect_stdout
 import io
 import json
@@ -78,7 +79,8 @@ class WorkReplacementTests(unittest.TestCase):
         name = "send_say" if action == "new" else "reopen_item"
         selected = [n for n in view.body if isinstance(n, ast.FunctionDef)
                     and n.name in (name, "restore_say_draft")]
-        env = dict(traodoi.__dict__, state_ref=state, say=draft, chat_msg=Widget(),
+        env = dict(traodoi.__dict__, colors=traodoi_view_ui.palette("light"),
+            state_ref=state, say=draft, chat_msg=Widget(),
             chat_attachments=SimpleNamespace(
                 records=lambda: [], clear=lambda: None, set_enabled=lambda enabled: None),
             chat_msg_var=message, msg_var=message, filter_mode=Widget(), root=object(),

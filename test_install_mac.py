@@ -25,6 +25,7 @@ class MacInstallerTests(unittest.TestCase):
         self.source = Path(temp.name).resolve() / "source"
         self.source.mkdir(parents=True)
         for name in core.RUNTIME_FILES:
+            (self.source / name).parent.mkdir(parents=True, exist_ok=True)  # vendor/tkdnd/...
             shutil.copy2(ROOT / name, self.source / name)
         self.paths = mac.layout(self.source, env={"HOME": str(self.user)})
         self.messages = []

@@ -184,6 +184,7 @@ class LaunchReservationTests(unittest.TestCase):
         runtime = Path(self.tmp.name) / 'installed runtime'
         runtime.mkdir()
         for name in install.RUNTIME_FILES:
+            (runtime / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(Path(__file__).parent / name, runtime / name)
         script = '''import json,sys
 from pathlib import Path
