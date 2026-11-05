@@ -371,6 +371,12 @@ def bind_session(paths, agent, project, session, *, now=None, return_changed=Fal
             return (None, False) if return_changed else None
         if require_existing and state.get(session_key) != session:
             return (None, False) if return_changed else None
+        from traodoi_launch import binding_reserved
+        if binding_reserved(paths, canonical):
+            # Launch readiness is recorded separately. Normal/late joins cannot
+            # claim one side while the other Desktop session is still opening.
+            channel = state['channel'] if state.get(session_key) == session else None
+            return (channel, False) if return_changed else channel
         changed = state.get(session_key) != session
         state["project"] = canonical
         state[session_key] = session
