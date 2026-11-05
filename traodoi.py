@@ -2349,8 +2349,6 @@ def cmd_audit_read(args,*,writer=None):
         attempt_id=task['attempt_id'],cycle=task['cycle'],input_digest=task['input_digest'])
     path=_audit_read_file(args.thread,task)
     previous=read_mapping(path)
-    if audit.get('audit_stopped') and not previous:
-        raise SystemExit('Chủ đã dừng audit; không giao thêm gói chưa đọc. Công việc đã giao giữ quyền riêng.')
     if previous and (set(previous)!=set(identity)|{'at'}
             or any(type(previous.get(key)) is not type(value) or previous[key]!=value for key,value in identity.items())
             or not isinstance(previous.get('at'),str) or not previous['at'].strip()):

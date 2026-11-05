@@ -259,7 +259,7 @@ class AuditDispatcher(LaunchDispatcher):
                 if not kinds and thread!=pending:continue
                 for kind in ('review','discussion'):
                     state=audit_state(events,kind)
-                    task=audit_task(state,agent,session) if state and not state['audit_stopped'] else None
+                    task=audit_task(state,agent,session)
                     if task:return dict(thread=thread,task=task)
                 if thread==pending:
                     try:offer=self.prepared(project,thread,agent,session,check=False)
@@ -276,7 +276,7 @@ class AuditDispatcher(LaunchDispatcher):
             events=self.core._read_events(thread)
             for kind in ('review','discussion'):
                 state=audit_state(events,kind)
-                task=audit_task(state,agent,session) if state and not state['audit_stopped'] else None
+                task=audit_task(state,agent,session)
                 if task:return dict(thread=thread,task=task)
             try:offer=self.prepared(project,thread,agent,session,check=False)
             except ValueError:offer=None
@@ -340,7 +340,6 @@ class AuditDispatcher(LaunchDispatcher):
                 if (app.get('binding_revision',0)!=record['binding_revision']
                         or any(app.get(key)!=value for key,value in record['previous'].items())):return None
                 state=audit_state(self.core._read_events(record['work_id']),record['audit_scope']['origin']['kind'])
-                if state and state['audit_stopped']:return None
                 if (state and state['phase'] in ('scanning','comparing') and state['attempt_id']==record['request_id']
                         and state['contexts'].get('claude',{}).get('session_id')==session):
                     item=record['agents']['claude'];dispatch=self._dispatch(record,'claude',item)

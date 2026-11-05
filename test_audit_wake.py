@@ -83,15 +83,22 @@ class AuditWakeTests(unittest.TestCase):
         self.assertIn('audit-read',error)
         self.assertEqual(self.before,(self.paths.app_file(self.project).read_bytes(),self.paths.bindings_file.read_bytes()))
 
-    def test_owner_Stop_does_not_wake_an_unread_current_recipient(self):
+    def test_owner_Stop_keeps_assigned_round_and_prevents_new_scans(self):
         self.ready();offer=self.dispatch.prepared(self.project,'test','claude','audit-claude-1',freeze=True)
         self.dispatch.activate(self.project,'test',offer['task'])
         stop=self.owner.prepare(str(self.project),'test','audit_stop',audit_scope='review')
         self.assertEqual('saved',self.owner.execute(stop)['status'])
-        self.assertIsNone(self.dispatch.take_wake(self.project,'claude','audit-claude-1'))
+        self.assertIsNotNone(self.dispatch.take_wake(self.project,'claude','audit-claude-1'))
         args=core.build_parser().parse_args(['audit-read','test','--as','claude','--project',str(self.project),
             '--session','audit-claude-1','--task-key',offer['task']['task_key']])
-        with self.assertRaises(SystemExit):core.cmd_audit_read(args,writer=lambda _:None)
+        core.cmd_audit_read(args,writer=lambda _:None)
+        import test_audit_report
+        self.task=offer['task']
+        test_audit_report.AuditReportTests.cli(self,test_audit_report.AuditReportTests.arguments(self))
+        from traodoi_audit import audit_state
+        state=audit_state(self.events(),'review')
+        self.assertEqual(('stopped',1),(state['phase'],state['audit_round']))
+        with self.assertRaises(ValueError):self.stage()
 
     def codex_ready(self):
         req=self.owner.prepare(str(self.project),'test','decision',body='Codex reviewer',assignee='Claude',audit_level=2)
