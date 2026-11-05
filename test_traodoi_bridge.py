@@ -774,10 +774,12 @@ class ProjectRuntimeTests(unittest.TestCase):
             cli = apps / "ChatGPT.app/Contents/Resources/codex-cli/bin/codex"
             cli.parent.mkdir(parents=True)
             cli.write_text("#!/bin/sh\n")
-            cli.chmod(0o644)
-            self.assertIsNone(traodoi_bridge.resolve_codex_executable(
-                which=lambda _: None, app_dirs=[apps], local_app_data=Path(temp_dir)),
-                "a non-executable file is not a usable CLI")
+            # Windows chmod cannot model a POSIX non-executable file.
+            if os.name != "nt":
+                cli.chmod(0o644)
+                self.assertIsNone(traodoi_bridge.resolve_codex_executable(
+                    which=lambda _: None, app_dirs=[apps], local_app_data=Path(temp_dir)),
+                    "a non-executable file is not a usable CLI")
             cli.chmod(0o755)
             self.assertEqual(str(cli), traodoi_bridge.resolve_codex_executable(
                 which=lambda _: None, app_dirs=[apps], local_app_data=Path(temp_dir)))
