@@ -170,9 +170,7 @@ class LaunchDispatcher:
                 'giữ nguyên các mốc khác. Nếu cwd sai, báo lỗi và không xác nhận sẵn sàng.\n'
                 'READY_FILE: '+files['ready_file']+'\n'
                 'JSON: '+json.dumps(template, ensure_ascii=False, sort_keys=True)+'\n'
-                'Sau đó trả lời ngắn đã kiểm; chờ TraoDoi giao việc sau công bố. '
-                'Khi có wake, dùng TRAODOI_JOIN_COMMAND sinh sẵn đúng home/project/phiên, '
-                'không thêm bind; xử lý tin cần trả lời sau công bố theo metadata thật.\n'
+                +self._bootstrap_tail(record,agent)+'\n'
                 '</task-notification>')
             write_mapping_atomic(files['bootstrap_file'], {'text':text})
             item['dispatch'] = {**files, 'attempt_id':attempt_id, 'state':'claimed',
@@ -181,6 +179,11 @@ class LaunchDispatcher:
             # Durable claim precedes any external tool/send. A crash cannot re-offer.
             self.manager._save(project, record)
             return {'identity':identity, **files}
+
+    def _bootstrap_tail(self,record,agent):
+        return ('Sau đó trả lời ngắn đã kiểm; chờ TraoDoi giao việc sau công bố. '
+            'Khi có wake, dùng TRAODOI_JOIN_COMMAND sinh sẵn đúng home/project/phiên, '
+            'không thêm bind; xử lý tin cần trả lời sau công bố theo metadata thật.')
 
     def take_notification(self, project, agent, parent_session):
         """Freeze a separate dispatch wake; never borrow a message revision/cursor."""

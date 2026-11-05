@@ -174,6 +174,7 @@ def verify_codex_desktop_context(project, session, *, parent_session,
     except (OSError, UnicodeError, KeyError, TypeError, json.JSONDecodeError) as error:
         raise ValueError('Không đọc/xác minh được transcript native của phiên mới.') from error
     return {'session_id': session, 'project': project, 'parent_session_id': parent_session,
+        'native_transcript_sha256': hashlib.sha256(raw).hexdigest(),
         'bootstrap_sha256': hashlib.sha256(bootstrap_text.encode('utf-8')).hexdigest(),
         'native_created_at': born.timestamp(), 'originator': meta['originator'],
         'thread_source': meta['thread_source']}

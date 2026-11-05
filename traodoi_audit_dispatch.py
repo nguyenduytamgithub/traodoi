@@ -1,0 +1,221 @@
+"""Checked audit preparation on the existing native Desktop launch transport.
+
+These are secondary, read-only recipients. READY and queue never count a scan;
+the private-read boundary appends one round after successful output. The primary
+bindings, channel and ordinary message cursors are never transferred here.
+"""
+import copy
+
+from traodoi_audit import _digest,audit_state,audit_task,package_digest
+from traodoi_bridge import (InvalidStateError,_project_state_transaction,canonical_project,
+    read_mapping,write_mapping_atomic)
+from traodoi_launch_dispatch import LaunchDispatcher
+from traodoi_review_contract import verify_artifact
+
+
+class AuditDispatcher(LaunchDispatcher):
+    purpose='audit'
+
+    def __init__(self,paths,*,core):
+        from traodoi_owner import OwnerActions
+        super().__init__(paths,owner=OwnerActions(core))
+        self.core=core
+
+    def descriptor_file(self,request_id):
+        return self.paths.home/'audit_actions'/(_digest(request_id)+'.json')
+
+    def _round_file(self,request_id):
+        return self.paths.home/'audit_actions'/(_digest(request_id)+'.round.json')
+
+    def _owner_event(self,events,origin):
+        index=0
+        for event in events:
+            if event.get('kind') in ('message','decision'):
+                index+=1
+                if index==origin['owner_index']:
+                    if (event.get('from')=='user' and _digest(event)==origin['owner_digest']
+                            and event.get('owner_action_id')==origin['owner_action_id']):
+                        return event
+                    break
+        raise InvalidStateError('Không tìm thấy thao tác chủ gốc đúng dấu vân tay audit.')
+
+    @staticmethod
+    def _package(state,owner):
+        if state['kind']=='discussion' and state.get('candidate') is not None:
+            return copy.deepcopy(state['candidate'])
+        spec=state['request']
+        if owner.get('attachments'):
+            import json
+            spec+='\nTệp tiêu chí đã khóa:\n'+json.dumps(owner['attachments'],ensure_ascii=False,sort_keys=True)
+        return dict(request=state['request'],spec=spec,artifacts=copy.deepcopy(state['artifacts']))
+
+    def _request(self,record,*,check=True):
+        if record.get('purpose')!='audit':raise ValueError('Không phải chuẩn bị audit.')
+        request=read_mapping(self.descriptor_file(record['request_id']))
+        scope=record['audit_scope']
+        if (set(request)!={'version','request_id','project','thread','scope','level','participants','package'}
+                or type(request.get('version')) is not int or request['version']!=1
+                or request.get('request_id')!=record['request_id'] or request.get('project')!=record['project']
+                or request.get('thread')!=record['work_id'] or _digest(request.get('scope'))!=_digest(scope)
+                or set(request.get('participants',[]))!=set(record['agents'])
+                or _digest(request)!=record['owner_action_hash']
+                or package_digest(request['package'])!=scope['input_digest']):
+            raise InvalidStateError('Gói chuẩn bị audit đã đổi hoặc thiếu; không dùng đường Việc mới thay thế.')
+        events=self.core._read_events(record['work_id'])
+        owner=self._owner_event(events,scope['origin'])
+        if request['level']!=owner.get('audit_level') or (
+                scope['origin']['kind']=='review' and owner.get('review_contract')!='evidence_v1'):
+            raise InvalidStateError('Mức/hợp đồng audit không khớp thao tác chủ gốc.')
+        if check:
+            self._scope(record,request,events=events)
+            self._check_artifacts(request,owner)
+        return request
+
+    def _check_artifacts(self,request,owner):
+        for artifact in request['package']['artifacts'].values():verify_artifact(artifact)
+        if owner.get('attachments'):
+            from traodoi_attachments import validate_attachments
+            validate_attachments(self.paths.home,owner['attachments'])
+
+    def _scope(self,record,request,*,events=None):
+        events=self.core._read_events(record['work_id']) if events is None else events
+        state=audit_state(events,record['audit_scope']['origin']['kind'])
+        scope=record['audit_scope']
+        if (not state or _digest(state['origin'])!=_digest(scope['origin']) or state['audit_stopped']
+                or state['cycle']!=scope['cycle'] or set(state['participants'])!=set(record['agents'])
+                or (state['phase']=='preparing' and (state['audit_round']+1!=scope['audit_round']
+                    or package_digest(self._package(state,self._owner_event(events,state['origin'])))!=scope['input_digest']))
+                or (state['phase']=='scanning' and (state['audit_round']!=scope['audit_round']
+                    or state['attempt_id']!=record['request_id'] or state['input_digest']!=scope['input_digest']))
+                or state['phase'] not in ('preparing','scanning')):
+            raise ValueError('Phạm vi audit đã dừng/đổi hoặc không còn đợt chuẩn bị này.')
+        return state
+
+    def _current(self,project,request_id,*,check=True):
+        record=super()._current(project,request_id,check=check)
+        self._scope(record,self._request(record,check=False))
+        return record
+
+    def _bootstrap_tail(self,record,agent):
+        return ('Sau đó trả lời ngắn đã kiểm; chờ gói rà độc lập qua lệnh audit-read sinh sẵn. '
+            'Đây là phiên phụ, không phải phiên nhận kênh chính. Không chạy join/read lịch sử kênh, '
+            'không auto-bind/bind, không lấy kết luận peer trước báo cáo đầu tiên. '
+            'Gói audit sau mới cấp phạm vi kiểm chỉ đọc; bootstrap này không cấp thực thi hoặc review.')
+
+    def prepare(self,project,thread,kind):
+        with _project_state_transaction(self.paths,project),self.core._thread_write_transaction(thread):
+            events=self.core._read_events(thread)
+            if canonical_project(self.core.fold(events)['project'])!=canonical_project(project):
+                raise ValueError('Việc audit thuộc dự án khác.')
+            state=audit_state(events,kind)
+            if not state or state['phase']!='preparing' or state['audit_stopped']:
+                raise ValueError('Chưa có phạm vi chủ cho phép chuẩn bị đợt audit mới.')
+            owner=self._owner_event(events,state['origin'])
+            if kind=='review' and owner.get('review_contract')!='evidence_v1':
+                raise ValueError('Review sâu cần hợp đồng evidence_v1 của chủ.')
+            package=self._package(state,owner)
+            scope=dict(origin=state['origin'],audit_round=state['audit_round']+1,
+                cycle=state['cycle'],input_digest=package_digest(package))
+            request_id='audit-'+_digest(scope)[:48]
+            descriptor=dict(version=1,request_id=request_id,project=canonical_project(project),thread=thread,
+                scope=scope,level=state['level'],participants=list(state['participants']),package=package)
+            path=self.descriptor_file(request_id)
+            existing=read_mapping(path)
+            if existing and _digest(existing)!=_digest(descriptor):
+                raise InvalidStateError('Bản chuẩn bị audit cùng định danh đã đổi; không ghi đè.')
+            if not existing:write_mapping_atomic(path,descriptor)
+            return self.manager.prepare(project,request_id,thread,list(state['participants']),
+                owner_action_hash=_digest(descriptor),purpose='audit',audit_scope=scope)
+
+    def prepared(self,project,thread,agent,session,*,check=True,freeze=False):
+        """A virtual offer only; no event/count, input receipt or primary grant."""
+        with _project_state_transaction(self.paths,project),self.core._thread_write_transaction(thread):
+            return self._prepared_locked(project,thread,agent,session,check=check,freeze=freeze)
+
+    def _template(self,record,request):
+        contexts={}
+        for who,item in record['agents'].items():
+            dispatch=self._dispatch(record,who,item)
+            proof=dispatch.get('native_proof') if dispatch else None
+            if (item['status']!='ready' or not proof or proof.get('session_id')!=item['session']
+                    or proof.get('bootstrap_sha256')!=dispatch['bootstrap_sha256']):
+                raise InvalidStateError('Thiếu proof native/READY đầy đủ cho các bên rà.')
+            keys=('session_id','bootstrap_sha256','native_transcript_sha256')
+            if any(not isinstance(proof.get(key),str) for key in keys):
+                raise InvalidStateError('Proof native thiếu định danh/hash transcript.')
+            contexts[who]={key:proof[key] for key in keys}
+        return dict(kind='audit_round',**{'from':'app'},origin=request['scope']['origin'],
+            audit_round=request['scope']['audit_round'],cycle=request['scope']['cycle'],
+            attempt_id=record['request_id'],package=request['package'],
+            input_digest=request['scope']['input_digest'],contexts=contexts)
+
+    def _prepared_locked(self,project,thread,agent,session,*,check=True,freeze=False):
+        record=self.manager._read(project)
+        if (not record or record.get('purpose')!='audit' or record['work_id']!=thread
+                or record['status'] not in ('pending','ready','uncertain')):return None
+        request=self._request(record,check=check)
+        state=self._scope(record,request)
+        if state['phase']!='preparing':return None
+        self.manager._check_snapshot(project,record)
+        if check:record=self.collect(project,record['request_id'])
+        if record['status']!='ready':return None
+        event=self._template(record,request)
+        virtual=audit_state([*self.core._read_events(thread),event],state['kind'])
+        task=audit_task(virtual,agent,session)
+        if not task:return None
+        if freeze:self._freeze_read_locked(project,thread,task)
+        return dict(task=task,audit=virtual)
+
+    def _freeze_read_locked(self,project,thread,task):
+        record=self.manager._read(project,task['attempt_id'])
+        request=self._request(record,check=False)
+        event=self._template(record,request)
+        expected=audit_task(audit_state([*self.core._read_events(thread),event],task['origin']['kind']),
+            task['agent'],task['session_id'])
+        if not expected or expected['task_key']!=task['task_key']:
+            raise ValueError('Không khóa gói cho phiên/key audit không khớp.')
+        frozen=read_mapping(self._round_file(record['request_id']))
+        if frozen and _digest(frozen)!=_digest(event):
+            raise InvalidStateError('Gói/proof đã đổi sau giao chưa rõ kết quả; giữ lượt để đối chiếu.')
+        if not frozen:write_mapping_atomic(self._round_file(record['request_id']),event)
+
+    def activate(self,project,thread,task):
+        """Called after output, under the same locks; reconcile append/marker crash."""
+        with _project_state_transaction(self.paths,project),self.core._thread_write_transaction(thread):
+            return self._activate_locked(project,thread,task)
+
+    def _activate_locked(self,project,thread,task):
+        record=self.manager._read(project,task['attempt_id'])
+        request=self._request(record,check=False)
+        event=read_mapping(self._round_file(record['request_id']))
+        if (record['work_id']!=thread or record['status'] not in ('ready','activated')
+                or not event or _digest(event)!=_digest(self._template(record,request))):
+            raise InvalidStateError('Thiếu gói chuẩn bị audit đúng lượt để đối chiếu việc giao.')
+        events=self.core._read_events(thread)
+        positions=[i for i,value in enumerate(events) if value.get('kind')=='audit_round'
+            and value.get('attempt_id')==record['request_id']]
+        if positions:
+            if len(positions)!=1 or _digest(events[positions[0]])!=_digest(event):
+                raise InvalidStateError('Lịch sử đợt audit xung đột; không gửi/ghi lại.')
+            delivered=events[:positions[0]+1]
+        else:
+            self.manager._check_snapshot(project,record)
+            self._scope(record,request,events=events)
+            self._check_artifacts(request,self._owner_event(events,task['origin']))
+            delivered=[*events,event]
+        expected=audit_task(audit_state(delivered,task['origin']['kind']),task['agent'],task['session_id'])
+        if not expected or expected['task_key']!=task['task_key']:
+            raise ValueError('Offer audit đã đổi; chưa ghi đợt hay biên nhận đọc.')
+        if not positions:self.core._append(self.core._thread_path(thread),event)
+        if record['status']=='activated' and record.get('activation_digest')!=_digest(event):
+            raise InvalidStateError('Marker giao audit không khớp event; không ghi đè.')
+        if record['status']!='activated':
+            record.update(status='activated',activation_digest=_digest(event))
+            self.manager._save(project,record)
+        return event
+
+    def _finish_read_locked(self,project,thread,task):
+        # Already-issued legacy/source fixtures may have no native launch record.
+        # A real launch must reconcile its exact marker even after a crash.
+        if self.manager.request_file(project,task['attempt_id']).exists():
+            return self._activate_locked(project,thread,task)

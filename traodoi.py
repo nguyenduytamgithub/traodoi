@@ -2334,7 +2334,13 @@ def cmd_audit_read(args,*,writer=None):
     workflow=iterative_state(state['events'])
     audit=workflow.get('audit') if workflow else None
     task=audit_task(audit,args.agent,args.session)
-    if (not task or task['role']!='first' or args.scope!='review'
+    preparation=None
+    from traodoi_audit_dispatch import AuditDispatcher
+    dispatcher=AuditDispatcher(RuntimePaths(Path(BUS)),core=sys.modules[__name__])
+    if not task and canonical_project(args.project)==canonical_project(state['project']):
+        preparation=dispatcher._prepared_locked(args.project,args.thread,args.agent,args.session)
+        if preparation:task,audit=preparation['task'],preparation['audit']
+    if (not task or task['role']!='first' or args.scope!='review' or task['origin']['kind']!=args.scope
             or canonical_project(args.project)!=canonical_project(state['project'])
             or args.task_key!=task['task_key']):
         raise SystemExit('Phiên/đợt/gói audit đã đổi hoặc không thuộc lượt này; không đọc lịch sử kênh thay thế.')
@@ -2382,7 +2388,9 @@ def cmd_audit_read(args,*,writer=None):
               'Đợt sau là phiên/gói/lệnh khác; PASS ở đây chưa tự hoàn tất N. Không gửi chat/ACK thay review.')
     if writer is None:
         def writer(text):sys.stdout.write(text);sys.stdout.flush()
+    if preparation:dispatcher._freeze_read_locked(args.project,args.thread,task)
     writer(output.getvalue())
+    dispatcher._finish_read_locked(args.project,args.thread,task)
     if not previous:write_mapping_atomic(path,{**identity,'at':_now()})
     print('TRAODOI_AUDIT_READ_SAVED='+json.dumps(identity,ensure_ascii=False))
     return 0
@@ -2651,20 +2659,33 @@ def _desktop_launch_command(args, operation, identity):
         '--request-id', identity['request_id'], '--attempt-id', identity['attempt_id']])
 
 
-def _desktop_launch_offer(args, project):
+def _desktop_dispatcher(paths,project,request_id=None):
+    from traodoi_launch import LaunchManager
     from traodoi_launch_dispatch import LaunchDispatcher
     from traodoi_owner import OwnerActions
+    record=LaunchManager(paths).read(project,request_id)
+    if record and record.get('purpose')=='audit':
+        from traodoi_audit_dispatch import AuditDispatcher
+        return AuditDispatcher(paths,core=sys.modules[__name__])
+    return LaunchDispatcher(paths,owner=OwnerActions(sys.modules[__name__]))
+
+
+def _desktop_launch_offer(args, project):
     try:
-        offer = LaunchDispatcher(RuntimePaths(Path(BUS)), owner=OwnerActions(sys.modules[__name__])).offer(
-            project, args.agent, args.session)
+        dispatch=_desktop_dispatcher(RuntimePaths(Path(BUS)),project)
+        offer = dispatch.offer(project, args.agent, args.session)
         if not offer:
             return ''
         command = _desktop_launch_command(args, 'desktop-claim', offer)
         if not command:
             raise ValueError('Không tạo được lệnh nhận yêu cầu Desktop.')
         return ('TRAODOI_DESKTOP_LAUNCH_OFFER='+json.dumps(offer,ensure_ascii=False)+'\n'
+            +('TRAODOI_DESKTOP_LAUNCH_PURPOSE=audit\n' if dispatch.purpose=='audit' else '')
+            +
             'TRAODOI_DESKTOP_CLAIM_COMMAND='+command+'\n'
-            'Chủ đã xác nhận Việc mới với phiên Desktop mới. Đây chỉ là quyền mở/kiểm định danh '
+            +('Chủ đã chọn rà độc lập bằng phiên Desktop phụ. ' if dispatch.purpose=='audit' else
+              'Chủ đã xác nhận Việc mới với phiên Desktop mới. ')+
+            'Đây chỉ là quyền mở/kiểm định danh '
             'đúng yêu cầu, không cấp sửa sản phẩm/review/triển khai. Chạy lệnh nhận một lần trước '
             'mọi create/send; nếu đã nhận hoặc kết quả chưa rõ thì không gọi mở/gửi lại. '
             'Tiếp tục xử lý riêng các tin/quyền cũ còn hiệu lực.\n')
@@ -2673,17 +2694,13 @@ def _desktop_launch_offer(args, project):
 
 
 def _take_desktop_launch_notification(paths,project,session):
-    from traodoi_launch_dispatch import LaunchDispatcher
-    from traodoi_owner import OwnerActions
-    return LaunchDispatcher(paths,owner=OwnerActions(sys.modules[__name__])).take_notification(
+    return _desktop_dispatcher(paths,project).take_notification(
         project,'claude',session)
 
 
 def cmd_desktop_launch(args):
-    from traodoi_launch_dispatch import LaunchDispatcher
-    from traodoi_owner import OwnerActions
-    dispatch = LaunchDispatcher(RuntimePaths(Path(BUS)),owner=OwnerActions(sys.modules[__name__]))
     try:
+        dispatch = _desktop_dispatcher(RuntimePaths(Path(BUS)),args.project,args.request_id)
         if args.cmd=='desktop-claim':
             claim = dispatch.claim(args.project,args.request_id,args.agent,args.attempt_id,args.session)
             command = _desktop_launch_command(args,'desktop-finish',claim['identity'])
