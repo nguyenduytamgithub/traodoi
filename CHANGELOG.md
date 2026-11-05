@@ -3,6 +3,7 @@
 ## 3.2.8 — 2026-11-05 (Windows và macOS)
 
 - Hợp nhất nguồn Windows 2.2.6, các vá SessionStart/ClaudeTele và phục hồi ngân sách worker Telegram với dòng Mac 3.2.7. Hai hệ điều hành dùng chung phiên bản và source commit.
+- Windows 3.2.8 cũng nhận bố cục đọc/nhập 3.2.7 và wake Codex ngắn theo tệp UTF-8/SHA256; hai thay đổi này áp dụng chung cho cả Windows và macOS. Các mục 3.2.7/3.2.6 bên dưới giữ lịch sử phát hành riêng của Mac.
 - SessionStart chỉ cài hook đồng bộ; khi nâng cấp nhận diện và gỡ listener cũ. Stop giữ asyncRewake. Giữ bộ lọc hook riêng của macOS để không đổi cấu hình ngoài TraoDoi.
 - Giữ Keychain, clipboard AppKit, đường dẫn/khóa POSIX và wake Codex ngắn theo tệp SHA256 của Mac. Chưa có tính năng 4.0.
 

@@ -10,6 +10,7 @@ VERSION = "3.2.8"
 RELEASE_DATE = "2026-11-05"
 RELEASE_NOTES = (
     'Bản vá hợp nhất 3.2.8 dùng chung nguồn và phiên bản cho Windows/macOS; giữ các vá riêng của từng hệ điều hành.',
+    'Cả Windows và macOS nhận bố cục đọc/nhập 3.2.7 và tin đánh thức Codex ngắn, với hướng dẫn UTF-8 lưu theo SHA256; các mục macOS 3.2.7/3.2.6 bên dưới là lịch sử nguồn.',
     'SessionStart chỉ cài hook đồng bộ; cài lại gỡ listener cũ và listener còn sót không chờ dài. Stop giữ asyncRewake.',
     'Phục hồi ngân sách mở worker Telegram sau thời gian chờ; giữ bản vá SessionStart của ClaudeTele.',
     'Bản macOS 3.2.7 (nguồn Windows vẫn là 2.2.6): ô đọc nội dung cao gần gấp đôi; ô nhập Bạn nói và CHỐT có khung viền rõ, viền xanh khi đang gõ; hậu tố và đính kèm gom chung một dòng.',

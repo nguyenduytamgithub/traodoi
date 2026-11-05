@@ -1,6 +1,7 @@
 import argparse
 import io
 import json
+from pathlib import Path
 import subprocess
 import sys
 import unittest
@@ -47,7 +48,7 @@ class AwarenessIntegrationTests(TraoDoiCliTestCase):
         # concrete compose command live in the instructions file it names.
         self.assertLess(len(message),600)
         instructions=json.loads(message[message.index('"'):message.index('". Then')+1])
-        text=open(instructions,encoding='utf-8').read()
+        text=Path(instructions).read_text(encoding='utf-8')
         self.assertIn('TRAODOI_AUTONOMY=ON',text)
         self.assertIn('TRAODOI_COMPOSE_COMMAND=',text)
 
