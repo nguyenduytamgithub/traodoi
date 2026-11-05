@@ -2749,6 +2749,23 @@ def cmd_join(args):
         # create a lock/home, change state or report an absent app as an error.
         if auto_bind and not app_is_live(paths, project):
             return 0
+        # Secondary audit contexts never consume/bind the normal chat, including
+        # after their first report or scope closure. Only a scoped read can hand
+        # them input; ordinary message cursors and primary ownership stay put.
+        from traodoi_audit_dispatch import AuditDispatcher
+        routed=AuditDispatcher(paths,core=sys.modules[__name__]).route(project,args.agent,args.session)
+        if routed:
+            output='TRAODOI_AUDIT_RECIPIENT='+json.dumps(dict(thread=routed['thread'],agent=args.agent,
+                session_id=args.session),ensure_ascii=False)+'\n'
+            task=routed['task']
+            command=_audit_read_command(args,routed['thread'],task) if task else None
+            if command:
+                output+=('TRAODOI_AUDIT_READ_COMMAND='+command+'\n'
+                    'Phiên phụ rà độc lập: chạy nguyên lệnh đọc gói một lần; không đọc lịch sử kênh, '
+                    'không bind/auto-bind. Chỉ lệnh đọc gói phát phạm vi kiểm và lệnh báo cáo hiện hành.\n')
+            else:output+='Chưa có gói rà mới cho phiên phụ này; không chuyển sang lịch sử/kết luận của phiên chính.\n'
+            (getattr(args,'output_writer',None) or _stdout_delivery)(output)
+            return 0
         if binding:
             operation = "bind_session"
             thread_id, binding_changed = bind_session(

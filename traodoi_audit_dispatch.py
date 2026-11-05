@@ -219,3 +219,49 @@ class AuditDispatcher(LaunchDispatcher):
         # A real launch must reconcile its exact marker even after a crash.
         if self.manager.request_file(project,task['attempt_id']).exists():
             return self._activate_locked(project,thread,task)
+
+    def route(self,project,agent,session):
+        """Recognize old/current secondary SIDs before any ordinary join/bind.
+
+        Recognition alone grants no input/review. Even a finished or stopped
+        auditor must not fall through to normal channel history on a later join.
+        """
+        if agent not in ('claude','codex') or not session or not self.paths.home.exists():return None
+        with _project_state_transaction(self.paths,project):
+            record=self.manager._read(project)
+            pending=None
+            if record and record.get('purpose')=='audit' and session not in record['previous'].values():
+                for who,item in record['agents'].items():
+                    dispatch=self._dispatch(record,who,item)
+                    ready=self._read_result(dispatch['ready_file']) if dispatch else {}
+                    if isinstance(ready.get('project'),str):ready['project']=canonical_project(ready['project'])
+                    identity=self._identity(record,who,item['attempt_id'])
+                    if (item.get('session')==session or dispatch and dispatch.get('session_id')==session
+                            or (ready.get('session_id')==session and ready.get('bootstrap_received') is True
+                                and type(ready.get('binding_revision')) is int
+                                and all(ready.get(key)==value for key,value in identity.items()))):
+                        self._request(record,check=False)
+                        pending=record['work_id']
+                        break
+            for thread in self.core.thread_ids_for_project(project):
+                events=self.core._read_events(thread)
+                kinds=set()
+                for event in events:
+                    if event.get('kind')!='audit_round':continue
+                    contexts=event.get('contexts')
+                    origin=event.get('origin')
+                    if (not isinstance(contexts,dict) or any(not isinstance(item,dict) for item in contexts.values())
+                            or not isinstance(origin,dict) or origin.get('kind') not in ('review','discussion')):
+                        raise InvalidStateError('Lịch sử định danh audit hỏng; không hạ về join/bind phiên chính.')
+                    if any(item.get('session_id')==session for item in contexts.values()):kinds.add(origin['kind'])
+                if not kinds and thread!=pending:continue
+                for kind in ('review','discussion'):
+                    state=audit_state(events,kind)
+                    task=audit_task(state,agent,session)
+                    if task:return dict(thread=thread,task=task)
+                if thread==pending:
+                    try:offer=self.prepared(project,thread,agent,session,check=False)
+                    except ValueError:offer=None
+                    if offer:return dict(thread=thread,task=offer['task'])
+                return dict(thread=thread,task=None)
+            return dict(thread=pending,task=None) if pending else None
