@@ -83,3 +83,15 @@ class AuditRoutingTests(unittest.TestCase):
         self.assertEqual(2,code)
         self.assertIn('TRAODOI_JOIN_ERROR=',error.getvalue())
         self.assertEqual(self.before,(self.paths.app_file(self.project).read_bytes(),self.paths.bindings_file.read_bytes()))
+
+    def test_retired_unissued_preparation_stays_secondary_after_active_pointer_moves(self):
+        record=self.ready()
+        stop=self.owner.prepare(str(self.project),'test','audit_stop',audit_scope='review')
+        self.assertEqual('saved',self.owner.execute(stop)['status'])
+        self.dispatch.manager.cancel(self.project,record['request_id'])
+        self.dispatch.manager.prepare(self.project,'later-new-request','later-work',['codex'],owner_action_hash='a'*64)
+        self.dispatch.manager.cancel(self.project,'later-new-request')
+        output=self.join(auto=True)
+        self.assertTrue('TRAODOI_AUDIT_RECIPIENT=' in output,'Retired native reviewer fell through to primary join')
+        self.assertNotIn('TRAODOI_AUDIT_READ_COMMAND=',output)
+        self.assertEqual(self.before,(self.paths.app_file(self.project).read_bytes(),self.paths.bindings_file.read_bytes()))

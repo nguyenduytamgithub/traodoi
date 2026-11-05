@@ -222,6 +222,38 @@ class AuditDispatcher(LaunchDispatcher):
         if self.manager.request_file(project,task['attempt_id']).exists():
             return self._activate_locked(project,thread,task)
 
+    def _contains_recipient(self,record,session):
+        if session in record['previous'].values():return False
+        for who,item in record['agents'].items():
+            dispatch=self._dispatch(record,who,item)
+            ready=self._read_result(dispatch['ready_file']) if dispatch else {}
+            if isinstance(ready.get('project'),str):ready['project']=canonical_project(ready['project'])
+            identity=self._identity(record,who,item['attempt_id'])
+            if (item.get('session')==session or dispatch and dispatch.get('session_id')==session
+                    or (ready.get('session_id')==session and ready.get('bootstrap_received') is True
+                        and type(ready.get('binding_revision')) is int
+                        and all(ready.get(key)==value for key,value in identity.items()))):
+                return True
+        return False
+
+    def _retired_recipient(self,project,session,current_id):
+        # Cancelling an unissued preparation does not create an audit_round.
+        # Its native children still must not become primaries after active.json
+        # moves. Keep the immutable request/dispatch history instead of a cursor.
+        for path in (self.manager._directory(project)/'requests').glob('*.json'):
+            raw=read_mapping(path)
+            if raw.get('request_id')==current_id or (raw.get('purpose')!='audit' and 'audit_scope' not in raw):continue
+            try:
+                if path!=self.manager.request_file(project,raw.get('request_id')):
+                    raise InvalidStateError('Định danh tệp chuẩn bị audit cũ không khớp.')
+                record=self.manager._validate(raw,project,raw['request_id'])
+            except (ValueError,KeyError) as error:
+                raise InvalidStateError('Lịch sử chuẩn bị audit cũ không hợp lệ.') from error
+            if self._contains_recipient(record,session):
+                self._request(record,check=False)
+                return record['work_id']
+        return None
+
     def route(self,project,agent,session):
         """Recognize old/current secondary SIDs before any ordinary join/bind.
 
@@ -232,19 +264,10 @@ class AuditDispatcher(LaunchDispatcher):
         with _project_state_transaction(self.paths,project):
             record=self.manager._read(project)
             pending=None
-            if record and record.get('purpose')=='audit' and session not in record['previous'].values():
-                for who,item in record['agents'].items():
-                    dispatch=self._dispatch(record,who,item)
-                    ready=self._read_result(dispatch['ready_file']) if dispatch else {}
-                    if isinstance(ready.get('project'),str):ready['project']=canonical_project(ready['project'])
-                    identity=self._identity(record,who,item['attempt_id'])
-                    if (item.get('session')==session or dispatch and dispatch.get('session_id')==session
-                            or (ready.get('session_id')==session and ready.get('bootstrap_received') is True
-                                and type(ready.get('binding_revision')) is int
-                                and all(ready.get(key)==value for key,value in identity.items()))):
-                        self._request(record,check=False)
-                        pending=record['work_id']
-                        break
+            if record and record.get('purpose')=='audit' and self._contains_recipient(record,session):
+                self._request(record,check=False)
+                pending=record['work_id']
+            if not pending:pending=self._retired_recipient(project,session,record.get('request_id') if record else None)
             for thread in self.core.thread_ids_for_project(project):
                 events=self.core._read_events(thread)
                 kinds=set()
