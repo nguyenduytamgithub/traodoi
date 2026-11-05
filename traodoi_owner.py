@@ -143,6 +143,7 @@ class OwnerActions:
                 req['launch_snapshot'] = {key: app.get(key, 0 if key == 'binding_revision' else None)
                     for key in ('channel', 'claude_session', 'codex_session', 'binding_revision')}
             req['payload']['launch_mode'] = launch_mode
+            req['payload']['draft_text'] = body
             req['requires_confirmation'] = True
         req['confirmation'] = secrets.token_hex(16)
         req['fingerprint'] = self._fingerprint(req)

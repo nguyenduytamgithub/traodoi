@@ -22,6 +22,7 @@ RUNTIME_FILES = ("traodoi.py", "traodoi_bridge.py", "traodoi_review.py", "traodo
                  "traodoi_telegram_state.py", "traodoi_telegram_ui.py",
                  "traodoi_attachments.py", "traodoi_clipboard.py", "traodoi_attachment_ui.py",
                  "traodoi_review_contract.py", "traodoi_autonomy.py", "traodoi_launch.py",
+                 "traodoi_launch_native.py", "traodoi_launch_dispatch.py",
                  "traodoi_keychain.py", "install_mac.py",
                  "traodoi_view_ui.py", "traodoi_conversation.py", "traodoi_drop.py",
                  # Pinned tkdnd builds for file drop (GĐ2); source installs load them by path.

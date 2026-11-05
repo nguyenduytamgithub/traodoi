@@ -806,7 +806,7 @@ def _notify_hook_trace(trace, phase, **fields):
 
 def wait_for_unread(paths, project, session, *, timeout=32390, interval=2,
                     after=0, exclusive=False, channel=None,
-                    should_continue=None, trace=None, recover_baseline=False):
+                    should_continue=None, trace=None, recover_baseline=False, launch_pending=None):
     holder = session_lock(paths, session) if exclusive else None
     if exclusive and holder is None:
         _notify_hook_trace(trace, "lock_busy")
@@ -847,6 +847,9 @@ def wait_for_unread(paths, project, session, *, timeout=32390, interval=2,
                     _notify_hook_trace(trace, "channel_changed", channel=current)
                     after = 0
                 channel = current
+                if launch_pending is not None and launch_pending():
+                    _notify_hook_trace(trace,'launch_wake_ready',channel=current)
+                    return ClaudeWake(current,channel_message_count(paths,current) if current else 0)
                 if current and recover_baseline:
                     after = max(after, claude_wake_baseline(paths, project, session, current,
                         fallback=channel_message_count(paths, current), missing=0))

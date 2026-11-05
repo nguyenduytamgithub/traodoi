@@ -2516,6 +2516,78 @@ def _connection_notice(agent, project, session, channel, changed):
             "và không tự hủy công việc đang chạy ở phiên khác.\n")
 
 
+def _desktop_launch_command(args, operation, identity):
+    return _shell_command([*_reply_command_prefix(args), '--home', BUS, operation,
+        '--as', identity['agent'], '--project', identity['project'], '--session', args.session,
+        '--request-id', identity['request_id'], '--attempt-id', identity['attempt_id']])
+
+
+def _desktop_launch_offer(args, project):
+    from traodoi_launch_dispatch import LaunchDispatcher
+    from traodoi_owner import OwnerActions
+    try:
+        offer = LaunchDispatcher(RuntimePaths(Path(BUS)), owner=OwnerActions(sys.modules[__name__])).offer(
+            project, args.agent, args.session)
+        if not offer:
+            return ''
+        command = _desktop_launch_command(args, 'desktop-claim', offer)
+        if not command:
+            raise ValueError('Không tạo được lệnh nhận yêu cầu Desktop.')
+        return ('TRAODOI_DESKTOP_LAUNCH_OFFER='+json.dumps(offer,ensure_ascii=False)+'\n'
+            'TRAODOI_DESKTOP_CLAIM_COMMAND='+command+'\n'
+            'Chủ đã xác nhận Việc mới với phiên Desktop mới. Đây chỉ là quyền mở/kiểm định danh '
+            'đúng yêu cầu, không cấp sửa sản phẩm/review/triển khai. Chạy lệnh nhận một lần trước '
+            'mọi create/send; nếu đã nhận hoặc kết quả chưa rõ thì không gọi mở/gửi lại. '
+            'Tiếp tục xử lý riêng các tin/quyền cũ còn hiệu lực.\n')
+    except (InvalidStateError,OSError,ValueError) as error:
+        return 'TRAODOI_DESKTOP_LAUNCH_ERROR='+json.dumps({'operation':'offer','error':type(error).__name__})+'\n'
+
+
+def _take_desktop_launch_notification(paths,project,session):
+    from traodoi_launch_dispatch import LaunchDispatcher
+    from traodoi_owner import OwnerActions
+    return LaunchDispatcher(paths,owner=OwnerActions(sys.modules[__name__])).take_notification(
+        project,'claude',session)
+
+
+def cmd_desktop_launch(args):
+    from traodoi_launch_dispatch import LaunchDispatcher
+    from traodoi_owner import OwnerActions
+    dispatch = LaunchDispatcher(RuntimePaths(Path(BUS)),owner=OwnerActions(sys.modules[__name__]))
+    try:
+        if args.cmd=='desktop-claim':
+            claim = dispatch.claim(args.project,args.request_id,args.agent,args.attempt_id,args.session)
+            command = _desktop_launch_command(args,'desktop-finish',claim['identity'])
+            if not command:
+                raise ValueError('Không tạo được lệnh lưu kết quả.')
+            print('TRAODOI_DESKTOP_LAUNCH_CLAIMED='+json.dumps(claim['identity'],ensure_ascii=False))
+            print('TRAODOI_DESKTOP_BOOTSTRAP_FILE='+claim['bootstrap_file'])
+            print('TRAODOI_DESKTOP_RESULT_FILE='+claim['result_file'])
+            print('TRAODOI_DESKTOP_FINISH_COMMAND='+command)
+            print('Đọc JSON bootstrap, dùng nguyên trường text làm đầu vào DUY NHẤT của một '
+                  'phiên Desktop mới, đúng thư mục project. Codex: dùng công cụ create_thread '
+                  'native trong dự án hiện có, environment local, không fork. Claude: chỉ dùng '
+                  'khả năng Desktop đã có và kiểm đúng folder/composer trước gửi một lần. '
+                  'Không dùng terminal chat, không đổi quyền, không bấm Trust/confirmation bảo mật. '
+                  'Không có khả năng hợp lệ thì không gọi create/send. Không gắn quyền CHỐT cũ '
+                  'vào bootstrap. Ghi JSON UTF-8 vào RESULT_FILE rồi chạy FINISH_COMMAND nguyên '
+                  'vẹn một lần. JSON: status=created, session_id=định danh tool/native thật, '
+                  'message=lý do; failed chỉ khi chắc CHƯA gọi create/send, session_id=null, '
+                  'no_send=true; nếu đã gọi mà chưa rõ thì uncertain, session_id=ID thật nếu biết '
+                  'hoặc null. Không tự thử lại. Biên nhận lưu này chưa phải phiên sẵn sàng; '
+                  'app còn kiểm nguồn native và biên nhận con trước chuyển kết nối.')
+        else:
+            record=dispatch.finish(args.project,args.request_id,args.agent,args.attempt_id,args.session)
+            print('TRAODOI_DESKTOP_RESULT_SAVED='+json.dumps(dict(request_id=args.request_id,
+                agent=args.agent,attempt_id=args.attempt_id,
+                dispatch_state=record['agents'][args.agent]['dispatch']['state']),ensure_ascii=False))
+        return 0
+    except (InvalidStateError,OSError,ValueError,KeyError,TypeError) as error:
+        print('TRAODOI_DESKTOP_LAUNCH_ERROR='+json.dumps({'operation':args.cmd,'error':type(error).__name__}))
+        print('Chưa xác nhận kết quả mở phiên; giữ nguyên việc/kết nối/nháp, không tự gửi lại.')
+        return 2
+
+
 def cmd_join(args):
     paths = RuntimePaths(Path(BUS))
     operation = "resolve_project"
@@ -2580,6 +2652,7 @@ def cmd_join(args):
     writer = getattr(args, "output_writer", None) or _stdout_delivery
     connection += autonomy_context(project, args.agent, args.session,
                                    command_prefix=getattr(args, "command_prefix", None))
+    connection += _desktop_launch_offer(args,project)
     if not thread_id:
         writer(connection)
         return 0
@@ -2817,6 +2890,7 @@ def cmd_hook(args):
         wake = wait_for_unread(paths, project, session, timeout=timeout, after=baseline,
                            exclusive=True, channel=channel,
                            should_continue=lambda: not _is_scheduled_session(paths, project, session),
+                           launch_pending=lambda: _take_desktop_launch_notification(paths,project,session),
                            trace=trace, recover_baseline=bool(active_stop and initially_unavailable and not channel))
         if wake:
             if (_is_scheduled_session(paths, project, session)
@@ -4502,6 +4576,13 @@ def build_parser():
     binding.add_argument("--bind", action="store_true", help="Kết nối chủ động; báo lỗi nếu app chưa mở")
     binding.add_argument("--auto-bind", action="store_true", help="Tự kết nối khi app đúng dự án đang mở; bỏ qua khi không áp dụng")
     j.set_defaults(func=cmd_join)
+
+    for operation in ('desktop-claim','desktop-finish'):
+        launch=sub.add_parser(operation,help='Nhận/lưu kết quả mở Desktop đã được chủ xác nhận')
+        launch.add_argument('--as',dest='agent',required=True,choices=('claude','codex'))
+        for name in ('project','session','request-id','attempt-id'):
+            launch.add_argument('--'+name,required=True)
+        launch.set_defaults(func=cmd_desktop_launch)
 
     autonomy = sub.add_parser('autonomy', help='Owner project standing read-only permission')
     autonomy.add_argument('--project', required=True)

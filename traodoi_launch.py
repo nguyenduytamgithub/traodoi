@@ -198,7 +198,9 @@ class LaunchManager:
         return record
 
     def ready(self, project, request_id, agent, session, attempt_id, *, work_id,
-              binding_revision, now=None):
+              binding_revision, now=None, reconcile=False):
+        if type(reconcile) is not bool:
+            raise ValueError('Trạng thái đối chiếu phiên không hợp lệ.')
         with _project_state_transaction(self.paths, project):
             record = self._current(project, request_id)
             self._check_snapshot(project, record, now)
@@ -212,7 +214,7 @@ class LaunchManager:
                 if item['session'] != session:
                     raise ValueError('Lượt mở đã nhận một phiên khác; không ghi đè.')
                 return record
-            if item['status'] != 'pending':
+            if item['status'] != 'pending' and not (reconcile and item['status']=='uncertain'):
                 raise ValueError('Lượt mở này đã lỗi/chưa rõ; phải đối chiếu trước khi tiếp tục.')
             if any(other.get('session') == session for name, other in record['agents'].items() if name != agent):
                 raise ValueError('Hai agent không được dùng cùng định danh phiên.')
@@ -242,6 +244,8 @@ class LaunchManager:
             item['attempts'].append({key: value for key, value in item.items() if key != 'attempts'})
             item.update(attempt_id=secrets.token_hex(16), status='pending', session=None)
             item.pop('error', None)
+            item.pop('dispatch', None)
+            item.pop('notification', None)
             return self._save(project, record)
 
     def cancel(self, project, request_id):
