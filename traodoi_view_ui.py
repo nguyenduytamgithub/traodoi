@@ -139,6 +139,48 @@ def zoomed(prefs, delta):
             'compose': _clamp(prefs['compose'] + step, COMPOSE_DEFAULT)}
 
 
+def _font_families(tkfont):
+    if os.name == 'nt':
+        return 'Segoe UI', 'Consolas'
+    ui = tkfont.nametofont('TkDefaultFont').actual('family')
+    mono = 'Menlo' if sys.platform == 'darwin' else tkfont.nametofont('TkFixedFont').actual('family')
+    return ui, mono
+
+
+def _font_specs(prefs):
+    read, compose = prefs['read'], prefs['compose']
+    return {
+        'read': ('TraoDoiRead', dict(size=read)),
+        'read_bold': ('TraoDoiReadBold', dict(size=read, weight='bold')),
+        'head': ('TraoDoiHead', dict(size=read + 2, weight='bold')),
+        'meta': ('TraoDoiMeta', dict(size=max(SIZE_MIN - 1, read - 3))),
+        'mono': ('TraoDoiMono', dict(size=max(SIZE_MIN - 1, read - 1))),
+        'compose': ('TraoDoiCompose', dict(size=compose)),
+    }
+
+
+def make_fonts(root, prefs):
+    """Named fonts for reading/composing; later size changes reflow every user."""
+    import tkinter
+    from tkinter import font as tkfont
+    prefs = _normalized(prefs)
+    ui, mono = _font_families(tkfont)
+    fonts = {}
+    for key, (name, options) in _font_specs(prefs).items():
+        family = mono if key == 'mono' else ui
+        try:
+            fonts[key] = tkfont.Font(root=root, name=name, exists=True)
+            fonts[key].configure(family=family, **options)
+        except tkinter.TclError:
+            fonts[key] = tkfont.Font(root=root, name=name, family=family, **options)
+    return fonts
+
+
+def apply_font_sizes(fonts, prefs):
+    for key, (_name, options) in _font_specs(_normalized(prefs)).items():
+        fonts[key].configure(size=options['size'])
+
+
 def system_prefers_dark():
     """Best effort OS appearance; any failure means light."""
     try:
