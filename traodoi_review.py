@@ -64,9 +64,25 @@ def iterative_state(events):
     """Fold the latest owner's iterative decision and its valid reports."""
     events=list(events or ())
     from traodoi_audit import audit_state
-    audit=audit_state(events,'review')
+    messages=[event for event in events if isinstance(event,dict) and event.get('kind') in ('message','decision')]
+    latest=next(((index,event) for index,event in reversed(list(enumerate(messages,1)))
+        if event.get('kind')=='decision' and event.get('from')=='user'),None)
+    enhanced=bool(latest and 'audit_level' in latest[1]
+        and not (type(latest[1]['audit_level']) is int and latest[1]['audit_level']==1))
+    try:audit=audit_state(events,'review')
+    except (ValueError,TypeError):
+        if not enhanced:raise
+        audit=None
+    if enhanced and (audit is None or latest[1].get('review_contract')!='evidence_v1'):
+        # Missing/corrupt independent-round identity cannot become an ordinary
+        # one-review decision. Require an explicit corrected owner scope instead.
+        index,decision=latest
+        assignee=decision.get('assignee')
+        assigned=('claude','codex') if assignee=='both' else (assignee,) if assignee in ('claude','codex') else ()
+        return dict(decision=decision,decision_index=index,cycle=1,phase='needs_user',
+            assignees=assigned,reviewers=(),executions={},reviews={},feedback=[],trigger=decision,
+            audit_error='Thiếu/hỏng định danh audit hoặc hợp đồng artifact; cần CHỐT đúng phạm vi mới.')
     if audit is not None:
-        messages=[event for event in events if isinstance(event,dict) and event.get('kind') in ('message','decision')]
         index=audit['origin']['owner_index']
         phase={'preparing':'audit_preparing','scanning':'audit_scanning'}.get(audit['phase'],audit['phase'])
         return dict(decision=messages[index-1],decision_index=index,cycle=audit['cycle'],phase=phase,

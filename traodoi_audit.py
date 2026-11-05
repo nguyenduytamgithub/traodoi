@@ -50,6 +50,8 @@ def _new(event,index,kind,closed):
     except ValueError:return None
     if level==1 or not _id(event.get('owner_action_id')):
         return None
+    try:owner_digest=_digest(event)
+    except (ValueError,TypeError):return None
     assignee=event.get('assignee')
     if kind=='review':
         if event.get('review_policy')!='iterative_v1' or assignee not in (*_AGENTS,'both'):
@@ -59,7 +61,7 @@ def _new(event,index,kind,closed):
     else:
         assignees,participants=(),_AGENTS
     return dict(kind=kind,level=level,origin=dict(kind=kind,owner_index=index,
-        owner_action_id=event['owner_action_id'],owner_digest=_digest(event)),
+        owner_action_id=event['owner_action_id'],owner_digest=owner_digest),
         request=event.get('text',''),participants=participants,assignees=assignees,
         audit_round=0,cycle=1,phase='cancelled' if closed else 'execution' if kind=='review' else 'preparing',
         executions={},artifacts={},findings={},confirmations={},contexts={},used_sessions=[],
