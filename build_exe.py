@@ -222,6 +222,7 @@ def build_runtime(interpreter=sys.executable):
     gui_runtime = _standalone_output(GUI_BUILD_ROOT, "TraoDoi-GUI.exe")
     _merge_gui_runtime(runtime, gui_runtime)
     _copy_customer_documents(runtime)
+    _copy_tkdnd(runtime)
     build_id = _runtime_build_id(runtime)
     manifest = traodoi_exe.create_runtime_manifest(
         runtime, version=VERSION, build_id=build_id,
@@ -259,6 +260,20 @@ def _customer_documents():
             raise ArtifactPolicyError(f'Thiếu tài liệu phát hành: {source.name}')
         _check_private_bytes(source)
     return sources
+
+
+def _copy_tkdnd(runtime_dir):
+    """Ship the pinned Windows tkdnd build (file drop) beside the compiled app."""
+    import traodoi_drop
+    target = Path(runtime_dir) / "vendor" / "tkdnd" / "win-x64"
+    target.mkdir(parents=True, exist_ok=True)
+    for name in traodoi_drop.PINNED_SHA256:
+        folder, _sep, filename = name.partition("/")
+        if folder == "win-x64":
+            shutil.copy2(traodoi_drop.VENDOR / name, target / filename)
+    bad = traodoi_drop.verify_vendor(target.parent, names={"win-x64"})
+    if bad:
+        raise ArtifactPolicyError("tkdnd đóng gói không khớp hash: " + ", ".join(bad))
 
 
 def _copy_customer_documents(output_dir):

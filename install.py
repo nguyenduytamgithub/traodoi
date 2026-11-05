@@ -13,6 +13,7 @@ import time
 
 from traodoi_version import VERSION, version_tuple
 from traodoi_brand import DISPLAY_NAME
+from traodoi_drop import PINNED_SHA256 as _TKDND_PINNED
 
 RUNTIME_FILES = ("traodoi.py", "traodoi_bridge.py", "traodoi_review.py", "traodoi_prompt.py", "install.py",
                  "traodoi_version.py", "traodoi_version_ui.py", "traodoi_input.py",
@@ -21,7 +22,10 @@ RUNTIME_FILES = ("traodoi.py", "traodoi_bridge.py", "traodoi_review.py", "traodo
                  "traodoi_telegram_state.py", "traodoi_telegram_ui.py",
                  "traodoi_attachments.py", "traodoi_clipboard.py", "traodoi_attachment_ui.py",
                  "traodoi_review_contract.py", "traodoi_autonomy.py",
-                 "traodoi_keychain.py", "install_mac.py")
+                 "traodoi_keychain.py", "install_mac.py",
+                 "traodoi_view_ui.py", "traodoi_conversation.py", "traodoi_drop.py",
+                 # Pinned tkdnd builds for file drop (GĐ2); source installs load them by path.
+                 *("vendor/tkdnd/" + _name for _name in _TKDND_PINNED))
 CODEX_START = "<!-- TRAODOI_CONNECT_START -->"
 CODEX_END = "<!-- TRAODOI_CONNECT_END -->"
 
@@ -678,6 +682,7 @@ def stage_runtime(paths, python_exe):
         hashes = {}
         for name in RUNTIME_FILES:
             source, target = paths["source"] / name, staging / name
+            target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, target)
             source_hash, target_hash = _sha256(source), _sha256(target)
             if source_hash != target_hash:

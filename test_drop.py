@@ -66,5 +66,25 @@ class VendoredBuildTests(unittest.TestCase):
             root.destroy()
 
 
+class PackagingTests(unittest.TestCase):
+    def test_source_runtime_ships_gd2_modules_and_every_pinned_file(self):
+        import install
+        for name in ('traodoi_view_ui.py', 'traodoi_conversation.py', 'traodoi_drop.py'):
+            self.assertIn(name, install.RUNTIME_FILES)
+        for name in drop.PINNED_SHA256:
+            self.assertIn('vendor/tkdnd/' + name, install.RUNTIME_FILES)
+
+    def test_exe_build_copies_only_the_pinned_windows_build(self):
+        import build_exe
+        with tempfile.TemporaryDirectory() as folder:
+            runtime = Path(folder)
+            build_exe._copy_tkdnd(runtime)
+            shipped = {p.relative_to(runtime / 'vendor' / 'tkdnd').as_posix()
+                       for p in runtime.rglob('*') if p.is_file()}
+            expected = {name for name in drop.PINNED_SHA256 if name.startswith('win-x64/')}
+            self.assertEqual(expected, shipped)
+            self.assertEqual([], drop.verify_vendor(runtime / 'vendor' / 'tkdnd', names={'win-x64'}))
+
+
 if __name__ == '__main__':
     unittest.main()

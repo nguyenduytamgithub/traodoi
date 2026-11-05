@@ -2603,6 +2603,7 @@ class TraoDoiInstallerTests(unittest.TestCase):
             expected_hashes = {}
             for number, name in enumerate(installer.RUNTIME_FILES, start=1):
                 payload = f"# runtime {number}: {name}\n".encode()
+                (source / name).parent.mkdir(parents=True, exist_ok=True)  # vendor/tkdnd/...
                 (source / name).write_bytes(payload)
                 expected_hashes[name] = hashlib.sha256(payload).hexdigest()
             (source / "khong-duoc-copy.txt").write_text("extra", encoding="utf-8")
@@ -2618,7 +2619,8 @@ class TraoDoiInstallerTests(unittest.TestCase):
 
             self.assertEqual(
                 set(installer.RUNTIME_FILES) | {"install-manifest.json"},
-                {path.name for path in paths["app"].iterdir()},
+                {path.relative_to(paths["app"]).as_posix()
+                 for path in paths["app"].rglob("*") if path.is_file()},
             )
             manifest = json.loads((paths["app"] / "install-manifest.json").read_text("utf-8"))
             self.assertEqual(installer.VERSION, manifest["version"])
@@ -2688,6 +2690,7 @@ class TraoDoiInstallerTests(unittest.TestCase):
 
             def write_source(version):
                 for name in installer.RUNTIME_FILES:
+                    (source / name).parent.mkdir(parents=True, exist_ok=True)
                     (source / name).write_text(f"# {name} version {version}\n", encoding="utf-8")
 
             write_source("A")
@@ -2720,6 +2723,7 @@ class TraoDoiInstallerTests(unittest.TestCase):
             source = root / "Nguồn"
             source.mkdir()
             for name in installer.RUNTIME_FILES:
+                (source / name).parent.mkdir(parents=True, exist_ok=True)
                 (source / name).write_text(f"# complete {name}\n", encoding="utf-8")
             env = dict(
                 os.environ,
@@ -2797,7 +2801,8 @@ class TraoDoiInstallerTests(unittest.TestCase):
             package.mkdir()
             fake_bin.mkdir()
             for name in ("INSTALL.cmd", "README.md", *installer.RUNTIME_FILES):
-                shutil.copy2(Path(__file__).with_name(name), package / name)
+                (package / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(Path(__file__).parent / name, package / name)
             (fake_bin / "codex.cmd").write_bytes(b"@exit /b 0\r\n")
             (fake_bin / "py.cmd").write_bytes(
                 ('@echo off\r\nif "%~1"=="-0p" goto inventory\r\n'
