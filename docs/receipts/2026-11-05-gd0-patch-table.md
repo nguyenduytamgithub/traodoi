@@ -23,6 +23,12 @@ Mốc nguồn Windows: nhánh `claude/gd0-windows-328` (worktree riêng `.worktr
 - Các xung đột test chỉ khác cách chạy lệnh POSIX và đóng stdin được giữ theo nhánh Mac; bộ test Windows tiếp tục chạy launcher trực tiếp với `shell=False`.
 - Kết quả test sau hợp nhất, commit bàn giao, source SHA và receipt cài đặt được ghi riêng sau khi thực sự chạy; chưa có build/cài ở thời điểm thêm mục này.
 
+### Kiểm nguồn candidate hợp nhất và sửa fixture khác hệ điều hành
+
+- Candidate `92f0c3e940ca9ec34bf8dccc4ba14186adea650f`: Mac Python3.14.6 chạy 951test trong157,881giây, còn1FAIL/56skip. Lỗi duy nhất ở fixture Windows của `test_installer_session_start_has_no_listener_and_drops_legacy_one`, không phải qua installer Mac.
+- Đã kiểm trực tiếp trên Mac: `command_spec(Path('C:\\...'), POSIX home)` biến executable thành đường dẫn con POSIX, nên `owned_claude_hook` trả false và giữ listener giả. Dùng `CommandSpec` với `PureWindowsPath` đúng kiểu dữ liệu Windows thì owned=true và chỉ còn1hook SessionStart, cùng production code. Giữ nguyên ranh giới quyền production, không skip test để né lỗi.
+- Fixture được đổi sang Windows path thuần lexical và thêm kiểm tiền điều kiện owned=true; kiểm riêng hồi quy trên Windows đạt. Runtime source giữa candidate và bản sửa fixture không đổi. Bản `92f0c3e`/checkout cũ giữ nguyên để review không lẫn bytes; bản sửa có commit riêng và cần bằng chứng test thích hợp của nó.
+
 ## Vá loại hoặc đã được thay thế
 
 | Đối tượng | Quyết định | Lý do / bằng chứng |

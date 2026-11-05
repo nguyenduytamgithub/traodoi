@@ -3,7 +3,7 @@ import argparse
 from contextlib import redirect_stdout, redirect_stderr
 import io
 import json
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import unittest
 import sys as _sys_for_skip
 from unittest.mock import patch
@@ -195,11 +195,15 @@ class DeferredPromptOriginTests(unittest.TestCase):
     def test_installer_session_start_has_no_listener_and_drops_legacy_one(self):
         # Incident 2026-10-28: Claude Code holds a session's first prompt until every
         # SessionStart hook exits, asyncRewake included; Stop alone arms the listener.
-        command = install.command_spec(Path(r'C:\Users\Fixture\AppData\Local\TraoDoi\app\TraoDoi.exe'),
-                                       self.paths.home)
+        # This is the Windows ownership contract, even when the suite runs on Mac.
+        # Native abspath would turn C:\\... into a POSIX child and invalidate it.
+        command = install.CommandSpec(
+            executable=PureWindowsPath(r'C:\Users\Fixture\AppData\Local\TraoDoi\app\TraoDoi.exe'),
+            prefix_args=(), home=PureWindowsPath(r'C:\Users\Fixture\.traodoi'))
         legacy = {'type': 'command', 'command': str(command.executable),
                   'args': ['--home', str(command.home), 'hook', '--listen'],
                   'timeout': 32400, 'asyncRewake': True}
+        self.assertTrue(install.owned_claude_hook(legacy), 'fixture must be an owned Windows hook')
         raw = json.dumps({'hooks': {'SessionStart': [{'hooks': [legacy]}]}}).encode()
         merged = json.loads(install.merge_claude_command(raw, command))
         start = [hook for group in merged['hooks']['SessionStart'] for hook in group['hooks']]
