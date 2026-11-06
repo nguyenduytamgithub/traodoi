@@ -69,6 +69,58 @@ nội dung giao thức của EXE nằm trên stderr. Không bỏ luồng này b�
 hoặc `2>$null`. Rỗng cũng có thể đúng khi hết nợ hoặc không có phiên phù hợp.
 Xem [bằng chứng và cách xử lý join rỗng](docs/diagnostics/2026-09-12-empty-join.md).
 
+## Lấy bản cài cho máy khác
+
+Từ 3.2.8, Windows và macOS dùng chung số phiên bản và source commit. Bộ cài phát
+hành trong mục **Releases** của chính repository private `nguyenduytamgithub/traodoi`;
+mỗi bản có tag `vX.Y.Z` trỏ đúng commit trên `main`. Một Release gồm
+`TraoDoi-Setup.exe` (Windows 10/11 x64), gói `TraoDoi-<phiên bản>-macOS-arm64-<commit>.zip`
+và `SHA256SUMS.txt`. Bản mới nhất:
+<https://github.com/nguyenduytamgithub/traodoi/releases/latest>.
+
+Repository là private nên cần tài khoản GitHub đã được chủ dự án cấp quyền. Dùng
+một trong hai cách:
+
+- **Trình duyệt:** đăng nhập GitHub bằng tài khoản có quyền, mở trang Releases ở
+  trên, tải tệp cài của máy mình cùng `SHA256SUMS.txt`. Chưa đăng nhập hoặc chưa có
+  quyền thì GitHub báo 404: xin chủ dự án cấp quyền, không đổi repository sang public.
+- **GitHub CLI (`gh`):** nếu `gh auth status` đã báo đăng nhập tài khoản có quyền thì
+  dùng luôn, không phải tạo thêm token. Nếu chưa, chạy `gh auth login`, chọn
+  GitHub.com và đăng nhập qua trình duyệt.
+
+```powershell
+gh auth status
+$dir = Join-Path $env:USERPROFILE 'Downloads\TraoDoi-4.0.0'
+gh release download v4.0.0 -R nguyenduytamgithub/traodoi -p TraoDoi-Setup.exe -p SHA256SUMS.txt -D $dir
+```
+
+Không chép token, mật khẩu hay mã ghép Telegram vào tài liệu, lệnh chia sẻ hoặc tin nhắn.
+
+Kiểm SHA256 trước khi cài. Windows, PowerShell trong thư mục đã tải:
+
+```powershell
+$want = (Select-String -Path SHA256SUMS.txt -Pattern 'TraoDoi-Setup\.exe$').Line.Split(' ')[0]
+$got = (Get-FileHash .\TraoDoi-Setup.exe -Algorithm SHA256).Hash
+if ($got -ieq $want) { 'SHA256 khớp' } else { throw "SHA256 KHÔNG khớp: $got" }
+```
+
+macOS, Terminal trong thư mục đã tải (phải in `OK`):
+
+```sh
+grep 'macOS' SHA256SUMS.txt | shasum -a 256 -c -
+```
+
+Hash không khớp thì xóa tệp vừa tải và tải lại; không cài tệp đó. Khớp rồi mới
+cài: Windows theo mục **Cài và mở** ở trên; macOS giải nén gói rồi làm theo
+[README-MAC](README-MAC.md).
+
+**Pull mã nguồn không cập nhật bản đang chạy.** `git pull` chỉ đổi checkout. Ứng
+dụng chạy từ bản đã cài: `%LOCALAPPDATA%\TraoDoi\app` trên Windows,
+`~/Library/Application Support/TraoDoi/app` trên macOS. Muốn dùng bản mới phải chạy
+đúng bộ cài của Release, rồi đóng và mở lại cửa sổ TraoDoi cùng các phiên
+Claude/Codex. Sau khi cài, **GIỚI THIỆU** phải hiện đúng phiên bản; trên Windows chạy
+thêm khối **Kiểm tra runtime thủ công** bên dưới và so mã build với ghi chú Release.
+
 ## Trao đổi và giao việc
 
 - **GỬI** đăng yêu cầu thông thường và dừng phiên THẢO LUẬN đang chạy.
