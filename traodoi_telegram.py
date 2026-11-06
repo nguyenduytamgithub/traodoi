@@ -149,7 +149,7 @@ class TelegramController:
         context = self._context()
         from traodoi_autonomy import read_policy
         policy = read_policy(self.core.BUS, context['project'])
-        self._emit('Cấu hình · ' + Path(context['project']).name + '\nTự thảo luận dự án: ' + ('ON' if policy['enabled'] else 'OFF') + (' — DỪNG' if policy['blocked'] else ''), [
+        buttons=[
             ('Bật tự thảo luận dự án', 'control', ['autonomy', True]),
             ('Tắt tự thảo luận dự án', 'control', ['autonomy', False]),
             ('Dự án', 'projects', None),
@@ -158,7 +158,13 @@ class TelegramController:
             ('Đóng việc', 'control', ['close', True]),
             ('Mở lại', 'control', ['reopen', True]), ('Hậu tố thảo luận', 'suffix', 'discussion'),
             ('Hậu tố CHỐT', 'suffix', 'decision'), ('Mở thư mục dự án', 'open_draft', None),
-            ('Trợ giúp', 'help', None), ('Xem tin nhắn', 'conversation', None)])
+            ('Trợ giúp', 'help', None), ('Xem tin nhắn', 'conversation', None)]
+        from traodoi_audit_ui import audit_snapshot
+        progress=audit_snapshot(self.core,context['project'],self.core._read_events(context['thread']) if context['thread'] else [])
+        for scope,item in progress.items():
+            if item['can_stop']:buttons.append(('Dừng rà '+('Thảo luận' if scope=='discussion' else 'CHỐT'),
+                'audit_stop',dict(scope=scope,origin=item['origin'])))
+        self._emit('Cấu hình · ' + Path(context['project']).name + '\nTự thảo luận dự án: ' + ('ON' if policy['enabled'] else 'OFF') + (' — DỪNG' if policy['blocked'] else ''),buttons)
 
     def _job(self, op, payload, *, intent=None):
         context = self._context()
@@ -197,7 +203,11 @@ class TelegramController:
                 from traodoi_launch_dispatch import DESKTOP_LAUNCH_MODES
                 preview += '\n\nPhiên: '+next(label for label,mode in DESKTOP_LAUNCH_MODES
                     if mode==request['payload'].get('launch_mode','current'))
-            self._emit(preview, [(label, 'confirm', request), ('Hủy', 'cancel', None)])
+            buttons=[(label,'confirm',request),('Hủy','cancel',None)]
+            if action in ('discussion','decision') or action=='new' and request['payload'].get('discussion'):
+                preview+='\n\nMức rà: '+str(request['payload'].get('audit_level',1))
+                buttons.insert(1,('Đổi mức rà','audit_levels',request))
+            self._emit(preview,buttons)
 
     def _draft_preview(self):
         session = self.store.read('session')
@@ -217,7 +227,8 @@ class TelegramController:
             self._emit((body or 'Tệp đính kèm') + self._attachment_summary(records)+'\n\nPhiên: '+label,
                 [('Gửi', 'new_mode', False), ('Thảo luận', 'new_mode', True),('Chọn phiên','new_sessions',None)])
         else:
-            self._prepare(draft['kind'], body=body, attachments=records or None, force_confirmation=draft['kind'] == 'chat')
+            self._prepare(draft['kind'], body=body, attachments=records or None, force_confirmation=draft['kind'] == 'chat',
+                audit_level=draft.get('audit_level',1) if draft['kind']=='discussion' else 1)
 
     @staticmethod
     def _attachment_summary(records):
@@ -437,12 +448,42 @@ class TelegramController:
         elif action in ('assignee', 'new_mode'):
             d = self.store.read('session')['draft']
             if action == 'assignee':
-                self._prepare('decision', body='\n'.join(d['parts']), plan=d['plan'], assignee=payload, attachments=d.get('attachments') or None)
+                self._prepare('decision', body='\n'.join(d['parts']), plan=d['plan'], assignee=payload, attachments=d.get('attachments') or None,
+                    audit_level=d.get('audit_level',1))
             else:
                 self._prepare('new', body='\n'.join(d['parts']), discussion=payload, attachments=d.get('attachments') or None,
-                    launch_mode=d.get('launch_mode','current'))
+                    launch_mode=d.get('launch_mode','current'),audit_level=d.get('audit_level',1) if payload else 1)
+        elif action in ('audit_levels','audit_level'):
+            from traodoi_audit_ui import AUDIT_LEVELS
+            request=payload if action=='audit_levels' else payload['request']
+            if (request.get('fingerprint')!=self.owner._fingerprint(request)
+                    or request.get('action') not in ('discussion','decision','new')
+                    or request['action']=='new' and not request['payload'].get('discussion')):
+                raise ValueError('Bản xem trước mức rà không hợp lệ.')
+            self.owner._check(request)
+            draft=self.store.read('session').get('draft') or {}
+            if draft.get('context')!=self._context() or draft.get('pending_job'):
+                raise ValueError('Bản nháp đã đổi hoặc đã xếp hàng; xem trước lại.')
+            if action=='audit_levels':
+                self._emit('Chọn mức rà cho bản xem trước này. Mức 1 giữ luồng thường; 2/3 là số đợt độc lập; N đến khi đạt.',
+                    [(label,'audit_level',dict(request=request,level=level)) for label,level in AUDIT_LEVELS])
+            else:
+                from traodoi_audit import normalize_level
+                level=normalize_level(payload['level'])
+                self._session(draft={**draft,'audit_level':level})
+                params=dict(audit_level=level,attachments=draft.get('attachments') or None)
+                if request['action']=='decision':params.update(plan=request['payload']['plan'],assignee=request['payload']['doer'])
+                if request['action']=='new':params.update(discussion=True,launch_mode=request['payload'].get('launch_mode','current'))
+                self._prepare(request['action'],body='\n'.join(draft.get('parts',[])),**params)
         elif action == 'confirm':
             self._job('owner', {'request': payload, 'confirmation': payload['confirmation']}, intent=payload['action_id'])
+        elif action=='audit_stop':
+            context=self._context()
+            request=self.owner.prepare(context['project'],context['thread'],'audit_stop',audit_scope=payload['scope'])
+            if request['payload']['origin']!=payload['origin']:raise ValueError('Phạm vi rà đã đổi; mở menu tiến độ mới.')
+            self._emit('Dừng mở đợt rà mới của '+('Thảo luận' if payload['scope']=='discussion' else 'CHỐT')
+                +'. Phần thực hiện đã giao vẫn giữ nguyên; kết quả rà chưa hoàn tất.',
+                [('Xác nhận dừng rà','confirm',request),('Hủy','cancel',None)])
         elif action == 'control':
             self._prepare(payload[0], on=payload[1])
         elif action == 'cancel':
@@ -581,7 +622,7 @@ class TelegramController:
                 self._answer_callback(callback)
                 self._emit('Nút đã được dùng; kiểm tra trạng thái yêu cầu, không gửi lại.')
                 return
-            if (b['action'] in ('preview', 'plan', 'assignee', 'new_mode', 'new_sessions','new_session_mode','confirm', 'open_confirm',
+            if (b['action'] in ('preview', 'plan', 'assignee', 'new_mode', 'new_sessions','new_session_mode','confirm', 'open_confirm','audit_levels','audit_level',
                     'retarget_chat', 'resume_draft', 'cancel_draft_chat', 'cancel')
                     or b['action'].startswith('suffix_')):
                 if b.get('intent_revision') != self.store.read('session').get('intent_revision', 0):
@@ -702,9 +743,10 @@ class TelegramController:
         actor = senders.get(sender, str(sender or 'Hệ thống'))
         labels = {'message': 'Tin nhắn', 'decision': 'CHỐT', 'report':
             'Báo cáo rà soát' if event.get('report_type') == 'review' else 'Báo cáo thực hiện'}
+        labels.update(audit_report='Báo cáo rà độc lập',audit_candidate='Ứng viên Thảo luận',audit_confirm='Xác nhận ứng viên')
         kind = event.get('kind')
         extras = []
-        label = self.core.review_result_label(event)
+        label = self.core.audit_discussion_label(event) or self.core.review_result_label(event)
         if label:
             extras.append(label)
         if event.get('cycle') is not None:
@@ -732,7 +774,7 @@ class TelegramController:
     def _history(self, page):
         c = self._context()
         events = [(i, e) for i, e in enumerate(self.core._read_events(c['thread']) or [], 1)
-                  if e.get('kind') in ('message', 'decision', 'report')]
+                  if e.get('kind') in ('message', 'decision', 'report','audit_report','audit_candidate','audit_confirm')]
         end = max(0, len(events) - page * 8)
         start = max(0, end - 8)
         for index, event in events[start:end]:
@@ -784,6 +826,8 @@ class TelegramController:
                 lines.append('Đang chờ: ' + ', '.join(waiting))
         else:
             lines.append('Chưa có CHỐT giao việc đang theo dõi thực hiện và review.')
+        from traodoi_audit_ui import audit_snapshot
+        lines.extend(item['text'] for item in audit_snapshot(self.core,c['project'],state.get('events',[])).values())
         receipt = self.store.read('last-confirmed')
         if receipt:
             lines.append(f"Biên nhận lưu gần nhất: {receipt.get('thread', '')} #{receipt.get('event_index', '-')} — {receipt.get('message', '')}")
@@ -850,7 +894,7 @@ class TelegramController:
                     events = self.core._read_events(thread) or []
                     start = tails.get(thread, 0) if checkpoint else len(events)
                     for index, event in enumerate(events[start:], start + 1):
-                        if event.get('kind') in ('message', 'decision', 'report'):
+                        if event.get('kind') in ('message', 'decision', 'report','audit_report','audit_candidate','audit_confirm'):
                             self._emit_event(project, thread, index, event,
                                 key=_id('mirror', project, thread, index, event))
                     updated[thread] = len(events)

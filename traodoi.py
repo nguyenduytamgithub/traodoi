@@ -3865,6 +3865,10 @@ def cmd_view(args):
 
     from traodoi_launch_dispatch import DesktopLaunchWorkflow, DESKTOP_LAUNCH_MODES
     desktop_launch=DesktopLaunchWorkflow(sys.modules[__name__])
+    from traodoi_audit_ui import AuditWorkflow,AuditLevelChoice
+    audit_workflow=AuditWorkflow(sys.modules[__name__])
+    discussion_audit=AuditLevelChoice(chat_tools,'discussion')
+    discussion_audit.frame.pack(side='left',before=discussion_suffix.frame)
     state_ref['desktop_request']=None
     desktop_mode=tk.StringVar(value='Phiên hiện tại')
     desktop_panel=tk.Frame(composer_holder)
@@ -3902,6 +3906,7 @@ def cmd_view(args):
                 state_ref['switch_draft']((req['thread'],False))
             listbox.selection_clear(0,'end')
             desktop_mode.set('Phiên hiện tại')
+            discussion_audit.reset()
             chat_msg_var.set('Đã mở việc mới từ tin của bạn.' if req['payload'].get('launch_mode','current')=='current'
                 else 'Đã mở việc mới và nối các phiên đã chọn.')
             chat_msg.configure(fg=colors['user'])
@@ -3915,11 +3920,13 @@ def cmd_view(args):
         owner=OwnerActions(sys.modules[__name__])
         mode=dict(DESKTOP_LAUNCH_MODES)[desktop_mode.get()]
         req=owner.prepare(state_ref['project'],None,'new',body=body,
-            discussion=discussion,attachments=chat_attachments.records(),launch_mode=mode)
+            discussion=discussion,attachments=chat_attachments.records(),launch_mode=mode,
+            audit_level=discussion_audit.level() if discussion else 1)
         warning='Phiên: '+desktop_mode.get()+'\n\n'+req['payload']['text'][:400]
+        if req['payload'].get('audit_level',1)!=1:warning+='\nMức rà Thảo luận: '+str(req['payload']['audit_level'])
         if req['replacing']:
             warning+='\n\n'+replacement_warning([fold(_read_events(item)) for item in req['replacing']])
-        if req['requires_confirmation'] and not messagebox.askyesno('Mở việc mới?',warning,parent=root,default='no'):
+        if (req['requires_confirmation'] or req['payload'].get('audit_level',1)!=1) and not messagebox.askyesno('Mở việc mới?',warning,parent=root,default='no'):
             chat_msg_var.set('Chưa xác nhận; giữ nguyên bản nháp, việc và kết nối cũ.')
             return
         answer=desktop_launch.start(req,confirmation=req['confirmation'])
@@ -3995,6 +4002,23 @@ def cmd_view(args):
         payload = chat_payload(body_text, discussion=discussion,
                                setting=({'text': discussion_suffix.text, 'enabled': discussion_suffix.enabled.get()}
                                         if discussion else None))
+        if discussion and discussion_audit.level()!=1:
+            try:
+                from traodoi_owner import OwnerActions
+                owner=OwnerActions(sys.modules[__name__])
+                req=owner.prepare(state_ref['project'],state_ref['current'],'discussion',body=body_text,
+                    attachments=chat_attachments.records(),audit_level=discussion_audit.level())
+                if not messagebox.askyesno('Gửi Thảo luận độc lập?',
+                        'Mức rà: '+str(req['payload']['audit_level'])+'\n\n'+req['payload']['text'],parent=root,default='no'):
+                    return 'break'
+                answer=owner.execute(req,confirmation=req['confirmation'])
+                if answer['status']!='saved':raise ValueError(answer['message'])
+                say.delete('1.0','end');chat_attachments.clear();discussion_audit.reset()
+                chat_msg_var.set('Đã lưu Thảo luận độc lập; xem tiến độ rà bên dưới.')
+                state_ref['sig']=None
+            except (InvalidStateError,ValueError,OSError,SystemExit) as error:
+                chat_msg_var.set('LỖI: '+str(error))
+            return 'break'
         # Xoa o nhap NGAY lap tuc: nguoi dung thay phan hoi truoc khi ghi dia,
         # khong co cam giac "do".
         say.delete("1.0", "end")
@@ -4116,12 +4140,91 @@ def cmd_view(args):
     preserve_unicode_wm_char(entry)
     entry.pack(side="left", fill="both", expand=True)
     decision_tools = tk.Frame(composer)
+    review_audit=AuditLevelChoice(decision_tools,'review')
+    review_audit.frame.pack(side='left')
     decision_suffix = SuffixControls(decision_tools, BUS, 'decision', DISCUSSION_REQUIREMENTS)
     decision_suffix.frame.pack(side="left", fill="y", padx=(0, 8), pady=0)
     msg_var = tk.StringVar(value="")
     decision_attachments = AttachmentControls(decision_tools, entry, BUS,
         on_error=lambda error: msg_var.set(f'LỖI: {error}'))
     decision_attachments.frame.pack(side="left", fill="x", expand=True)
+    audit_panel=tk.Frame(composer_holder)
+    audit_rows={}
+    state_ref['audit_choices_context']=None
+
+    def stop_audit(scope,origin):
+        try:
+            owner=audit_workflow.dispatch.owner
+            req=owner.prepare(state_ref['project'],state_ref['current'],'audit_stop',audit_scope=scope)
+            if req['payload']['origin']!=origin:raise ValueError('Phạm vi rà đã đổi; xem tiến độ mới trước khi dừng.')
+            answer=owner.execute(req)
+            if answer['status']!='saved':raise ValueError(answer['message'])
+            chat_msg_var.set('Đã dừng mở đợt rà mới; phần thực hiện đã giao vẫn giữ nguyên.')
+        except (ValueError,OSError,SystemExit) as error:chat_msg_var.set('LỖI: '+str(error))
+        state_ref['sig']=None
+
+    def show_audit_candidate():
+        import json
+        from traodoi_audit import audit_state
+        state=audit_state(_read_events(state_ref['current']),'discussion')
+        if not state or state['phase']!='complete':return
+        package=state.get('candidate') or state['package']
+        snapshot=(state['origin'],state['candidate_digest'])
+        body=('YÊU CẦU GỐC\n'+package['request']+'\n\nSPEC ỨNG VIÊN\n'+package['spec']
+            +'\n\nBẢN ĐANG XÉT\n'+json.dumps(package['artifacts'],ensure_ascii=False,indent=2))
+        popup=tk.Toplevel(root);popup.title('Đề xuất cuối sau rà Thảo luận')
+        popup.geometry('820x560')
+        box=tk.Text(popup,wrap='word');bar=tk.Scrollbar(popup,command=box.yview)
+        box.configure(yscrollcommand=bar.set);bar.pack(side='right',fill='y')
+        box.pack(fill='both',expand=True);box.insert('1.0',body);box.configure(state='disabled')
+        def use_candidate():
+            current=audit_state(_read_events(state_ref['current']),'discussion')
+            if not current or current['phase']!='complete' or (current['origin'],current['candidate_digest'])!=snapshot:
+                messagebox.showerror('Đề xuất đã đổi','Mở lại đề xuất hiện tại trước khi dùng.',parent=popup);return
+            if entry.get('1.0','end-1c').strip() and not messagebox.askyesno('Thay nháp CHỐT?',
+                    'Thay nội dung nháp CHỐT hiện tại bằng đề xuất này?',parent=popup,default='no'):return
+            entry.delete('1.0','end');entry.insert('1.0',body)
+            mode_var.set('decision');show_mode();popup.destroy()
+            msg_var.set('Đã đưa đề xuất vào nháp; chọn GIAO CHO và tự bấm CHỐT khi sẵn sàng.')
+        actions=tk.Frame(popup);actions.pack(fill='x')
+        tk.Button(actions,text='Sao chép đề xuất',command=lambda:(root.clipboard_clear(),root.clipboard_append(body))).pack(side='left')
+        tk.Button(actions,text='Dùng làm nháp CHỐT',command=use_candidate).pack(side='left',padx=6)
+
+    for scope in ('discussion','review'):
+        row=tk.Frame(audit_panel)
+        label=tk.Label(row,text='',anchor='w',justify='left')
+        label.pack(side='left',fill='x',expand=True)
+        label.bind('<Configure>',lambda event: event.widget.configure(wraplength=max(150,event.width-4)),add='+')
+        button=tk.Button(row,text='Dừng rà '+('Thảo luận' if scope=='discussion' else 'CHỐT'))
+        button.pack(side='right',padx=(6,0))
+        audit_rows[scope]=(row,label,button)
+    candidate_button=tk.Button(audit_panel,text='Xem đề xuất cuối',command=show_audit_candidate)
+
+    def poll_audit():
+        context=(state_ref['project'],state_ref['current'])
+        if state_ref['audit_choices_context']!=context:
+            discussion_audit.reset();review_audit.reset();state_ref['audit_choices_context']=context
+        try:progress=audit_workflow.tick(state_ref['project'])
+        except (OSError,ValueError,TypeError,KeyError) as error:
+            candidate_button.pack_forget()
+            for row,label,button in audit_rows.values():
+                row.pack_forget();button.configure(state='disabled')
+            audit_panel.pack_forget()
+            chat_msg_var.set('Chưa đọc được tiến độ rà: '+str(error))
+            return
+        visible=False
+        for scope,(row,label,button) in audit_rows.items():
+            item=progress.get(scope)
+            if item and item['status']!='cancelled':
+                visible=True;label.configure(text=item['text'])
+                button.configure(state='normal' if item['can_stop'] else 'disabled',
+                    command=lambda scope=scope,origin=item['origin']:stop_audit(scope,origin))
+                row.pack(fill='x')
+            else:row.pack_forget()
+        if progress.get('discussion',{}).get('status')=='complete':candidate_button.pack(anchor='w')
+        else:candidate_button.pack_forget()
+        if visible:audit_panel.pack(side='bottom',fill='x',before=composer)
+        else:audit_panel.pack_forget()
     # Thong bao va nut TU THAO LUAN chung mot dong; thong bao dai thi gap dong.
     msg_label = tk.Label(status_row, textvariable=msg_var, anchor="w",
                          justify="left", fg=colors["warn"])
@@ -4144,6 +4247,20 @@ def cmd_view(args):
         try:
             full = decision_payload(body_text, plan.get(), doer.get(),
                                     {'text': decision_suffix.text, 'enabled': decision_suffix.enabled.get()})
+            if review_audit.level()!=1:
+                from traodoi_owner import OwnerActions
+                owner=OwnerActions(sys.modules[__name__])
+                req=owner.prepare(state_ref['project'],thread_id,'decision',body=body_text,plan=plan.get(),
+                    assignee=doer.get(),attachments=decision_attachments.records(),audit_level=review_audit.level())
+                if not messagebox.askyesno('Xác nhận CHỐT và mức rà?',
+                        'Mức rà CHỐT: '+str(req['payload']['audit_level'])+'\n\n'+req['payload']['text'],parent=root,default='no'):
+                    return
+                answer=owner.execute(req,confirmation=req['confirmation'])
+                if answer['status']!='saved':raise ValueError(answer['message'])
+                entry.delete('1.0','end');decision_attachments.clear();review_audit.reset()
+                state_ref.update(ids=[],sig=None)
+                msg_var.set('Đã lưu CHỐT và mức rà độc lập; chờ thực hiện đúng phạm vi.')
+                return
             # Nguoi bam nut nay LA chu du an, nen luon ghi by="user".
             cmd_decide(argparse.Namespace(
                 thread=thread_id, by="user", text=full, file=None, review_until_done=True, review_contract="evidence_v1",
@@ -4281,6 +4398,8 @@ def cmd_view(args):
         composer.configure(text="CHỐT: chọn phương án và giao việc" if decision
                            else "Bạn nói (cả Claude và Codex đều nghe)")
         mode_hint.configure(text=mode_hints[mode])
+        if mode=='discussion':discussion_audit.frame.pack(side='left',before=discussion_suffix.frame)
+        else:discussion_audit.frame.pack_forget()
         if decision:
             pick.pack(fill="x", padx=6, pady=(2, 0), before=input_row)
         else:
@@ -4617,6 +4736,7 @@ def cmd_view(args):
         try:
             app_state = touch_app(bridge_paths, state_ref["project"], thread_id or "",
                                   pid=os.getpid())
+            poll_audit()
         except InvalidStateError as exc:
             status_var.set(f"LỖI: {exc}")
             nudge_var.set(str(exc))

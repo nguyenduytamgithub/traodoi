@@ -1,0 +1,170 @@
+"""Deep-audit progress on the existing GUI tick; never an authority source."""
+import time
+from types import SimpleNamespace
+from traodoi_audit import audit_state,_digest
+from traodoi_audit_dispatch import AuditDispatcher
+from traodoi_bridge import _app_live,_read_app,_project_state_transaction,canonical_project
+
+AUDIT_LEVELS=(('1 · Thường',1),('2 · Hai đợt',2),('3 · Ba đợt',3),('N · Đến khi đạt','N'))
+
+
+class AuditLevelChoice:
+    def __init__(self,parent,scope):
+        import tkinter as tk
+        from tkinter import ttk
+        self.frame=tk.Frame(parent)
+        tk.Label(self.frame,text='Mức rà:').pack(side='left')
+        self.value=tk.StringVar(value=AUDIT_LEVELS[0][0])
+        self.combo=ttk.Combobox(self.frame,name=scope+'_audit_level',textvariable=self.value,
+            values=[label for label,_ in AUDIT_LEVELS],state='readonly',width=18)
+        self.combo.pack(side='left',padx=(2,6))
+
+    def level(self):return dict(AUDIT_LEVELS)[self.value.get()]
+    def reset(self):self.value.set(AUDIT_LEVELS[0][0])
+
+_PHASES=dict(execution='Chờ thực hiện',preparing='Đang chuẩn bị phiên phụ',
+    pending='Đang chuẩn bị phiên phụ',ready='Phiên sẵn sàng; chờ đọc gói',
+    scanning='Đang rà độc lập',comparing='Đang đối chiếu ứng viên',
+    complete='Đã đạt tiêu chí rà',stopped='Đã dừng mở đợt mới; chưa hoàn tất',
+    exhausted='Đã hết số đợt; chưa đạt',needs_user='Cần bạn xử lý',
+    cancelled='Đã dừng do đóng hoặc đổi phạm vi',artifact_changed='Bản đã kiểm đã đổi; chưa đạt',
+    failed='Mở phiên lỗi; chưa rà',uncertain='Mở/gửi chưa rõ kết quả; không tự thử lại',
+    expired='Hết hạn chuẩn bị; chưa rà',needs_connection='Cần nối phiên Desktop chính',
+    busy='Đang có yêu cầu mở phiên khác',blocked='Chưa thể tiếp tục')
+
+
+def audit_progress(state,status=None,message=''):
+    status=status or ('stopped' if state['audit_stopped'] else state['phase'])
+    label='Thảo luận' if state['kind']=='discussion' else 'CHỐT'
+    text=f"Rà {label} · mức {state['level']} · đã giao {state['audit_round']} đợt · "+_PHASES.get(status,status)
+    if state['kind']=='review' and state['level']=='N':text+=f" · đạt liên tiếp {state['pass_streak']}/2"
+    return dict(scope=state['kind'],origin=state['origin'],level=state['level'],count=state['audit_round'],
+        status=status,text=text+(f' · {message}' if message else ''),
+        can_stop=not state['audit_stopped'] and state['phase'] not in
+            ('complete','cancelled','stopped','needs_user','exhausted','artifact_changed'))
+
+
+def audit_snapshot(core,project,events):
+    """Read-only counterpart for Telegram; never collect, launch or retry."""
+    from pathlib import Path
+    from traodoi_bridge import RuntimePaths
+    from traodoi_launch import LaunchManager
+    result={}
+    for kind in ('discussion','review'):
+        state=audit_state(events,kind)
+        if not state:continue
+        status,message=None,''
+        try:
+            if state['phase']=='preparing':
+                record=LaunchManager(RuntimePaths(Path(core.BUS))).read(project)
+                if record and record.get('purpose')=='audit' and record['audit_scope']['origin']==state['origin']:
+                    status=record['status']
+                    if status=='pending':status='preparing'
+                    if status not in ('failed','uncertain','cancelled') and time.time()>=record['deadline']:status='expired'
+        except (OSError,ValueError,TypeError,KeyError) as error:status,message='blocked',str(error)
+        result[kind]=audit_progress(state,status,message)
+    return result
+
+
+class AuditWorkflow:
+    def __init__(self,core,*,parent_notifier=None,recipient_notifier=None):
+        from traodoi_bridge import RuntimePaths
+        from pathlib import Path
+        self.core=core
+        self.paths=RuntimePaths(Path(core.BUS))
+        self.dispatch=AuditDispatcher(self.paths,core=core)
+        self.parent_notifier=parent_notifier or self._notify_parent
+        self.recipient_notifier=recipient_notifier or self.dispatch.queue_recipient
+        self._checked_artifacts={}
+
+    def _observe_review(self,thread,state):
+        if not state or state['phase'] not in ('preparing','complete') or not state['audit_round']:return state
+        key=(thread,state['input_digest'])
+        if time.monotonic()<self._checked_artifacts.get(key,0):return state
+        from traodoi_review_contract import verify_artifact
+        with self.core._thread_write_transaction(thread):
+            current=audit_state(self.core._read_events(thread),'review')
+            if not current or current['origin']!=state['origin'] or current['input_digest']!=state['input_digest']:return current
+            try:
+                for artifact in state['artifacts'].values():verify_artifact(artifact)
+            except (OSError,ValueError) as error:
+                text='Bản đã kiểm không còn khớp artifact đã khóa: '+str(error)
+                self.core._append(self.core._thread_path(thread),dict(kind='audit_invalidate',**{'from':'app'},
+                    origin=state['origin'],audit_round=state['audit_round'],attempt_id=state['attempt_id'],
+                    input_digest=state['input_digest'],observed_digest=_digest(dict(previous=state['input_digest'],error=text)),
+                    text=text,at=self.core._now()))
+                return audit_state(self.core._read_events(thread),'review')
+            self._checked_artifacts[key]=time.monotonic()+5
+        return state
+
+    def _notify_parent(self,project):
+        app=_read_app(self.paths,project)
+        command=self.core._shell_command([*self.core._reply_command_prefix(SimpleNamespace()),
+            '--home',str(self.paths.home),'join','--as','codex','--project',str(project),
+            '--session',app.get('codex_session') or ''])
+        return self.dispatch.queue_codex(project,join_command=command)
+
+    def _retire(self,project,thread,states,record):
+        if not record or record.get('purpose')!='audit' or record['status'] in ('cancelled','activated'):
+            return
+        scope=record['audit_scope'];state=states.get(scope['origin']['kind'])
+        if record['work_id']!=thread:
+            state=audit_state(self.core._read_events(record['work_id']),scope['origin']['kind'])
+        self.dispatch._request(record,check=False)
+        current=(state and state['origin']==scope['origin']
+            and state['cycle']==scope['cycle'] and (
+                state['phase']=='preparing' and not state['audit_stopped']
+                    and state['audit_round']+1==scope['audit_round']
+                or state['attempt_id']==record['request_id']))
+        if not current:self.dispatch.manager.cancel(project,record['request_id'])
+
+    def tick(self,project):
+        project=canonical_project(project)
+        with _project_state_transaction(self.paths,project):
+            app=_read_app(self.paths,project)
+            if not _app_live(app):return {}
+            thread=app.get('channel')
+            if not thread:return {}
+            events=self.core._read_events(thread)
+            states={kind:audit_state(events,kind) for kind in ('discussion','review')}
+            states['review']=self._observe_review(thread,states['review'])
+            record=self.dispatch.manager._read(project)
+            self._retire(project,thread,states,record)
+            answers={}
+            for kind,state in states.items():
+                if not state:continue
+                status,message=None,''
+                try:
+                    if state['phase']=='preparing':
+                        current=self.dispatch.manager._read(project)
+                        if current and current['status'] not in ('cancelled','published','activated') and (
+                                current.get('purpose')!='audit' or current['audit_scope']['origin']!=state['origin']):
+                            status='busy'
+                        elif any(not app.get(agent+'_session') for agent in state['participants']):
+                            status='needs_connection'
+                        else:
+                            record=self.dispatch.prepare(project,thread,kind)
+                            status=record['status']
+                            if status in ('failed','uncertain','cancelled'):
+                                message='; '.join(item['error'] for item in record['agents'].values() if item.get('error'))
+                            elif time.time()>=record['deadline']:status='expired'
+                            else:
+                                record=self.dispatch.collect(project,record['request_id'])
+                                status=record['status']
+                                item=record['agents'].get('codex',{})
+                                if item.get('status')=='pending' and item.get('dispatch') is None and item.get('notification') is None:
+                                    self.parent_notifier(project)
+                                    record=self.dispatch.manager._read(project)
+                                    status=record['status']
+                                if status=='pending':status='preparing'
+                    # Existing issued tasks remain valid after Stop. The native
+                    # dispatcher persists each notification before queueing it.
+                    record=self.dispatch.manager._read(project)
+                    if record and record.get('purpose')=='audit' and record['work_id']==thread:
+                        item=record['agents'].get('codex',{})
+                        if item.get('status')=='ready' and self.dispatch.current_task(project,'codex',item['session']):
+                            self.recipient_notifier(project,item['session'])
+                except (OSError,ValueError,KeyError,TypeError) as error:
+                    status,message='blocked',str(error)
+                answers[kind]=audit_progress(state,status,message)
+            return answers

@@ -1,0 +1,101 @@
+"""Real Tk controls with isolated storage; no actual Desktop auditor is sent."""
+import unittest
+from unittest.mock import patch
+import test_launch_view as fixtures
+import traodoi as core
+
+
+class AuditViewTests(unittest.TestCase):
+    setUp=fixtures.LaunchViewTests.setUp
+    open_window=fixtures.LaunchViewTests.open_window
+
+    @staticmethod
+    def widgets(root):
+        for child in root.winfo_children():
+            yield child
+            yield from AuditViewTests.widgets(child)
+
+    def controls(self,root,mode):
+        widgets=list(self.widgets(root))
+        next(w for w in widgets if w.winfo_class()=='Radiobutton' and w.cget('text')==mode).invoke()
+        root.update_idletasks()
+        widgets=list(self.widgets(root))
+        editor=next(w for w in widgets if w.winfo_class()=='Text' and w.winfo_ismapped() and w.cget('state')=='normal')
+        selector=next(w for w in widgets if w.winfo_name()==('review' if mode=='CHỐT' else 'discussion')+'_audit_level')
+        button=next(w for w in widgets if w.winfo_class()=='Button' and w.cget('text')==('CHỐT' if mode=='CHỐT' else 'THẢO LUẬN'))
+        return editor,selector,button
+
+    def test_deep_discussion_freezes_owner_choice_and_resets_default_after_saved(self):
+        def act(root,_):
+            editor,selector,button=self.controls(root,'Thảo luận')
+            self.assertTrue(selector.get().startswith('1'))
+            selector.set('2 · Hai đợt');editor.insert('1.0','Rà độc lập đúng yêu cầu');button.invoke()
+            event=core.fold(core._read_events('long-read'))['messages'][-1]
+            self.assertEqual((2,'user'),(event['audit_level'],event['from']))
+            self.assertTrue(event['owner_action_id'])
+            self.assertTrue(selector.get().startswith('1'))
+            return {'checked':True}
+        with patch('tkinter.messagebox.askyesno',return_value=True):self.assertTrue(self.open_window(act,900)['checked'])
+
+    def test_declined_deep_preview_preserves_draft_and_does_not_start_scope(self):
+        def act(root,_):
+            editor,selector,button=self.controls(root,'Thảo luận')
+            selector.set('N · Đến khi đạt');editor.insert('1.0','Chưa gửi');before=core._read_events('long-read')
+            button.invoke()
+            self.assertEqual('Chưa gửi',editor.get('1.0','end-1c'))
+            self.assertEqual(before,core._read_events('long-read'))
+            return {'checked':True}
+        with patch('tkinter.messagebox.askyesno',return_value=False):self.assertTrue(self.open_window(act,900)['checked'])
+
+    def test_deep_review_uses_owner_action_and_evidence_contract(self):
+        def act(root,_):
+            editor,selector,button=self.controls(root,'CHỐT')
+            selector.set('N · Đến khi đạt');editor.insert('1.0','Kiểm đúng bản đã cài');button.invoke()
+            event=core.fold(core._read_events('long-read'))['messages'][-1]
+            self.assertEqual(('N','decision','evidence_v1'),(event['audit_level'],event['kind'],event['review_contract']))
+            self.assertTrue(event['owner_action_id'])
+            return {'checked':True}
+        with patch('tkinter.messagebox.askyesno',return_value=True):self.assertTrue(self.open_window(act,900)['checked'])
+
+    def test_progress_Stop_button_is_bound_to_the_displayed_scope(self):
+        from traodoi_owner import OwnerActions
+        from traodoi_audit import audit_state
+        owner=OwnerActions(core)
+        owner.execute(owner.prepare(self.project,'long-read','discussion',body='Original scope',audit_level=2))
+        def act(root,_):
+            button=next(w for w in self.widgets(root) if w.winfo_class()=='Button' and w.cget('text')=='Dừng rà Thảo luận')
+            self.assertEqual('normal',button.cget('state'))
+            owner.execute(owner.prepare(self.project,'long-read','discussion',body='Replacement scope',audit_level=3))
+            button.invoke()
+            current=audit_state(core._read_events('long-read'),'discussion')
+            self.assertFalse(current['audit_stopped']);self.assertIn('Replacement scope',current['request'])
+            return {'checked':True}
+        self.assertTrue(self.open_window(act,900)['checked'])
+
+    def test_final_candidate_opens_only_an_unsent_decision_draft(self):
+        from traodoi_owner import OwnerActions
+        from traodoi_audit import audit_state,package_digest
+        owner=OwnerActions(core)
+        owner.execute(owner.prepare(self.project,'long-read','discussion',body='Keep original requirement',audit_level='N'))
+        for number in (1,2):
+            state=audit_state(core._read_events('long-read'),'discussion')
+            package=dict(request=state['request'],spec='Candidate SPEC',artifacts={})
+            identity=dict(origin=state['origin'],audit_round=number,attempt_id='native-fixture-'+str(number),cycle=1)
+            core._append(core._thread_path('long-read'),dict(kind='audit_round',**{'from':'app'},**identity,
+                package=package,input_digest=package_digest(package),contexts={agent:dict(session_id=agent+str(number),
+                    bootstrap_sha256='a'*64,native_transcript_sha256='b'*64) for agent in ('claude','codex')}))
+            for agent in ('claude','codex'):
+                core._append(core._thread_path('long-read'),dict(kind='audit_report',**{'from':agent},**identity,
+                    session_id=agent+str(number),input_digest=package_digest(package),verdict='clean',text='Fixture independent finding'))
+            for agent in ('claude','codex'):
+                core._append(core._thread_path('long-read'),dict(kind='audit_confirm',**{'from':agent},**identity,
+                    session_id=agent+str(number),candidate_digest=package_digest(package),status='accepted',text='Fixture confirmation'))
+        self.assertEqual('complete',audit_state(core._read_events('long-read'),'discussion')['phase'])
+        def act(root,_):
+            next(w for w in self.widgets(root) if w.winfo_class()=='Button' and w.cget('text')=='Xem đề xuất cuối').invoke()
+            next(w for w in self.widgets(root) if w.winfo_class()=='Button' and w.cget('text')=='Dùng làm nháp CHỐT').invoke()
+            editor,_,_=self.controls(root,'CHỐT')
+            self.assertIn('Candidate SPEC',editor.get('1.0','end-1c'))
+            self.assertFalse(any(event['kind']=='decision' for event in core._read_events('long-read')))
+            return {'checked':True}
+        self.assertTrue(self.open_window(act,900)['checked'])
