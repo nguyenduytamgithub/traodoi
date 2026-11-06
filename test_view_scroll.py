@@ -36,11 +36,13 @@ class ViewScrollTests(unittest.TestCase):
                 'agree': False, 'at': f'2026-11-06T01:{number:02d}:00+07:00',
                 'text': '\n'.join(f'Đoạn {number}.{line} có dấu tiếng Việt.' for line in range(6))})
 
-    def open_window(self, first_action, delay):
+    def open_window(self, first_action, delay, configure_root=None):
         """Run cmd_view; first_action(root, reading_text) after `delay` ms; return its result."""
         import tkinter as tk
         root = tk.Tk()
         root.withdraw()
+        if configure_root is not None:
+            configure_root(root)
         original_loop = root.mainloop
         result = {}
 
@@ -66,6 +68,32 @@ class ViewScrollTests(unittest.TestCase):
                 patch('traodoi_view_ui.system_prefers_dark', return_value=False):
             traodoi.cmd_view(argparse.Namespace(interval=1, project=str(self.project)))
         return result
+
+    @unittest.skipUnless(__import__('sys').platform == 'win32', 'Windows work area')
+    def test_initial_window_fits_work_area_at_1366_768_125_percent(self):
+        # Actual R2 at 1366x768/125% opened 741px high over a 718px
+        # work area. Model the same DPI-virtualized desktop/taskbar boundary;
+        # physical packaged acceptance remains a separate required check.
+        import ctypes
+        from ctypes import wintypes
+
+        def work_area(action, param, rectangle, flags):
+            self.assertEqual(0x0030, action)  # SPI_GETWORKAREA, read only
+            area = ctypes.cast(rectangle, ctypes.POINTER(wintypes.RECT)).contents
+            area.left, area.top, area.right, area.bottom = 0, 0, 1092, 574
+            return 1
+
+        def scaled_desktop(root):
+            root.winfo_screenwidth = lambda: 1092
+            root.winfo_screenheight = lambda: 614
+
+        with patch.object(ctypes.windll.user32, 'SystemParametersInfoW', work_area):
+            result = self.open_window(lambda root, text: {
+                'client_bottom': root.winfo_rooty() + root.winfo_height(),
+                'min_height': root.minsize()[1],
+            }, 900, configure_root=scaled_desktop)
+        self.assertLessEqual(result['client_bottom'], 574, result)
+        self.assertLessEqual(result['min_height'] + 31, 574, result)
 
     def test_window_opens_at_the_latest_message_after_layout_settles(self):
         result = self.open_window(lambda root, text: {'bottom': text.yview()[1]}, 900)
