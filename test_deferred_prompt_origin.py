@@ -81,6 +81,25 @@ class DeferredPromptOriginTests(unittest.TestCase):
         self.assertEqual((0, '', ''), self.hook(self.event(payload)))
         self.assertEqual('new', self.owner())
 
+    def test_mac_pasted_software_bootstrap_never_becomes_a_human_handover(self):
+        self.prepare()
+        text='\n\n<pasted_content id="c002">\n<task-notification>bootstrap only</task-notification>\n</pasted_content id="c002">\n'
+        payload=self.prompt(text=text)
+        from traodoi_prompt import claude_prompt_origin
+        self.assertEqual('background',claude_prompt_origin(payload))
+        for value in (payload,self.event(payload),self.event(payload,'Stop',stop_hook_active=False)):
+            result=self.hook(value)
+            self.assertNotIn('TRAODOI_CONNECTION=',result[1]+result[2])
+            self.assertEqual('new',self.owner())
+
+    def test_mac_pasted_actual_human_text_keeps_verified_handover(self):
+        self.prepare()
+        payload=self.prompt(text='\n\n<pasted_content id="c002">\nChào, tiếp tục giúp tôi\n</pasted_content id="c002">\n')
+        from traodoi_prompt import claude_prompt_origin
+        self.assertEqual('human',claude_prompt_origin(payload))
+        self.hook(payload)
+        self.assertEqual('old',self.owner())
+
     def test_exact_id_session_path_and_main_agent_are_required(self):
         self.prepare()
         payload = self.desktop_submit()

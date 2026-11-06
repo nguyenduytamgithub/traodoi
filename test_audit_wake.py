@@ -25,6 +25,8 @@ class AuditWakeTests(unittest.TestCase):
         path=Path(json.loads(re.search(r'(".*")',wake.bubble)[1]))
         instructions=path.read_text(encoding='utf-8')
         self.assertIn('TRAODOI_AUDIT_READ_COMMAND=',instructions)
+        self.assertIn('không gõ lại',instructions)
+        self.assertIn('chưa gọi audit-read',instructions)
         self.assertNotIn('TRAODOI_DECISION=',instructions)
         self.assertNotIn('Review exactly this file',instructions)
         from traodoi_audit_dispatch import AuditDispatcher

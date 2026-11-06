@@ -10,6 +10,13 @@ import time
 
 from traodoi_bridge import (InvalidStateError, _read_app, canonical_project, read_mapping, session_lock,
                             session_project, write_mapping_atomic)
+from traodoi_launch_native import claude_desktop_input_text
+
+
+def _background_prompt(content):
+    text=claude_desktop_input_text(content)
+    return isinstance(text,str) and text.lstrip().startswith(
+        ('<scheduled-task ', '<task-notification>', '[TRAODOI_WAKE]'))
 
 
 def codex_owner_turn(project, session, *, paths=None):
@@ -126,7 +133,7 @@ def prompt_handover(paths, payload):
             path.unlink(missing_ok=True)
             prompt = payload.get('prompt')
             valid = (isinstance(prompt, str) and prompt.strip()
-                and not prompt.lstrip().startswith(('<scheduled-task ', '<task-notification>', '[TRAODOI_WAKE]'))
+                and not _background_prompt(prompt)
                 and all(isinstance(payload.get(key), str) and payload[key]
                     for key in ('cwd', 'session_id', 'prompt_id', 'transcript_path')))
             if valid:
@@ -204,7 +211,7 @@ def claude_prompt_origin(payload):
                 origin = row.get('origin')
                 kind = origin.get('kind') if isinstance(origin, dict) else None
                 turn = row.get('turnOrigin')
-                if (row.get('isMeta') is True or row.get('promptSource') == 'system'
+                if (_background_prompt(content) or row.get('isMeta') is True or row.get('promptSource') == 'system'
                         or any(value not in (None, 'human') for value in (kind, turn))):
                     return 'background'
                 if 'human' in (kind, turn):

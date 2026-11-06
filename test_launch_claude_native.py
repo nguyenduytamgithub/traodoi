@@ -50,6 +50,32 @@ class ClaudeNativeLaunchTests(unittest.TestCase):
         self.assertNotIn('execution', proof)
         self.assertNotIn('human_authorized', proof)
 
+    def test_native_mac_paste_wrapper_preserves_exact_bootstrap_identity(self):
+        # Actual Claude Desktop Mac4.23118/CLI2.1.317 transcript envelope.
+        self.user['message']['content']=('\n\n<pasted_content id="c002">\n'
+            +self.bootstrap+'\n</pasted_content id="c002">\n')
+        self.write()
+        proof=self.verify()
+        self.assertEqual(hashlib.sha256(self.bootstrap.encode('utf-8')).hexdigest(),
+            proof['bootstrap_sha256'])
+        # A paste wrapper does not relax the Desktop source/freshness guard.
+        self.user['clientPlatform']='terminal';self.write()
+        with self.assertRaises(ValueError):self.verify()
+
+    def test_paste_wrapper_cannot_hide_changed_prior_or_extra_inputs(self):
+        wrapped='\n\n<pasted_content id="c002">\n'+self.bootstrap+'\n</pasted_content id="c002">\n'
+        for content in (wrapped.replace('nonce-42','nonce-43'),
+                wrapped.replace('</pasted_content id="c002">','</pasted_content id="c003">'),
+                'old peer conclusion'+wrapped,wrapped+'new task',wrapped+wrapped,
+                wrapped.replace(self.bootstrap,'old conclusion\n'+self.bootstrap),
+                '\n\n<pasted_content id="outer">\n'+wrapped+'\n</pasted_content id="outer">\n'):
+            with self.subTest(content=content):
+                self.user['message']['content']=content;self.write()
+                with self.assertRaises(ValueError):self.verify()
+        self.user['message']['content']=wrapped
+        self.write([*self.rows,dict(self.user,message=dict(role='user',content='new owner text'))])
+        with self.assertRaises(ValueError):self.verify()
+
     def test_Stop_controlled_input_requires_native_wrapper_exact_text_and_one_occurrence(self):
         text='[TRAODOI_WAKE] Scoped software notification.'
         wake=dict(self.common,type='user',origin=dict(kind='task-notification',producer='session-task'),

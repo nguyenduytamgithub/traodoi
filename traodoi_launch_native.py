@@ -21,6 +21,15 @@ _DELEGATION = re.compile(
     r'</source_thread_id>\s*<input>(.*)</input>\s*</codex_delegation>\s*', re.DOTALL)
 _MAX_NATIVE_BYTES = 8 * 1024 * 1024
 _HARNESS_KINDS = {'agents_md.instructions', 'environments.environment_context'}
+_CLAUDE_PASTE = re.compile(
+    r'\n\n<pasted_content id="([A-Za-z0-9_-]{1,64})">\n(.*)\n</pasted_content id="\1">\n',
+    re.DOTALL)
+
+
+def claude_desktop_input_text(content):
+    """Unwrap only the observed paste envelope; this never infers authority."""
+    match=_CLAUDE_PASTE.fullmatch(content) if isinstance(content,str) else None
+    return match[2] if match else content
 
 
 def _check_software_input(value):
@@ -81,7 +90,7 @@ def verify_claude_desktop_context(project, session, *, bootstrap_text,
                     raise ValueError('Envelope user native không hợp lệ.')
                 content = message.get('content')
                 if born is None:
-                    if (content != bootstrap_text or row.get('sessionId') != session
+                    if (claude_desktop_input_text(content)!=bootstrap_text or row.get('sessionId') != session
                             or row.get('entrypoint') != 'claude-desktop'
                             or row.get('clientPlatform') != 'desktop_app'
                             or row.get('isMeta') or not isinstance(row.get('cwd'), str)):
