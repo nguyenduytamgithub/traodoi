@@ -2798,6 +2798,7 @@ def cmd_join(args):
         # after their first report or scope closure. Only a scoped read can hand
         # them input; ordinary message cursors and primary ownership stay put.
         from traodoi_audit_dispatch import AuditDispatcher
+        operation='route_audit_context'
         routed=AuditDispatcher(paths,core=sys.modules[__name__]).route(project,args.agent,args.session)
         if routed:
             output='TRAODOI_AUDIT_RECIPIENT='+json.dumps(dict(thread=routed['thread'],agent=args.agent,

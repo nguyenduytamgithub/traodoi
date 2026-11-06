@@ -424,7 +424,8 @@ class DesktopLaunchWorkflow:
 
     def start(self,req,*,confirmation=None):
         answer=self.owner.execute(req,confirmation=confirmation)
-        if answer['status'] not in ('preparing','ready','failed','uncertain'):
+        if (req.get('payload',{}).get('launch_mode','current')=='current'
+                or answer['status'] not in ('preparing','ready','failed','uncertain')):
             return self._controls(req,answer)
         try:
             self._notify(req)

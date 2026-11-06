@@ -327,10 +327,16 @@ class TrustedDecisionTests(unittest.TestCase):
     def ui_function(self, name, **bindings):
         tree = ast.parse(Path(traodoi.__file__).read_text(encoding='utf-8'))
         view = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'cmd_view')
-        function = next(n for n in view.body if isinstance(n, ast.FunctionDef) and n.name == name)
+        functions = [n for n in view.body if isinstance(n, ast.FunctionDef)
+                     and n.name in (name,'begin_desktop_new','desktop_answer')]
+        from traodoi_launch_dispatch import DesktopLaunchWorkflow,DESKTOP_LAUNCH_MODES
         controls = {'text':traodoi.DISCUSSION_REQUIREMENTS,
                     'enabled':Mock(get=Mock(return_value=True))}
         env = dict(vars(traodoi), colors=traodoi_view_ui.palette('light'),
+                   discussion_audit=SimpleNamespace(level=lambda:1,reset=lambda:None),
+                   review_audit=SimpleNamespace(level=lambda:1,reset=lambda:None),
+                   desktop_launch=DesktopLaunchWorkflow(traodoi),DESKTOP_LAUNCH_MODES=DESKTOP_LAUNCH_MODES,
+                   desktop_mode=Mock(get=Mock(return_value='Phiên hiện tại')),desktop_controls=Mock(),listbox=Mock(),
                    discussion_suffix=type('Control', (), controls)(),
                    decision_suffix=type('Control', (), controls)(),
                    chat_attachments=SimpleNamespace(
@@ -338,7 +344,7 @@ class TrustedDecisionTests(unittest.TestCase):
                    decision_attachments=SimpleNamespace(
                        records=lambda: [], clear=lambda: None, set_enabled=lambda enabled: None))
         env.update(bindings)
-        exec(compile(ast.Module(body=[function], type_ignores=[]), '<GUI callback>', 'exec'), env)
+        exec(compile(ast.Module(body=functions, type_ignores=[]), '<GUI callback>', 'exec'), env)
         return env[name]
 
     def say_scene(self, original='Nội dung của chủ', **state):

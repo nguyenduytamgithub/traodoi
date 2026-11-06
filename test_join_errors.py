@@ -49,10 +49,21 @@ class JoinErrorTests(unittest.TestCase):
             result = self.join()
         diagnostic = self.assert_failed(result, "PermissionError")
         self.assertEqual(str(blocked), diagnostic["path"])
-        self.assertEqual("bind_session", diagnostic["operation"])
+        self.assertEqual("route_audit_context", diagnostic["operation"])
         self.assertNotIn("private payload", result[2])
         self.assertEqual(before, self.paths.bindings_file.read_bytes())
         self.assertEqual("first", bridge.active_channel(self.paths, "codex", self.project, "codex-old"))
+
+    def test_bind_failure_after_audit_preflight_is_attributed_to_binding(self):
+        self.new_work();bridge.bind_session(self.paths,'codex',self.project,'codex-old')
+        before=self.paths.bindings_file.read_bytes()
+        blocked=self.paths.home/'locks'/'bind-denied.lock'
+        with patch.object(traodoi,'bind_session',side_effect=PermissionError(errno.EACCES,'private payload',str(blocked))):
+            result=self.join()
+        diagnostic=self.assert_failed(result,'PermissionError')
+        self.assertEqual('bind_session',diagnostic['operation'])
+        self.assertEqual(before,self.paths.bindings_file.read_bytes())
+        self.assertNotIn('private payload',result[2])
 
     def test_live_registry_write_failure_is_not_a_completed_bind(self):
         self.new_work()
