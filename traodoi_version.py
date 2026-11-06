@@ -6,9 +6,15 @@ import sys
 from traodoi_brand import DISPLAY_NAME
 
 # Windows and macOS share one release identity from the 3.2.8 union onward.
-VERSION = "3.2.8"
-RELEASE_DATE = "2026-11-05"
+VERSION = "4.0.0"
+RELEASE_DATE = "2026-11-06"
 RELEASE_NOTES = (
+    'Bản 4.0.0 dùng chung nguồn và phiên bản cho Windows/macOS; manifest bản cài ghi commit nguồn, nền tảng, kiến trúc và mã build.',
+    'Việc mới chọn Phiên hiện tại (mặc định), Claude mới, Codex mới hoặc Cả hai mới trên Claude Desktop/Codex Desktop; chỉ chuyển việc khi đủ phiên đã chọn sẵn sàng, bên lỗi giữ nháp và việc cũ. Telegram có lựa chọn tương đương.',
+    'Giao diện: danh sách việc và hội thoại kéo giãn được; một ô soạn đổi chế độ Chat/Thảo luận/CHỐT; tin có nhãn vai, màu, giờ; copy riêng từng khối lệnh/SPEC hoặc cả tin; tin dài thu gọn được; giữ vị trí đọc và báo có tin mới.',
+    'Cỡ chữ 10–28pt bằng Ctrl+lăn chuột hoặc phím tắt, giữ sau khi mở lại; có giao diện sáng/tối.',
+    'Kéo thả nhiều tệp (tên có dấu/khoảng trắng, ảnh) vào cửa sổ để đính kèm; giữ giới hạn dung lượng, gửi lỗi vẫn giữ nháp.',
+    'Thảo luận và CHỐT chọn mức rà thường (1), 2, 3 hoặc N; mỗi đợt rà độc lập dùng phiên mới, nhận xét riêng trước khi đối chiếu; hiện tiến độ, dừng và chưa đạt. Telegram có lựa chọn tương đương.',
     'Bản vá hợp nhất 3.2.8 dùng chung nguồn và phiên bản cho Windows/macOS; giữ các vá riêng của từng hệ điều hành.',
     'Cả Windows và macOS nhận bố cục đọc/nhập 3.2.7 và tin đánh thức Codex ngắn, với hướng dẫn UTF-8 lưu theo SHA256; các mục macOS 3.2.7/3.2.6 bên dưới là lịch sử nguồn.',
     'SessionStart chỉ cài hook đồng bộ; cài lại gỡ listener cũ và listener còn sót không chờ dài. Stop giữ asyncRewake.',

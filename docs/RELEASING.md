@@ -55,7 +55,7 @@ python -B -m unittest discover -p 'test_*.py'
 python -B build_exe.py --makensis 'C:\Tools\NSIS\Bin\makensis.exe'
 ```
 
-Build tạo `build/exe/TraoDoi.dist`, hai báo cáo biên dịch, `dist/exe/TraoDoi-Setup.exe` và `TraoDoi-Setup.build.json`. Biên nhận nối SHA-256 của Setup với mã build, phiên bản, manifest runtime và báo cáo biên dịch CLI; không được trộn biên nhận hoặc báo cáo của lần build khác.
+Build chỉ chạy trên checkout sạch: `build_exe.py` ghi full commit `HEAD` vào manifest runtime (`source_sha`, cùng `platform` và `architecture`) và dừng nếu còn thay đổi hoặc tệp chưa theo dõi, hay nguồn đổi trong lúc build. Build tạo `build/exe/TraoDoi.dist`, hai báo cáo biên dịch, `dist/exe/TraoDoi-Setup.exe` và `TraoDoi-Setup.build.json`. Biên nhận nối SHA-256 của Setup với mã build, phiên bản, commit nguồn, nền tảng, manifest runtime và báo cáo biên dịch CLI; không được trộn biên nhận hoặc báo cáo của lần build khác.
 
 Trước khi phát hành, kiểm tra chính Setup trong hồ sơ dùng thử riêng bằng các biến USERPROFILE, LOCALAPPDATA, TRAODOI_HOME và TRAODOI_DESKTOP. Cần có cài mới, nâng cấp, cài lại, từ chối hạ bản mà giữ nguyên dữ liệu, xác nhận/hủy cài và khóa shortcut tạm thời. Kiểm tra version resource của cả hai launcher và Setup, cùng số phiên bản nhìn thấy trên GUI. Không dùng lịch sử hoặc phiên agent thật làm fixture.
 

@@ -3,7 +3,7 @@
 TraoDoi là kênh trao đổi cục bộ giữa Claude Code và Codex, cài vào tài khoản
 Windows hiện tại. Bản Setup không cần Python, Git, GitHub, `pip` hay mạng lúc cài.
 
-**Phiên bản mã nguồn: 2.2.6 — giữ trạng thái và kết nối riêng khi chạy nhiều dự án, hỗ trợ thư mục con không Git; báo đúng phiên nhận tin chính.**
+**Phiên bản mã nguồn: 4.0.0 (Windows và macOS cùng commit) — Việc mới mở phiên Claude/Codex Desktop; giao diện đọc, copy, cỡ chữ và kéo thả tệp mới; Thảo luận và CHỐT có mức rà thường (1)/2/3/N.**
 Nhánh `codex/telegram-v2` thêm Telegram làm giao diện thứ hai; desktop và Telegram
 dùng chung lịch sử, CHỐT và review. Cấu hình tại nút **TELEGRAM**, nhập token cục bộ,
 ghép đúng tài khoản và chỉ bật các dự án bạn cho phép. Máy và cửa sổ dự án phải đang chạy.
@@ -74,8 +74,9 @@ Xem [bằng chứng và cách xử lý join rỗng](docs/diagnostics/2026-09-12-
 Từ 3.2.8, Windows và macOS dùng chung số phiên bản và source commit. Bộ cài phát
 hành trong mục **Releases** của chính repository private `nguyenduytamgithub/traodoi`;
 mỗi bản có tag `vX.Y.Z` trỏ đúng commit trên `main`. Một Release gồm
-`TraoDoi-Setup.exe` (Windows 10/11 x64), gói `TraoDoi-<phiên bản>-macOS-arm64-<commit>.zip`
-và `SHA256SUMS.txt`. Bản mới nhất:
+`TraoDoi-Setup.exe` (Windows 10/11 x64), gói `TraoDoi-<phiên bản>-macOS-arm64-<commit>.zip`,
+`SHA256SUMS.txt` và manifest của từng nền tảng (từ 4.0.0: phiên bản, commit nguồn,
+nền tảng, kiến trúc, mã build và hash từng tệp). Bản mới nhất:
 <https://github.com/nguyenduytamgithub/traodoi/releases/latest>.
 
 Repository là private nên cần tài khoản GitHub đã được chủ dự án cấp quyền. Dùng
@@ -193,11 +194,11 @@ $app = Join-Path $env:LOCALAPPDATA 'TraoDoi\app'
 & (Join-Path $app 'TraoDoi.exe') --exe-verify-runtime $app
 if ($LASTEXITCODE -ne 0) { throw 'Runtime chưa xác minh được; giữ nguyên để kiểm tra.' }
 $m = Get-Content (Join-Path $app 'runtime-manifest.json') -Raw | ConvertFrom-Json
-"OK build $($m.build_id), $(@($m.files.PSObject.Properties).Count) file"
+"OK $($m.version) build $($m.build_id) nguồn $($m.source_sha), $(@($m.files.PSObject.Properties).Count) file"
 ```
 
-Kết quả cần báo build `a1a29c3524e8bc9643897a43`, 950 file và mã thoát `0` cho
-bản hiện tại. Nếu báo lỗi hash hoặc thiếu/thừa file, đóng TraoDoi và các phiên
+Kết quả phải có mã thoát `0`, đúng phiên bản, mã build, commit nguồn và số file
+ghi trong ghi chú Release của bản đã cài. Nếu báo lỗi hash hoặc thiếu/thừa file, đóng TraoDoi và các phiên
 agent đang dùng nó, rồi chạy lại đúng Setup hiện tại bên ngoài container; giữ
 nguyên `app.previous` nếu trình cài yêu cầu kiểm tra trạng thái.
 

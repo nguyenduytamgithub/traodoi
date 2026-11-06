@@ -167,9 +167,11 @@ def main(argv=None):
             raise ReleaseError("Runtime không thuộc phiên bản nguồn hiện tại")
         artifact = build_exe.verify_private_artifact(args.setup, args.report)
         receipt = json.loads(Path(args.setup).with_suffix(".build.json").read_text(encoding="utf-8"))
-        expected = dict(artifact, schema=1, version=VERSION, build_id=manifest["build_id"],
-                        runtime_manifest_sha256=_sha256(Path(args.runtime)/"runtime-manifest.json"),
-                        compilation_report_sha256=_sha256(args.report))
+        if "source_sha" not in manifest:
+            raise ReleaseError("Runtime không ghi commit nguồn; hãy dùng đúng gói vừa build")
+        expected = build_exe.setup_receipt(
+            artifact, manifest, _sha256(Path(args.runtime)/"runtime-manifest.json"),
+            _sha256(args.report))
         if receipt != expected:
             raise ReleaseError("Biên nhận build không khớp Setup và runtime; hãy dùng đúng gói vừa build")
         record = publish_release(args.setup, manifest, args.root)

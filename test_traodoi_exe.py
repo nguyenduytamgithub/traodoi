@@ -221,6 +221,41 @@ class RuntimeManifestTests(unittest.TestCase):
 
         self.assertEqual(manifest, verified)
 
+    def test_manifest_records_source_commit_and_platform(self):
+        source = "0123456789abcdef0123456789abcdef01234567"
+        manifest = self.traodoi_exe.create_runtime_manifest(
+            self.runtime, version="1.0.0", build_id="abc", source_sha=source,
+        )
+        expected_platform = {"win32": "windows", "darwin": "macos"}.get(sys.platform, sys.platform)
+
+        self.assertEqual(source, manifest["source_sha"])
+        self.assertEqual(expected_platform, manifest["platform"])
+        self.traodoi_exe.write_runtime_manifest(self.runtime, manifest)
+        self.assertEqual(manifest, self.traodoi_exe.verify_runtime(self.runtime))
+
+    def test_malformed_source_commit_is_rejected(self):
+        error = self.traodoi_exe.RuntimeVerificationError
+        for bad in ("abc", "0123456789ABCDEF0123456789ABCDEF01234567", "g" * 40, ""):
+            with self.subTest(source=bad):
+                with self.assertRaises(error):
+                    self.traodoi_exe.create_runtime_manifest(
+                        self.runtime, version="1.0.0", build_id="abc", source_sha=bad,
+                    )
+                manifest = self.create_and_write()
+                self.traodoi_exe.write_runtime_manifest(
+                    self.runtime, dict(manifest, source_sha=bad))
+                with self.assertRaises(error):
+                    self.traodoi_exe.verify_runtime(self.runtime)
+
+    def test_runtime_installed_before_source_metadata_still_verifies(self):
+        # 3.2.8 runtimes (rollback copies) have no source_sha/platform.
+        manifest = self.create_and_write()
+        legacy = {key: value for key, value in manifest.items()
+                  if key not in ("source_sha", "platform")}
+        self.traodoi_exe.write_runtime_manifest(self.runtime, legacy)
+
+        self.assertEqual(legacy, self.traodoi_exe.verify_runtime(self.runtime))
+
     def test_missing_extra_and_changed_files_are_rejected(self):
         error = self.traodoi_exe.RuntimeVerificationError
 
@@ -1200,20 +1235,68 @@ class BuildContractTests(unittest.TestCase):
 
     def test_runtime_requires_both_compiled_launchers_to_start(self):
         runtime = self.write_runtime(files={"TraoDoi.exe": b"cli", "TraoDoi-GUI.exe": b"gui"})
+        source = "fedcba9876543210fedcba9876543210fedcba98"
         with patch.object(self.build_exe, "BUILD_ROOT", self.root), patch.object(
             self.build_exe, "_run_nuitka"
         ), patch.object(self.build_exe, "_preserve_previous_runtime"), patch.object(
             self.build_exe, "_standalone_output", return_value=runtime), patch.object(
             self.build_exe, "_merge_gui_runtime"
         ), patch.object(self.build_exe, "_run") as run:
-            self.assertEqual(runtime, self.build_exe.build_runtime())
+            self.assertEqual(runtime, self.build_exe.build_runtime(source_sha=source))
             self.assertEqual([
                 [runtime / "TraoDoi.exe", "--exe-verify-runtime", runtime],
                 [runtime / "TraoDoi-GUI.exe", "--exe-verify-runtime", runtime],
             ], [call.args[0] for call in run.call_args_list])
+            self.assertEqual(source, self.traodoi_exe.verify_runtime(runtime)["source_sha"])
             run.side_effect = [None, subprocess.CalledProcessError(3, "GUI")]
             with self.assertRaises(subprocess.CalledProcessError):
-                self.build_exe.build_runtime()
+                self.build_exe.build_runtime(source_sha=source)
+
+    def git_checkout(self):
+        repo = self.root / "nguồn"
+        repo.mkdir()
+        def git(*args):
+            return subprocess.run(["git", "-C", str(repo), *args], check=True,
+                                  capture_output=True, text=True).stdout.strip()
+        git("init", "-q")
+        git("config", "user.email", "fixture@example.invalid")
+        git("config", "user.name", "fixture")
+        (repo / "app.py").write_text("print('v1')\n", encoding="utf-8")
+        (repo / ".gitignore").write_text("build/\n", encoding="utf-8")
+        git("add", ".")
+        git("commit", "-q", "-m", "fixture")
+        return repo, git
+
+    def test_source_identity_is_full_commit_of_clean_checkout(self):
+        repo, git = self.git_checkout()
+        (repo / "build").mkdir()
+        (repo / "build" / "ignored.bin").write_bytes(b"build output")
+
+        source = self.build_exe.source_identity(repo)
+
+        self.assertEqual(git("rev-parse", "HEAD"), source)
+        self.assertRegex(source, r"^[0-9a-f]{40}$")
+
+    def test_source_identity_rejects_changed_or_untracked_files(self):
+        repo, git = self.git_checkout()
+        error = self.build_exe.ArtifactPolicyError
+        (repo / "app.py").write_text("print('v2')\n", encoding="utf-8")
+        with self.assertRaises(error):
+            self.build_exe.source_identity(repo)
+        git("checkout", "--", "app.py")
+        (repo / "extra.py").write_text("print('extra')\n", encoding="utf-8")
+        with self.assertRaises(error):
+            self.build_exe.source_identity(repo)
+
+    def test_build_stops_when_source_changes_before_packaging(self):
+        sources = iter(["a" * 40, "b" * 40])
+        with patch.object(self.build_exe, "source_identity", side_effect=lambda _root: next(sources)), \
+                patch.object(self.build_exe, "build_runtime", return_value=self.root) as build, \
+                patch.object(self.build_exe, "build_setup") as setup:
+            with self.assertRaises(self.build_exe.ArtifactPolicyError):
+                self.build_exe.main(["--makensis", "makensis.exe"])
+        build.assert_called_once_with(source_sha="a" * 40)
+        setup.assert_not_called()
 
     def setUp(self):
         self.build_exe = importlib.import_module("build_exe")

@@ -76,19 +76,40 @@ def _runtime_files(runtime):
     return dict(sorted(files.items()))
 
 
-def create_runtime_manifest(runtime, *, version, build_id):
+def runtime_platform():
+    return {"win32": "windows", "darwin": "macos"}.get(sys.platform, sys.platform)
+
+
+def _check_source_identity(manifest):
+    # Runtimes built before 4.0.0 carry neither field; when present they must
+    # name exactly one full lowercase git commit and the operating system.
+    if "source_sha" in manifest and not (
+            isinstance(manifest["source_sha"], str)
+            and re.fullmatch(r"[0-9a-f]{40}", manifest["source_sha"])):
+        raise RuntimeVerificationError("Manifest runtime có source_sha không hợp lệ")
+    if "platform" in manifest and not (
+            isinstance(manifest["platform"], str) and manifest["platform"]):
+        raise RuntimeVerificationError("Manifest runtime có platform không hợp lệ")
+
+
+def create_runtime_manifest(runtime, *, version, build_id, source_sha=None):
     files = _runtime_files(runtime)
-    return {
+    manifest = {
         "schema": MANIFEST_SCHEMA,
         "product": PRODUCT,
         "version": str(version),
         "release_date": RELEASE_DATE if version == VERSION else "",
         "release_notes": list(RELEASE_NOTES) if version == VERSION else [],
         "build_id": str(build_id),
+        "platform": runtime_platform(),
         "architecture": platform.machine() or "unknown",
         "nuitka_version": _nuitka_version(),
         "files": {name: _sha256(path) for name, path in files.items()},
     }
+    if source_sha is not None:
+        manifest["source_sha"] = source_sha
+    _check_source_identity(manifest)
+    return manifest
 
 
 def write_runtime_manifest(runtime, manifest):
@@ -115,6 +136,7 @@ def _load_manifest(runtime):
     for key in ("version", "build_id", "architecture", "nuitka_version"):
         if not isinstance(manifest.get(key), str) or not manifest[key]:
             raise RuntimeVerificationError(f"Manifest runtime thiếu {key}")
+    _check_source_identity(manifest)
     files = manifest.get("files")
     if not isinstance(files, dict):
         raise RuntimeVerificationError("Manifest runtime thiếu bảng files")

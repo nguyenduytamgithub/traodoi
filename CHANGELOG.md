@@ -1,5 +1,13 @@
 # Thay đổi phiên bản
 
+## 4.0.0 — 2026-11-06 (Windows và macOS)
+
+- Việc mới chọn Phiên hiện tại (mặc định), Claude mới, Codex mới hoặc Cả hai mới trên Claude Desktop/Codex Desktop. Chỉ chuyển việc khi đủ phiên đã chọn sẵn sàng; bên lỗi giữ nháp và việc/kết nối cũ, không gửi lại tự động. Telegram có lựa chọn tương đương.
+- Giao diện: danh sách việc và hội thoại kéo giãn; một ô soạn đổi chế độ Chat/Thảo luận/CHỐT; tin có nhãn vai, màu, giờ và loại tin; copy riêng từng khối lệnh/SPEC hoặc cả tin; tin dài thu gọn được; giữ vị trí đọc khi có tin mới và có chỉ báo tin mới. Cỡ chữ đọc 14pt/soạn 13pt, chỉnh 10–28pt bằng Ctrl+lăn chuột hoặc phím, lưu sau khi mở lại; palette sáng/tối.
+- Kéo thả tệp (TkDND ghim theo SHA256 cho Windows x64 và macOS arm64): nhiều tệp, tên có dấu/khoảng trắng, ảnh; giữ giới hạn dung lượng; kéo thả chỉ thêm nháp, gửi lỗi vẫn giữ nháp.
+- Thảo luận và CHỐT chọn mức rà thường (1)/2/3/N. Mỗi đợt rà độc lập dùng phiên Desktop mới, nhận xét đầu tiên riêng trước khi đối chiếu; đếm round tách khỏi cycle sửa; hiện tiến độ, dừng và chưa đạt; lệnh/report cũ hoặc trùng bị từ chối. Telegram có lựa chọn tương đương.
+- Manifest runtime ghi `source_sha` (full commit), `platform` và `architecture` cùng phiên bản, mã build và hash từng tệp; `build_exe.py` chỉ build từ checkout sạch. Biên nhận build Setup ghi cùng các trường này.
+
 ## 3.2.8 — 2026-11-05 (Windows và macOS)
 
 - Hợp nhất nguồn Windows 2.2.6, các vá SessionStart/ClaudeTele và phục hồi ngân sách worker Telegram với dòng Mac 3.2.7. Hai hệ điều hành dùng chung phiên bản và source commit.

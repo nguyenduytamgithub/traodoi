@@ -150,7 +150,9 @@ class PublishReleaseTests(unittest.TestCase):
         runtime = self.root/'runtime'
         runtime.mkdir()
         (runtime/'TraoDoi.exe').write_bytes(b'fixture runtime')
-        manifest = traodoi_exe.create_runtime_manifest(runtime, version=build_exe.VERSION, build_id='fixture')
+        source = '0123456789abcdef0123456789abcdef01234567'
+        manifest = traodoi_exe.create_runtime_manifest(runtime, version=build_exe.VERSION, build_id='fixture',
+                                                       source_sha=source)
         traodoi_exe.write_runtime_manifest(runtime, manifest)
         report = self.root/'report.xml'
         original = '<report>original compilation</report>'
@@ -158,6 +160,9 @@ class PublishReleaseTests(unittest.TestCase):
         # Exercise the real receipt writer, replacing only the external NSIS compiler.
         with patch.multiple(build_exe, DIST_ROOT=self.root, SETUP_PATH=self.setup, REPORT_PATH=report), patch('build_exe._run'):
             build_exe.build_setup(runtime, 'makensis.exe')
+        receipt = json.loads(self.setup.with_suffix('.build.json').read_text(encoding='utf-8'))
+        self.assertEqual((source, manifest['platform'], manifest['architecture']),
+                         (receipt['source_sha'], receipt['platform'], receipt['architecture']))
         args = ['--setup', str(self.setup), '--runtime', str(runtime), '--report', str(report), '--root', str(self.store)]
         report.write_text('<report>unrelated compilation</report>', encoding='utf-8')
         with self.assertRaises(SystemExit) as caught:
@@ -166,6 +171,23 @@ class PublishReleaseTests(unittest.TestCase):
         self.assertFalse(self.store.exists())
         report.write_text(original, encoding='utf-8')
         self.assertEqual(0, self.release.main(args))
+
+    def test_setup_is_not_packaged_from_runtime_without_source_commit(self):
+        import build_exe
+        import traodoi_exe
+        runtime = self.root/'runtime'
+        runtime.mkdir()
+        (runtime/'TraoDoi.exe').write_bytes(b'fixture runtime')
+        manifest = traodoi_exe.create_runtime_manifest(runtime, version=build_exe.VERSION, build_id='fixture')
+        traodoi_exe.write_runtime_manifest(runtime, manifest)
+        report = self.root/'report.xml'
+        report.write_text('<report/>', encoding='utf-8')
+        with patch.multiple(build_exe, DIST_ROOT=self.root, SETUP_PATH=self.setup, REPORT_PATH=report), \
+                patch('build_exe._run') as run:
+            with self.assertRaises(build_exe.ArtifactPolicyError):
+                build_exe.build_setup(runtime, 'makensis.exe')
+        run.assert_not_called()
+        self.assertFalse(self.setup.with_suffix('.build.json').exists())
 
 
 if __name__ == '__main__':

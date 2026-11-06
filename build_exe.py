@@ -118,6 +118,31 @@ def _sha256(path):
     return digest.hexdigest()
 
 
+def source_identity(root=ROOT):
+    """Full commit of a clean checkout; a release is only built from exact source."""
+    def git(*args):
+        return subprocess.run(["git", "-C", str(root), *args], check=True,
+                              capture_output=True, text=True, encoding="utf-8").stdout
+    try:
+        commit = git("rev-parse", "--verify", "HEAD^{commit}").strip()
+        changes = git("status", "--porcelain", "--untracked-files=all")
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise ArtifactPolicyError(f"Không xác định được commit nguồn: {exc}") from exc
+    if changes.strip():
+        raise ArtifactPolicyError("Nguồn build phải là commit sạch; còn thay đổi:\n" + changes)
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise ArtifactPolicyError(f"Commit nguồn không hợp lệ: {commit!r}")
+    return commit
+
+
+def setup_receipt(evidence, manifest, manifest_hash, report_hash):
+    return dict(evidence, schema=1, version=VERSION, build_id=manifest["build_id"],
+                source_sha=manifest["source_sha"], platform=manifest["platform"],
+                architecture=manifest["architecture"],
+                runtime_manifest_sha256=manifest_hash,
+                compilation_report_sha256=report_hash)
+
+
 def _runtime_build_id(runtime_dir):
     runtime_dir = Path(runtime_dir)
     digest = hashlib.sha256()
@@ -202,7 +227,7 @@ def _merge_gui_runtime(cli_runtime, gui_runtime):
     shutil.copy2(gui_launcher, cli_runtime / gui_launcher.name)
 
 
-def build_runtime(interpreter=sys.executable):
+def build_runtime(interpreter=sys.executable, *, source_sha):
     _customer_documents()
     BUILD_ROOT.mkdir(parents=True, exist_ok=True)
     _preserve_previous_runtime(BUILD_ROOT, "TraoDoi.exe")
@@ -225,7 +250,7 @@ def build_runtime(interpreter=sys.executable):
     _copy_tkdnd(runtime)
     build_id = _runtime_build_id(runtime)
     manifest = traodoi_exe.create_runtime_manifest(
-        runtime, version=VERSION, build_id=build_id,
+        runtime, version=VERSION, build_id=build_id, source_sha=source_sha,
     )
     traodoi_exe.write_runtime_manifest(runtime, manifest)
     verify_runtime_tree(runtime)
@@ -286,14 +311,14 @@ def build_setup(runtime_dir, makensis):
     manifest = verify_runtime_tree(runtime_dir)
     if manifest["version"] != VERSION:
         raise ArtifactPolicyError("Runtime không thuộc phiên bản nguồn hiện tại")
+    if "source_sha" not in manifest:
+        raise ArtifactPolicyError("Runtime không ghi commit nguồn; build lại từ commit sạch")
     manifest_hash = _sha256(Path(runtime_dir) / traodoi_exe.MANIFEST_NAME)
     _run(nsis_command(makensis, runtime_dir, SETUP_PATH, ROOT / "TraoDoi.nsi"))
     evidence = verify_private_artifact(SETUP_PATH, REPORT_PATH)
     if verify_runtime_tree(runtime_dir) != manifest:
         raise ArtifactPolicyError("Runtime thay đổi trong lúc đóng gói Setup")
-    receipt = dict(evidence, schema=1, version=VERSION, build_id=manifest["build_id"],
-                   runtime_manifest_sha256=manifest_hash,
-                   compilation_report_sha256=_sha256(REPORT_PATH))
+    receipt = setup_receipt(evidence, manifest, manifest_hash, _sha256(REPORT_PATH))
     SETUP_PATH.with_suffix(".build.json").write_text(
         json.dumps(receipt, indent=2)+"\n", encoding="utf-8")
     _copy_customer_documents(DIST_ROOT)
@@ -307,13 +332,22 @@ def main(argv=None):
     parser.add_argument("--runtime-only", action="store_true")
     parser.add_argument("--makensis")
     args = parser.parse_args(argv)
-    runtime = build_runtime()
+    source_sha = source_identity(ROOT)
+
+    def same_source():
+        if source_identity(ROOT) != source_sha:
+            raise ArtifactPolicyError("Nguồn đổi trong lúc build; build lại từ commit sạch")
+
+    runtime = build_runtime(source_sha=source_sha)
+    same_source()
     if args.runtime_only:
         return 0
     makensis = args.makensis or shutil.which("makensis.exe")
     if not makensis:
         parser.error("Không tìm thấy makensis.exe; truyền --makensis với đường dẫn NSIS 3.12")
     build_setup(runtime, makensis)
+    same_source()
+    print(f"Source: {source_sha}")
     return 0
 
 
