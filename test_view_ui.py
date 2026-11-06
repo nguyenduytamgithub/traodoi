@@ -84,6 +84,46 @@ class PrefsTests(unittest.TestCase):
         self.assertEqual({'read': 14, 'compose': 13, 'theme': 'light'}, view.zoomed({**prefs, 'read': 20, 'compose': 19}, 0))
 
 
+class InitialGeometryTests(unittest.TestCase):
+    @staticmethod
+    def previous_formula(scr_w, scr_h):
+        min_w, min_h = min(900, scr_w - 20), min(600, scr_h - 60)
+        win_w = min(1280, max(min_w, scr_w - 80))
+        win_h = min(900, max(min_h, scr_h - 120))
+        return win_w, win_h, max(0, (scr_w - win_w) // 2), 0 if scr_h < 700 else 20, min_w, min_h
+
+    def test_without_work_area_keeps_previous_formula(self):
+        for screen in ((1920, 1080), (1366, 768), (1093, 614), (911, 512), (1280, 720), (1440, 900)):
+            with self.subTest(screen=screen):
+                self.assertEqual(self.previous_formula(*screen), view.initial_geometry(*screen))
+
+    def test_window_with_frame_stays_inside_the_work_area(self):
+        # Logical (DPI-unaware) work areas measured on Windows: taskbar excluded.
+        cases = {
+            '1366x768@100%': ((1366, 768), (0, 0, 1366, 728)),
+            '1366x768@125%': ((1093, 614), (0, 0, 1093, 574)),
+            '1920x1080@150%': ((1280, 720), (0, 0, 1280, 680)),
+            '1920x1080@100%': ((1920, 1080), (0, 0, 1920, 1040)),
+            'taskbar on top': ((1366, 768), (0, 40, 1366, 768)),
+        }
+        frame_h = 39
+        for name, (screen, area) in cases.items():
+            with self.subTest(name):
+                win_w, win_h, x, y, min_w, min_h = view.initial_geometry(
+                    *screen, work_area=area, frame_h=frame_h)
+                left, top, right, bottom = area
+                self.assertGreaterEqual(x, left)
+                self.assertGreaterEqual(y, top)
+                self.assertLessEqual(x + win_w, right)
+                self.assertLessEqual(y + win_h + frame_h, bottom)
+                self.assertLessEqual(min_h, win_h)
+                self.assertLessEqual(min_w, win_w)
+
+    def test_large_work_area_keeps_the_usual_size(self):
+        self.assertEqual((1280, 900), view.initial_geometry(
+            1920, 1080, work_area=(0, 0, 1920, 1040), frame_h=39)[:2])
+
+
 class PaletteTests(unittest.TestCase):
     def test_theme_resolution(self):
         self.assertEqual('dark', view.resolve_theme('system', system_dark=True))

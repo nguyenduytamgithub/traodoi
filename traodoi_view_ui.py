@@ -254,6 +254,52 @@ def apply_theme(root, colors, *, ttk_base, dark):
     walk(root)
 
 
+def initial_geometry(screen_w, screen_h, *, work_area=None, frame_h=0):
+    """Window size, position and minimum that fit the usable desktop.
+
+    work_area is (left, top, right, bottom) in Tk's (logical) units, without the
+    taskbar; frame_h is the title bar plus borders the window manager adds
+    outside the Tk client height. Without a work area the earlier formula is kept.
+    Returns (win_w, win_h, x, y, min_w, min_h).
+    """
+    if not work_area:
+        min_w, min_h = min(900, screen_w - 20), min(600, screen_h - 60)
+        win_w = min(1280, max(min_w, screen_w - 80))
+        win_h = min(900, max(min_h, screen_h - 120))
+        return win_w, win_h, max(0, (screen_w - win_w) // 2), 0 if screen_h < 700 else 20, min_w, min_h
+    left, top, right, bottom = work_area
+    avail_w, avail_h = right - left, bottom - top - frame_h
+    min_w, min_h = min(900, avail_w - 20), min(600, avail_h)
+    win_w = min(1280, max(min_w, avail_w - 80))
+    win_h = min(900, max(min_h, avail_h - 40))
+    return (win_w, win_h, left + max(0, (avail_w - win_w) // 2),
+            top + max(0, min(20, avail_h - win_h)), min_w, min_h)
+
+
+def desktop_work_area():
+    """((left, top, right, bottom), frame_h) of the Windows work area, else None.
+
+    The GUI process is DPI-unaware, so Windows reports these in the same
+    logical units as Tk.
+    """
+    if os.name != 'nt':
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        rect = wintypes.RECT()
+        user32 = ctypes.windll.user32
+        if not user32.SystemParametersInfoW(0x30, 0, ctypes.byref(rect), 0):  # SPI_GETWORKAREA
+            return None
+        metric = user32.GetSystemMetrics
+        frame_h = metric(4) + 2 * (metric(33) + metric(92))  # caption + 2 x (sizing frame + padding)
+        if rect.right - rect.left <= 0 or rect.bottom - rect.top <= frame_h:
+            return None
+        return (rect.left, rect.top, rect.right, rect.bottom), frame_h
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
 def system_prefers_dark():
     """Best effort OS appearance; any failure means light."""
     try:

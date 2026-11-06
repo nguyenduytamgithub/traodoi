@@ -3599,11 +3599,13 @@ def cmd_view(args):
     scr_w = root.winfo_screenwidth()
     scr_h = root.winfo_screenheight()
     # GĐ2: man hinh thap (1366x768 o 150% chi con ~911x512 diem) khong duoc
-    # bi minsize co dinh day khung duoi ra ngoai man hinh.
-    min_w, min_h = min(900, scr_w - 20), min(600, scr_h - 60)
-    win_w = min(1280, max(min_w, scr_w - 80))
-    win_h = min(900, max(min_h, scr_h - 120))   # 120px chua taskbar + vien
-    root.geometry(f"{win_w}x{win_h}+{max(0, (scr_w - win_w) // 2)}+{0 if scr_h < 700 else 20}")
+    # bi minsize co dinh day khung duoi ra ngoai man hinh. Tren Windows tinh
+    # theo vung lam viec that (tru taskbar) va khung cua so, khong doan.
+    from traodoi_view_ui import desktop_work_area, initial_geometry
+    desktop = desktop_work_area()
+    win_w, win_h, win_x, win_y, min_w, min_h = initial_geometry(
+        scr_w, scr_h, work_area=desktop[0] if desktop else None, frame_h=desktop[1] if desktop else 0)
+    root.geometry(f"{win_w}x{win_h}+{win_x}+{win_y}")
     root.minsize(min_w, min_h)
     compact = scr_h < 700  # Màn thấp: ô nhập 2 dòng, dòng trạng thái chỉ hiện khi có tin.
 
