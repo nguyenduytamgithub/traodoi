@@ -42,6 +42,25 @@ class AuditReadTests(unittest.TestCase):
         self.assertEqual({'test':99},bridge.read_mapping(cursor))
         self.assertEqual(1,core.iterative_state(self.events())['audit']['audit_round'])
 
+    def test_private_packet_allows_corrected_input_checks_without_another_save(self):
+        output=self.cli(self.read_args())
+        self.assertIn('CHECK_COMMAND chỉ kiểm đầu vào, không lưu',output)
+        self.assertIn('được sửa tệp và chạy lại CHECK_COMMAND',output)
+        self.assertIn('COMMAND nộp chỉ một lần',output)
+        before=copy.deepcopy(self.events())
+        self.body.write_text('Invalid report body',encoding='utf-8')
+        with self.assertRaises(SystemExit):self.cli(self.report_args()+['--check'])
+        self.assertEqual(before,self.events())
+        self.body.write_text(fixtures.BODY,encoding='utf-8')
+        for _ in range(2):
+            checked=self.cli(self.report_args()+['--check'])
+            self.assertIn('"ready": true',checked)
+            self.assertIn('"saved": false',checked)
+            self.assertNotIn('TRAODOI_REPORT_SAVED',checked)
+            self.assertEqual(before,self.events())
+        self.assertIn('TRAODOI_REPORT_SAVED',self.cli(self.report_args()))
+        with self.assertRaises(SystemExit):self.cli(self.report_args()+['--check'])
+
     def test_wrong_session_project_or_task_key_cannot_read_or_store_receipt(self):
         (Path(self.temp.name)/'other').mkdir()
         for flag,value in (('--session','claude-primary'),('--project',str(Path(self.temp.name)/'other')),

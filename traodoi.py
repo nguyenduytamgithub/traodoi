@@ -2432,7 +2432,11 @@ def _audit_review_output(args,task,artifacts,snapshot):
             print(prefix+label+'='+command)
     print('Ghi đủ KẾT QUẢ, BẰNG CHỨNG, CÒN VƯỚNG, TỰ KIỂM, PHẢN VÍ DỤ, CHƯA CHỨNG MINH. '
           'Tự kiểm đúng bản/mức bàn giao, gắn log thật; không thay runtime/cài đặt bằng unit/source. '
-          'Dùng nguyên CHECK_COMMAND trước COMMAND, mỗi lệnh nộp một lần; lỗi/thiếu SAVED không tự gửi lại. '
+          'Dùng nguyên CHECK_COMMAND trước COMMAND. CHECK_COMMAND chỉ kiểm đầu vào, không lưu; '
+          'nếu chỉ lỗi nội dung/định dạng tệp và nhiệm vụ/bản đã khóa còn đúng, '
+          'được sửa tệp và chạy lại CHECK_COMMAND của đúng đợt này; việc kiểm lại không phải nộp báo cáo lần nữa. '
+          'Không đổi lệnh/snapshot/decision/cycle/round/artifact. Sau CHECK đạt, COMMAND nộp chỉ một lần; '
+          'lỗi/thiếu SAVED của COMMAND thì không tự gửi lại. '
           'Đợt sau là phiên/gói/lệnh khác; PASS ở đây chưa tự hoàn tất N. Không gửi chat/ACK thay review.')
 
 

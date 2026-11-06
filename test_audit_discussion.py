@@ -62,6 +62,9 @@ class AuditDiscussionTests(unittest.TestCase):
         self.assertNotIn('TRAODOI_DECISION=',output)
         self.assertNotIn('TRAODOI_REWORK=',output)
         self.assertEqual('first',task['role'])
+        self.assertIn('CHECK_COMMAND chỉ kiểm đầu vào, không lưu',output)
+        self.assertIn('được sửa tệp và chạy lại CHECK_COMMAND',output)
+        self.assertIn('COMMAND nộp chỉ một lần',output)
 
     def test_comparison_unlocks_only_after_both_first_findings_and_needs_two_same_digest_confirmations(self):
         self.findings('claude');self.findings('codex')

@@ -35,7 +35,11 @@ def emit(core,args,task):
         print(prefix+'_CHECK_COMMAND='+core._shell_command([*words,'--check']))
     print('Thảo luận chỉ đọc: ghi KẾT QUẢ, BẰNG CHỨNG, CÒN VƯỚNG có nội dung; '
           'SUBMISSION_FILE là JSON {"attach": [đường dẫn log/tệp bằng chứng]}. '
-          'Chạy CHECK_COMMAND trước COMMAND nguyên vẹn một lần; chưa có SAVED thì không tự gửi lại. '
+          'Dùng nguyên CHECK_COMMAND trước COMMAND. CHECK_COMMAND chỉ kiểm đầu vào, không lưu; '
+          'nếu chỉ lỗi nội dung/định dạng tệp và nhiệm vụ/bản đã khóa còn đúng, '
+          'được sửa tệp và chạy lại CHECK_COMMAND của đúng đợt này; việc kiểm lại không phải nộp báo cáo lần nữa. '
+          'Không đổi lệnh/snapshot/decision/cycle/round/artifact. Sau CHECK đạt, COMMAND nộp chỉ một lần; '
+          'lỗi/thiếu SAVED của COMMAND thì không tự gửi lại. '
           'Đề xuất dùng CANDIDATE_FILE JSON gồm request gốc, spec và artifacts đầy đủ; không sửa sản phẩm. '
           'Sau đề xuất phải đọc lại gói so sánh mới trước xác nhận. Xác nhận chỉ ứng viên đúng digest, '
           'không biến thành CHỐT, review PASS hay quyền thực thi.')
