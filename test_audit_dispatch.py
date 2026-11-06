@@ -108,6 +108,30 @@ class AuditDispatchTests(unittest.TestCase):
         self.assertIsNone(self.dispatch.offer(self.project,'claude','primary-claude'))
         with self.assertRaises(ValueError):self.stage()
 
+    def test_failed_private_output_keeps_frozen_proof_while_native_transcript_grows(self):
+        self.ready();offer=self.dispatch.prepared(self.project,'test','claude','audit-claude-1')
+        args=core.build_parser().parse_args(['audit-read','test','--as','claude','--project',str(self.project),
+            '--session','audit-claude-1','--task-key',offer['task']['task_key']])
+        with self.assertRaises(BrokenPipeError):core.cmd_audit_read(args,writer=lambda _:(_ for _ in ()).throw(BrokenPipeError()))
+        frozen=self.dispatch._round_file(offer['task']['attempt_id']).read_bytes()
+        row=dict(type='assistant',sessionId='audit-claude-1',cwd=str(self.project),entrypoint='claude-desktop',
+            message=dict(role='assistant',content='The scoped read output failed.'))
+        with self.native_path.open('a',encoding='utf-8') as stream:stream.write(json.dumps(row)+'\n')
+        core.cmd_audit_read(args,writer=lambda _:None)
+        self.assertEqual(1,audit_state(self.events(),'review')['audit_round'])
+        self.assertEqual(frozen,self.dispatch._round_file(offer['task']['attempt_id']).read_bytes())
+
+    def test_frozen_snapshot_never_hides_later_foreign_user_input(self):
+        self.ready();offer=self.dispatch.prepared(self.project,'test','claude','audit-claude-1')
+        args=core.build_parser().parse_args(['audit-read','test','--as','claude','--project',str(self.project),
+            '--session','audit-claude-1','--task-key',offer['task']['task_key']])
+        with self.assertRaises(BrokenPipeError):core.cmd_audit_read(args,writer=lambda _:(_ for _ in ()).throw(BrokenPipeError()))
+        row=dict(type='user',sessionId='audit-claude-1',cwd=str(self.project),entrypoint='claude-desktop',
+            message=dict(role='user',content='Foreign peer conclusion'))
+        with self.native_path.open('a',encoding='utf-8') as stream:stream.write(json.dumps(row)+'\n')
+        with self.assertRaises(SystemExit):core.cmd_audit_read(args,writer=lambda _:None)
+        self.assertEqual(0,audit_state(self.events(),'review')['audit_round'])
+
     def test_crash_after_round_append_reconciles_marker_without_resend_or_freshness_replay(self):
         record=self.ready();offer=self.dispatch.prepared(self.project,'test','claude','audit-claude-1',freeze=True)
         with patch.object(self.dispatch.manager,'_save',side_effect=OSError('crash after append')):

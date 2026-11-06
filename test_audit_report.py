@@ -56,8 +56,25 @@ class AuditReportTests(unittest.TestCase):
     def cli(self,arguments):
         out,err=io.StringIO(),io.StringIO()
         with redirect_stdout(out),redirect_stderr(err):
+            if arguments[0]=='report' and not getattr(self,'unread',False):
+                AuditReportTests.receive_packet(self)
             self.assertEqual(0,core.main(['--home',str(self.home),*arguments]))
         return out.getvalue()+err.getvalue()
+
+    def receive_packet(self):
+        core.cmd_audit_read(core.build_parser().parse_args(['audit-read','test','--as','claude',
+            '--project',str(self.project),'--session',self.task['session_id'],'--task-key',self.task['task_key']]),writer=lambda _:None)
+
+    def test_report_requires_the_complete_own_private_read_receipt(self):
+        self.unread=True
+        with self.assertRaises(SystemExit):self.cli(self.arguments())
+        self.receive_packet()
+        path=core._audit_read_file('test',self.task);before=path.read_bytes()
+        receipt=bridge.read_mapping(path);receipt['input_digest']='f'*64
+        bridge.write_mapping_atomic(path,receipt)
+        with self.assertRaises(SystemExit):self.cli(self.arguments())
+        path.write_bytes(before)
+        self.assertIn('TRAODOI_REPORT_SAVED',self.cli(self.arguments()))
 
     def test_two_real_report_slots_same_cycle_are_distinct_independent_rounds(self):
         first=self.arguments();output=self.cli(first)
@@ -95,6 +112,7 @@ class AuditReportTests(unittest.TestCase):
         self.assertIn('TRAODOI_REPORT_SAVED',self.cli(self.arguments()))
 
     def test_generated_check_then_report_keep_frozen_round_and_distinct_body_paths(self):
+        self.receive_packet()
         args=argparse.Namespace(agent='claude',session=self.task['session_id'],command_prefix=[sys.executable,str(Path(core.__file__).resolve())])
         def command(check=False):
             return core._assigned_report_command(args,'test',self.index,'done',review=True,cycle=1,

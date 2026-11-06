@@ -1756,6 +1756,10 @@ def cmd_report(args):
                     or args.audit_input_digest!=offer['input_digest']
                     or decision_index!=offer['origin']['owner_index'] or cycle!=offer['cycle']):
                 raise SystemExit('Đợt rà/phiên/input đã đổi hoặc không thuộc reviewer này; đọc audit đúng lượt.')
+            from traodoi_bridge import read_mapping
+            received=read_mapping(_audit_read_file(args.thread,offer))
+            if not _audit_read_receipt_matches(received,_audit_read_identity(args.thread,offer)):
+                raise SystemExit('Chưa có biên nhận đọc đúng gói độc lập của reviewer này; không nộp hoặc kiểm PASS thay thế.')
             task=dict(decision_index=decision_index,cycle=cycle,role='review',executions=audit['executions'])
             audit_fields={key:offer[key] for key in ('origin','audit_round','attempt_id','session_id','input_digest')}
         else:

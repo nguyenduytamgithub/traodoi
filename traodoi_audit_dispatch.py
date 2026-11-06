@@ -340,6 +340,24 @@ class AuditDispatcher(LaunchDispatcher):
         _,_,notified=self._notification(record['project'],record['work_id'],task)
         return dict(software_input=notified['bubble']) if notified else {}
 
+    def _proof_to_store(self,record,agent,proof):
+        frozen=read_mapping(self._round_file(record['request_id']))
+        if not frozen:return proof
+        # Fresh native validation has just succeeded. Preserve the original
+        # pre-output snapshot rather than changing an uncertain packet's event
+        # whenever this same native transcript appends legitimate tool output.
+        previous=record['agents'][agent]['dispatch'].get('native_proof')
+        if (not previous or set(previous)!=set(proof)
+                or any(previous[key]!=value for key,value in proof.items() if key!='native_transcript_sha256')):
+            raise InvalidStateError('Định danh native đã đổi sau khóa gói audit; không thay proof.')
+        snapshot=copy.deepcopy(record)
+        for item in snapshot['agents'].values():
+            old=item.get('dispatch',{}).get('native_proof') or {}
+            item.update(status='ready',session=old.get('session_id'))
+        if _digest(frozen)!=_digest(self._template(snapshot,self._request(record,check=False))):
+            raise InvalidStateError('Gói/proof audit đã khóa không khớp trạng thái gốc.')
+        return previous
+
     def take_wake(self,project,agent,session):
         """Persist the exact controlled input before any native wake/queue."""
         with _project_state_transaction(self.paths,project):

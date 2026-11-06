@@ -286,6 +286,9 @@ class LaunchDispatcher:
     def _native_context_options(self,record,agent,session):
         return {}  # Ordinary new-work publication permits no later user input.
 
+    def _proof_to_store(self,record,agent,proof):
+        return proof
+
     def collect(self, project, request_id, *, codex_home=None, claude_home=None):
         with _project_state_transaction(self.paths, project):
             # Collection is identity-only. Claim and final publication still do
@@ -329,6 +332,7 @@ class LaunchDispatcher:
                 record = self.manager.ready(project, request_id, agent, ready['session_id'],
                     item['attempt_id'], work_id=record['work_id'],
                     binding_revision=record['binding_revision'], reconcile=True)
+                proof=self._proof_to_store(record,agent,proof)
                 if record['agents'][agent]['dispatch'].get('native_proof') != proof:
                     record['agents'][agent]['dispatch']['native_proof'] = proof
                     self.manager._save(project, record)
