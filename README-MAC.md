@@ -1,11 +1,23 @@
-# ClaudeGPT - MÃI LÀ ANH EM cho macOS (3.2.8)
+# ClaudeGPT - MÃI LÀ ANH EM cho macOS (4.0.0)
 
-Từ **3.2.8**, Windows và macOS dùng chung phiên bản và source commit. Bản vá
-này hợp nhất Windows 2.2.6 cùng các vá SessionStart/ClaudeTele/Telegram và
-dòng Mac 3.2.7, giữ Keychain, AppKit, khóa POSIX và wake ngắn. Chưa có tính năng 4.0.
-Checkout phân phối theo nhánh `main` trong repository hiện có; các nhánh/worktree
-cũ được giữ lại, không pull/reset đè thay đổi cục bộ. Pull nguồn không tự cập nhật
-runtime đã cài; cần chạy bộ cài và mở lại cửa sổ TraoDoi.
+Windows và macOS dùng chung phiên bản 4.0.0 và một commit release. Bản này thêm
+Việc mới mở đúng phiên Claude/Codex Desktop, giao diện đọc/copy/zoom/drop tệp,
+và Thảo luận/review sâu mức 1/2/3/N cùng tiến độ/dừng tương đương trên Telegram.
+CLI phục vụ nội bộ; phiên người dùng nằm trong ứng dụng Desktop.
+
+Tải gói Mac từ Release private `nguyenduytamgithub/traodoi` bằng trình duyệt
+hoặc `gh` đã đăng nhập có quyền repo; không cần tạo token mới. Kiểm SHA256 theo
+SHA256SUMS của cùng Release rồi giải nén và chạy INSTALL-MAC.command. Pull nguồn
+không cập nhật runtime đã cài. Không reset/pull đè checkout hoặc dữ liệu cũ.
+
+Gói ứng viên được tạo bằng `python build_mac.py --repo <checkout-sạch>
+--commit <SHA-đầy-đủ> --output <thư-mục-mới>`. Gói chứa build-manifest.json với
+version/source_sha/platform/architecture/build_id và hash mọi tệp, gồm toàn bộ
+TkDND đã ghim. Bộ cài xác minh gói trước khi ghi cấu hình, giữ định danh này trong
+`~/Library/Application Support/TraoDoi/app/install-manifest.json`. Đối chiếu
+version/source_sha/build_id và các hash với biên nhận nghiệm thu của chính gói
+đã cài. Cài trực tiếp từ nguồn phát triển không có build-manifest.json vẫn được
+hỗ trợ, nhưng không thay bằng chứng cài đúng gói release.
 
 Lịch sử trước 3.2.8: nguồn Windows được nhập vào `upstream/windows`, rồi merge sang `macos/3.x`.
 Bản 2.2.6 lấy từ snapshot build `official-2.2.6-notice-codex-20261021` (commit

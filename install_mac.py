@@ -1,4 +1,4 @@
-"""macOS installer for TraoDoi 3.x.
+"""macOS source installer for TraoDoi.
 
 Installs the source runtime under ~/Library/Application Support/TraoDoi/app,
 merges the TraoDoi Claude hooks and Codex AGENTS.md block (with backups) and
@@ -172,6 +172,7 @@ def preflight(paths, *, python=PYTHON, python_probe=probe_python, codex_probe=No
     if sys.platform != "darwin" and python_probe is probe_python:
         _fail("install_mac.py chỉ dành cho macOS", "dùng INSTALL.cmd trên Windows")
     core._runtime_locations(paths)
+    core.source_package_manifest(paths["source"])
     raw = {key: core._current_bytes(paths[key]) for key in ("claude", "codex")}
     script = paths["app"] / "traodoi.py"
     merge_claude(raw["claude"], python, script, paths["home"])

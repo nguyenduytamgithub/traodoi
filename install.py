@@ -668,8 +668,58 @@ def backup_globals(paths, raw, printer=print):
     return backup
 
 
+def source_package_manifest(source):
+    """Validate optional release metadata before modifying the installed runtime.
+
+    Unpackaged developer sources retain the legacy contract. A packaged source
+    installer must preserve its exact manifest identity and complete file hashes.
+    """
+    from pathlib import PurePosixPath
+    import re
+    source = Path(source).resolve()
+    path = source / "build-manifest.json"
+    if not path.exists():
+        return None
+    try:
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("build-manifest.json không phải tệp thường")
+        raw = path.read_bytes()
+        value = json.loads(raw)
+        if (not isinstance(value, dict) or value.get("schema") != 1
+                or value.get("product") != "TraoDoi" or value.get("version") != VERSION
+                or value.get("platform") != "macos" or value.get("architecture") != "arm64"
+                or value.get("package_type") != "source-installer"
+                or not isinstance(value.get("source_sha"), str)
+                or not re.fullmatch(r"[0-9a-f]{40}", value["source_sha"])
+                or not isinstance(value.get("build_id"), str) or not value["build_id"].strip()
+                or not isinstance(value.get("files"), dict)
+                or not set(RUNTIME_FILES).issubset(value["files"])):
+            raise ValueError("định danh hoặc danh sách runtime không đầy đủ")
+        for name, expected in value["files"].items():
+            if not isinstance(name, str):
+                raise ValueError("tên tệp sai kiểu")
+            relative = PurePosixPath(name)
+            if (not name or relative.is_absolute() or ".." in relative.parts
+                    or "\\" in name or ":" in name or relative.as_posix() != name
+                    or not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected)):
+                raise ValueError("đường dẫn hoặc SHA256 không hợp lệ")
+            target = source / relative
+            if (not target.resolve().is_relative_to(source)
+                    or any((source.joinpath(*relative.parts[:i])).is_symlink()
+                           for i in range(1, len(relative.parts) + 1))
+                    or not target.is_file() or _sha256(target) != expected):
+                raise ValueError("hash gói không khớp: " + name)
+        if any(value["files"].get("vendor/tkdnd/" + name) != expected
+               for name, expected in _TKDND_PINNED.items()):
+            raise ValueError("TkDND không khớp bản đã ghim")
+        return {**value, "source_manifest_sha256": hashlib.sha256(raw).hexdigest()}
+    except (OSError, ValueError, TypeError) as exc:
+        _fail(f"Manifest gói nguồn không hợp lệ ({exc})", "lấy lại trọn gói Mac và kiểm SHA256 trước khi cài")
+
+
 def stage_runtime(paths, python_exe):
     ensure_source_allowed(paths)
+    package = source_package_manifest(paths["source"])
     app, staging, previous = _runtime_locations(paths)
     app.parent.mkdir(parents=True, exist_ok=True)
     if app.exists() and not app.is_dir():
@@ -688,12 +738,21 @@ def stage_runtime(paths, python_exe):
             source_hash, target_hash = _sha256(source), _sha256(target)
             if source_hash != target_hash:
                 _fail(f"Hash sau sao chép không khớp cho {name}", "giải nén ZIP trên ổ đĩa khác")
+            if package and source_hash != package["files"][name]:
+                _fail(f"Tệp nguồn đổi trong khi cài: {name}", "lấy lại gói Mac nguyên vẹn")
             hashes[name] = source_hash
         manifest = {
             "version": VERSION,
             "python": str(Path(python_exe).resolve()),
             "files": hashes,
         }
+        if package:
+            current = source_package_manifest(paths["source"])
+            if not current or current["source_manifest_sha256"] != package["source_manifest_sha256"]:
+                _fail("Manifest gói nguồn đổi trong khi cài", "giữ bản cài cũ và lấy lại gói nguyên vẹn")
+            manifest.update({key: package[key] for key in (
+                "schema", "product", "source_sha", "platform", "architecture", "build_id",
+                "package_type", "source_manifest_sha256")})
         _atomic_write(
             staging / "install-manifest.json",
             (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode(),
