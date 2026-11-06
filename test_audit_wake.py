@@ -130,6 +130,12 @@ class AuditWakeTests(unittest.TestCase):
         self.codex_ready()
         def fail(*args,**kwargs):raise OSError('queue failed')
         self.assertFalse(self.dispatch.queue_recipient(self.project,'audit-codex-1',executable='codex-fixture',runner=fail))
+        record=self.dispatch.manager.read(self.project)
+        self.assertIn('audit_queue_error',record['agents']['codex']['dispatch'])
+        from traodoi_audit_ui import AuditWorkflow,audit_snapshot
+        flow=AuditWorkflow(core,parent_notifier=lambda _:False,recipient_notifier=lambda *args:False)
+        self.assertEqual('notification_failed',flow.tick(self.project)['review']['status'])
+        self.assertEqual('notification_failed',audit_snapshot(core,self.project,self.events())['review']['status'])
         self.assertFalse(self.dispatch.queue_recipient(self.project,'audit-codex-1',executable='codex-fixture',
             runner=lambda *args,**kwargs:(_ for _ in ()).throw(AssertionError('retry'))))
 

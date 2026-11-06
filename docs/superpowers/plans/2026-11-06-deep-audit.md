@@ -12,6 +12,8 @@ The input package contains original request, current SPEC/criteria, complete art
 
 ## Integration sequence and ledger
 
+Notification failure visibility: a failed native Codex wake invocation keeps its existing no-retry notification and stores a task-bound error in the same dispatch record. GUI and read-only Telegram progress expose notification_failed rather than leaving that known error hidden behind READY. READY/read/count semantics stay unchanged; a new comparison task or scope does not inherit an old error. The first regression failed;46affectedtests19.698sOK, audit-notify-status-windows.log SHA175f30c7099e39b27316e02bfe52108644189e959203140477fd806c7915255a.
+
 Read-boundary hardening: an audit review/check now requires its own complete exact private-read receipt, matching Discussion, rather than accepting manually constructed report args without receiving the packet. Fixtures now actually receive input before their normal review. A failed output followed by legitimate native transcript growth previously changed the frozen event proof; retain that original snapshot only after fresh native validation succeeds with all other identity fields unchanged. Later foreign user input still rejects. Regressions first failed;73affectedtests67.393sOK, audit-read-boundary-windows.log SHA902c2561cf64ed3e62fa9b9ba5cfc2beaa299b6dd1a71d559f4ea382a04e05a8. No automatic resend or new scan is introduced.
 
 Exact frozen86c9241 source on Mac clean:163tests23.265sOK, audit-controls-mac.log SHAa35ad05ee36eeb60fdf3552f3f97476e9ea04fa5644af77a2e2c2bb2cb592d4b; log+JSON copied back and verified. This includes GUI/Telegram/controller/native-format cases, not actual independent native auditors, physical DPI/drop or installation.

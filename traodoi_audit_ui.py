@@ -1,7 +1,7 @@
 """Deep-audit progress on the existing GUI tick; never an authority source."""
 import time
 from types import SimpleNamespace
-from traodoi_audit import audit_state,_digest
+from traodoi_audit import audit_state,audit_task,_digest
 from traodoi_audit_dispatch import AuditDispatcher
 from traodoi_bridge import _app_live,_read_app,_project_state_transaction,canonical_project
 
@@ -29,6 +29,7 @@ _PHASES=dict(execution='Chờ thực hiện',preparing='Đang chuẩn bị phiê
     exhausted='Đã hết số đợt; chưa đạt',needs_user='Cần bạn xử lý',
     cancelled='Đã dừng do đóng hoặc đổi phạm vi',artifact_changed='Bản đã kiểm đã đổi; chưa đạt',
     failed='Mở phiên lỗi; chưa rà',uncertain='Mở/gửi chưa rõ kết quả; không tự thử lại',
+    notification_failed='Đánh thức phiên rà lỗi; chờ xử lý',
     expired='Hết hạn chuẩn bị; chưa rà',needs_connection='Cần nối phiên Desktop chính',
     busy='Đang có yêu cầu mở phiên khác',blocked='Chưa thể tiếp tục')
 
@@ -44,6 +45,22 @@ def audit_progress(state,status=None,message=''):
             ('complete','cancelled','stopped','needs_user','exhausted','artifact_changed'))
 
 
+def _notification_problem(state,record):
+    if not record or record.get('purpose')!='audit' or state['audit_stopped']:return None
+    item=record['agents'].get('codex',{})
+    error=(item.get('dispatch') or {}).get('audit_queue_error')
+    if not error:return None
+    if not isinstance(error,dict):raise ValueError('Biên nhận lỗi đánh thức audit bị hỏng.')
+    if (state['origin']!=record['audit_scope']['origin'] or state['cycle']!=record['audit_scope']['cycle']):return None
+    if state['phase']=='preparing' and state['audit_round']+1==record['audit_scope']['audit_round']:
+        task=AuditDispatcher._first_task(record,'codex',item.get('session'))
+    else:task=audit_task(state,'codex',item.get('session'))
+    if not task or error.get('task_key')!=task['task_key']:return None
+    if set(error)!={'task_key','message'} or not isinstance(error['message'],str) or not error['message'].strip():
+        raise ValueError('Biên nhận lỗi đánh thức audit không hợp lệ; không suy diễn đã đọc.')
+    return error['message']
+
+
 def audit_snapshot(core,project,events):
     """Read-only counterpart for Telegram; never collect, launch or retry."""
     from pathlib import Path
@@ -55,12 +72,14 @@ def audit_snapshot(core,project,events):
         if not state:continue
         status,message=None,''
         try:
-            if state['phase']=='preparing':
+            if state['phase'] in ('preparing','scanning','comparing'):
                 record=LaunchManager(RuntimePaths(Path(core.BUS))).read(project)
-                if record and record.get('purpose')=='audit' and record['audit_scope']['origin']==state['origin']:
+                if state['phase']=='preparing' and record and record.get('purpose')=='audit' and record['audit_scope']['origin']==state['origin']:
                     status=record['status']
                     if status=='pending':status='preparing'
                     if status not in ('failed','uncertain','cancelled') and time.time()>=record['deadline']:status='expired'
+                problem=_notification_problem(state,record)
+                if problem:status,message='notification_failed',problem
         except (OSError,ValueError,TypeError,KeyError) as error:status,message='blocked',str(error)
         result[kind]=audit_progress(state,status,message)
     return result
@@ -164,6 +183,9 @@ class AuditWorkflow:
                         item=record['agents'].get('codex',{})
                         if item.get('status')=='ready' and self.dispatch.current_task(project,'codex',item['session']):
                             self.recipient_notifier(project,item['session'])
+                        record=self.dispatch.manager._read(project)
+                        problem=_notification_problem(state,record)
+                        if problem:status,message='notification_failed',problem
                 except (OSError,ValueError,KeyError,TypeError) as error:
                     status,message='blocked',str(error)
                 answers[kind]=audit_progress(state,status,message)

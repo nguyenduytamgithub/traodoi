@@ -331,12 +331,17 @@ class AuditDispatcher(LaunchDispatcher):
             raise InvalidStateError('Biên nhận đánh thức audit hỏng; không gửi lại hoặc nhận đầu vào khác.')
         return path,identity,notified
 
-    def _native_context_options(self,record,agent,session):
-        # Rebuild the first task's key from the immutable scope, even if a
-        # partially written native transcript temporarily withdrew READY.
+    @staticmethod
+    def _first_task(record,agent,session):
         task=copy.deepcopy(record['audit_scope'])
         task.update(attempt_id=record['request_id'],agent=agent,session_id=session,role='first',authority='read_only')
         task['task_key']=_digest([task,None])
+        return task
+
+    def _native_context_options(self,record,agent,session):
+        # Rebuild from the immutable scope even after a partial native write
+        # temporarily withdrew READY. This is identity, never a read grant.
+        task=self._first_task(record,agent,session)
         _,_,notified=self._notification(record['project'],record['work_id'],task)
         return dict(software_input=notified['bubble']) if notified else {}
 
@@ -387,7 +392,12 @@ class AuditDispatcher(LaunchDispatcher):
             try:
                 (runner or subprocess.Popen)([executable,'queue','--thread',session,'--message',wake.bubble],
                     creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
-            except OSError:return False  # Persisted notification prevents an automatic retry.
+            except OSError:
+                record=self.manager._read(project)
+                record['agents']['codex']['dispatch']['audit_queue_error']=dict(task_key=wake.task_key,
+                    message='Không gọi được tin đánh thức phiên rà; chưa có biên nhận đọc. Không tự thử lại.')
+                self.manager._save(project,record)
+                return False  # Persisted notification prevents an automatic retry.
             return True  # Queue invocation only; not native input/read/delivery proof.
 
     def claude_child_wait(self,project,session,*,token=None):
