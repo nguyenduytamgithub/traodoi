@@ -72,11 +72,11 @@ class AuditViewTests(unittest.TestCase):
             return {'checked':True}
         self.assertTrue(self.open_window(act,900)['checked'])
 
-    def test_final_candidate_opens_only_an_unsent_decision_draft(self):
+    def seed_discussion(self,level='N',accepted=True):
         from traodoi_owner import OwnerActions
         from traodoi_audit import audit_state,package_digest
         owner=OwnerActions(core)
-        owner.execute(owner.prepare(self.project,'long-read','discussion',body='Keep original requirement',audit_level='N'))
+        owner.execute(owner.prepare(self.project,'long-read','discussion',body='Keep original requirement',audit_level=level))
         for number in (1,2):
             state=audit_state(core._read_events('long-read'),'discussion')
             package=dict(request=state['request'],spec='Candidate SPEC',artifacts={})
@@ -86,11 +86,14 @@ class AuditViewTests(unittest.TestCase):
                     bootstrap_sha256='a'*64,native_transcript_sha256='b'*64) for agent in ('claude','codex')}))
             for agent in ('claude','codex'):
                 core._append(core._thread_path('long-read'),dict(kind='audit_report',**{'from':agent},**identity,
-                    session_id=agent+str(number),input_digest=package_digest(package),verdict='clean',text='Fixture independent finding'))
+                    session_id=agent+str(number),input_digest=package_digest(package),verdict='clean' if accepted else 'issues',text='Fixture independent finding'))
             for agent in ('claude','codex'):
                 core._append(core._thread_path('long-read'),dict(kind='audit_confirm',**{'from':agent},**identity,
-                    session_id=agent+str(number),candidate_digest=package_digest(package),status='accepted',text='Fixture confirmation'))
-        self.assertEqual('complete',audit_state(core._read_events('long-read'),'discussion')['phase'])
+                    session_id=agent+str(number),candidate_digest=package_digest(package),status='accepted' if accepted else 'disputed',text='Fixture confirmation'))
+        return audit_state(core._read_events('long-read'),'discussion')
+
+    def test_final_candidate_opens_only_an_unsent_decision_draft(self):
+        self.assertEqual('complete',self.seed_discussion()['phase'])
         def act(root,_):
             next(w for w in self.widgets(root) if w.winfo_class()=='Button' and w.cget('text')=='Xem đề xuất cuối').invoke()
             next(w for w in self.widgets(root) if w.winfo_class()=='Button' and w.cget('text')=='Dùng làm nháp CHỐT').invoke()
@@ -99,3 +102,52 @@ class AuditViewTests(unittest.TestCase):
             self.assertFalse(any(event['kind']=='decision' for event in core._read_events('long-read')))
             return {'checked':True}
         self.assertTrue(self.open_window(act,900)['checked'])
+
+    def test_exhausted_candidate_is_visible_as_incomplete_and_never_auto_decides(self):
+        self.assertEqual('exhausted',self.seed_discussion(2,False)['phase'])
+        def act(root,_):
+            next(w for w in self.widgets(root) if w.winfo_class()=='Button' and w.cget('text')=='Xem đề xuất cuối').invoke()
+            next(w for w in self.widgets(root) if w.winfo_class()=='Button' and w.cget('text')=='Dùng làm nháp CHỐT').invoke()
+            editor,_,_=self.controls(root,'CHỐT')
+            self.assertIn('CHƯA ĐẠT',editor.get('1.0','end-1c'))
+            self.assertIn('Candidate SPEC',editor.get('1.0','end-1c'))
+            self.assertFalse(any(event['kind']=='decision' for event in core._read_events('long-read')))
+            return {'checked':True}
+        self.assertTrue(self.open_window(act,900)['checked'])
+
+    def test_stale_candidate_popup_cannot_replace_the_draft_after_new_scope(self):
+        from traodoi_owner import OwnerActions
+        self.seed_discussion(2,False)
+        def act(root,_):
+            next(w for w in self.widgets(root) if w.winfo_class()=='Button' and w.cget('text')=='Xem đề xuất cuối').invoke()
+            owner=OwnerActions(core);owner.execute(owner.prepare(self.project,'long-read','discussion',body='Replacement',audit_level=2))
+            next(w for w in self.widgets(root) if w.winfo_class()=='Button' and w.cget('text')=='Dùng làm nháp CHỐT').invoke()
+            rejected.assert_called_once()
+            self.assertFalse(any(event['kind']=='decision' for event in core._read_events('long-read')))
+            return {'checked':True}
+        with patch('tkinter.messagebox.showerror') as rejected:
+            self.assertTrue(self.open_window(act,900)['checked'])
+
+    def test_compact_view_keeps_send_and_editor_visible_when_two_audit_rows_appear(self):
+        import time
+        from traodoi_owner import OwnerActions
+        def act(root,reading):
+            owner=OwnerActions(core)
+            req=owner.prepare(self.project,'long-read','decision',body='Keep execution',assignee='Codex',audit_level=3)
+            owner.execute(req,confirmation=req['confirmation'])
+            self.seed_discussion(2,False)
+            deadline=time.monotonic()+1.3
+            while time.monotonic()<deadline:root.update();time.sleep(.01)
+            widgets=list(self.widgets(root))
+            editors=[w for w in widgets if w.winfo_class()=='Text' and w.winfo_ismapped() and w.cget('state')=='normal']
+            self.assertTrue(editors,[(str(w),w.cget('state'),w.winfo_ismapped(),w.winfo_height(),w.master.winfo_height())
+                for w in widgets if w.winfo_class()=='Text'])
+            editor=editors[0]
+            send=next(w for w in widgets if w.winfo_class()=='Button' and w.cget('text')=='GỬI')
+            for widget in (editor,send):
+                self.assertGreaterEqual(widget.winfo_height(),20)
+                self.assertLessEqual(widget.winfo_rooty()+widget.winfo_height(),root.winfo_rooty()+root.winfo_height())
+            self.assertGreaterEqual(reading.winfo_height(),50)
+            return {'checked':True}
+        with patch('tkinter.Misc.winfo_screenwidth',return_value=911),patch('tkinter.Misc.winfo_screenheight',return_value=512):
+            self.assertTrue(self.open_window(act,900)['checked'])

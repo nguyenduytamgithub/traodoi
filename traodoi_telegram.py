@@ -159,11 +159,15 @@ class TelegramController:
             ('Mở lại', 'control', ['reopen', True]), ('Hậu tố thảo luận', 'suffix', 'discussion'),
             ('Hậu tố CHỐT', 'suffix', 'decision'), ('Mở thư mục dự án', 'open_draft', None),
             ('Trợ giúp', 'help', None), ('Xem tin nhắn', 'conversation', None)]
-        from traodoi_audit_ui import audit_snapshot
+        from traodoi_audit_ui import audit_snapshot,discussion_result
         progress=audit_snapshot(self.core,context['project'],self.core._read_events(context['thread']) if context['thread'] else [])
         for scope,item in progress.items():
             if item['can_stop']:buttons.append(('Dừng rà '+('Thảo luận' if scope=='discussion' else 'CHỐT'),
                 'audit_stop',dict(scope=scope,origin=item['origin'])))
+        discussion=progress.get('discussion',{})
+        if discussion.get('count',0)>0 and discussion.get('status') in ('complete','exhausted','stopped','needs_user','artifact_changed'):
+            result=discussion_result(self.core,context['thread'])
+            if result:buttons.append(('Xem kết quả rà','audit_result',result['signature']))
         self._emit('Cấu hình · ' + Path(context['project']).name + '\nTự thảo luận dự án: ' + ('ON' if policy['enabled'] else 'OFF') + (' — DỪNG' if policy['blocked'] else ''),buttons)
 
     def _job(self, op, payload, *, intent=None):
@@ -484,6 +488,19 @@ class TelegramController:
             self._emit('Dừng mở đợt rà mới của '+('Thảo luận' if payload['scope']=='discussion' else 'CHỐT')
                 +'. Phần thực hiện đã giao vẫn giữ nguyên; kết quả rà chưa hoàn tất.',
                 [('Xác nhận dừng rà','confirm',request),('Hủy','cancel',None)])
+        elif action in ('audit_result','audit_result_draft'):
+            from traodoi_audit_ui import discussion_result
+            context=self._context();result=discussion_result(self.core,context['thread'])
+            if not result or result['signature']!=payload:raise ValueError('Kết quả/ứng viên đã đổi; mở kết quả hiện tại.')
+            if action=='audit_result':
+                self._emit(result['body'],[('Dùng làm nháp CHỐT','audit_result_draft',result['signature'])])
+            else:
+                draft=self.store.read('session').get('draft')
+                if draft and (draft.get('pending_job') or draft.get('parts') or draft.get('attachments')):
+                    raise ValueError('Đang có bản nháp; giữ hoặc hủy nháp đó trước khi dùng đề xuất.')
+                self._session(draft=dict(kind='decision',context=context,parts=[result['body']],attachments=[],audit_level=1))
+                self._emit('Đã đưa ứng viên vào nháp CHỐT. Chọn phương án, người nhận và tự xác nhận; chưa giao việc.')
+                self._draft_preview()
         elif action == 'control':
             self._prepare(payload[0], on=payload[1])
         elif action == 'cancel':
@@ -622,7 +639,7 @@ class TelegramController:
                 self._answer_callback(callback)
                 self._emit('Nút đã được dùng; kiểm tra trạng thái yêu cầu, không gửi lại.')
                 return
-            if (b['action'] in ('preview', 'plan', 'assignee', 'new_mode', 'new_sessions','new_session_mode','confirm', 'open_confirm','audit_levels','audit_level',
+            if (b['action'] in ('preview', 'plan', 'assignee', 'new_mode', 'new_sessions','new_session_mode','confirm', 'open_confirm','audit_levels','audit_level','audit_result_draft',
                     'retarget_chat', 'resume_draft', 'cancel_draft_chat', 'cancel')
                     or b['action'].startswith('suffix_')):
                 if b.get('intent_revision') != self.store.read('session').get('intent_revision', 0):
@@ -750,7 +767,8 @@ class TelegramController:
         if label:
             extras.append(label)
         if event.get('cycle') is not None:
-            extras.append('Vòng ' + str(event['cycle']))
+            extras.append(('Vòng sửa ' if 'audit_round' in event else 'Vòng ') + str(event['cycle']))
+        if 'audit_round' in event:extras.append('Đợt rà '+str(event['audit_round']))
         if event.get('verdict'):
             extras.append('Đánh giá: ' + {'pass': 'đạt', 'changes_requested': 'cần sửa',
                 'needs_user': 'cần chủ dự án'}.get(event['verdict'], str(event['verdict'])))

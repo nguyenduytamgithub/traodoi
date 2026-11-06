@@ -1,7 +1,7 @@
 """Deep-audit progress on the existing GUI tick; never an authority source."""
 import time
 from types import SimpleNamespace
-from traodoi_audit import audit_state,audit_task,_digest
+from traodoi_audit import audit_state,audit_task,package_digest,_digest
 from traodoi_audit_dispatch import AuditDispatcher
 from traodoi_bridge import _app_live,_read_app,_project_state_transaction,canonical_project
 
@@ -38,9 +38,12 @@ def audit_progress(state,status=None,message=''):
     status=status or ('stopped' if state['audit_stopped'] else state['phase'])
     label='Thảo luận' if state['kind']=='discussion' else 'CHỐT'
     text=f"Rà {label} · mức {state['level']} · đã giao {state['audit_round']} đợt · "+_PHASES.get(status,status)
-    if state['kind']=='review' and state['level']=='N':text+=f" · đạt liên tiếp {state['pass_streak']}/2"
+    short=f"Rà {label} {state['audit_round']}/{state['level']} · "+_PHASES.get(status,status)
+    if state['kind']=='review' and state['level']=='N':
+        text+=f" · đạt liên tiếp {state['pass_streak']}/2"
+        short+=f" · PASS {state['pass_streak']}/2"
     return dict(scope=state['kind'],origin=state['origin'],level=state['level'],count=state['audit_round'],
-        status=status,text=text+(f' · {message}' if message else ''),
+        status=status,summary=text,short_text=short,message=message,text=text+(f' · {message}' if message else ''),
         can_stop=not state['audit_stopped'] and state['phase'] not in
             ('complete','cancelled','stopped','needs_user','exhausted','artifact_changed'))
 
@@ -59,6 +62,43 @@ def _notification_problem(state,record):
     if set(error)!={'task_key','message'} or not isinstance(error['message'],str) or not error['message'].strip():
         raise ValueError('Biên nhận lỗi đánh thức audit không hợp lệ; không suy diễn đã đọc.')
     return error['message']
+
+
+def discussion_result(core,thread):
+    """Explicit owner preview, including the last unaccepted finite candidate.
+
+    The text/signature is a view of evidence, never consensus or a decision.
+    Recheck file identity here without changing history or issuing another scan.
+    """
+    import json
+    from traodoi_review_contract import verify_artifact
+    state=audit_state(core._read_events(thread),'discussion')
+    if (not state or state['phase']=='cancelled' or not (state['audit_stopped'] or state['phase'] in
+            ('complete','exhausted','stopped','needs_user','artifact_changed'))):return None
+    package=state.get('candidate') or state.get('package')
+    if not package:return None
+    complete=state['phase']=='complete'
+    problem=''
+    try:
+        for artifact in package['artifacts'].values():verify_artifact(artifact)
+    except (OSError,ValueError) as error:
+        complete=False;problem='Bản ứng viên không còn khớp dữ liệu đã khóa: '+str(error)
+    lines=[('ĐẠT' if complete else 'CHƯA ĐẠT')+f" · Thảo luận mức {state['level']} · {state['audit_round']} đợt đã giao",
+        _PHASES.get(state['phase'],state['phase']),
+        'DẤU VÂN TAY ỨNG VIÊN\n'+package_digest(package),
+        'YÊU CẦU GỐC\n'+package['request'],'SPEC ỨNG VIÊN CUỐI\n'+package['spec'],
+        'BẢN ĐANG XÉT\n'+json.dumps(package['artifacts'],ensure_ascii=False,indent=2),
+        'NHẬN XÉT VÀ ĐỐI CHIẾU CUỐI']
+    if problem:lines.append(problem)
+    for agent in state['participants']:
+        finding=state['findings'].get(agent)
+        confirmation=state['confirmations'].get(agent)
+        lines.append(agent.title()+': '+(finding['text'] if finding else 'Chưa có nhận xét độc lập.'))
+        lines.append('Xác nhận: '+(confirmation['status']+'\n'+confirmation['text'] if confirmation else 'Chưa xác nhận cùng ứng viên.'))
+    if not complete:lines.append('Còn vướng theo các nhận xét/xác nhận trên. Muốn rà thêm, bạn phải chọn và giao lượt tiếp rõ ràng.')
+    body='\n\n'.join(lines)
+    signature=_digest(dict(origin=state['origin'],round=state['audit_round'],phase=state['phase'],body=body))
+    return dict(body=body,signature=signature,complete=complete,phase=state['phase'])
 
 
 def audit_snapshot(core,project,events):
@@ -96,23 +136,26 @@ class AuditWorkflow:
         self.recipient_notifier=recipient_notifier or self.dispatch.queue_recipient
         self._checked_artifacts={}
 
-    def _observe_review(self,thread,state):
+    def _observe_artifacts(self,thread,state):
         if not state or state['phase'] not in ('preparing','complete') or not state['audit_round']:return state
-        key=(thread,state['input_digest'])
+        key=(thread,state['kind'],state['input_digest'],state['candidate_digest'])
         if time.monotonic()<self._checked_artifacts.get(key,0):return state
         from traodoi_review_contract import verify_artifact
         with self.core._thread_write_transaction(thread):
-            current=audit_state(self.core._read_events(thread),'review')
-            if not current or current['origin']!=state['origin'] or current['input_digest']!=state['input_digest']:return current
+            current=audit_state(self.core._read_events(thread),state['kind'])
+            keys=('origin','input_digest','audit_round','attempt_id','cycle','candidate_digest','phase')
+            if not current or any(current[key]!=state[key] for key in keys):return current
+            state=current
+            artifacts=(state.get('candidate') or state.get('package') or {}).get('artifacts',{}) if state['kind']=='discussion' else state['artifacts']
             try:
-                for artifact in state['artifacts'].values():verify_artifact(artifact)
+                for artifact in artifacts.values():verify_artifact(artifact)
             except (OSError,ValueError) as error:
                 text='Bản đã kiểm không còn khớp artifact đã khóa: '+str(error)
                 self.core._append(self.core._thread_path(thread),dict(kind='audit_invalidate',**{'from':'app'},
                     origin=state['origin'],audit_round=state['audit_round'],attempt_id=state['attempt_id'],
                     input_digest=state['input_digest'],observed_digest=_digest(dict(previous=state['input_digest'],error=text)),
                     text=text,at=self.core._now()))
-                return audit_state(self.core._read_events(thread),'review')
+                return audit_state(self.core._read_events(thread),state['kind'])
             self._checked_artifacts[key]=time.monotonic()+5
         return state
 
@@ -146,7 +189,7 @@ class AuditWorkflow:
             if not thread:return {}
             events=self.core._read_events(thread)
             states={kind:audit_state(events,kind) for kind in ('discussion','review')}
-            states['review']=self._observe_review(thread,states['review'])
+            for kind in states:states[kind]=self._observe_artifacts(thread,states[kind])
             record=self.dispatch.manager._read(project)
             self._retire(project,thread,states,record)
             answers={}

@@ -5,6 +5,24 @@ import traodoi as core
 
 
 class AuditTelegramTests(fixtures.ControllerFixture):
+    def seed_exhausted(self):
+        from traodoi_audit import audit_state,package_digest
+        self.select();owner=self.controller.owner
+        owner.execute(owner.prepare(self.project,'test','discussion',body='Original finite scope',audit_level=2))
+        for number in (1,2):
+            state=audit_state(core._read_events('test'),'discussion')
+            package=dict(request=state['request'],spec='Finite candidate SPEC',artifacts={})
+            identity=dict(origin=state['origin'],audit_round=number,attempt_id='fixture-'+str(number),cycle=1)
+            core._append(core._thread_path('test'),dict(kind='audit_round',**{'from':'app'},**identity,
+                package=package,input_digest=package_digest(package),contexts={agent:dict(session_id=agent+str(number),
+                    bootstrap_sha256='a'*64,native_transcript_sha256='b'*64) for agent in ('claude','codex')}))
+            for agent in ('claude','codex'):
+                core._append(core._thread_path('test'),dict(kind='audit_report',**{'from':agent},**identity,
+                    session_id=agent+str(number),input_digest=package_digest(package),verdict='issues',text='Unresolved issue '+str(number)))
+            for agent in ('claude','codex'):
+                core._append(core._thread_path('test'),dict(kind='audit_confirm',**{'from':agent},**identity,
+                    session_id=agent+str(number),candidate_digest=package_digest(package),status='disputed',text='Still disputed'))
+
     def test_discussion_level_is_repreviewed_and_old_confirmation_cannot_send(self):
         self.select();self.button('Thảo luận');self.text('Yêu cầu độc lập');self.button('Xem trước')
         buttons=[(record['order'],button) for _,record in self.store.records('out-')
@@ -57,3 +75,29 @@ class AuditTelegramTests(fixtures.ControllerFixture):
         texts='\n'.join(row['parameters'].get('text','') for _,row in self.store.records('out-'))
         self.assertIn('THẢO LUẬN ĐỘC LẬP',texts);self.assertIn('Private finding visible to owner',texts)
         self.assertNotIn('CHỐT #None',texts)
+
+    def test_finite_result_is_incomplete_and_only_creates_an_unsent_decision_draft(self):
+        self.seed_exhausted();self.button('Cấu hình');self.button('Xem kết quả rà')
+        texts='\n'.join(row['parameters'].get('text','') for _,row in self.store.records('out-'))
+        self.assertIn('CHƯA ĐẠT',texts);self.assertIn('Finite candidate SPEC',texts);self.assertIn('Unresolved issue 2',texts)
+        self.button('Dùng làm nháp CHỐT')
+        draft=self.store.read('session')['draft']
+        self.assertEqual(('decision',1),(draft['kind'],draft['audit_level']))
+        self.assertIn('Finite candidate SPEC','\n'.join(draft['parts']));self.assertEqual([],self.jobs())
+
+    def test_result_draft_never_discards_an_existing_unsent_draft(self):
+        self.seed_exhausted();self.button('Thảo luận');self.text('Keep this unsent draft')
+        before=self.store.read('session')['draft']
+        self.button('Cấu hình');self.button('Xem kết quả rà');self.button('Dùng làm nháp CHỐT')
+        self.assertEqual(before,self.store.read('session')['draft']);self.assertEqual([],self.jobs())
+
+    def test_replaced_scope_invalidates_an_old_result_to_draft_button(self):
+        self.seed_exhausted();self.button('Cấu hình');self.button('Xem kết quả rà')
+        owner=self.controller.owner;owner.execute(owner.prepare(self.project,'test','discussion',body='Replacement',audit_level=2))
+        self.button('Dùng làm nháp CHỐT')
+        self.assertFalse(self.store.read('session').get('draft'));self.assertEqual([],self.jobs())
+
+    def test_review_heading_distinguishes_independent_round_from_repair_cycle(self):
+        label=self.controller._event_heading('test',4,dict(kind='audit_report',**{'from':'claude'},
+            report_type='review',cycle=1,audit_round=2,verdict='pass'))
+        self.assertIn('Đợt rà 2',label);self.assertIn('Vòng sửa 1',label)

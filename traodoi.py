@@ -302,9 +302,10 @@ def _print_report(report):
     label = report_label(report)
     role = "REVIEW" if report.get("report_type") == "review" else "BÁO CÁO"
     cycle = f", vòng {_display_line(report['cycle'])}" if "cycle" in report else ""
+    scan = f", đợt rà {_display_line(report['audit_round'])}" if 'audit_round' in report else ''
     print(f"\n--- {_display_line(report.get('from'))} | "
           f"{_display_line(report.get('at'))} | {role}: {label} "
-          f"(CHỐT #{_display_line(report.get('decision_index'))}{cycle}) ---")
+          f"(CHỐT #{_display_line(report.get('decision_index'))}{cycle}{scan}) ---")
     for line in str(report.get("text", "")).splitlines() or [""]:
         safe = "".join(ch if ch.isprintable() or ch == "\t" else " " for ch in line)
         print(f"| {safe}")
@@ -3803,7 +3804,8 @@ def cmd_view(args):
             role = "REVIEW" if event.get("report_type") == "review" else "BÁO CÁO"
             tag = review_result_label(event) or f"{role} {label} · CHỐT #{event.get('decision_index')}"
             if "cycle" in event:
-                tag += f" · VÒNG {event['cycle']}"
+                tag += f" · VÒNG {'SỬA ' if 'audit_round' in event else ''}{event['cycle']}"
+            if 'audit_round' in event:tag+=f" · ĐỢT RÀ {_display_line(event['audit_round'])}"
             return tag
         return "CHỐT" if event.get("kind") == "decision" else (
             "ĐỒNG Ý" if event.get("agree") else f"vòng {event.get('round')}")
@@ -4169,22 +4171,22 @@ def cmd_view(args):
         state_ref['sig']=None
 
     def show_audit_candidate():
-        import json
-        from traodoi_audit import audit_state
-        state=audit_state(_read_events(state_ref['current']),'discussion')
-        if not state or state['phase']!='complete':return
-        package=state.get('candidate') or state['package']
-        snapshot=(state['origin'],state['candidate_digest'])
-        body=('YÊU CẦU GỐC\n'+package['request']+'\n\nSPEC ỨNG VIÊN\n'+package['spec']
-            +'\n\nBẢN ĐANG XÉT\n'+json.dumps(package['artifacts'],ensure_ascii=False,indent=2))
-        popup=tk.Toplevel(root);popup.title('Đề xuất cuối sau rà Thảo luận')
+        from traodoi_audit_ui import discussion_result
+        try:result=discussion_result(sys.modules[__name__],state_ref['current'])
+        except (OSError,ValueError,TypeError,KeyError) as error:
+            chat_msg_var.set('Chưa đọc được kết quả rà: '+str(error));return
+        if not result:
+            chat_msg_var.set('Chưa có ứng viên đã giao trong phạm vi này.');return
+        body=result['body'];snapshot=result['signature']
+        popup=tk.Toplevel(root);popup.title('Đề xuất cuối · '+('ĐẠT' if result['complete'] else 'CHƯA ĐẠT'))
         popup.geometry('820x560')
         box=tk.Text(popup,wrap='word');bar=tk.Scrollbar(popup,command=box.yview)
         box.configure(yscrollcommand=bar.set);bar.pack(side='right',fill='y')
         box.pack(fill='both',expand=True);box.insert('1.0',body);box.configure(state='disabled')
         def use_candidate():
-            current=audit_state(_read_events(state_ref['current']),'discussion')
-            if not current or current['phase']!='complete' or (current['origin'],current['candidate_digest'])!=snapshot:
+            try:current=discussion_result(sys.modules[__name__],state_ref['current'])
+            except (OSError,ValueError,TypeError,KeyError):current=None
+            if not current or current['signature']!=snapshot:
                 messagebox.showerror('Đề xuất đã đổi','Mở lại đề xuất hiện tại trước khi dùng.',parent=popup);return
             if entry.get('1.0','end-1c').strip() and not messagebox.askyesno('Thay nháp CHỐT?',
                     'Thay nội dung nháp CHỐT hiện tại bằng đề xuất này?',parent=popup,default='no'):return
@@ -4203,7 +4205,7 @@ def cmd_view(args):
         button=tk.Button(row,text='Dừng rà '+('Thảo luận' if scope=='discussion' else 'CHỐT'))
         button.pack(side='right',padx=(6,0))
         audit_rows[scope]=(row,label,button)
-    candidate_button=tk.Button(audit_panel,text='Xem đề xuất cuối',command=show_audit_candidate)
+    candidate_button=tk.Button(audit_rows['discussion'][0],text='Xem đề xuất cuối',command=show_audit_candidate)
 
     def poll_audit():
         context=(state_ref['project'],state_ref['current'])
@@ -4221,14 +4223,26 @@ def cmd_view(args):
         for scope,(row,label,button) in audit_rows.items():
             item=progress.get(scope)
             if item and item['status']!='cancelled':
-                visible=True;label.configure(text=item['text'])
+                visible=True
+                label.configure(text=item['short_text'] if compact else item['summary'],
+                    cursor='hand2' if item['message'] else '')
+                if item['message']:
+                    label.configure(text=label.cget('text')+' · bấm xem lỗi')
+                    label.bind('<Button-1>',lambda event,text=item['text']:messagebox.showinfo('Tiến độ rà',text,parent=root))
+                else:label.unbind('<Button-1>')
                 button.configure(state='normal' if item['can_stop'] else 'disabled',
                     command=lambda scope=scope,origin=item['origin']:stop_audit(scope,origin))
+                if item['can_stop']:button.pack(side='right',padx=(6,0))
+                else:button.pack_forget()
                 row.pack(fill='x')
             else:row.pack_forget()
-        if progress.get('discussion',{}).get('status')=='complete':candidate_button.pack(anchor='w')
+        discussion=progress.get('discussion',{})
+        if discussion.get('count',0)>0 and discussion.get('status') in (
+                'complete','exhausted','stopped','needs_user','artifact_changed'):candidate_button.pack(side='right',padx=(6,0))
         else:candidate_button.pack_forget()
-        if visible:audit_panel.pack(side='bottom',fill='x',before=composer)
+        if visible:
+            audit_panel.pack(side='bottom',fill='x',before=composer)
+            root.after_idle(fit_composer)
         else:audit_panel.pack_forget()
     # Thong bao va nut TU THAO LUAN chung mot dong; thong bao dai thi gap dong.
     msg_label = tk.Label(status_row, textvariable=msg_var, anchor="w",

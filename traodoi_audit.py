@@ -220,7 +220,7 @@ def audit_state(events,kind):
             if starts:state=_new(event,index,kind,closed)
             elif state and kind=='discussion':state['phase']='cancelled'
             continue
-        if (state and state['kind']=='review' and event_kind=='audit_invalidate'
+        if (state and event_kind=='audit_invalidate'
                 and state['phase'] not in ('cancelled','stopped','needs_user','artifact_changed')
                 and event.get('from')=='app' and _bound(state,event)
                 and event.get('input_digest')==state['input_digest']
@@ -228,7 +228,7 @@ def audit_state(events,kind):
                 and isinstance(event.get('text'),str) and event['text'].strip()):
             # A read-only observation can withdraw stale acceptance, but cannot
             # create execution/rework authority or pretend to review the new map.
-            state.update(phase='artifact_changed',pass_streak=0,pass_digest=None,
+            state.update(phase='artifact_changed',pass_streak=0,pass_digest=None,accepted_digest=None,
                 invalidation=copy.deepcopy(event),trigger=event)
             continue
         if not state or state['phase'] in ('cancelled','stopped','needs_user','complete','exhausted','artifact_changed'):
