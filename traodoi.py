@@ -3185,8 +3185,12 @@ def cmd_hook(args):
                     return finish('audit_scope_changed_after_wait')
                 print(wake.bubble,file=sys.stderr)
                 return finish('audit_wake',2)
+            # bound_channel keeps a live app's empty channel ('' = no work yet); a
+            # launch offer in a fresh project wakes with ''. active_channel would
+            # turn it into None and drop the wake (CHỐT 150 native finding).
+            owner_channel = bound_channel(paths, "claude", project, session)
             if (_is_scheduled_session(paths, project, session)
-                    or active_channel(paths, "claude", project, session) != wake.channel):
+                    or owner_channel is None or owner_channel != wake.channel):
                 return finish("ownership_changed_after_wait")
             try:
                 save_claude_wake(paths, project, session, wake)
