@@ -1,0 +1,190 @@
+"""CHỐT 150 step 2b: an expiring Claude Stop listener re-arms instead of going silent.
+
+Incident 2026-11-07: the only listener (timeout 32390 s) expired overnight after the
+machine slept; the owner's next message waited until the owner typed in Claude.
+Native Claude Desktop 4.16336.0 accepted 9 consecutive tool-less asyncRewake turns
+(investigations/20261107-claude-windows-first/rearm-spike). These tests cover the
+TraoDoi side: when to re-arm, the frozen baseline across the gap, and no fake state.
+"""
+import argparse
+from contextlib import redirect_stdout, redirect_stderr
+import io
+import json
+import os
+import subprocess
+import sys
+import time
+import unittest
+from unittest.mock import patch
+
+import traodoi
+import traodoi_bridge as bridge
+import test_initial_connection as fixture
+
+
+def _dead_pid():
+    child = subprocess.Popen([sys.executable, '-c', 'pass'])
+    child.wait()
+    return child.pid
+
+
+class ListenerRearmTests(unittest.TestCase):
+    setUp_base = fixture.InitialConnectionTests.setUp
+    new_work = fixture.InitialConnectionTests.new_work
+
+    def setUp(self):
+        self.setUp_base()
+        self.new_work()
+        bridge.bind_session(self.paths, 'claude', self.project, 'owner')
+        # The owner already consumed the opening message: nothing is unread.
+        bridge.write_mapping_atomic(self.paths.home / 'cursors' / 'claude.json', {'first': 1})
+        self.live_app()
+
+    def live_app(self, *, now=None, pid=None):
+        bridge.touch_app(self.paths, self.project, 'first', pid=os.getpid() if pid is None else pid,
+                         now=now)
+        state = bridge.read_mapping(self.paths.app_file(self.project))
+        state['claude_session'] = 'owner'
+        bridge.write_mapping_atomic(self.paths.app_file(self.project), state)
+
+    def post(self, text):
+        with redirect_stdout(io.StringIO()):
+            traodoi.main(['--home', str(self.paths.home), 'post', 'first', '--from', 'user', '--text', text])
+
+    def hook(self, active, timeout=0.05):
+        payload = dict(hook_event_name='Stop', cwd=str(self.project), session_id='owner',
+                       stop_hook_active=active)
+        out, err = io.StringIO(), io.StringIO()
+        with patch('sys.stdin', io.StringIO(json.dumps(payload))), \
+                redirect_stdout(out), redirect_stderr(err):
+            code = traodoi.cmd_hook(argparse.Namespace(timeout=timeout, listen=False))
+        return code, out.getvalue(), err.getvalue()
+
+    def protected(self):
+        files = [self.paths.bindings_file, *sorted((self.paths.home / 'cursors').glob('*.json')),
+                 self.paths.claude_wake_file(self.project)]
+        return {str(p): (p.read_bytes() if p.exists() else None) for p in files}
+
+    # -- wait_for_unread -------------------------------------------------------
+    def test_deadline_with_owner_and_running_gui_returns_one_rearm(self):
+        result = bridge.wait_for_unread(self.paths, self.project, 'owner', timeout=0.05,
+                                        interval=0.01, after=1, channel='first', rearm=True)
+        self.assertEqual(bridge.ClaudeRearm('first', 1), result)
+
+    def test_rearm_is_opt_in_and_legacy_callers_still_time_out(self):
+        self.assertFalse(bridge.wait_for_unread(self.paths, self.project, 'owner', timeout=0.05,
+                                                interval=0.01, after=1, channel='first'))
+
+    def test_stale_heartbeat_after_resume_still_rearms_while_gui_process_exists(self):
+        self.live_app(now=time.time() - 26035)
+        traces = []
+        result = bridge.wait_for_unread(self.paths, self.project, 'owner', timeout=0.05, interval=0.01,
+                                        after=1, channel='first', rearm=True,
+                                        trace=lambda phase, **kw: traces.append(phase))
+        self.assertEqual(bridge.ClaudeRearm('first', 1), result)
+        self.assertIn('unbound', traces)
+        self.assertIn('rearm_ready', traces)
+
+    def test_no_rearm_when_gui_process_is_gone(self):
+        self.live_app(now=time.time() - 90, pid=_dead_pid())
+        self.assertFalse(bridge.wait_for_unread(self.paths, self.project, 'owner', timeout=0.05,
+                                                interval=0.01, after=1, channel='first', rearm=True))
+
+    def test_no_rearm_when_owner_changed_or_unbound(self):
+        bridge.bind_session(self.paths, 'claude', self.project, 'replacement')
+        self.assertFalse(bridge.wait_for_unread(self.paths, self.project, 'owner', timeout=0.05,
+                                                interval=0.01, after=1, channel='first', rearm=True))
+
+    def test_real_message_wakes_instead_of_rearm(self):
+        self.post('Tin thật trước hạn')
+        result = bridge.wait_for_unread(self.paths, self.project, 'owner', timeout=0.05, interval=0.01,
+                                        after=1, channel='first', rearm=True)
+        self.assertEqual(bridge.ClaudeWake('first', 2), result)
+
+    def test_scheduled_session_never_rearms(self):
+        self.assertFalse(bridge.wait_for_unread(self.paths, self.project, 'owner', timeout=0.05,
+                                                interval=0.01, after=1, channel='first', rearm=True,
+                                                should_continue=lambda: False))
+
+    # -- hook ------------------------------------------------------------------
+    def test_hook_rearm_exits_2_with_short_notice_and_no_fake_state(self):
+        bridge.save_claude_wake(self.paths, self.project, 'owner', bridge.ClaudeWake('first', 1))
+        before = self.protected()
+        code, out, err = self.hook(active=True)
+        self.assertEqual(2, code)
+        self.assertEqual('', out)
+        self.assertIn('[TRAODOI_REARM]', err)
+        self.assertNotIn('[TRAODOI_WAKE]', err)
+        self.assertNotIn(' join ', err)
+        self.assertEqual(before, self.protected())  # no wake receipt, cursor or binding change
+        record = bridge.read_mapping(self.paths.claude_rearm_file(self.project))
+        self.assertEqual(('owner', 'first', 1, 1),
+                         (record['session'], record['channel'], record['after'], record['generation']))
+
+    def test_message_in_the_gap_wakes_next_listener_even_without_wake_receipt(self):
+        # No wake receipt: the legacy fallback (current count) would hide a gap message.
+        self.assertFalse(self.paths.claude_wake_file(self.project).exists())
+        code, _, err = self.hook(active=False)  # ordinary end of turn: after=0 (cursor based)
+        self.assertEqual(2, code)
+        self.assertIn('[TRAODOI_REARM]', err)
+        self.post('Tin đến đúng khe giữa hai listener')
+        code, _, err = self.hook(active=True)
+        self.assertEqual(2, code)
+        self.assertIn('[TRAODOI_WAKE]', err)
+        self.assertFalse(self.paths.claude_rearm_file(self.project).exists())
+        self.assertEqual(2, bridge.read_mapping(self.paths.claude_wake_file(self.project))['upto'])
+
+    def test_rearm_chain_keeps_frozen_baseline_and_counts_generations(self):
+        bridge.save_claude_wake(self.paths, self.project, 'owner', bridge.ClaudeWake('first', 1))
+        for generation in (1, 2, 3):
+            code, _, err = self.hook(active=True)
+            self.assertEqual(2, code)
+            self.assertIn('[TRAODOI_REARM]', err)
+            record = bridge.read_mapping(self.paths.claude_rearm_file(self.project))
+            self.assertEqual((1, generation), (record['after'], record['generation']))
+
+    def test_rearm_record_is_used_once_and_only_by_the_same_session_and_channel(self):
+        bridge.save_claude_rearm(self.paths, self.project, 'other-session', 'first', 0, 4)
+        self.post('Tin cũ đã có biên nhận')
+        bridge.save_claude_wake(self.paths, self.project, 'owner', bridge.ClaudeWake('first', 2))
+        code, _, err = self.hook(active=True)
+        self.assertEqual(2, code)
+        self.assertIn('[TRAODOI_REARM]', err)  # foreign record ignored: receipt baseline 2 kept
+        record = bridge.read_mapping(self.paths.claude_rearm_file(self.project))
+        self.assertEqual(('owner', 2, 1), (record['session'], record['after'], record['generation']))
+
+    def test_ordinary_stop_discards_a_stale_record(self):
+        bridge.save_claude_rearm(self.paths, self.project, 'owner', 'first', 0, 7)
+        code, _, err = self.hook(active=False)
+        self.assertIn('[TRAODOI_REARM]', err)
+        record = bridge.read_mapping(self.paths.claude_rearm_file(self.project))
+        self.assertEqual(1, record['generation'])  # chain restarts after a real turn
+
+    def test_hook_without_running_gui_times_out_silently(self):
+        self.live_app(now=time.time() - 90, pid=_dead_pid())
+        code, _, err = self.hook(active=True)
+        self.assertEqual(0, code)
+        self.assertNotIn('[TRAODOI_REARM]', err)
+        self.assertFalse(self.paths.claude_rearm_file(self.project).exists())
+
+    def test_corrupt_rearm_record_falls_back_to_receipt_baseline(self):
+        path = self.paths.claude_rearm_file(self.project)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"version": 1, "after": "x"}', encoding='utf-8')
+        self.post('Tin đã báo')
+        bridge.save_claude_wake(self.paths, self.project, 'owner', bridge.ClaudeWake('first', 2))
+        code, _, err = self.hook(active=True)
+        self.assertIn('[TRAODOI_REARM]', err)
+        self.assertEqual(2, bridge.read_mapping(path)['after'])
+
+
+class ProcessAliveTests(unittest.TestCase):
+    def test_current_process_is_alive_and_finished_child_is_not(self):
+        self.assertTrue(bridge.process_alive(os.getpid()))
+        self.assertFalse(bridge.process_alive(_dead_pid()))
+        for invalid in (None, 0, -1, True, '42'):
+            self.assertFalse(bridge.process_alive(invalid))
+
+
+if __name__ == '__main__':
+    unittest.main()

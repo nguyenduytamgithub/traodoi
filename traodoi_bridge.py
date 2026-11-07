@@ -75,6 +75,11 @@ class RuntimePaths:
         key = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
         return self.home / "claude_wakes" / f"{key}.json"
 
+    def claude_rearm_file(self, project) -> Path:
+        canonical = str(_project(project))
+        key = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        return self.home / "claude_rearms" / f"{key}.json"
+
     @classmethod
     def resolve(cls) -> RuntimePaths:
         override = os.environ.get("TRAODOI_HOME")
@@ -771,6 +776,84 @@ def wait_for_project_focus_ack(paths, project, *, expected_owner_instance,
 
 ClaudeWake = namedtuple("ClaudeWake", "channel upto")
 AuditWake = namedtuple("AuditWake", "project channel session task_key bubble")
+# The listener reached its own deadline with nothing unread while the same owner and
+# its GUI process still exist: one technical turn re-arms it (incident 2026-11-07).
+ClaudeRearm = namedtuple("ClaudeRearm", "channel after")
+_REARM_FIELDS = {"version", "project", "session", "channel", "after", "generation"}
+
+
+def process_alive(pid):
+    """True only for an existing process; never signals or opens it for writing."""
+    if type(pid) is not int or pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return ctypes.get_last_error() == 5  # access denied: it exists
+        try:
+            code = wintypes.DWORD()
+            return bool(kernel32.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _rearm_scope(paths, project, session):
+    """Channel to keep listening on, or None. A heartbeat that is only stale (the
+    machine just resumed and Tk has not ticked yet) does not end the listener; a
+    closed GUI process or a changed owner does."""
+    canonical = _current_project(project)
+    if owned_channel(paths, "claude", canonical, session) is None:
+        return None
+    state = _read_app(paths, canonical)
+    if not state or state.get("claude_session") != session or not process_alive(state.get("pid")):
+        return None
+    return state.get("channel", "")
+
+
+def save_claude_rearm(paths, project, session, channel, after, generation):
+    """Frozen listener baseline for the next Stop; never a wake receipt or cursor."""
+    write_mapping_atomic(paths.claude_rearm_file(project), {
+        "version": 1, "project": str(_project(project)), "session": session,
+        "channel": channel, "after": after, "generation": generation,
+    })
+
+
+def take_claude_rearm(paths, project, session, channel):
+    """Consume the record once; foreign, damaged or stale records are discarded."""
+    path = paths.claude_rearm_file(project)
+    try:
+        state = read_mapping(path)
+    except (OSError, ValueError, InvalidStateError):
+        state = None
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+    if (not isinstance(state, dict) or set(state) != _REARM_FIELDS or state.get("version") != 1
+            or state.get("project") != str(_project(project)) or state.get("session") != session
+            or state.get("channel") != channel or type(state.get("after")) is not int
+            or state["after"] < 0 or type(state.get("generation")) is not int
+            or state["generation"] < 1):
+        return None
+    return state
 
 
 def claude_wake_baseline(paths, project, session, channel, *, fallback, missing=None):
@@ -808,12 +891,29 @@ def _notify_hook_trace(trace, phase, **fields):
 def wait_for_unread(paths, project, session, *, timeout=32390, interval=2,
                     after=0, exclusive=False, channel=None,
                     should_continue=None, trace=None, recover_baseline=False, launch_pending=None,
-                    launch_wait=None, audit_pending=None):
+                    launch_wait=None, audit_pending=None, rearm=False):
     holder = session_lock(paths, session) if exclusive else None
     if exclusive and holder is None:
         _notify_hook_trace(trace, "lock_busy")
         return False
     deadline = time.monotonic() + timeout
+
+    def expired():
+        _notify_hook_trace(trace, "timeout")
+        if not rearm or launch_wait is not None:
+            return False
+        if should_continue is not None and not should_continue():
+            return False
+        try:
+            with _project_state_transaction(paths, project):
+                scope = _rearm_scope(paths, project, session)
+        except (OSError, ValueError, InvalidStateError):
+            return False
+        if scope is None:
+            return False
+        frozen = after if scope == channel else 0
+        _notify_hook_trace(trace, "rearm_ready", channel=scope, after=frozen)
+        return ClaudeRearm(scope, frozen)
     read_failures = 0
     unavailable = None
     def availability_trace(phase, **fields):
@@ -855,8 +955,7 @@ def wait_for_unread(paths, project, session, *, timeout=32390, interval=2,
                     recover_baseline = True
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
-                        _notify_hook_trace(trace, "timeout")
-                        return False
+                        return expired()
                     time.sleep(min(interval, remaining))
                     continue
                 if unavailable is not None:
@@ -902,8 +1001,7 @@ def wait_for_unread(paths, project, session, *, timeout=32390, interval=2,
                 continue
             read_failures = 0
             if time.monotonic() >= deadline:
-                _notify_hook_trace(trace, "timeout")
-                return False
+                return expired()
             time.sleep(interval)
     finally:
         if holder:

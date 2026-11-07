@@ -40,7 +40,8 @@ from traodoi_version import VERSION, window_title
 from traodoi_review import ITERATIVE_GUIDANCE, iterative_pending, iterative_state, review_pending
 from traodoi_suffixes import SuffixControls, append_suffix
 from traodoi_owner import chat_payload, decision_payload
-from traodoi_bridge import (ClaudeWake, InvalidStateError, QueueResult, RuntimePaths,
+from traodoi_bridge import (ClaudeRearm, ClaudeWake, InvalidStateError, QueueResult, RuntimePaths,
+    save_claude_rearm, take_claude_rearm,
     acknowledge_project_focus, active_channel, app_is_live, bind_session, bound_channel, canonical_project,
     channel_message_count, claude_wake_baseline, cleanup_project_focus_acks,
     clear_project_window_owner,
@@ -3114,15 +3115,35 @@ def cmd_hook(args):
         active_stop = event == "Stop" and payload.get("stop_hook_active")
         baseline = (channel_message_count(paths, channel)
                     if channel and (event == "SessionStart" or active_stop) else 0)
+        # A re-arm record is consumed by the very next Stop. Only the technical
+        # continuation it caused (active Stop, same owner/channel) reuses its frozen
+        # baseline, so a message that arrived during the gap still wakes this listener.
+        rearmed = (take_claude_rearm(paths, project, session, channel)
+                   if event == "Stop" and channel is not None else None)
+        if rearmed and not active_stop:
+            rearmed = None
         if channel and active_stop:
-            baseline = claude_wake_baseline(paths, project, session, channel, fallback=baseline)
-        wake = wait_for_unread(paths, project, session, timeout=timeout, after=baseline,
+            baseline = (rearmed["after"] if rearmed else
+                        claude_wake_baseline(paths, project, session, channel, fallback=baseline))
+        if rearmed:
+            trace("rearm_resumed", channel=channel, after=baseline, generation=rearmed["generation"])
+        wake = wait_for_unread(paths, project, session, timeout=timeout, after=baseline, rearm=event == "Stop",
                            exclusive=True, channel=channel,
                            should_continue=lambda: not _is_scheduled_session(paths, project, session),
                            launch_pending=lambda: _take_desktop_launch_notification(paths,project,session),
                            launch_wait=launch_wait,
                            audit_pending=lambda:audit_dispatch.take_wake(project,'claude',session),
                            trace=trace, recover_baseline=bool(active_stop and initially_unavailable and not channel))
+        if isinstance(wake, ClaudeRearm):
+            generation = rearmed["generation"] + 1 if rearmed else 1
+            try:
+                save_claude_rearm(paths, project, session, wake.channel, wake.after, generation)
+            except (OSError, ValueError, InvalidStateError) as exc:
+                trace("rearm_state_error", **_hook_error_fields(exc))
+            print(f"[TRAODOI_REARM] Gia hạn nghe tin kỹ thuật (lần {generation}); không có tin mới. "
+                  "Kết thúc lượt ngay: không chạy join, POST hay công cụ nào, chỉ trả lời OK. "
+                  "Đây không phải lời chủ và không cấp quyền mới.", file=sys.stderr)
+            return finish("rearm", 2)
         if wake:
             from traodoi_bridge import AuditWake
             if isinstance(wake,AuditWake):
