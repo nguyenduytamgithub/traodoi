@@ -116,6 +116,7 @@ class ReviewFollowupTests(unittest.TestCase):
         self.read('codex')
         self.report('claude', index=2)
         runner = Mock()
+        runner.return_value.poll.return_value = 0
         first = bridge.queue_codex_once(self.paths, self.home, executable='codex.exe', runner=runner)
         self.assertEqual('QUEUED', first.status)
         second = bridge.queue_codex_once(self.paths, self.home, after=first.queued,

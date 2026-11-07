@@ -8,6 +8,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import traodoi_bridge
@@ -608,7 +609,9 @@ class ProjectRuntimeTests(unittest.TestCase):
             for number in range(10):
                 append_jsonl(paths.home / "threads/chat.jsonl", {"kind": "message", "from": "user", "text": str(number)})
             calls = []
-            runner = lambda argv, **kwargs: calls.append((argv, kwargs))
+            def runner(argv, **kwargs):
+                calls.append((argv, kwargs))
+                return SimpleNamespace(poll=lambda: 0)
             result = traodoi_bridge.queue_codex_once(paths, project, runner=runner, executable="C:/Codex/codex.exe")
             again = traodoi_bridge.queue_codex_once(paths, project, after=result.queued,
                 attempted=result.attempted, runner=runner, executable="C:/Codex/codex.exe")
@@ -690,7 +693,9 @@ class ProjectRuntimeTests(unittest.TestCase):
                 "kind": "message", "from": "user", "text": "wake once",
             })
             calls = []
-            runner = lambda argv, **kwargs: calls.append((argv, kwargs))
+            def runner(argv, **kwargs):
+                calls.append((argv, kwargs))
+                return SimpleNamespace(poll=lambda: 0)
 
             first = traodoi_bridge.queue_codex_once(
                 paths, project, runner=runner, executable="C:/Codex/codex.exe",
@@ -740,7 +745,7 @@ class ProjectRuntimeTests(unittest.TestCase):
                 argv[3] for argv, _kwargs in calls
             ])
 
-    def test_codex_queue_spawn_failure_does_not_poison_persistent_receipt(self):
+    def test_codex_queue_spawn_failure_remains_visible_without_restart_retry(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             paths = RuntimePaths(Path(temp_dir)); project = Path(temp_dir) / "project"
             project.mkdir()
@@ -763,7 +768,14 @@ class ProjectRuntimeTests(unittest.TestCase):
             )
 
             self.assertEqual("WAKE_ERROR", failed.status)
-            self.assertEqual("QUEUED", retried.status)
+            self.assertEqual("WAKE_ERROR", retried.status)
+            self.assertEqual(0, len(calls))
+            append_jsonl(paths.home / "threads/chat.jsonl", {
+                "kind": "message", "from": "user", "text": "a new snapshot",
+            })
+            newer = traodoi_bridge.queue_codex_once(paths, project,
+                runner=lambda argv, **kwargs: calls.append((argv, kwargs)), executable="codex")
+            self.assertEqual("QUEUED", newer.status)
             self.assertEqual(1, len(calls))
 
     def test_codex_resolver_finds_cli_bundled_in_mac_app(self):
@@ -802,7 +814,7 @@ class ProjectRuntimeTests(unittest.TestCase):
             failed = traodoi_bridge.queue_codex_once(paths, project, after=7, runner=fail, executable=str(exe))
             same = traodoi_bridge.queue_codex_once(paths, project, after=failed.queued,
                 attempted=failed.attempted, runner=fail, executable=str(exe))
-            self.assertEqual((7, 10, "WAKE_ERROR"), tuple(failed)); self.assertEqual("IDLE", same.status)
+            self.assertEqual((7, 10, "WAKE_ERROR"), tuple(failed)); self.assertEqual("WAKE_ERROR", same.status)
             with patch.object(traodoi_bridge, "resolve_codex_executable", return_value=None):
                 missing = traodoi_bridge.queue_codex_once(paths, project)
             self.assertEqual((0, 10, "WAKE_ERROR"), tuple(missing))

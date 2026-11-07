@@ -491,7 +491,8 @@ def listener_status(paths, agent, project=None, *, baseline=None, wake_error=Fal
         if not state or not state.get(f"{agent}_session"):
             return "CHƯA KẾT NỐI"
         if wake_error:
-            return "KHÔNG PHẢN HỒI (WAKE_ERROR)"
+            detail = ': ' + wake_error if isinstance(wake_error, str) else ''
+            return "KHÔNG PHẢN HỒI (WAKE_ERROR" + detail + ")"
         if not _app_live(state, now):
             return "KHÔNG PHẢN HỒI"
         if not state["channel"]:
@@ -1009,6 +1010,7 @@ def wait_for_unread(paths, project, session, *, timeout=32390, interval=2,
             _notify_hook_trace(trace, "lock_released")
 QueueResult = namedtuple("QueueResult", "queued attempted status")
 _CODEX_WAKE_FIELDS = {"version", "project", "channel", "session", "upto"}
+_CODEX_QUEUE_PROCESSES = {}
 
 
 def _read_codex_wake(paths, project):
@@ -1016,21 +1018,131 @@ def _read_codex_wake(paths, project):
     path = paths.codex_wake_file(canonical)
     state = read_mapping(path)
     if not state:
+        if path.exists():
+            raise InvalidStateError(f"Empty Codex wake state: {path}")
         return {}
+    _validate_codex_wake(state, canonical, path)
+    return state
+
+
+def _validate_codex_wake(state, canonical, path, *, history=True):
     upto = state.get("upto")
-    invalid = (set(state) != _CODEX_WAKE_FIELDS or state.get("version") != 1
+    version = state.get('version')
+    fields = _CODEX_WAKE_FIELDS | ({'queue_result'} if version == 2 else set())
+    if version == 2 and history:
+        fields |= {'attempts'}
+    invalid = (set(state) != fields or type(version) is not int or version not in (1, 2)
         or state.get("project") != canonical
         or not isinstance(state.get("channel"), str)
         or not isinstance(state.get("session"), str)
         or isinstance(upto, bool) or not isinstance(upto, int) or upto <= 0)
     if invalid:
         raise InvalidStateError(f"Invalid Codex wake state: {path}")
-    return state
+    if version == 2:
+        result = state['queue_result']
+        if (not isinstance(result, dict) or set(result) != {'state', 'exit_code', 'error'}
+                or result['state'] not in ('pending', 'finished', 'failed')
+                or not isinstance(result['error'], str)
+                or (result['state'] == 'pending' and (result['exit_code'] is not None or result['error']))
+                or (result['state'] == 'finished' and (type(result['exit_code']) is not int
+                    or result['exit_code'] != 0 or result['error']))
+                or (result['state'] == 'failed' and (not result['error']
+                    or (result['exit_code'] is not None and
+                        (type(result['exit_code']) is not int or result['exit_code'] == 0))))):
+            raise InvalidStateError(f"Invalid Codex queue result: {path}")
+        if 'attempts' in state:
+            attempts = state['attempts']
+            if not isinstance(attempts, dict):
+                raise InvalidStateError(f"Invalid Codex attempt history: {path}")
+            for key, attempted in attempts.items():
+                if not isinstance(attempted, dict):
+                    raise InvalidStateError(f"Invalid Codex attempt history: {path}")
+                _validate_codex_wake(attempted, canonical, path, history=False)
+                if key != _codex_attempt_key(attempted):
+                    raise InvalidStateError(f"Invalid Codex attempt identity: {path}")
+            own = attempts.get(_codex_attempt_key(state))
+            if own != {key: value for key, value in state.items() if key != 'attempts'}:
+                raise InvalidStateError(f"Inconsistent Codex attempt history: {path}")
 
 
 def _codex_wake_record(project, channel, session, upto):
     return {"version": 1, "project": str(_project(project)), "channel": channel,
             "session": session, "upto": upto}
+
+
+def _codex_queue_key(paths, project, wake):
+    return (str(paths.codex_wake_file(project).resolve()), wake['channel'], wake['session'], wake['upto'])
+
+
+def _codex_attempt_key(wake):
+    return hashlib.sha256(json.dumps([wake['channel'], wake['session']],
+                                    separators=(',', ':')).encode('utf-8')).hexdigest()
+
+
+def _codex_attempts(wake):
+    attempts = dict(wake.get('attempts', {}))
+    if wake:
+        attempts[_codex_attempt_key(wake)] = {key: value for key, value in wake.items() if key != 'attempts'}
+    return attempts
+
+
+def _cached_codex_attempt(wake, channel, session):
+    return _codex_attempts(wake).get(_codex_attempt_key(dict(channel=channel, session=session)), {})
+
+
+def _complete_codex_queue(paths, project, attempted, result):
+    current = _read_codex_wake(paths, project)
+    cached = _cached_codex_attempt(current, attempted['channel'], attempted['session'])
+    if cached != {key: value for key, value in attempted.items() if key != 'attempts'}:
+        return  # A newer revision owns this target; leave it intact.
+    attempts = _codex_attempts(current)
+    attempts[_codex_attempt_key(cached)] = {**cached, 'queue_result': result}
+    if _codex_attempt_key(current) == _codex_attempt_key(cached):
+        current = {**current, 'queue_result': result}
+    write_mapping_atomic(paths.codex_wake_file(project), {**current, 'attempts': attempts})
+
+
+def _poll_codex_queues(paths, project):
+    """Observe owned children on the existing GUI tick; never wait or resend.
+
+    A late result can only amend its own frozen attempt. Pending results whose
+    process handle was lost across restart remain uncertain, not successful.
+    """
+    path = str(paths.codex_wake_file(project).resolve())
+    for key, (child, attempted) in list(_CODEX_QUEUE_PROCESSES.items()):
+        if key[0] != path:
+            continue
+        try:
+            code = child.poll()
+            if code is None:
+                continue
+            result = dict(state='failed' if code else 'finished', exit_code=code,
+                          error=f'Codex queue thoát với mã {code}.' if code else '')
+        except OSError as error:
+            result = dict(state='failed', exit_code=None, error='Chưa rõ kết quả queue: ' + str(error)[:500])
+        _complete_codex_queue(paths, project, attempted, result)
+        del _CODEX_QUEUE_PROCESSES[key]
+
+
+def _codex_queue_error(paths, project, wake):
+    result = wake.get('queue_result', {})
+    if result.get('state') == 'failed':
+        return result['error']
+    if result.get('state') == 'pending' and _codex_queue_key(paths, project, wake) not in _CODEX_QUEUE_PROCESSES:
+        return 'Chưa rõ kết quả queue trước khi khởi động lại; không tự gửi lại.'
+    return ''
+
+
+def codex_queue_error(paths, project):
+    """Detail for the current target only; a queue result never acknowledges read."""
+    try:
+        wake = _read_codex_wake(paths, project)
+        app = _read_app(paths, project)
+        wake = _cached_codex_attempt(wake, app.get('channel'), app.get('codex_session'))
+        if not wake:return ''
+        return _codex_queue_error(paths, project, wake)
+    except (InvalidStateError, OSError, ValueError):
+        return 'Không đọc được biên nhận kết quả queue; không tự gửi lại.'
 
 
 _GENERATED_COMMANDS_NOTE = (
@@ -1112,6 +1224,7 @@ def queue_codex_once(paths, project, *, after=0, attempted=0, executable=None,
                      runner=subprocess.Popen, join_command=None):
     try:
         with _project_state_transaction(paths, project):
+            _poll_codex_queues(paths, project)
             state = _read_app(paths, project)
             if (not _app_live(state)
                     or not state.get("codex_session")):
@@ -1119,12 +1232,12 @@ def queue_codex_once(paths, project, *, after=0, attempted=0, executable=None,
             upto = _unread_upto(paths, "codex", state["channel"])
             if not upto: return QueueResult(after, 0, "IDLE")
             persisted = _read_codex_wake(paths, project)
-            if (persisted
-                    and persisted["channel"] == state["channel"]
-                    and persisted["session"] == state["codex_session"]
-                    and upto <= persisted["upto"]):
-                seen = persisted["upto"]
-                return QueueResult(max(after, seen), max(attempted, seen), "IDLE")
+            cached = _cached_codex_attempt(persisted, state["channel"], state["codex_session"])
+            if cached and upto <= cached['upto']:
+                seen = cached["upto"]
+                status = 'WAKE_ERROR' if _codex_queue_error(paths, project, cached) else 'IDLE'
+                return QueueResult(after if status == 'WAKE_ERROR' else max(after, seen),
+                                   max(attempted, seen), status)
             if upto <= attempted: return QueueResult(after, attempted, "IDLE")
             executable = executable or resolve_codex_executable()
             if not executable: return QueueResult(after, upto, "WAKE_ERROR")
@@ -1132,9 +1245,7 @@ def queue_codex_once(paths, project, *, after=0, attempted=0, executable=None,
                 project, state["channel"], state["codex_session"], upto,
             )
             wake_path = paths.codex_wake_file(project)
-            write_mapping_atomic(wake_path, wake)
-            try:
-                runner([executable, "queue", "--thread", state["codex_session"], "--message", _compact_codex_wake(paths,
+            message = _compact_codex_wake(paths,
                     "[TRAODOI_WAKE] A new TraoDoi message is available. Run the "
                     "configured join once to read it. " + _GENERATED_COMMANDS_NOTE +
                     "USER_REPLY_DUE=YES requires a substantive visible answer in TraoDoi, even "
@@ -1198,11 +1309,21 @@ def queue_codex_once(paths, project, *, after=0, attempted=0, executable=None,
                     "without a user-facing status." + (
                         '\nTRAODOI_JOIN_COMMAND='+join_command+'\n'
                         'Run this generated exact join command unchanged once; it preserves '
-                        'the app home/project/session. Do not add binding flags.' if join_command else ''))],
-                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            except OSError:
-                if _read_codex_wake(paths, project) == wake:
-                    wake_path.unlink(missing_ok=True)
+                        'the app home/project/session. Do not add binding flags.' if join_command else ''))
+            wake.update(version=2, queue_result=dict(state='pending', exit_code=None, error=''))
+            attempts = _codex_attempts(persisted)
+            attempts[_codex_attempt_key(wake)] = dict(wake)
+            wake['attempts'] = attempts
+            write_mapping_atomic(wake_path, wake)
+            try:
+                child = runner([executable, "queue", "--thread", state["codex_session"], "--message", message],
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                if callable(getattr(child, 'poll', None)):
+                    _CODEX_QUEUE_PROCESSES[_codex_queue_key(paths, project, wake)] = (child, wake)
+            except OSError as error:
+                _complete_codex_queue(paths, project, wake, dict(
+                    state='failed', exit_code=None, error='Không mở được Codex queue: ' + str(error)[:500]))
                 return QueueResult(after, upto, "WAKE_ERROR")
             return QueueResult(upto, upto, "QUEUED")
     except (InvalidStateError, OSError, ValueError, json.JSONDecodeError):
