@@ -781,6 +781,9 @@ AuditWake = namedtuple("AuditWake", "project channel session task_key bubble")
 # its GUI process still exist: one technical turn re-arms it (incident 2026-11-07).
 ClaudeRearm = namedtuple("ClaudeRearm", "channel after")
 _REARM_FIELDS = {"version", "project", "session", "channel", "after", "generation"}
+# Only a real listener re-arms. A zero/short check (tests, legacy SessionStart
+# --listen) must never turn into rapid tool-less turns.
+REARM_MIN_TIMEOUT = 60
 
 
 def process_alive(pid):
@@ -901,7 +904,7 @@ def wait_for_unread(paths, project, session, *, timeout=32390, interval=2,
 
     def expired():
         _notify_hook_trace(trace, "timeout")
-        if not rearm or launch_wait is not None:
+        if not rearm or launch_wait is not None or timeout < REARM_MIN_TIMEOUT:
             return False
         if should_continue is not None and not should_continue():
             return False

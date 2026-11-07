@@ -34,6 +34,10 @@ class ListenerRearmTests(unittest.TestCase):
 
     def setUp(self):
         self.setUp_base()
+        # Real listeners wait hours; tests shorten the wait, so lower the floor.
+        floor = patch.object(bridge, 'REARM_MIN_TIMEOUT', 0)
+        floor.start()
+        self.addCleanup(floor.stop)
         self.new_work()
         bridge.bind_session(self.paths, 'claude', self.project, 'owner')
         # The owner already consumed the opening message: nothing is unread.
@@ -70,6 +74,17 @@ class ListenerRearmTests(unittest.TestCase):
         result = bridge.wait_for_unread(self.paths, self.project, 'owner', timeout=0.05,
                                         interval=0.01, after=1, channel='first', rearm=True)
         self.assertEqual(bridge.ClaudeRearm('first', 1), result)
+
+    def test_one_shot_or_short_wait_never_rearms(self):
+        # A zero/short check is not a listener: re-arming it would spin rapid
+        # tool-less turns. Only waits of at least REARM_MIN_TIMEOUT re-arm.
+        with patch.object(bridge, 'REARM_MIN_TIMEOUT', 60):
+            self.assertFalse(bridge.wait_for_unread(self.paths, self.project, 'owner', timeout=0.05,
+                                                    interval=0.01, after=1, channel='first', rearm=True))
+            code, _, err = self.hook(active=True, timeout=0)
+        self.assertEqual(0, code)
+        self.assertNotIn('[TRAODOI_REARM]', err)
+        self.assertFalse(self.paths.claude_rearm_file(self.project).exists())
 
     def test_rearm_is_opt_in_and_legacy_callers_still_time_out(self):
         self.assertFalse(bridge.wait_for_unread(self.paths, self.project, 'owner', timeout=0.05,
