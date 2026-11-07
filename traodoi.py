@@ -2753,6 +2753,7 @@ def cmd_desktop_launch(args):
     try:
         dispatch = _desktop_dispatcher(RuntimePaths(Path(BUS)),args.project,args.request_id)
         if args.cmd=='desktop-claim':
+            from traodoi_launch_native import CLAUDE_SDK_BOOTSTRAP_BACKGROUND
             claim = dispatch.claim(args.project,args.request_id,args.agent,args.attempt_id,args.session)
             command = _desktop_launch_command(args,'desktop-finish',claim['identity'])
             if not command:
@@ -2764,7 +2765,10 @@ def cmd_desktop_launch(args):
             print('Đọc JSON bootstrap, dùng nguyên trường text làm đầu vào DUY NHẤT của một '
                   'phiên Desktop mới, đúng thư mục project. Codex: dùng công cụ create_thread '
                   'native trong dự án hiện có, environment local, không fork. Claude: chỉ dùng '
-                  'khả năng Desktop đã có. Windows: đường đã kiểm là claude://code/new?q= '
+                  'khả năng Desktop đã có. Nếu dùng start_session hợp lệ, đặt context=fresh, '
+                  'use_worktree=false, prompt=nguyên trường text và background chính xác "'
+                  +CLAUDE_SDK_BOOTSTRAP_BACKGROUND+'"; không thêm lịch sử, CHỐT cũ hoặc nhận xét '
+                  'của đối tác. Windows: đường đã kiểm là claude://code/new?q= '
                   '(chỉ q, không folder), chọn Folder → Open folder… và đúng thư mục project; '
                   'kiểm tooltip đường dẫn đầy đủ, Worktree tắt và nguyên bootstrap trong composer '
                   'trước Send đúng một lần. start_session bị chặn ở lượt nền thì không vượt chặn. '

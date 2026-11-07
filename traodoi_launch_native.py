@@ -24,12 +24,39 @@ _HARNESS_KINDS = {'agents_md.instructions', 'environments.environment_context'}
 _CLAUDE_PASTE = re.compile(
     r'\n\n<pasted_content id="([A-Za-z0-9_-]{1,64})">\n(.*)\n</pasted_content id="\1">\n',
     re.DOTALL)
+CLAUDE_SDK_BOOTSTRAP_BACKGROUND = 'TraoDoi: chỉ kiểm định danh theo bootstrap.'
+_CLAUDE_SDK_NOTES = (
+    '\n\nShared notes folder for this group of sessions (outside the repo; '
+    "read siblings' notes there, leave hand-over notes or large findings there "
+    'instead of pasting them into messages): ')
+_CLAUDE_SDK_NOTES_PATH = re.compile(
+    r'[A-Za-z]:\\(?:[^\\/\r\n<>]+\\)*Claude-Data\\[A-Za-z0-9_.-]+\\side-session-notes\\'
+    r'local_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
 
 
 def claude_desktop_input_text(content):
     """Unwrap only the observed paste envelope; this never infers authority."""
     match=_CLAUDE_PASTE.fullmatch(content) if isinstance(content,str) else None
     return match[2] if match else content
+
+
+def _claude_bootstrap_matches(row, content, bootstrap):
+    if claude_desktop_input_text(content) == bootstrap:
+        return True
+    # Only the first bootstrap verifier understands this SDK transport. Do not
+    # unwrap it for general prompt/authority consumers or accept inherited prose.
+    if (not isinstance(content,str) or row.get('promptSource') != 'sdk'
+            or row.get('turnOrigin') != 'sdk'):
+        return False
+    payload = bootstrap.replace('<task-notification>', '<\\~task-notification>')\
+        .replace('</task-notification>', '<\\~/task-notification>')
+    prefix = ('Background (from the session that started this one):\n'
+        +CLAUDE_SDK_BOOTSTRAP_BACKGROUND+'\n\nTask:\n'+payload+_CLAUDE_SDK_NOTES)
+    if not content.startswith(prefix):
+        return False
+    notes = content[len(prefix):]
+    return (bool(_CLAUDE_SDK_NOTES_PATH.fullmatch(notes))
+        and not any(part in ('.','..') for part in notes.split('\\')))
 
 
 def _check_software_input(value):
@@ -90,7 +117,7 @@ def verify_claude_desktop_context(project, session, *, bootstrap_text,
                     raise ValueError('Envelope user native không hợp lệ.')
                 content = message.get('content')
                 if born is None:
-                    if (claude_desktop_input_text(content)!=bootstrap_text or row.get('sessionId') != session
+                    if (not _claude_bootstrap_matches(row,content,bootstrap_text) or row.get('sessionId') != session
                             or row.get('entrypoint') != 'claude-desktop'
                             or row.get('clientPlatform') != 'desktop_app'
                             or row.get('isMeta') or not isinstance(row.get('cwd'), str)):

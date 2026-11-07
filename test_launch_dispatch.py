@@ -209,6 +209,42 @@ class LaunchDispatchTests(unittest.TestCase):
         self.ready(claim)
         self.assertEqual('ready', self.dispatch.collect(self.project, self.req['action_id'], codex_home=home)['agents']['codex']['status'])
 
+    def test_claude_sdk_ready_after_uncertain_result_can_publish_without_resending(self):
+        self.req=self.owner.prepare(str(self.project),None,'new',body='SDK transport',launch_mode='claude')
+        self.stage();claim=self.claim('claude')
+        write_mapping_atomic(claim['result_file'],dict(status='uncertain',session_id=None,
+            message='Desktop suggestion awaits Start.'))
+        self.dispatch.finish(self.project,self.req['action_id'],'claude',
+            claim['identity']['attempt_id'],'old-claude')
+        bootstrap=read_mapping(claim['bootstrap_file'])['text']
+        content=('Background (from the session that started this one):\n'
+            'TraoDoi: chỉ kiểm định danh theo bootstrap.\n\nTask:\n'
+            +bootstrap.replace('<task-notification>','<\\~task-notification>')
+                .replace('</task-notification>','<\\~/task-notification>')
+            +'\n\nShared notes folder for this group of sessions (outside the repo; '
+            "read siblings' notes there, leave hand-over notes or large findings there "
+            'instead of pasting them into messages): '
+            'C:\\Users\\fixture\\AppData\\Local\\Claude-Data\\claude_pzs8sxrjxfjjc'
+            '\\side-session-notes\\local_122b16dd-ab70-494a-8057-7f5ffe76ec9a')
+        home=Path(self.temp.name)/'claude-native'
+        transcript=home/'projects/fixture/fresh-claude.jsonl'
+        transcript.parent.mkdir(parents=True)
+        transcript.write_text(json.dumps(dict(type='user',sessionId='fresh-claude',
+            cwd=str(self.project),entrypoint='claude-desktop',clientPlatform='desktop_app',
+            promptSource='sdk',turnOrigin='sdk',timestamp=datetime.now(timezone.utc).isoformat(),
+            message=dict(role='user',content=content)),ensure_ascii=False)+'\n',encoding='utf-8')
+        self.ready(claim,session='fresh-claude')
+        record=self.dispatch.collect(self.project,self.req['action_id'],claude_home=home)
+        self.assertEqual('ready',record['status'])
+        self.assertEqual('fresh-claude',record['agents']['claude']['session'])
+        self.assertEqual('uncertain',record['agents']['claude']['dispatch']['state'])
+        self.assertTrue(record['agents']['claude']['dispatch']['native_proof'])
+        self.assertIsNone(self.dispatch.offer(self.project,'claude','old-claude'))
+        self.assertEqual('old-claude',read_mapping(self.paths.app_file(self.project))['claude_session'])
+        self.assertEqual('saved',self.owner.publish_launch(self.req,confirmation=self.req['confirmation'])['status'])
+        app=read_mapping(self.paths.app_file(self.project))
+        self.assertEqual(('fresh-claude','old-codex'),(app['claude_session'],app['codex_session']))
+
     def test_cancel_binding_change_and_expiry_reject_late_results(self):
         for change in ('cancel', 'binding', 'expiry'):
             with self.subTest(change=change):
