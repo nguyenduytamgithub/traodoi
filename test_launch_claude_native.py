@@ -188,6 +188,40 @@ class ClaudeNativeLaunchTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256(self.bootstrap.encode('utf-8')).hexdigest(), proof['bootstrap_sha256'])
         self.assertNotIn('human_authorized', proof)
 
+    def test_start_card_accepts_observed_anthropic_msix_notes_root(self):
+        # PHU1 Claude 4.23118 stores notes under its actual lower-case MSIX family.
+        notes = (self.CARD_LOCAL + '\\Claude-Data\\anthropicpbc.claude_fnn82j28hfe8t'
+                 '\\side-session-notes\\local_122b16dd-ab70-494a-8057-7f5ffe76ec9a')
+        for content in (self.card(notes=notes), self.linked_card().replace(self.CARD_NOTES, notes)):
+            with self.subTest(linked=content.startswith('<system-reminder>')):
+                row = dict(self.user, promptSource='sdk', turnOrigin='sdk')
+                with mock.patch.dict(os.environ, {'LOCALAPPDATA': self.CARD_LOCAL}):
+                    self.assertTrue(native._claude_card_input(row, content, self.bootstrap),
+                                    'The observed AnthropicPBC.Claude MSIX notes path must match')
+                proof = self.card_verify(content)
+                self.assertEqual(hashlib.sha256(self.bootstrap.encode('utf-8')).hexdigest(),
+                                 proof['bootstrap_sha256'])
+                self.assertNotIn('human_authorized', proof)
+
+    def test_msix_notes_prefix_cannot_admit_other_paths_or_packages(self):
+        notes = (self.CARD_LOCAL + '\\Claude-Data\\anthropicpbc.claude_fnn82j28hfe8t'
+                 '\\side-session-notes\\local_122b16dd-ab70-494a-8057-7f5ffe76ec9a')
+        for changed in (
+                notes.replace('anthropicpbc.claude_', 'evil.claude_'),
+                notes.replace('anthropicpbc.claude_', 'anthropicpbc.anthropicpbc.claude_'),
+                notes.replace('anthropicpbc.claude_', 'AnthropicPBC.Claude_'),
+                notes.replace('fnn82j28hfe8t', 'x' * 65),
+                notes.replace('\\side-session-notes', '\\..\\side-session-notes'),
+                notes.replace('AppData\\Local', 'AppData\\Roaming'),
+                notes + '\\extra', notes + '\n'):
+            with self.subTest(notes=changed):
+                with self.assertRaises(ValueError):
+                    self.card_verify(self.card(notes=changed))
+        for row in (dict(promptSource='human'), dict(turnOrigin='human')):
+            with self.subTest(row=row):
+                with self.assertRaises(ValueError):
+                    self.card_verify(self.card(notes=notes), **row)
+
     def test_linked_status_roster_uses_the_sdk_list_and_state_format(self):
         for status in ('working', 'needs the user', 'failed', 'done, PR #42',
                        'idle, started by parent-run (archived)', 'working, started by another session'):

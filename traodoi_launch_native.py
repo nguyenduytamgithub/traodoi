@@ -36,7 +36,8 @@ def claude_desktop_input_text(content):
 CLAUDE_CARD_BACKGROUND = 'Phiên Desktop mới của TraoDoi. Chỉ thực hiện nguyên văn nhiệm vụ bootstrap bên dưới.'
 _CARD_NOTES = ("\n\nShared notes folder for this group of sessions (outside the repo; read siblings' notes"
     " there, leave hand-over notes or large findings there instead of pasting them into messages): ")
-_CARD_NOTES_DIR = re.compile(r'claude_[a-z0-9]{1,64}\\side-session-notes\\local_'
+# Observed Windows MSIX families: Claude (4.16336) and AnthropicPBC.Claude (4.23118).
+_CARD_NOTES_DIR = re.compile(r'(?:anthropicpbc\.)?claude_[a-z0-9]{1,64}\\side-session-notes\\local_'
     r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
 _CARD_LINKED_ENTRY = (
     r'[A-Za-z0-9_-]{1,128} = local_'
