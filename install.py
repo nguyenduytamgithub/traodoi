@@ -598,16 +598,28 @@ def _remove_runtime_dir(paths, path):
     path = _lexical_absolute(path)
     if path not in (staging, previous) or path.parent != app.parent:
         _fail(f"Từ chối xóa đường dẫn không thuộc installer: {path}", "dọn thủ công nếu cần")
-    for leftover in path.parent.glob(path.name + ".retired-*"):
-        if leftover.is_dir() and not leftover.is_symlink() and not leftover.is_junction():
-            shutil.rmtree(leftover, ignore_errors=True)
+    for leftover in _retired_runtime_dirs(path):
+        shutil.rmtree(leftover, ignore_errors=True)
     if path.exists():
         if not path.is_dir():
             _fail(f"Đường dẫn tạm không phải thư mục: {path}", "đổi tên rồi chạy lại")
         retired = path.with_name(f"{path.name}.retired-{os.urandom(6).hex()}")
         os.replace(path, retired)
         shutil.rmtree(retired, ignore_errors=True)
-    return not any(path.parent.glob(path.name + ".retired-*"))
+    return not _retired_runtime_dirs(path)
+
+
+def _retired_runtime_dirs(path):
+    """Only folders this installer renamed aside: "<name>.retired-" + exactly 12 lowercase hex."""
+    prefix = path.name + ".retired-"
+    found = []
+    for entry in path.parent.glob(prefix + "*"):
+        suffix = entry.name[len(prefix):]
+        if (len(suffix) == 12 and all(c in "0123456789abcdef" for c in suffix)
+                and entry.parent == path.parent and entry.is_dir()
+                and not entry.is_symlink() and not entry.is_junction()):
+            found.append(entry)
+    return found
 
 
 def _sha256(path):

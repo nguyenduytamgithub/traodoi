@@ -1068,6 +1068,28 @@ class ExeInstallTransactionTests(unittest.TestCase):
         self.assertTrue(self.installer._remove_runtime_dir(self.paths, previous))
         self.assertEqual([], list(previous.parent.glob("app.previous.retired-*")))
 
+    def test_leftover_sweep_touches_only_names_the_installer_generates(self):
+        # Codex review of R9: a prefix glob also removed app.previous.retired-owner-backup.
+        # Only "<name>.retired-" + 12 lowercase hex is ours; everything else stays untouched
+        # and does not count as a pending leftover.
+        root = self.paths["app"].parent
+        previous = self._runtime_tree("app.previous")
+        foreign = ["app.previous.retired-owner-backup", "app.previous.retired-ABCDEF012345",
+                   "app.previous.retired-0123456789ab-copy", "app.installing.retired-backup"]
+        for name in foreign:
+            (root / name).mkdir(parents=True)
+            (root / name / "KEEP.txt").write_text("giữ", encoding="utf-8")
+        ours = root / "app.previous.retired-0123456789ab"
+        ours.mkdir()
+        (ours / "old.txt").write_text("old", encoding="utf-8")
+
+        self.assertTrue(self.installer._remove_runtime_dir(self.paths, previous))
+
+        self.assertFalse(previous.exists())
+        self.assertFalse(ours.exists())
+        for name in foreign:
+            self.assertEqual("giữ", (root / name / "KEEP.txt").read_text(encoding="utf-8"))
+
     @WINDOWS_ONLY
     def test_upgrade_leftover_is_reported_as_cleanup_pending(self):
         self.install()
