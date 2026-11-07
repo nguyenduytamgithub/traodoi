@@ -259,6 +259,11 @@ class LaunchDispatchTests(unittest.TestCase):
         claim=read_mapping(self.manager.request_file(self.project,self.req['action_id']))['agents']['codex']['dispatch']
         self.assertIn('TRAODOI_DESKTOP_FINISH_COMMAND=',output.getvalue())
         self.assertIn('TRAODOI_DESKTOP_BOOTSTRAP_FILE=',output.getvalue())
+        # The Claude start-card background is fixed by TraoDoi, never written by the parent.
+        self.assertIn('\nTRAODOI_DESKTOP_CARD_BACKGROUND=Phiên Desktop mới của TraoDoi. Chỉ thực hiện '
+            'nguyên văn nhiệm vụ bootstrap bên dưới.\n',output.getvalue())
+        for words in ('own_initiative','context=fresh','use_worktree=false','TRAODOI_DESKTOP_CARD_BACKGROUND'):
+            self.assertIn(words,output.getvalue().split('TRAODOI_DESKTOP_FINISH_COMMAND=')[1])
         write_mapping_atomic(claim['result_file'],dict(status='failed',no_send=True,
             session_id=None,message='Không có công cụ; chưa gọi gửi.'))
         with redirect_stdout(output):

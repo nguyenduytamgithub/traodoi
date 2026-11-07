@@ -2761,13 +2761,17 @@ def cmd_desktop_launch(args):
             print('TRAODOI_DESKTOP_BOOTSTRAP_FILE='+claim['bootstrap_file'])
             print('TRAODOI_DESKTOP_RESULT_FILE='+claim['result_file'])
             print('TRAODOI_DESKTOP_FINISH_COMMAND='+command)
+            from traodoi_launch_native import CLAUDE_CARD_BACKGROUND
+            print('TRAODOI_DESKTOP_CARD_BACKGROUND='+CLAUDE_CARD_BACKGROUND)
             print('Đọc JSON bootstrap, dùng nguyên trường text làm đầu vào DUY NHẤT của một '
                   'phiên Desktop mới, đúng thư mục project. Codex: dùng công cụ create_thread '
-                  'native trong dự án hiện có, environment local, không fork. Claude: chỉ dùng '
-                  'khả năng Desktop đã có. Windows: đường đã kiểm là claude://code/new?q= '
-                  '(chỉ q, không folder), chọn Folder → Open folder… và đúng thư mục project; '
-                  'kiểm tooltip đường dẫn đầy đủ, Worktree tắt và nguyên bootstrap trong composer '
-                  'trước Send đúng một lần. start_session bị chặn ở lượt nền thì không vượt chặn. '
+                  'native trong dự án hiện có, environment local, không fork. Claude: tạo thẻ '
+                  'đề xuất native bằng start_session đúng một lần với initiation=own_initiative, '
+                  'context=fresh, use_worktree=false; prompt là nguyên trường text của bootstrap, '
+                  'background là nguyên văn giá trị TRAODOI_DESKTOP_CARD_BACKGROUND ở trên; '
+                  'không tự soạn hay thêm chữ. Chỉ chủ bấm Start trên thẻ: không bấm thay, '
+                  'không dùng user_asked hay đường khác để vượt chặn. Thẻ đã tạo mà chưa có '
+                  'phiên con thì ghi uncertain, session_id=null. '
                   'Không dùng terminal chat, không đổi quyền, không bấm Trust/confirmation bảo mật. '
                   'Không có khả năng hợp lệ thì không gọi create/send. Không gắn quyền CHỐT cũ '
                   'vào bootstrap. Ghi JSON UTF-8 vào RESULT_FILE rồi chạy FINISH_COMMAND nguyên '

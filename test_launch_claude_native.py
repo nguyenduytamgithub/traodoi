@@ -2,9 +2,11 @@
 import copy
 import hashlib
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 import traodoi_launch_native as native
 
@@ -138,6 +140,85 @@ class ClaudeNativeLaunchTests(unittest.TestCase):
     def test_only_frozen_background_bootstrap_is_allowed(self):
         with self.assertRaises(ValueError): self.verify(bootstrap_text='a normal human task')
         with self.assertRaises(ValueError): self.verify(bootstrap_text=self.bootstrap.replace('nonce-42','nonce-43'))
+
+    # Bytes copied from the real Claude Desktop 4.16336 start-card child b27c9bac
+    # (CHỐT 232): the app wraps the card prompt in exactly this envelope.
+    CARD_LOCAL = 'C:\\Users\\Admin\\AppData\\Local'
+    CARD_NOTES = ('C:\\Users\\Admin\\AppData\\Local\\Claude-Data\\claude_pzs8sxrjxfjjc'
+                  '\\side-session-notes\\local_122b16dd-ab70-494a-8057-7f5ffe76ec9a')
+
+    def card(self, background=None, task=None, notes=None):
+        background = ('Phiên Desktop mới của TraoDoi. Chỉ thực hiện nguyên văn nhiệm vụ bootstrap bên dưới.'
+                      if background is None else background)
+        task = ('<\\~task-notification>\nRequest nonce-42; connect only\n<\\~/task-notification>'
+                if task is None else task)
+        return ('Background (from the session that started this one):\n' + background
+                + '\n\nTask:\n' + task
+                + "\n\nShared notes folder for this group of sessions (outside the repo; read siblings'"
+                  " notes there, leave hand-over notes or large findings there instead of pasting them"
+                  " into messages): " + (self.CARD_NOTES if notes is None else notes))
+
+    def card_verify(self, content, local=CARD_LOCAL, **row):
+        self.user['message']['content'] = content
+        self.user.update(dict(promptSource='sdk', turnOrigin='sdk'), **row)
+        self.write()
+        with mock.patch.dict(os.environ, {'LOCALAPPDATA': local}):
+            return self.verify()
+
+    def test_claude_start_card_wrapper_proves_the_exact_bootstrap(self):
+        self.assertEqual('Phiên Desktop mới của TraoDoi. Chỉ thực hiện nguyên văn nhiệm vụ bootstrap bên dưới.',
+                         native.CLAUDE_CARD_BACKGROUND)
+        proof = self.card_verify(self.card())
+        self.assertEqual('fresh-claude', proof['session_id'])
+        self.assertEqual(hashlib.sha256(self.bootstrap.encode('utf-8')).hexdigest(), proof['bootstrap_sha256'])
+        self.assertNotIn('human_authorized', proof)
+
+    def test_start_card_wrapper_rejects_every_other_shape(self):
+        good_task = '<\\~task-notification>\nRequest nonce-42; connect only\n<\\~/task-notification>'
+        notes = self.CARD_NOTES
+        for label, content in [
+                ('background one char', self.card(background='Phiên Desktop mới của TraoDoi! Chỉ thực hiện '
+                                                  'nguyên văn nhiệm vụ bootstrap bên dưới.')),
+                ('parent-written background', self.card(background='Phiên kiểm định danh Desktop mới.')),
+                ('opening tag not escaped', self.card(task=good_task.replace('<\\~task', '<task', 1))),
+                ('closing tag not escaped', self.card(task=good_task.replace('<\\~/task', '</task'))),
+                ('closing escape misplaced', self.card(task=good_task.replace('<\\~/task', '</\\~task'))),
+                ('extra escape', self.card(task=good_task.replace('nonce-42', '<\\~nonce-42'))),
+                ('changed bootstrap', self.card(task=good_task.replace('nonce-42', 'nonce-43'))),
+                ('leading space', ' ' + self.card()),
+                ('text between', self.card().replace('\n\nTask:\n', '\n\nTask:\n\n')),
+                ('trailing text', self.card() + ' more'),
+                ('trailing newline', self.card() + '\n'),
+                ('notes sentence', self.card().replace('hand-over notes', 'handover notes')),
+                ('UNC notes', self.card(notes='\\\\server\\share' + notes[2:])),
+                ('dot-dot notes', self.card(notes=notes.replace('side-session-notes', '..\\side-session-notes'))),
+                ('other root', self.card(notes=notes.replace('AppData\\Local', 'AppData\\Roaming'))),
+                ('bad claude id', self.card(notes=notes.replace('claude_pzs8', 'claude_PZS8'))),
+                ('bad session id', self.card(notes=notes.replace('local_122b16dd-', 'local_122b16dd'))),
+                ('text after path', self.card(notes=notes + '\\extra')),
+                ('double wrap', self.card(task=self.card(task=good_task))),
+                ('bare bootstrap inside', self.card(task=self.bootstrap))]:
+            with self.subTest(label=label):
+                with self.assertRaises(ValueError): self.card_verify(content)
+        for row in (dict(promptSource='human'), dict(turnOrigin='human'), dict(turnOrigin='task_notification')):
+            with self.subTest(row=row):
+                with self.assertRaises(ValueError): self.card_verify(self.card(), **row)
+        for local in ('', 'relative\\Local', '\\\\server\\share\\Local'):
+            with self.subTest(local=local):
+                with self.assertRaises(ValueError): self.card_verify(self.card(), local=local)
+
+    def test_start_card_wrapper_keeps_every_other_native_guard(self):
+        original = copy.deepcopy(self.user)
+        for key, value in [('cwd', str(self.home)), ('entrypoint', 'cli'), ('clientPlatform', 'terminal'),
+                ('isSidechain', True), ('sourceSessionId', 'parent'), ('timestamp', '1970-01-01T00:04:00Z')]:
+            with self.subTest(key=key):
+                self.user.clear(); self.user.update(copy.deepcopy(original))
+                with self.assertRaises(ValueError): self.card_verify(self.card(), **{key: value})
+        self.user.clear(); self.user.update(copy.deepcopy(original))
+        self.card_verify(self.card())
+        self.write([*self.rows, dict(self.user, message=dict(role='user', content=self.card()))])
+        with mock.patch.dict(os.environ, {'LOCALAPPDATA': self.CARD_LOCAL}):
+            with self.assertRaises(ValueError): self.verify()
 
     def test_ambiguous_damaged_or_oversized_native_source_fails_closed(self):
         self.write(path=self.home/'projects/another/fresh-claude.jsonl')

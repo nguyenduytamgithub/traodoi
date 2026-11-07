@@ -32,6 +32,31 @@ def claude_desktop_input_text(content):
     return match[2] if match else content
 
 
+# Background TraoDoi gives the parent for a Claude Desktop start card; the parent never writes its own.
+CLAUDE_CARD_BACKGROUND = 'Phiên Desktop mới của TraoDoi. Chỉ thực hiện nguyên văn nhiệm vụ bootstrap bên dưới.'
+_CARD_NOTES = ("\n\nShared notes folder for this group of sessions (outside the repo; read siblings' notes"
+    " there, leave hand-over notes or large findings there instead of pasting them into messages): ")
+_CARD_NOTES_DIR = re.compile(r'claude_[a-z0-9]{1,64}\\side-session-notes\\local_'
+    r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
+
+
+def _claude_card_input(row, content, bootstrap_text):
+    """Match only the start-card envelope observed on Claude Desktop (CHỐT 232).
+
+    The app adds a fixed header around the card prompt and escapes the two outer tags.
+    The notes path is checked for shape only; it is never read or used as identity.
+    """
+    local = os.environ.get('LOCALAPPDATA', '')
+    if (row.get('promptSource') != 'sdk' or row.get('turnOrigin') != 'sdk' or not isinstance(content, str)
+            or not local or not os.path.isabs(local) or local.startswith('\\\\')):
+        return False
+    task = ('<\\~task-notification>\n' + bootstrap_text[len('<task-notification>\n'):-len('\n</task-notification>')]
+            + '\n<\\~/task-notification>')
+    head = ('Background (from the session that started this one):\n' + CLAUDE_CARD_BACKGROUND
+            + '\n\nTask:\n' + task + _CARD_NOTES + local.rstrip('\\') + '\\Claude-Data\\')
+    return content.startswith(head) and _CARD_NOTES_DIR.fullmatch(content[len(head):]) is not None
+
+
 def _check_software_input(value):
     if value is not None and (not isinstance(value,str) or not value.startswith('[TRAODOI_WAKE] ')
             or len(value)>=600 or '\n' in value or '\r' in value):
@@ -90,7 +115,9 @@ def verify_claude_desktop_context(project, session, *, bootstrap_text,
                     raise ValueError('Envelope user native không hợp lệ.')
                 content = message.get('content')
                 if born is None:
-                    if (claude_desktop_input_text(content)!=bootstrap_text or row.get('sessionId') != session
+                    if ((claude_desktop_input_text(content)!=bootstrap_text
+                                and not _claude_card_input(row, content, bootstrap_text))
+                            or row.get('sessionId') != session
                             or row.get('entrypoint') != 'claude-desktop'
                             or row.get('clientPlatform') != 'desktop_app'
                             or row.get('isMeta') or not isinstance(row.get('cwd'), str)):
