@@ -2827,7 +2827,10 @@ def cmd_join(args):
             )
         else:
             operation = "active_channel"
-            thread_id = active_channel(
+            # bound_channel keeps a live app's '' (no work yet), so a parent of a
+            # fresh project still reaches the Desktop launch offer below; None
+            # stays "not connected" (CHỐT 150 native finding, Codex).
+            thread_id = bound_channel(
                 paths, args.agent, project, args.session,
             )
             binding_changed = False

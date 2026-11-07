@@ -56,5 +56,48 @@ class LaunchWakeEmptyChannelTests(unittest.TestCase):
         self.assertNotIn('[TRAODOI_WAKE]', err)
 
 
+class JoinEmptyChannelOfferTests(unittest.TestCase):
+    """Codex native finding (parent 01a1b512, 15:55:31): the woken parent's plain
+    join printed no TRAODOI_DESKTOP_LAUNCH_OFFER because cmd_join also used
+    active_channel(), so '' became None and join returned before the offer."""
+    setUp_base = fixture.InitialConnectionTests.setUp
+
+    def setUp(self):
+        self.setUp_base()
+        bridge.touch_app(self.paths, self.project, '', pid=os.getpid())
+        bridge.bind_session(self.paths, 'claude', self.project, 'claude-parent')
+        bridge.bind_session(self.paths, 'codex', self.project, 'codex-parent')
+
+    def join(self, agent, session):
+        out, err = io.StringIO(), io.StringIO()
+        offer = 'TRAODOI_DESKTOP_LAUNCH_OFFER={"agent": "%s"}\n' % agent
+        with patch.object(traodoi, '_desktop_launch_offer', return_value=offer) as offered, \
+                redirect_stdout(out), redirect_stderr(err):
+            code = traodoi.cmd_join(argparse.Namespace(agent=agent, project=str(self.project),
+                                                       session=session, bind=False))
+        return code, out.getvalue(), err.getvalue(), offered.call_count
+
+    def test_both_parents_see_the_offer_in_a_project_without_work(self):
+        for agent in ('claude', 'codex'):
+            with self.subTest(agent=agent):
+                code, out, err, calls = self.join(agent, agent + '-parent')
+                self.assertEqual(0, code, err)
+                self.assertEqual(1, calls)
+                self.assertIn('TRAODOI_DESKTOP_LAUNCH_OFFER=', out)
+        self.assertFalse((self.paths.home / 'cursors' / 'claude.json').exists())
+        self.assertFalse((self.paths.home / 'cursors' / 'codex.json').exists())
+
+    def test_foreign_session_gets_no_offer(self):
+        code, out, err, calls = self.join('claude', 'intruder')
+        self.assertEqual(0, calls)
+        self.assertNotIn('TRAODOI_DESKTOP_LAUNCH_OFFER=', out)
+
+    def test_stale_app_still_gets_no_offer(self):
+        bridge.touch_app(self.paths, self.project, '', pid=os.getpid(), now=0)
+        code, out, err, calls = self.join('claude', 'claude-parent')
+        self.assertEqual(0, calls)
+        self.assertNotIn('TRAODOI_DESKTOP_LAUNCH_OFFER=', out)
+
+
 if __name__ == '__main__':
     unittest.main()
