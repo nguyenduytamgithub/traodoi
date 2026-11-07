@@ -294,6 +294,18 @@ class Usability(ControllerFixture):
         draft = self.store.read('session')['draft']
         self.assertEqual(('open_project', job['id']), (draft['kind'], draft['pending_job']))
 
+    def test_rejected_open_project_can_still_be_discarded(self):
+        # Codex review of 8b27361: once the GUI's verified rejection was notified, /cancel
+        # must release the open_project draft, exactly as it does for owner/suffix jobs.
+        def refuse(_project):
+            raise ValueError('Không mở được dự án.')
+        job, _other = self._open_project_flow(refuse)
+        receipt = self.store.read('result-' + job['id'])
+        self.assertEqual(('rejected', True), (receipt['status'], receipt.get('notified')))
+        self.text('/cancel', now=101)
+        self.assertIsNone(self.store.read('session').get('draft'))
+        self.assertEqual(1, len(self.jobs()))
+
     def test_real_expired_gui_rejection_allows_local_discard_then_new_chat(self):
         from traodoi_telegram_ui import DesktopBridge
         bridge = DesktopBridge(core, self.store, str(self.project), 'window',

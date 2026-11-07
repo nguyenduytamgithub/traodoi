@@ -27,6 +27,9 @@ def project_key(project):
 
 MAIN_KEYBOARD = (('Chat', 'Thảo luận', 'CHỐT'), ('Việc mới', 'Danh sách việc'),
     ('Xem tin nhắn', 'Cấu hình'))
+# Jobs that hold the draft that produced them until their own receipt arrives. One list for
+# both attaching the job and accepting its verified rejection, so the two cannot drift apart.
+DRAFT_JOB_OPS = ('owner', 'suffix_save', 'open_project')
 
 
 class TelegramController:
@@ -111,7 +114,7 @@ class TelegramController:
         return (job.get('id') == ident and result.get('id') == ident
             and result.get('status') == 'rejected' and not result.get('launch_active') and result.get('notified') is True
             and result.get('project') == job.get('project') == context.get('project')
-            and job.get('op') in ('owner', 'suffix_save')
+            and job.get('op') in DRAFT_JOB_OPS
             and all(job.get(k) == context.get(k) for k in ('instance_id', 'selection'))
             and all(job.get(k) == cfg.get(v) for k, v in
                 (('bot_id', 'bot_id'), ('user_id', 'owner_user_id'), ('chat_id', 'chat_id'))))
@@ -180,7 +183,7 @@ class TelegramController:
             self.store.write(name, dict(id=ident, project=context['project'], bot_id=cfg['bot_id'],
                 user_id=cfg['owner_user_id'], chat_id=cfg['chat_id'], instance_id=context['instance_id'],
                 selection=context['selection'], created_at=self.now, order=order, op=op, payload=payload))
-        if op in ('owner', 'suffix_save', 'open_project'):
+        if op in DRAFT_JOB_OPS:
             # The draft that produced this job is released only by this job's receipt.
             draft = self.store.read('session').get('draft')
             if draft:
