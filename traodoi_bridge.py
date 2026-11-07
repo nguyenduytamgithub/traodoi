@@ -1016,7 +1016,8 @@ def _poll_codex_queues(paths, project):
             continue
         try:
             code = child.poll()
-            if code is None:
+            # Only a real integer is completion evidence; preserve an unknown result.
+            if type(code) is not int:
                 continue
             result = dict(state='failed' if code else 'finished', exit_code=code,
                           error=f'Codex queue thoát với mã {code}.' if code else '')

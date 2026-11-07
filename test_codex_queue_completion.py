@@ -93,6 +93,46 @@ class CodexQueueCompletionTests(unittest.TestCase):
         self.children[-1].wait(timeout=10)
         self.assertEqual('IDLE', self.queue().status)
 
+    def test_noninteger_poll_does_not_complete_or_corrupt_the_attempt(self):
+        class UncertainPoll:
+            def __init__(inner, child, invalid):
+                inner.child, inner.invalid = child, invalid
+
+            def poll(inner):
+                if inner.invalid is not None:
+                    invalid, inner.invalid = inner.invalid, None
+                    return invalid
+                return inner.child.poll()
+
+        for invalid in (object(), False, 0.0, '0'):
+            with self.subTest(poll_type=type(invalid).__name__):
+                paths = bridge.RuntimePaths(self.paths.home / type(invalid).__name__)
+                bridge.touch_app(paths, self.project, 'work', pid=os.getpid())
+                bridge.bind_session(paths, 'codex', self.project, 'codex-test')
+                bridge.append_jsonl(paths.home / 'threads/work.jsonl',
+                                    dict(kind='message', **{'from': 'user'}, text='Fixture only'))
+                spawn = self.runner(7)
+
+                def queue(runner=None):
+                    return bridge.queue_codex_once(paths, self.project, executable='not-native.exe',
+                                                   runner=runner or self.unexpected_launch)
+
+                def uncertain_runner(command, **options):
+                    return UncertainPoll(spawn(command, **options), invalid)
+
+                self.assertEqual('QUEUED', queue(uncertain_runner).status)
+                self.children[-1].wait(timeout=10)
+                path = paths.codex_wake_file(self.project)
+                before = path.read_bytes()
+                try:
+                    result = queue()
+                except TypeError as error:
+                    self.fail(f'Unknown poll result reached receipt serialization: {error}')
+                self.assertEqual('IDLE', result.status)
+                self.assertEqual(before, path.read_bytes())
+                self.assertEqual('WAKE_ERROR', queue().status)
+                self.assertIn('7', bridge.codex_queue_error(paths, self.project))
+
     def test_spawn_error_is_persisted_without_automatic_restart_retry(self):
         def failed(*_args, **_kwargs):
             raise OSError('fixture spawn denied')
