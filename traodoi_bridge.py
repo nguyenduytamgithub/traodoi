@@ -841,21 +841,28 @@ def save_claude_rearm(paths, project, session, channel, after, generation):
 
 
 def take_claude_rearm(paths, project, session, channel):
-    """Consume the record once; foreign, damaged or stale records are discarded."""
+    """Consume the record once. Returns the record, None when absent or another
+    owner's/channel's, and False when it exists but is damaged: the caller must
+    then not treat the current count as already notified."""
     path = paths.claude_rearm_file(project)
+    if not path.exists():
+        return None
     try:
         state = read_mapping(path)
     except (OSError, ValueError, InvalidStateError):
-        state = None
+        state = False
     try:
         path.unlink(missing_ok=True)
     except OSError:
         pass
     if (not isinstance(state, dict) or set(state) != _REARM_FIELDS or state.get("version") != 1
-            or state.get("project") != str(_project(project)) or state.get("session") != session
-            or state.get("channel") != channel or type(state.get("after")) is not int
-            or state["after"] < 0 or type(state.get("generation")) is not int
-            or state["generation"] < 1):
+            or type(state.get("after")) is not int or state["after"] < 0
+            or type(state.get("generation")) is not int or state["generation"] < 1
+            or not isinstance(state.get("session"), str) or not isinstance(state.get("channel"), str)
+            or not isinstance(state.get("project"), str)):
+        return False
+    if (state["project"] != str(_project(project)) or state["session"] != session
+            or state["channel"] != channel):
         return None
     return state
 

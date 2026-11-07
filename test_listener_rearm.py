@@ -175,6 +175,62 @@ class ListenerRearmTests(unittest.TestCase):
         record = bridge.read_mapping(self.paths.claude_rearm_file(self.project))
         self.assertEqual(1, record['generation'])  # chain restarts after a real turn
 
+    def test_damaged_record_without_wake_receipt_still_wakes_gap_message(self):
+        # Codex R4 boundary probe (2): a truncated record must not fall back to the
+        # current count, or the gap message would be counted as already notified.
+        self.assertFalse(self.paths.claude_wake_file(self.project).exists())
+        code, _, err = self.hook(active=False)
+        self.assertIn('[TRAODOI_REARM]', err)
+        self.paths.claude_rearm_file(self.project).write_text('{"version":', encoding='utf-8')
+        self.post('Tin đến trong khe khi bản ghi gia hạn bị hỏng')
+        code, _, err = self.hook(active=True)
+        self.assertEqual(2, code)
+        self.assertIn('[TRAODOI_WAKE]', err)
+        self.assertEqual(2, bridge.read_mapping(self.paths.claude_wake_file(self.project))['upto'])
+        self.assertEqual({'first': 1}, bridge.read_mapping(self.paths.home / 'cursors' / 'claude.json'))
+
+    def test_damaged_record_with_receipt_keeps_receipt_dedup(self):
+        self.post('Tin đã báo trước')
+        bridge.save_claude_wake(self.paths, self.project, 'owner', bridge.ClaudeWake('first', 2))
+        path = self.paths.claude_rearm_file(self.project)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('[]', encoding='utf-8')
+        code, _, err = self.hook(active=True)
+        self.assertNotIn('[TRAODOI_WAKE]', err)  # already notified upto 2: no duplicate wake
+        self.assertIn('[TRAODOI_REARM]', err)
+
+    def test_record_write_failure_asks_agent_to_join_instead_of_silent_rearm(self):
+        # Codex R4 boundary probe (1): without a retained frozen baseline a silent
+        # re-arm could hide a gap message, so the agent is told to read now.
+        with patch.object(traodoi, 'save_claude_rearm', side_effect=PermissionError('denied')) as save:
+            code, _, err = self.hook(active=False)
+        self.assertEqual(2, code)
+        self.assertGreaterEqual(save.call_count, 2)  # transient locks are retried
+        self.assertNotIn('[TRAODOI_REARM]', err)
+        self.assertIn('TRAODOI_HOOK_ERROR', err)
+        self.assertIn('join --as claude', err)
+        self.assertFalse(self.paths.claude_wake_file(self.project).exists())
+        self.post('Tin đến trước khi phiên chạy join')
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            traodoi.cmd_join(argparse.Namespace(agent='claude', project=str(self.project),
+                                                session='owner', bind=False))
+        self.assertIn('Tin đến trước khi phiên chạy join', out.getvalue())
+
+    def test_transient_record_write_failure_is_retried_then_rearms(self):
+        real = bridge.save_claude_rearm
+        calls = []
+        def flaky(*args, **kwargs):
+            calls.append(1)
+            if len(calls) == 1:
+                raise PermissionError('locked once')
+            return real(*args, **kwargs)
+        with patch.object(traodoi, 'save_claude_rearm', side_effect=flaky):
+            code, _, err = self.hook(active=False)
+        self.assertEqual((2, 2), (code, len(calls)))
+        self.assertIn('[TRAODOI_REARM]', err)
+        self.assertTrue(self.paths.claude_rearm_file(self.project).exists())
+
     def test_hook_without_running_gui_times_out_silently(self):
         self.live_app(now=time.time() - 90, pid=_dead_pid())
         code, _, err = self.hook(active=True)

@@ -3120,11 +3120,18 @@ def cmd_hook(args):
         # baseline, so a message that arrived during the gap still wakes this listener.
         rearmed = (take_claude_rearm(paths, project, session, channel)
                    if event == "Stop" and channel is not None else None)
+        damaged_rearm = rearmed is False
+        if damaged_rearm:
+            # A re-arm happened but its frozen baseline is unreadable: never count
+            # the current revision as notified (a gap message would be lost).
+            trace("rearm_record_damaged", channel=channel)
+            rearmed = None
         if rearmed and not active_stop:
             rearmed = None
         if channel and active_stop:
             baseline = (rearmed["after"] if rearmed else
-                        claude_wake_baseline(paths, project, session, channel, fallback=baseline))
+                        claude_wake_baseline(paths, project, session, channel, fallback=baseline,
+                                             missing=0 if damaged_rearm else None))
         if rearmed:
             trace("rearm_resumed", channel=channel, after=baseline, generation=rearmed["generation"])
         wake = wait_for_unread(paths, project, session, timeout=timeout, after=baseline, rearm=event == "Stop",
@@ -3136,10 +3143,22 @@ def cmd_hook(args):
                            trace=trace, recover_baseline=bool(active_stop and initially_unavailable and not channel))
         if isinstance(wake, ClaudeRearm):
             generation = rearmed["generation"] + 1 if rearmed else 1
-            try:
-                save_claude_rearm(paths, project, session, wake.channel, wake.after, generation)
-            except (OSError, ValueError, InvalidStateError) as exc:
-                trace("rearm_state_error", **_hook_error_fields(exc))
+            saved = False
+            for attempt in range(3):  # Windows file locks are usually transient
+                try:
+                    save_claude_rearm(paths, project, session, wake.channel, wake.after, generation)
+                    saved = True
+                    break
+                except (OSError, ValueError, InvalidStateError) as exc:
+                    trace("rearm_state_error", attempt=attempt + 1, **_hook_error_fields(exc))
+                    time.sleep(0.2)
+            if not saved:
+                # Without its frozen baseline a silent re-arm could hide a gap
+                # message, so ask the session to read now (existing error path).
+                print("TRAODOI_HOOK_ERROR: Listener could not keep its re-arm baseline; "
+                      "run join now to read unread work.", file=sys.stderr)
+                notify_join()
+                return finish("rearm_state_error", 2)
             print(f"[TRAODOI_REARM] Gia hạn nghe tin kỹ thuật (lần {generation}); không có tin mới. "
                   "Kết thúc lượt ngay: không chạy join, POST hay công cụ nào, chỉ trả lời OK. "
                   "Đây không phải lời chủ và không cấp quyền mới.", file=sys.stderr)
