@@ -1003,6 +1003,85 @@ class ExeInstallTransactionTests(unittest.TestCase):
         self.assertEqual(before_backups, sorted((self.home / "backups").iterdir()))
         self.assertFalse(self.paths["app"].with_name("app.installing").exists())
 
+    def _runtime_tree(self, name):
+        tree = self.paths["app"].with_name(name)
+        (tree / "sub").mkdir(parents=True)
+        for index in range(4):
+            (tree / f"free{index}.txt").write_text("x", encoding="utf-8")
+            (tree / "sub" / f"free{index}.txt").write_text("y", encoding="utf-8")
+        return tree
+
+    @staticmethod
+    def _tree_files(tree):
+        return sorted(p.relative_to(tree).as_posix() for p in tree.rglob("*") if p.is_file())
+
+    @WINDOWS_ONLY
+    def test_previous_held_without_delete_sharing_stays_whole(self):
+        # R8 incident (2026-11-07): rmtree removed the free files of app.previous before it
+        # hit a locked one, leaving a half-deleted rollback in place. A real handle that
+        # allows read/write but not delete must leave every file where it was.
+        import ctypes
+        from ctypes import wintypes
+
+        previous = self._runtime_tree("app.previous")
+        before = self._tree_files(previous)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateFileW.restype = wintypes.HANDLE
+        kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                                         wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD,
+                                         wintypes.HANDLE]
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        handle = kernel32.CreateFileW(str(previous / "sub" / "free2.txt"), 0x80000000,
+                                      0x1 | 0x2, None, 3, 0, None)
+        self.assertNotIn(handle, (None, wintypes.HANDLE(-1).value))
+        try:
+            with self.assertRaises(PermissionError):
+                self.installer._remove_runtime_dir(self.paths, previous)
+            self.assertEqual(before, self._tree_files(previous))
+        finally:
+            kernel32.CloseHandle(handle)
+        self.assertEqual([], list(previous.parent.glob("app.previous.retired-*")))
+
+    @WINDOWS_ONLY
+    def test_previous_with_a_loaded_image_moves_off_the_rollback_path(self):
+        # A hook listener still running an old runtime keeps its images mapped. The tree
+        # must move aside whole: the next upgrade is not blocked and nothing half-deleted
+        # stays at app.previous. A later removal sweeps the leftover once it is free.
+        import _ctypes
+        import ctypes
+        from ctypes import wintypes
+
+        previous = self._runtime_tree("app.previous")
+        image = previous / "listener-image.dll"
+        shutil.copy2(_ctypes.__file__, image)
+        module = ctypes.WinDLL(str(image))
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.FreeLibrary.argtypes = [wintypes.HMODULE]
+        try:
+            self.assertFalse(self.installer._remove_runtime_dir(self.paths, previous))
+            self.assertFalse(previous.exists())
+            leftovers = list(previous.parent.glob("app.previous.retired-*"))
+            self.assertEqual(1, len(leftovers))
+            self.assertEqual(["listener-image.dll"], self._tree_files(leftovers[0]))
+        finally:
+            kernel32.FreeLibrary(module._handle)
+        self.assertTrue(self.installer._remove_runtime_dir(self.paths, previous))
+        self.assertEqual([], list(previous.parent.glob("app.previous.retired-*")))
+
+    @WINDOWS_ONLY
+    def test_upgrade_leftover_is_reported_as_cleanup_pending(self):
+        self.install()
+        self.write_payload("build-b")
+
+        def leaves_previous_leftover(paths, target):
+            removed = self.installer._remove_runtime_dir(paths, target)
+            return False if Path(target).name == "app.previous" else removed
+
+        updated = self.install(remove_runtime=leaves_previous_leftover)
+
+        self.assertTrue(updated["cleanup_pending"])
+        self.assert_exe_integration("build-b")
+
     def test_config_change_after_preflight_is_preserved(self):
         changed = b'{"user_edit": true}\n'
 

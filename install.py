@@ -586,14 +586,28 @@ def _runtime_locations(paths):
 
 
 def _remove_runtime_dir(paths, path):
+    """Remove an installer-owned runtime tree without leaving it half-deleted in place.
+
+    The tree first moves aside in one rename. A file opened without delete sharing makes
+    that rename fail, so the tree stays whole and PermissionError reaches the caller. A
+    mapped image (a hook listener still running an old runtime) does not block the rename;
+    whatever cannot be deleted then waits in the retired folder and is swept on a later
+    run. Returns False while such a leftover remains.
+    """
     app, staging, previous = _runtime_locations(paths)
     path = _lexical_absolute(path)
     if path not in (staging, previous) or path.parent != app.parent:
         _fail(f"Từ chối xóa đường dẫn không thuộc installer: {path}", "dọn thủ công nếu cần")
+    for leftover in path.parent.glob(path.name + ".retired-*"):
+        if leftover.is_dir() and not leftover.is_symlink() and not leftover.is_junction():
+            shutil.rmtree(leftover, ignore_errors=True)
     if path.exists():
         if not path.is_dir():
             _fail(f"Đường dẫn tạm không phải thư mục: {path}", "đổi tên rồi chạy lại")
-        shutil.rmtree(path)
+        retired = path.with_name(f"{path.name}.retired-{os.urandom(6).hex()}")
+        os.replace(path, retired)
+        shutil.rmtree(retired, ignore_errors=True)
+    return not any(path.parent.glob(path.name + ".retired-*"))
 
 
 def _sha256(path):
@@ -951,9 +965,10 @@ def install_exe(payload, paths, *, executable_name="TraoDoi.exe",
     cleanup_pending = False
     if previous.exists():
         try:
-            remove_runtime(paths, previous)
+            cleanup_pending = remove_runtime(paths, previous) is False
         except PermissionError:
             cleanup_pending = True
+        if cleanup_pending:
             printer("Bản cũ đang được một phiên Claude giữ; sẽ dọn ở lần cài sau.")
     return {
         "app": app,
