@@ -6,9 +6,12 @@ import sys
 from traodoi_brand import DISPLAY_NAME
 
 # Windows and macOS share one release identity from the 3.2.8 union onward.
-VERSION = "4.0.0"
-RELEASE_DATE = "2026-11-06"
+VERSION = "4.0.1"
+RELEASE_DATE = "2026-11-07"
 RELEASE_NOTES = (
+    'Bản vá 4.0.1 chỉ cho Windows (máy chính, máy phụ 1); gói macOS vẫn là 4.0.0 cùng nguồn bdc69db.',
+    'Claude tự đọc tin cả sau khi im lặng quá hạn nghe (~9 giờ, qua đêm hoặc máy ngủ): khi listener Stop hết hạn mà phiên vẫn sở hữu dự án và GUI còn chạy, hook dùng một lượt kỹ thuật ngắn [TRAODOI_REARM] để nghe lại; giữ nguyên mốc tin, không đổi biên nhận, cursor hay binding. Kiểm một lần (timeout dưới 60 giây) không gia hạn.',
+    'Lệnh đánh thức Codex (codex queue) thoát khác 0 hoặc không khởi chạy được hiện WAKE_ERROR kèm mã/lý do thay vì bị coi là đã xếp lệnh; không tự gửi lại cùng snapshot, kể cả sau khi mở lại GUI.',
     'Bản 4.0.0 dùng chung nguồn và phiên bản cho Windows/macOS; manifest bản cài ghi commit nguồn, nền tảng, kiến trúc và mã build.',
     'Việc mới chọn Phiên hiện tại (mặc định), Claude mới, Codex mới hoặc Cả hai mới trên Claude Desktop/Codex Desktop; chỉ chuyển việc khi đủ phiên đã chọn sẵn sàng, bên lỗi giữ nháp và việc cũ. Telegram có lựa chọn tương đương.',
     'Giao diện: danh sách việc và hội thoại kéo giãn được; một ô soạn đổi chế độ Chat/Thảo luận/CHỐT; tin có nhãn vai, màu, giờ; copy riêng từng khối lệnh/SPEC hoặc cả tin; tin dài thu gọn được; giữ vị trí đọc và báo có tin mới.',

@@ -3,7 +3,7 @@
 TraoDoi là kênh trao đổi cục bộ giữa Claude Code và Codex, cài vào tài khoản
 Windows hiện tại. Bản Setup không cần Python, Git, GitHub, `pip` hay mạng lúc cài.
 
-**Phiên bản mã nguồn: 4.0.0 (Windows và macOS cùng commit) — Việc mới mở phiên Claude/Codex Desktop; giao diện đọc, copy, cỡ chữ và kéo thả tệp mới; Thảo luận và CHỐT có mức rà thường (1)/2/3/N.**
+**Phiên bản mã nguồn: 4.0.1 cho Windows (bản vá tự đọc tin của Claude/Codex); macOS vẫn 4.0.0 — 4.0.0 có: Việc mới mở phiên Claude/Codex Desktop; giao diện đọc, copy, cỡ chữ và kéo thả tệp mới; Thảo luận và CHỐT có mức rà thường (1)/2/3/N.**
 Nhánh `codex/telegram-v2` thêm Telegram làm giao diện thứ hai; desktop và Telegram
 dùng chung lịch sử, CHỐT và review. Cấu hình tại nút **TELEGRAM**, nhập token cục bộ,
 ghép đúng tài khoản và chỉ bật các dự án bạn cho phép. Máy và cửa sổ dự án phải đang chạy.
@@ -71,7 +71,7 @@ Xem [bằng chứng và cách xử lý join rỗng](docs/diagnostics/2026-09-12-
 
 ## Lấy bản cài cho máy khác
 
-Từ 3.2.8, Windows và macOS dùng chung số phiên bản và source commit. Bộ cài phát
+Từ 3.2.8, Windows và macOS dùng chung số phiên bản và source commit; riêng 4.0.1 là bản vá chỉ cho Windows, gói macOS lấy ở Release `v4.0.0`. Bộ cài phát
 hành trong mục **Releases** của chính repository private `nguyenduytamgithub/traodoi`;
 mỗi bản có tag `vX.Y.Z` trỏ đúng commit trên `main`. Một Release gồm
 `TraoDoi-Setup.exe` (Windows 10/11 x64), gói `TraoDoi-<phiên bản>-macOS-arm64-<commit>.zip`,
@@ -91,8 +91,8 @@ một trong hai cách:
 
 ```powershell
 gh auth status
-$dir = Join-Path $env:USERPROFILE 'Downloads\TraoDoi-4.0.0'
-gh release download v4.0.0 -R nguyenduytamgithub/traodoi -p TraoDoi-Setup.exe -p SHA256SUMS.txt -D $dir
+$dir = Join-Path $env:USERPROFILE 'Downloads\TraoDoi-4.0.1'
+gh release download v4.0.1 -R nguyenduytamgithub/traodoi -p TraoDoi-Setup.exe -p SHA256SUMS.txt -D $dir
 ```
 
 Không chép token, mật khẩu hay mã ghép Telegram vào tài liệu, lệnh chia sẻ hoặc tin nhắn.

@@ -1,5 +1,11 @@
 # Thay đổi phiên bản
 
+## 4.0.1 — 2026-11-07 (Windows)
+
+- Bản vá chỉ cho Windows. Gói macOS vẫn là 4.0.0 (nguồn `bdc69db`), không gắn nhãn 4.0.1.
+- Claude: listener Stop hết hạn (~9 giờ, qua đêm hoặc máy ngủ) không còn im lặng. Khi hết hạn mà phiên vẫn sở hữu dự án và tiến trình GUI còn chạy (nhịp chỉ cũ do máy vừa thức vẫn tính), hook thoát mã 2 với một lượt kỹ thuật ngắn `[TRAODOI_REARM]`; lượt Stop kế tiếp nghe lại với đúng mốc tin cũ nhờ bản ghi `claude_rearms` dùng một lần, nên tin đến giữa hai listener vẫn đánh thức. Không đổi biên nhận wake, cursor hay binding; GUI đã đóng hoặc phiên không còn sở hữu thì không gia hạn; kiểm một lần (timeout dưới 60 giây) không gia hạn.
+- Codex: tiến trình `codex queue` thoát khác 0 hoặc lỗi khởi chạy được theo dõi bằng vòng GUI hiện có và hiện `WAKE_ERROR` kèm mã/lý do; exit 0 vẫn chưa phải đã đọc. Dấu đã thử chặn gửi lại cùng snapshot qua khởi động lại. `codex_wakes` dùng phiên bản 2 (đọc được bản 1); runtime 4.0.0 không đọc bản 2 nên quay về 4.0.0 cần khôi phục `codex_wakes` từ bản sao lưu dữ liệu.
+
 ## 4.0.0 — 2026-11-06 (Windows và macOS)
 
 - Việc mới chọn Phiên hiện tại (mặc định), Claude mới, Codex mới hoặc Cả hai mới trên Claude Desktop/Codex Desktop. Chỉ chuyển việc khi đủ phiên đã chọn sẵn sàng; bên lỗi giữ nháp và việc/kết nối cũ, không gửi lại tự động. Telegram có lựa chọn tương đương.
