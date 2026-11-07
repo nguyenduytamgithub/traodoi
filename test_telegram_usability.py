@@ -255,6 +255,45 @@ class Usability(ControllerFixture):
         self.assertEqual(pending, self.store.read('session')['draft']['pending_job'])
         self.assertEqual(1, len(self.jobs()))
 
+    def _open_project_flow(self, launch_project):
+        from traodoi_telegram_ui import DesktopBridge
+        other = Path(self.tmp.name) / 'dự án khác'
+        other.mkdir()
+        bridge = DesktopBridge(core, self.store, str(self.project), 'window',
+            get_thread=lambda: 'test', select_thread=lambda _: None, launch_project=launch_project)
+        bridge.publish(now=100)
+        self.controller.sync_events(now=100)
+        self.text('Cấu hình')
+        self.button('Mở thư mục dự án')
+        self.text(str(other))
+        self.button('Xác nhận mở dự án')
+        job = self.jobs()[-1]
+        self.assertEqual('open_project', job['op'])
+        self.assertEqual(job['id'], self.store.read('session')['draft']['pending_job'])
+        bridge.process_jobs(now=101)
+        self.controller.sync_events(now=101)
+        return job, canonical_project(str(other))
+
+    def test_saved_open_project_clears_its_draft_so_new_work_starts(self):
+        # Native R9 (main bot, 2026-11-07): after "Xác nhận mở dự án" the open_project draft
+        # stayed, so the next Việc mới answered "Đang có bản nháp…" until /cancel.
+        opened = []
+        job, other = self._open_project_flow(opened.append)
+        self.assertEqual('saved', self.store.read('result-' + job['id'])['status'])
+        self.assertEqual([other], opened)
+        self.assertIn(other, self.store.settings()['projects'])
+        self.assertIsNone(self.store.read('session').get('draft'))
+        self.text('Việc mới', now=101)
+        self.assertEqual('new', self.store.read('session')['draft']['kind'])
+
+    def test_failed_open_project_keeps_its_draft(self):
+        def refuse(_project):
+            raise ValueError('Không mở được dự án.')
+        job, _other = self._open_project_flow(refuse)
+        self.assertNotEqual('saved', self.store.read('result-' + job['id'])['status'])
+        draft = self.store.read('session')['draft']
+        self.assertEqual(('open_project', job['id']), (draft['kind'], draft['pending_job']))
+
     def test_real_expired_gui_rejection_allows_local_discard_then_new_chat(self):
         from traodoi_telegram_ui import DesktopBridge
         bridge = DesktopBridge(core, self.store, str(self.project), 'window',

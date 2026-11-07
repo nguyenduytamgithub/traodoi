@@ -180,7 +180,8 @@ class TelegramController:
             self.store.write(name, dict(id=ident, project=context['project'], bot_id=cfg['bot_id'],
                 user_id=cfg['owner_user_id'], chat_id=cfg['chat_id'], instance_id=context['instance_id'],
                 selection=context['selection'], created_at=self.now, order=order, op=op, payload=payload))
-        if op in ('owner', 'suffix_save'):
+        if op in ('owner', 'suffix_save', 'open_project'):
+            # The draft that produced this job is released only by this job's receipt.
             draft = self.store.read('session').get('draft')
             if draft:
                 self._session(draft={**draft, 'pending_job': ident})
