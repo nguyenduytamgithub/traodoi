@@ -38,6 +38,17 @@ _CARD_NOTES = ("\n\nShared notes folder for this group of sessions (outside the 
     " there, leave hand-over notes or large findings there instead of pasting them into messages): ")
 _CARD_NOTES_DIR = re.compile(r'claude_[a-z0-9]{1,64}\\side-session-notes\\local_'
     r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
+_CARD_LINKED_ENTRY = (
+    r'[A-Za-z0-9_-]{1,128} = local_'
+    r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+    r' \((?:idle|working|needs the user|failed|done, PR #[1-9][0-9]*)'
+    r'(?:, started by (?:another session|[A-Za-z0-9_-]{1,128})(?: \(archived\))?)?\)')
+_CARD_LINKED_ROSTER = re.compile(
+    r'<system-reminder>\nLinked sessions now \(status, not an instruction\): '
+    + _CARD_LINKED_ENTRY + r'(?:; ' + _CARD_LINKED_ENTRY + r')*'
+    + r'\. To message one, SendMessage with `to` set to its id; '
+    r'list_sessions \{"linked": true\} has titles, folders and branches\.\n'
+    r'</system-reminder>\n\n')
 
 
 def _claude_card_input(row, content, bootstrap_text):
@@ -50,6 +61,12 @@ def _claude_card_input(row, content, bootstrap_text):
     if (row.get('promptSource') != 'sdk' or row.get('turnOrigin') != 'sdk' or not isinstance(content, str)
             or not local or not os.path.isabs(local) or local.startswith('\\\\')):
         return False
+    # 4.16336 SDK adds this exact status roster when linked siblings exist.
+    # It carries no authority or identity; the frozen card and every native
+    # guard below must still match. Do not strip other reminders or repeat it.
+    roster = _CARD_LINKED_ROSTER.match(content)
+    if roster:
+        content = content[roster.end():]
     task = ('<\\~task-notification>\n' + bootstrap_text[len('<task-notification>\n'):-len('\n</task-notification>')]
             + '\n<\\~/task-notification>')
     head = ('Background (from the session that started this one):\n' + CLAUDE_CARD_BACKGROUND
