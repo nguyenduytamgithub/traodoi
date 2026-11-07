@@ -41,7 +41,7 @@ from traodoi_review import ITERATIVE_GUIDANCE, iterative_pending, iterative_stat
 from traodoi_suffixes import SuffixControls, append_suffix
 from traodoi_owner import chat_payload, decision_payload
 from traodoi_bridge import (ClaudeRearm, ClaudeWake, InvalidStateError, QueueResult, RuntimePaths,
-    save_claude_rearm, take_claude_rearm,
+    save_claude_rearm, take_claude_rearm, consumed_revision,
     acknowledge_project_focus, active_channel, app_is_live, bind_session, bound_channel, canonical_project,
     channel_message_count, claude_wake_baseline, cleanup_project_focus_acks,
     clear_project_window_owner,
@@ -3129,9 +3129,22 @@ def cmd_hook(args):
         if rearmed and not active_stop:
             rearmed = None
         if channel and active_stop:
-            baseline = (rearmed["after"] if rearmed else
-                        claude_wake_baseline(paths, project, session, channel, fallback=baseline,
-                                             missing=0 if damaged_rearm else None))
+            if rearmed:
+                baseline = rearmed["after"]
+            else:
+                receipt = claude_wake_baseline(paths, project, session, channel, fallback=baseline,
+                                               missing=-1)
+                if receipt >= 0:
+                    baseline = receipt
+                elif damaged_rearm:
+                    baseline = 0
+                else:
+                    # No wake receipt: what the session already consumed is the
+                    # notified mark; the current count would hide unread messages
+                    # (Codex e0 counterexample). Without a cursor keep the legacy count.
+                    consumed = consumed_revision(paths, "claude", channel)
+                    if consumed is not None:
+                        baseline = min(baseline, consumed)
         if rearmed:
             trace("rearm_resumed", channel=channel, after=baseline, generation=rearmed["generation"])
         wake = wait_for_unread(paths, project, session, timeout=timeout, after=baseline, rearm=event == "Stop",

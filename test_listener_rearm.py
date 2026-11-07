@@ -217,6 +217,39 @@ class ListenerRearmTests(unittest.TestCase):
                                                 session='owner', bind=False))
         self.assertIn('Tin đến trước khi phiên chạy join', out.getvalue())
 
+    def test_message_after_join_wakes_when_record_write_failed_and_no_receipt(self):
+        # Codex e0 counterexample: HOOK_ERROR -> real consuming join -> new
+        # message -> next active Stop must WAKE, not re-arm past the message.
+        with patch.object(traodoi, 'save_claude_rearm', side_effect=PermissionError('denied')):
+            code, _, err = self.hook(active=False)
+        self.assertIn('TRAODOI_HOOK_ERROR', err)
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            traodoi.cmd_join(argparse.Namespace(agent='claude', project=str(self.project),
+                                                session='owner', bind=False))
+        self.post('Tin đến sau khi phiên đã join')
+        self.assertFalse(self.paths.claude_wake_file(self.project).exists())
+        code, _, err = self.hook(active=True)
+        self.assertEqual(2, code)
+        self.assertIn('[TRAODOI_WAKE]', err)
+        self.assertNotIn('[TRAODOI_REARM]', err)
+        self.assertEqual(2, bridge.read_mapping(self.paths.claude_wake_file(self.project))['upto'])
+
+    def test_consumed_revision_maps_the_message_cursor_onto_wake_revisions(self):
+        thread = self.paths.home / 'threads' / 'mix.jsonl'
+        rows = [dict(kind='meta', id='mix'), dict(kind='message', **{'from': 'user'}, text='m1'),
+                dict(kind='report', **{'from': 'codex'}, text='r1'), dict(kind='message', **{'from': 'user'}, text='m2'),
+                dict(kind='audit_report', **{'from': 'codex'}, text='a1'), dict(kind='decision', **{'from': 'user'}, text='d1')]
+        thread.write_text(''.join(json.dumps(r) + '\n' for r in rows), encoding='utf-8')
+        cursors = self.paths.home / 'cursors' / 'claude.json'
+        self.assertIsNone(bridge.consumed_revision(self.paths, 'claude', 'mix'))  # no cursor entry
+        expected = {0: 0, 1: 1, 2: 3, 3: 5}  # messages m1, m2, d1 sit at revisions 1, 3, 5
+        for seen, revision in expected.items():
+            bridge.write_mapping_atomic(cursors, {'first': 1, 'mix': seen})
+            self.assertEqual(revision, bridge.consumed_revision(self.paths, 'claude', 'mix'))
+        for bad in (4, -1, True, 'x'):
+            bridge.write_mapping_atomic(cursors, {'first': 1, 'mix': bad})
+            self.assertIsNone(bridge.consumed_revision(self.paths, 'claude', 'mix'))
+
     def test_transient_record_write_failure_is_retried_then_rearms(self):
         real = bridge.save_claude_rearm
         calls = []

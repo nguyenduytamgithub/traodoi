@@ -832,6 +832,30 @@ def _rearm_scope(paths, project, session):
     return state.get("channel", "")
 
 
+def consumed_revision(paths, agent, channel):
+    """Wake revision of the last message the agent consumed, or None without a
+    usable cursor. The read cursor counts messages/decisions only, while wake
+    revisions also count reports, so map it instead of comparing raw numbers."""
+    try:
+        seen = read_mapping(paths.home / "cursors" / f"{agent}.json").get(channel)
+    except (OSError, ValueError, InvalidStateError):
+        return None
+    if type(seen) is not int or seen < 0:
+        return None
+    revision = messages = 0
+    if not seen:
+        return 0
+    for event in _channel_events(paths, channel):
+        kind = event.get("kind")
+        if kind in {"message", "decision", "report", "audit_report"}:
+            revision += 1
+            if kind in {"message", "decision"}:
+                messages += 1
+                if messages == seen:
+                    return revision
+    return None  # cursor beyond the channel: not trustworthy
+
+
 def save_claude_rearm(paths, project, session, channel, after, generation):
     """Frozen listener baseline for the next Stop; never a wake receipt or cursor."""
     write_mapping_atomic(paths.claude_rearm_file(project), {
