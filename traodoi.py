@@ -4086,7 +4086,8 @@ def cmd_view(args):
                 req=owner.prepare(state_ref['project'],state_ref['current'],'discussion',body=body_text,
                     attachments=chat_attachments.records(),audit_level=discussion_audit.level())
                 if not messagebox.askyesno('Gửi Thảo luận độc lập?',
-                        'Mức rà: '+str(req['payload']['audit_level'])+'\n\n'+req['payload']['text'],parent=root,default='no'):
+                        'Mức rà: '+str(req['payload']['audit_level'])+
+                        '\n\nGửi Thảo luận với nội dung và tệp đã chọn?\nToàn văn nằm trong ô soạn.',parent=root,default='no'):
                     return 'break'
                 answer=owner.execute(req,confirmation=req['confirmation'])
                 if answer['status']!='saved':raise ValueError(answer['message'])
@@ -4342,7 +4343,9 @@ def cmd_view(args):
                 req=owner.prepare(state_ref['project'],thread_id,'decision',body=body_text,plan=plan.get(),
                     assignee=doer.get(),attachments=decision_attachments.records(),audit_level=review_audit.level())
                 if not messagebox.askyesno('Xác nhận CHỐT và mức rà?',
-                        'Mức rà CHỐT: '+str(req['payload']['audit_level'])+'\n\n'+req['payload']['text'],parent=root,default='no'):
+                        'Mức rà CHỐT: '+str(req['payload']['audit_level'])+
+                        '\nPhương án: '+req['payload']['plan']+'\nGiao cho: '+req['payload']['doer']+
+                        '\n\nLưu CHỐT với nội dung và tệp đã chọn?\nToàn văn nằm trong ô soạn.',parent=root,default='no'):
                     return
                 answer=owner.execute(req,confirmation=req['confirmation'])
                 if answer['status']!='saved':raise ValueError(answer['message'])

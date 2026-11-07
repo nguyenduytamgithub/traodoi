@@ -57,6 +57,50 @@ class AuditViewTests(unittest.TestCase):
             return {'checked':True}
         with patch('tkinter.messagebox.askyesno',return_value=True):self.assertTrue(self.open_window(act,900)['checked'])
 
+    def test_large_audit_confirmation_is_compact_and_keeps_original_payload(self):
+        body='Nội dung có dấu cần đọc trong ô soạn.\n'*2000
+        for mode in ('Thảo luận','CHỐT'):
+            with self.subTest(mode=mode):
+                def act(root,_):
+                    editor,selector,button=self.controls(root,mode)
+                    selector.set('N · Đến khi đạt');editor.insert('1.0',body)
+                    before=core._read_events('long-read')
+                    with patch('tkinter.messagebox.askyesno',return_value=False) as declined:
+                        button.invoke()
+                    kept=editor.get('1.0','end-1c')
+                    unchanged=core._read_events('long-read')==before
+                    with patch('tkinter.messagebox.askyesno',return_value=True) as accepted:
+                        button.invoke()
+                    messages=core.fold(core._read_events('long-read'))['messages']
+                    old_messages=core.fold(before)['messages']
+                    return dict(previews=[declined.call_args,accepted.call_args],kept=kept,
+                                unchanged=unchanged,event=messages[-1],added=len(messages)-len(old_messages),
+                                cleared=editor.get('1.0','end-1c'),calls=(declined.call_count,accepted.call_count))
+                result=self.open_window(act,900)
+                for preview in result['previews']:
+                    self.assertLessEqual(len(preview.args[1]),300,'The confirmation must fit without the full request text')
+                    self.assertEqual('no',preview.kwargs['default'])
+                self.assertEqual(body,result['kept']);self.assertTrue(result['unchanged'])
+                self.assertIn(body,result['event']['text']);self.assertEqual(1,result['added'])
+                self.assertEqual('',result['cleared']);self.assertEqual((1,1),result['calls'])
+
+    def test_failed_audit_confirmation_keeps_large_draft_without_saving(self):
+        body='Nháp có dấu phải còn nguyên sau lỗi.\n'*2000
+        for mode in ('Thảo luận','CHỐT'):
+            with self.subTest(mode=mode):
+                def act(root,_):
+                    editor,selector,button=self.controls(root,mode)
+                    selector.set('N · Đến khi đạt');editor.insert('1.0',body)
+                    before=core._read_events('long-read')
+                    with patch('tkinter.messagebox.askyesno',return_value=True), \
+                            patch('traodoi_owner.OwnerActions.execute',return_value=dict(status='rejected',message='Fixture save error')) as execute:
+                        button.invoke()
+                    return dict(kept=editor.get('1.0','end-1c'),unchanged=core._read_events('long-read')==before,
+                                calls=execute.call_count,request=execute.call_args.args[0])
+                result=self.open_window(act,900)
+                self.assertEqual(body,result['kept']);self.assertTrue(result['unchanged'])
+                self.assertEqual(1,result['calls']);self.assertIn(body,result['request']['payload']['text'])
+
     def test_progress_Stop_button_is_bound_to_the_displayed_scope(self):
         from traodoi_owner import OwnerActions
         from traodoi_audit import audit_state
