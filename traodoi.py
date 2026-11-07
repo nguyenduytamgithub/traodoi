@@ -45,7 +45,7 @@ from traodoi_bridge import (ClaudeWake, InvalidStateError, QueueResult, RuntimeP
     channel_message_count, claude_wake_baseline, cleanup_project_focus_acks,
     clear_project_window_owner,
     consume_project_focus_requests,
-    listener_status, owned_channel, project_window_lock, queue_codex_once,
+    listener_status, owned_channel, project_window_lock, queue_codex_once, codex_queue_error,
     read_project_window_owner, remembered_project, report_cursor_key, request_project_focus,
     save_claude_wake, session_lock, session_project, touch_app, wait_for_project_focus_ack, wait_for_unread,
     unread_reports, write_mapping_atomic, write_project_window_owner)
@@ -4781,15 +4781,17 @@ def cmd_view(args):
             baselines[agent] = state_ref["baselines"].get(key)
         wake_error = False
         if thread_id:
-            prior = state_ref["queued"].get(thread_id, QueueResult(0, 0, "IDLE"))
+            queue_key = (thread_id, app_state.get('codex_session'))
+            prior = state_ref["queued"].get(queue_key, QueueResult(0, 0, "IDLE"))
             queued = queue_codex_once(bridge_paths, state_ref["project"], after=prior.queued,
                                       attempted=prior.attempted,
                 join_command=_shell_command([*_reply_command_prefix(args),'--home',BUS,'join',
                     '--as','codex','--project',state_ref['project'],'--session',app_state.get('codex_session') or '']))
             if (queued.status, prior.status, queued.attempted) == \
                     ("IDLE", "WAKE_ERROR", prior.attempted): queued = prior
-            state_ref["queued"][thread_id] = queued
-            wake_error = queued.status == "WAKE_ERROR"
+            state_ref["queued"][queue_key] = queued
+            if queued.status == "WAKE_ERROR":
+                wake_error = codex_queue_error(bridge_paths, state_ref["project"]) or True
         status_var.set(f"Dự án: {Path(state_ref['project']).name} — "
             f"{state_ref['project']}  |  CLAUDE: " + listener_status(bridge_paths, "claude",
             state_ref["project"], baseline=baselines["claude"]) + "  |  CODEX: " + listener_status(
