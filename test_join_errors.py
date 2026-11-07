@@ -100,7 +100,9 @@ class JoinErrorTests(unittest.TestCase):
     def test_nonbinding_join_read_error_is_not_silent(self):
         self.new_work()
         blocked = self.paths.app_file(self.project)
-        with patch.object(traodoi, "active_channel", side_effect=PermissionError(
+        # The non-binding join reads ownership through bound_channel (keeps '' for a
+        # fresh project's launch offer); inject the read error where it is read now.
+        with patch.object(traodoi, "bound_channel", side_effect=PermissionError(
                 errno.EACCES, "fixture denied", str(blocked))):
             self.assert_failed(self.join(bind=False), "PermissionError")
 
