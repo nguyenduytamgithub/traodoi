@@ -170,7 +170,9 @@ class ConversationView:
             self._put('\n', 'gap')
 
     def _write_footer(self, footer):
-        self.text.delete(_MARK, 'end')
+        # Stop before Tk's final newline: a range ending at 'end' makes Tk also delete
+        # the newline just before the mark, which ate the gap/body end of the last message.
+        self.text.delete(_MARK, 'end-1c')
         self.text.mark_gravity(_MARK, 'left')
         for line in footer:
             text, tag = (line if isinstance(line, tuple) else (line, 'warn'))

@@ -72,6 +72,22 @@ class ConversationViewTests(unittest.TestCase):
         self.assertLess(body.index('hai'), body.index('chân mới'))
         self.assertNotIn('chân cũ', body)
 
+    def test_footer_rewrites_keep_each_message_on_its_own_lines(self):
+        # Native R7 (kiem4, 17:18): Tk's delete(mark, 'end') also removed the newline just
+        # before the footer, so the blank gap vanished and, after a footer-only render, the
+        # next header ran into the previous body ("…khác.CODEX · 17:18:32").
+        first = [event('user', 'một')]
+        self.conv.render('t1', ['T'], first, ['a'])
+        self.assertEqual('footer', self.conv.render('t1', ['T'], first, []))
+        self.assertEqual('footer', self.conv.render('t1', ['T'], first, ['c', 'd']))
+        self.conv.render('t1', ['T'], first + [event('codex', 'hai', round_no=2)], ['b'])
+        lines = self.plain().split('\n')
+        self.assertIn('một', lines, self.plain())
+        one, two = lines.index('một'), lines.index('hai')
+        self.assertEqual('', lines[one + 1])
+        self.assertTrue(lines[one + 2].startswith('CODEX'), lines[one + 2])
+        self.assertEqual(['', 'b'], lines[two + 1:two + 3])
+
     def test_unchanged_events_only_rewrite_footer_and_switch_is_full(self):
         events = [event('claude', 'một')]
         self.conv.render('t1', ['T'], events, ['a'])
