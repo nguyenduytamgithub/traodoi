@@ -1,5 +1,7 @@
 """Disposable owner events/native fixtures; no native send or installed proof."""
-import unittest
+import json,unittest
+from datetime import datetime,timezone
+from pathlib import Path
 from unittest.mock import patch
 import test_audit_dispatch as fixtures
 import test_audit_wake as wakes
@@ -45,6 +47,66 @@ class AuditWorkflowTests(unittest.TestCase):
         failed=self.dispatch.manager.read(self.project)
         self.assertEqual('failed',self.flow().tick(self.project)['review']['status'])
         self.assertEqual(failed,self.dispatch.manager.read(self.project))
+        self.assertEqual(0,audit_state(self.events(),'review')['audit_round'])
+
+    def uncertain_parent(self):
+        record=self.stage();item=record['agents']['claude']
+        claim=self.dispatch.claim(self.project,record['request_id'],'claude',
+            item['attempt_id'],'primary-claude')
+        write_mapping_atomic(claim['result_file'],dict(status='uncertain',session_id=None,
+            message='Native card created; awaiting operator Start'))
+        self.dispatch.finish(self.project,record['request_id'],'claude',
+            item['attempt_id'],'primary-claude')
+        return self.dispatch.manager.read(self.project),claim
+
+    def late_native_ready(self,claim):
+        # Disposable native-format bytes, not a real Desktop/runtime receipt.
+        session='audit-claude-late'
+        write_mapping_atomic(claim['ready_file'],dict(claim['identity'],
+            session_id=session,bootstrap_received=True))
+        native=Path(self.temp.name)/'late-native'
+        path=native/'projects/fixture'/(session+'.jsonl');path.parent.mkdir(parents=True)
+        row=dict(type='user',sessionId=session,cwd=str(self.project),entrypoint='claude-desktop',
+            clientPlatform='desktop_app',timestamp=datetime.now(timezone.utc).isoformat(),
+            message=dict(role='user',content=read_mapping(claim['bootstrap_file'])['text']))
+        path.write_text(json.dumps(row)+'\n',encoding='utf-8')
+        self.enterContext(patch.dict('os.environ',{'CLAUDE_CONFIG_DIR':str(native)}))
+        return path,row
+
+    def test_tick_accepts_late_native_READY_after_uncertain_parent_without_resend(self):
+        record,claim=self.uncertain_parent()
+        self.assertEqual('uncertain',self.flow().tick(self.project)['review']['status'])
+        self.assertEqual(record,self.dispatch.manager.read(self.project))
+        path,row=self.late_native_ready(claim)
+        wrong_project=Path(self.temp.name)/'wrong-project';wrong_project.mkdir()
+        path.write_text(json.dumps(dict(row,cwd=str(wrong_project)))+'\n',encoding='utf-8')
+        self.assertEqual('uncertain',self.flow().tick(self.project)['review']['status'])
+        self.assertEqual(record,self.dispatch.manager.read(self.project))
+        path.write_text(json.dumps(row)+'\n',encoding='utf-8')
+        answer=self.flow().tick(self.project)['review']
+        self.assertEqual(('ready',0),(answer['status'],answer['count']))
+        collected=self.dispatch.manager.read(self.project)
+        self.assertEqual('audit-claude-late',collected['agents']['claude']['session'])
+        self.assertTrue(collected['agents']['claude']['dispatch']['native_proof'])
+        for key in ('request_id','created_at','deadline','binding_revision','audit_scope'):
+            self.assertEqual(record[key],collected[key])
+        before=record['agents']['claude'];after=collected['agents']['claude']
+        self.assertEqual(before['attempt_id'],after['attempt_id'])
+        for key in ('claimed_at','parent_session','bootstrap_sha256','state'):
+            self.assertEqual(before['dispatch'][key],after['dispatch'][key])
+        self.assertEqual('uncertain',after['dispatch']['state'])
+        self.assertIsNone(self.dispatch.offer(self.project,'claude','primary-claude'))
+        self.assertIsNotNone(self.dispatch.prepared(self.project,'test','claude','audit-claude-late'))
+        self.assertEqual(answer,self.flow().tick(self.project)['review'])
+        self.assertEqual(0,audit_state(self.events(),'review')['audit_round'])
+        self.assertEqual(self.before,(self.paths.app_file(self.project).read_bytes(),self.paths.bindings_file.read_bytes()))
+
+    def test_tick_does_not_accept_late_READY_after_uncertain_request_deadline(self):
+        record,claim=self.uncertain_parent();self.late_native_ready(claim)
+        with patch('traodoi_audit_ui._app_live',return_value=True), \
+                patch('traodoi_audit_ui.time.time',return_value=record['deadline']+1):
+            self.assertEqual('expired',self.flow().tick(self.project)['review']['status'])
+        self.assertEqual(record,self.dispatch.manager.read(self.project))
         self.assertEqual(0,audit_state(self.events(),'review')['audit_round'])
 
     def test_Stop_cancels_only_unissued_preparation_not_an_assigned_round(self):

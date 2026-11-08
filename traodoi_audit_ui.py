@@ -207,12 +207,17 @@ class AuditWorkflow:
                         else:
                             record=self.dispatch.prepare(project,thread,kind)
                             status=record['status']
-                            if status in ('failed','uncertain','cancelled'):
+                            if status in ('failed','cancelled'):
                                 message='; '.join(item['error'] for item in record['agents'].values() if item.get('error'))
                             elif time.time()>=record['deadline']:status='expired'
                             else:
+                                # A parent may report uncertain while its native
+                                # card awaits Start. Collect identity-only READY;
+                                # the persisted claim still forbids another send.
                                 record=self.dispatch.collect(project,record['request_id'])
                                 status=record['status']
+                                if status=='uncertain':
+                                    message='; '.join(item['error'] for item in record['agents'].values() if item.get('error'))
                                 item=record['agents'].get('codex',{})
                                 if item.get('status')=='pending' and item.get('dispatch') is None and item.get('notification') is None:
                                     self.parent_notifier(project)
