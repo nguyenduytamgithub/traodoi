@@ -30,6 +30,7 @@ class AuditWakeTests(unittest.TestCase):
             self.assertEqual(base64.b64decode(fields['TRAODOI_AUDIT_READ_COMMAND'].rsplit(' ',1)[-1]).decode('utf-16le'),
                 fields['TRAODOI_AUDIT_READ_POWERSHELL_COMMAND'])
             self.assertIn('không Get-Content/Invoke-Expression',instructions)
+            self.assertNotIn('Lấy nguyên dòng TRAODOI_AUDIT_READ_COMMAND',instructions)
         self.assertIn('không gõ lại',instructions)
         self.assertIn('chưa gọi audit-read',instructions)
         self.assertNotIn('TRAODOI_DECISION=',instructions)

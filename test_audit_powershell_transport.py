@@ -30,6 +30,7 @@ class NativePowerShellMixin:
         native=core._audit_read_command(args,'test',task,powershell=True)
         self.matching_transport(encoded,native)
         output=self.run_native(native,marker='TRAODOI_AUDIT_READ_SAVED=')
+        self.assertNotIn('Dùng nguyên CHECK_COMMAND trước COMMAND',output)
         fields=dict(line.split('=',1) for line in output.splitlines() if line.startswith('TRAODOI_'))
         self.assertEqual(task['session_id'],fields['TRAODOI_AUDIT_SESSION'])
         self.assertEqual(task['role'],fields['TRAODOI_AUDIT_ROLE'])

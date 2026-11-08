@@ -2460,7 +2460,7 @@ def _audit_review_output(args,task,artifacts,snapshot):
     print(_audit_powershell_guidance(),end='')
     print('Ghi đủ KẾT QUẢ, BẰNG CHỨNG, CÒN VƯỚNG, TỰ KIỂM, PHẢN VÍ DỤ, CHƯA CHỨNG MINH. '
           'Tự kiểm đúng bản/mức bàn giao, gắn log thật; không thay runtime/cài đặt bằng unit/source. '
-          'Dùng nguyên CHECK_COMMAND trước COMMAND. CHECK_COMMAND chỉ kiểm đầu vào, không lưu; '
+          'Dùng nguyên cặp lệnh CHECK rồi lệnh nộp của transport đã chọn. CHECK_COMMAND chỉ kiểm đầu vào, không lưu; '
           'nếu chỉ lỗi nội dung/định dạng tệp và nhiệm vụ/bản đã khóa còn đúng, '
           'được sửa tệp và chạy lại CHECK_COMMAND của đúng đợt này; việc kiểm lại không phải nộp báo cáo lần nữa. '
           'Không đổi lệnh/snapshot/decision/cycle/round/artifact. Sau CHECK đạt, COMMAND nộp chỉ một lần; '

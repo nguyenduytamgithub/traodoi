@@ -316,7 +316,7 @@ class AuditDispatcher(LaunchDispatcher):
             'không bind/auto-bind hoặc đọc lịch sử/kết luận peer trước báo cáo đầu của mình. '
             'Bootstrap/wake không cấp thực thi, CHỐT hay REWORK; lệnh đọc phát phạm vi chỉ đọc '
             'và các lệnh báo cáo đang hợp lệ. Không đổi command hoặc gửi lại khi kết quả chưa rõ.\n'
-            'Lấy nguyên dòng TRAODOI_AUDIT_READ_COMMAND từ tệp UTF-8 bằng công cụ, không gõ lại '
+            'Lấy nguyên lệnh đọc gói do app sinh từ tệp UTF-8 bằng công cụ, chọn transport theo hướng dẫn; không gõ lại '
             'hay giải mã payload EncodedCommand. Lệnh gõ sai và chắc chắn '
             'chưa gọi audit-read không phải đã chạy lệnh gốc: lấy lại nguyên chuỗi gốc và chỉ chạy '
             'lệnh gốc một lần. Nếu audit-read đã bắt đầu hoặc kết quả chưa rõ thì không tự gửi lại.\n'

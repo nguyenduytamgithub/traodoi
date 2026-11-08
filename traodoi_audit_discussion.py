@@ -39,7 +39,7 @@ def emit(core,args,task):
     print(core._audit_powershell_guidance(),end='')
     print('Thảo luận chỉ đọc: ghi KẾT QUẢ, BẰNG CHỨNG, CÒN VƯỚNG có nội dung; '
           'SUBMISSION_FILE là JSON {"attach": [đường dẫn log/tệp bằng chứng]}. '
-          'Dùng nguyên CHECK_COMMAND trước COMMAND. CHECK_COMMAND chỉ kiểm đầu vào, không lưu; '
+          'Dùng nguyên cặp lệnh CHECK rồi lệnh nộp của transport đã chọn. CHECK_COMMAND chỉ kiểm đầu vào, không lưu; '
           'nếu chỉ lỗi nội dung/định dạng tệp và nhiệm vụ/bản đã khóa còn đúng, '
           'được sửa tệp và chạy lại CHECK_COMMAND của đúng đợt này; việc kiểm lại không phải nộp báo cáo lần nữa. '
           'Không đổi lệnh/snapshot/decision/cycle/round/artifact. Sau CHECK đạt, COMMAND nộp chỉ một lần; '
