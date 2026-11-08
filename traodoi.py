@@ -2974,6 +2974,28 @@ def _hook_error_fields(exc):
                 winerror=getattr(exc, "winerror", None), stack=stack)
 
 
+_AUDIT_RECIPIENT_NOTICE = {
+    "recipient": ("Phiên này là phiên phụ rà độc lập của dự án. TraoDoi không gắn phiên này làm "
+                  "phiên nhận tin chính và không hiển thị lịch sử kênh. Chỉ dùng lệnh audit-read/"
+                  "báo cáo được sinh riêng cho phiên phụ; không join/bind."),
+    "invalid": ("TraoDoi không xác minh được định danh phiên phụ rà vì dữ liệu audit hỏng; "
+                "không đổi phiên nhận tin và không hiển thị lịch sử kênh. Không tự thêm --bind."),
+}
+
+
+def _audit_recipient_state(paths, project, session):
+    """'recipient' for an audit SID, 'invalid' if identity is unreadable, else None.
+
+    Recognition only, through join's existing read-only route: grants no input.
+    """
+    from traodoi_audit_dispatch import AuditDispatcher
+    try:
+        routed = AuditDispatcher(paths, core=sys.modules[__name__]).route(project, "claude", session)
+    except (InvalidStateError, ValueError, KeyError, TypeError, OSError):
+        return "invalid"
+    return "recipient" if routed else None
+
+
 def cmd_hook(args):
     identity = {}
     prompt_guard = ExitStack()
@@ -3056,6 +3078,21 @@ def cmd_hook(args):
             project = resolved
             identity["project"] = project
             trace("project_resolved", hook_cwd=original)
+        if direct_prompt:
+            # A current, issued or retired audit recipient never becomes the
+            # primary, even on a verified human turn (incident 2026-11-08 21:14):
+            # no bind, owner activity or ordinary channel preview. Unreadable
+            # audit identity fails closed, like join's route.
+            recipient = _audit_recipient_state(paths, project, session)
+            if recipient:
+                trace("audit_recipient", state=recipient)
+                if event != "Stop":
+                    print(json.dumps({"hookSpecificOutput": {"hookEventName": event,
+                        "additionalContext": _AUDIT_RECIPIENT_NOTICE[recipient]}}, ensure_ascii=False))
+                    return finish("audit_recipient")
+                # A deferred human Stop continues as this auditor's ordinary
+                # unbound Stop below, so its scoped audit wake keeps working.
+                deferred = False
         if event == "UserPromptSubmit" or deferred:
             if not deferred and (not isinstance(prompt, str) or not prompt.strip()):
                 return finish("empty_prompt")
