@@ -36,6 +36,7 @@ class NativePowerShellMixin:
         self.assertEqual(task['role'],fields['TRAODOI_AUDIT_ROLE'])
         for key,value in fields.items():
             if key.endswith('_POWERSHELL_COMMAND'):
+                self.assertLess(list(fields).index(key),list(fields).index(key.replace('_POWERSHELL_COMMAND','_COMMAND')))
                 self.matching_transport(fields[key.replace('_POWERSHELL_COMMAND','_COMMAND')],value)
         return fields
 

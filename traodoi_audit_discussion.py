@@ -14,6 +14,7 @@ def _files(core,thread,task,operation,choice):
 
 
 def emit(core,args,task):
+    print(core._audit_powershell_guidance(),end='')
     options=(('findings',value,'TRAODOI_AUDIT_FINDINGS_'+value.upper())
         for value in ('clean','issues','needs_user')) if task['role']=='first' else (
         ('proposal','proposal','TRAODOI_AUDIT_PROPOSAL'),
@@ -31,12 +32,11 @@ def emit(core,args,task):
             '--task-key',task['task_key'],'--operation',operation,'--choice',choice,
             '--file',body,'--submission-file',submission]
         if operation=='proposal':words+=['--candidate-file',candidate]
-        print(prefix+'_COMMAND='+core._shell_command(words))
-        print(prefix+'_CHECK_COMMAND='+core._shell_command([*words,'--check']))
         for check,label in ((False,'_POWERSHELL_COMMAND'),(True,'_CHECK_POWERSHELL_COMMAND')):
             native=core._powershell_command([*words,*(['--check'] if check else [])])
             if native:print(prefix+label+'='+native)
-    print(core._audit_powershell_guidance(),end='')
+        print(prefix+'_COMMAND='+core._shell_command(words))
+        print(prefix+'_CHECK_COMMAND='+core._shell_command([*words,'--check']))
     print('Thảo luận chỉ đọc: ghi KẾT QUẢ, BẰNG CHỨNG, CÒN VƯỚNG có nội dung; '
           'SUBMISSION_FILE là JSON {"attach": [đường dẫn log/tệp bằng chứng]}. '
           'Dùng nguyên cặp lệnh CHECK rồi lệnh nộp của transport đã chọn. CHECK_COMMAND chỉ kiểm đầu vào, không lưu; '

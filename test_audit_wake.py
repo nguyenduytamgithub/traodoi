@@ -31,6 +31,9 @@ class AuditWakeTests(unittest.TestCase):
                 fields['TRAODOI_AUDIT_READ_POWERSHELL_COMMAND'])
             self.assertIn('không Get-Content/Invoke-Expression',instructions)
             self.assertNotIn('Lấy nguyên dòng TRAODOI_AUDIT_READ_COMMAND',instructions)
+            self.assertIn('TRAODOI_AUDIT_READ_POWERSHELL_COMMAND',instructions.splitlines()[1])
+            self.assertLess(instructions.index('TRAODOI_AUDIT_READ_POWERSHELL_COMMAND='),
+                instructions.index('TRAODOI_AUDIT_READ_COMMAND='))
         self.assertIn('không gõ lại',instructions)
         self.assertIn('chưa gọi audit-read',instructions)
         self.assertNotIn('TRAODOI_DECISION=',instructions)

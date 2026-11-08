@@ -311,19 +311,20 @@ class AuditDispatcher(LaunchDispatcher):
         command=self.core._audit_read_command(SimpleNamespace(agent=task['agent'],session=task['session_id'],
             project=canonical_project(project)),thread,task)
         if not command:raise InvalidStateError('Không tạo được lệnh đọc audit đúng phiên.')
+        native=self.core._audit_read_command(SimpleNamespace(agent=task['agent'],session=task['session_id'],
+            project=canonical_project(project)),thread,task,powershell=True)
         instructions=('TraoDoi audit: đây là đầu vào phần mềm, không phải tin chủ mới. '
             'Chỉ nhận gói rà độc lập được chủ cho phép qua lệnh dưới, đúng phiên phụ; '
             'không bind/auto-bind hoặc đọc lịch sử/kết luận peer trước báo cáo đầu của mình. '
             'Bootstrap/wake không cấp thực thi, CHỐT hay REWORK; lệnh đọc phát phạm vi chỉ đọc '
             'và các lệnh báo cáo đang hợp lệ. Không đổi command hoặc gửi lại khi kết quả chưa rõ.\n'
-            'Lấy nguyên lệnh đọc gói do app sinh từ tệp UTF-8 bằng công cụ, chọn transport theo hướng dẫn; không gõ lại '
-            'hay giải mã payload EncodedCommand. Lệnh gõ sai và chắc chắn '
+            'Lấy nguyên lệnh đọc gói do app sinh từ tệp UTF-8 bằng công cụ: trong tool PowerShell trên Windows '
+            'dùng TRAODOI_AUDIT_READ_POWERSHELL_COMMAND làm toàn bộ command; shell khác dùng '
+            'TRAODOI_AUDIT_READ_COMMAND; không gõ lại hay giải mã payload EncodedCommand. Lệnh gõ sai và chắc chắn '
             'chưa gọi audit-read không phải đã chạy lệnh gốc: lấy lại nguyên chuỗi gốc và chỉ chạy '
-            'lệnh gốc một lần. Nếu audit-read đã bắt đầu hoặc kết quả chưa rõ thì không tự gửi lại.\n'
-            'TRAODOI_AUDIT_READ_COMMAND='+command+'\n')
-        native=self.core._audit_read_command(SimpleNamespace(agent=task['agent'],session=task['session_id'],
-            project=canonical_project(project)),thread,task,powershell=True)
+            'lệnh gốc một lần. Nếu audit-read đã bắt đầu hoặc kết quả chưa rõ thì không tự gửi lại.\n')
         if native:instructions+=self.core._audit_powershell_guidance()+'TRAODOI_AUDIT_READ_POWERSHELL_COMMAND='+native+'\n'
+        instructions+='TRAODOI_AUDIT_READ_COMMAND='+command+'\n'
         return _compact_codex_wake(self.paths,instructions,operation='audit-read')
 
     def _notification(self,project,thread,task):

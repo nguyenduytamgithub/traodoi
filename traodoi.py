@@ -2438,6 +2438,7 @@ def cmd_audit_read(args,*,writer=None):
 
 
 def _audit_review_output(args,task,artifacts,snapshot):
+    print(_audit_powershell_guidance(),end='')
     print(f"TRAODOI_REVIEW_PENDING={args.thread}:{task['origin']['owner_index']}")
     print('TRAODOI_REVIEW_ARTIFACT_DIGEST='+snapshot)
     print('TRAODOI_REVIEW_ARTIFACTS='+json.dumps(artifacts,ensure_ascii=False))
@@ -2453,11 +2454,10 @@ def _audit_review_output(args,task,artifacts,snapshot):
             command=_assigned_report_command(args,args.thread,task['origin']['owner_index'],status,
                 **options,evidence=True,artifact_snapshot=snapshot,check_only=check)
             if not command:raise SystemExit('Không tạo được lệnh audit đúng phiên; chưa giao gói.')
-            print(prefix+label+'='+command)
             native=_assigned_report_command(args,args.thread,task['origin']['owner_index'],status,
                 **options,evidence=True,artifact_snapshot=snapshot,check_only=check,powershell=True)
             if native:print(prefix+label.replace('_COMMAND','_POWERSHELL_COMMAND')+'='+native)
-    print(_audit_powershell_guidance(),end='')
+            print(prefix+label+'='+command)
     print('Ghi đủ KẾT QUẢ, BẰNG CHỨNG, CÒN VƯỚNG, TỰ KIỂM, PHẢN VÍ DỤ, CHƯA CHỨNG MINH. '
           'Tự kiểm đúng bản/mức bàn giao, gắn log thật; không thay runtime/cài đặt bằng unit/source. '
           'Dùng nguyên cặp lệnh CHECK rồi lệnh nộp của transport đã chọn. CHECK_COMMAND chỉ kiểm đầu vào, không lưu; '
@@ -2843,10 +2843,10 @@ def cmd_join(args):
             task=routed['task']
             command=_audit_read_command(args,routed['thread'],task) if task else None
             if command:
-                output+='TRAODOI_AUDIT_READ_COMMAND='+command+'\n'
+                output+=_audit_powershell_guidance()
                 native=_audit_read_command(args,routed['thread'],task,powershell=True)
                 if native:output+='TRAODOI_AUDIT_READ_POWERSHELL_COMMAND='+native+'\n'
-                output+=_audit_powershell_guidance()
+                output+='TRAODOI_AUDIT_READ_COMMAND='+command+'\n'
                 output+=(
                     'Phiên phụ rà độc lập: chạy nguyên lệnh đọc gói một lần; không đọc lịch sử kênh, '
                     'không bind/auto-bind. Chỉ lệnh đọc gói phát phạm vi kiểm và lệnh báo cáo hiện hành.\n')
