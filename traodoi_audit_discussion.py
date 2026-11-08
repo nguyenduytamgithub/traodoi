@@ -13,8 +13,9 @@ def _files(core,thread,task,operation,choice):
     return str(body),str(body)+'.json',str(body)+'.candidate.json'
 
 
-def emit(core,args,task):
+def emit(core,args,task,*,package=None):
     print(core._audit_powershell_guidance(),end='')
+    fallback=[]
     options=(('findings',value,'TRAODOI_AUDIT_FINDINGS_'+value.upper())
         for value in ('clean','issues','needs_user')) if task['role']=='first' else (
         ('proposal','proposal','TRAODOI_AUDIT_PROPOSAL'),
@@ -35,8 +36,11 @@ def emit(core,args,task):
         for check,label in ((False,'_POWERSHELL_COMMAND'),(True,'_CHECK_POWERSHELL_COMMAND')):
             native=core._powershell_command([*words,*(['--check'] if check else [])])
             if native:print(prefix+label+'='+native)
-        print(prefix+'_COMMAND='+core._shell_command(words))
-        print(prefix+'_CHECK_COMMAND='+core._shell_command([*words,'--check']))
+        fallback.append(prefix+'_COMMAND='+core._shell_command(words))
+        fallback.append(prefix+'_CHECK_COMMAND='+core._shell_command([*words,'--check']))
+    # Long locked package after every file/PowerShell command (head+tail truncation keeps them).
+    if package:package()
+    for line in fallback:print(line)
     print('Thảo luận chỉ đọc: ghi KẾT QUẢ, BẰNG CHỨNG, CÒN VƯỚNG có nội dung; '
           'SUBMISSION_FILE là JSON {"attach": [đường dẫn log/tệp bằng chứng]}. '
           'Dùng nguyên cặp lệnh CHECK rồi lệnh nộp của transport đã chọn. CHECK_COMMAND chỉ kiểm đầu vào, không lưu; '
