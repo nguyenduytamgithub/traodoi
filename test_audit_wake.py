@@ -180,3 +180,30 @@ class AuditWakeTests(unittest.TestCase):
             self.dispatch.collect(self.project,self.dispatch.manager.read(self.project)['request_id'])
         from traodoi_audit import audit_state
         self.assertEqual(0,audit_state(self.events(),'review')['audit_round'])
+
+    def _cross_launcher_private_read(self,writer_name,reader_name):
+        """A real persisted notification must survive the packaged GUI/CLI boundary."""
+        self.ready()
+        with patch.object(core.sys,'argv',[str(self.home/'runtime'/writer_name)]):
+            wake=self.dispatch.take_wake(self.project,'claude','audit-claude-1')
+        notification=next((self.home/'audit_receipts').glob('*.notify.json'))
+        before=notification.read_bytes()
+        row=json.loads(self.native_path.read_text(encoding='utf-8'))
+        row.update(origin=dict(kind='task-notification',producer='session-task'),promptSource='system',
+            turnOrigin='task_notification',queueSkipAttachments=True)
+        row['message']['content']=('<task-notification>\n<summary>Stop hook feedback</summary>\n'
+            '</task-notification>\n<system-reminder>\nStop hook blocking error from command "Stop": '
+            +wake.bubble+'\r\n\n</system-reminder>')
+        with self.native_path.open('a',encoding='utf-8') as stream:stream.write(json.dumps(row)+'\n')
+        with patch.object(core.sys,'argv',[str(self.home/'runtime'/reader_name)]):
+            self.read_notified('claude','audit-claude-1')
+            self.assertIsNone(self.dispatch.take_wake(self.project,'claude','audit-claude-1'))
+        self.assertEqual(before,notification.read_bytes())
+        self.assertEqual(1,len(list((self.home/'audit_receipts').glob('*.read.json'))))
+        self.assertEqual(self.before,(self.paths.app_file(self.project).read_bytes(),self.paths.bindings_file.read_bytes()))
+
+    def test_gui_notification_can_be_collected_and_privately_read_by_cli(self):
+        self._cross_launcher_private_read('TraoDoi-GUI.exe','TraoDoi.exe')
+
+    def test_cli_notification_can_be_collected_and_privately_read_by_gui(self):
+        self._cross_launcher_private_read('TraoDoi.exe','TraoDoi-GUI.exe')

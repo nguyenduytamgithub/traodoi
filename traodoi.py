@@ -2335,7 +2335,12 @@ def _audit_read_command(args,thread_id,task):
     if (task.get('agent')!=args.agent or task.get('session_id')!=getattr(args,'session',None)
             or task.get('origin',{}).get('kind') not in ('review','discussion') or not getattr(args,'project',None)):
         return None
-    return _shell_command([*_reply_command_prefix(args),'--home',BUS,'audit-read',thread_id,
+    prefix=_reply_command_prefix(args)
+    # GUI and CLI share audit receipts; their frozen wake must use the same
+    # packaged CLI entry point regardless of which process generated it.
+    if len(prefix)==1 and Path(prefix[0]).name.casefold() in ('traodoi.exe','traodoi-gui.exe'):
+        prefix=[str(Path(prefix[0]).with_name('TraoDoi.exe'))]
+    return _shell_command([*prefix,'--home',BUS,'audit-read',thread_id,
         '--as',args.agent,'--project',args.project,'--scope',task['origin']['kind'],'--session',task['session_id'],
         '--task-key',task['task_key']])
 
