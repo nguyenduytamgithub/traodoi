@@ -1,5 +1,5 @@
 """Per-task audit wakes reuse the exclusive listener, never ordinary cursors."""
-import argparse,io,json,re,unittest
+import argparse,base64,io,json,os,re,unittest
 from pathlib import Path
 from unittest.mock import patch
 import test_audit_dispatch as fixtures
@@ -25,6 +25,11 @@ class AuditWakeTests(unittest.TestCase):
         path=Path(json.loads(re.search(r'(".*")',wake.bubble)[1]))
         instructions=path.read_text(encoding='utf-8')
         self.assertIn('TRAODOI_AUDIT_READ_COMMAND=',instructions)
+        if os.name=='nt':
+            fields=dict(line.split('=',1) for line in instructions.splitlines() if line.startswith('TRAODOI_'))
+            self.assertEqual(base64.b64decode(fields['TRAODOI_AUDIT_READ_COMMAND'].rsplit(' ',1)[-1]).decode('utf-16le'),
+                fields['TRAODOI_AUDIT_READ_POWERSHELL_COMMAND'])
+            self.assertIn('không Get-Content/Invoke-Expression',instructions)
         self.assertIn('không gõ lại',instructions)
         self.assertIn('chưa gọi audit-read',instructions)
         self.assertNotIn('TRAODOI_DECISION=',instructions)

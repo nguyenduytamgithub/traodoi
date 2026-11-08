@@ -33,6 +33,10 @@ def emit(core,args,task):
         if operation=='proposal':words+=['--candidate-file',candidate]
         print(prefix+'_COMMAND='+core._shell_command(words))
         print(prefix+'_CHECK_COMMAND='+core._shell_command([*words,'--check']))
+        for check,label in ((False,'_POWERSHELL_COMMAND'),(True,'_CHECK_POWERSHELL_COMMAND')):
+            native=core._powershell_command([*words,*(['--check'] if check else [])])
+            if native:print(prefix+label+'='+native)
+    print(core._audit_powershell_guidance(),end='')
     print('Thảo luận chỉ đọc: ghi KẾT QUẢ, BẰNG CHỨNG, CÒN VƯỚNG có nội dung; '
           'SUBMISSION_FILE là JSON {"attach": [đường dẫn log/tệp bằng chứng]}. '
           'Dùng nguyên CHECK_COMMAND trước COMMAND. CHECK_COMMAND chỉ kiểm đầu vào, không lưu; '

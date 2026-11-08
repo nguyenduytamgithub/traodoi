@@ -321,6 +321,9 @@ class AuditDispatcher(LaunchDispatcher):
             'chưa gọi audit-read không phải đã chạy lệnh gốc: lấy lại nguyên chuỗi gốc và chỉ chạy '
             'lệnh gốc một lần. Nếu audit-read đã bắt đầu hoặc kết quả chưa rõ thì không tự gửi lại.\n'
             'TRAODOI_AUDIT_READ_COMMAND='+command+'\n')
+        native=self.core._audit_read_command(SimpleNamespace(agent=task['agent'],session=task['session_id'],
+            project=canonical_project(project)),thread,task,powershell=True)
+        if native:instructions+=self.core._audit_powershell_guidance()+'TRAODOI_AUDIT_READ_POWERSHELL_COMMAND='+native+'\n'
         return _compact_codex_wake(self.paths,instructions,operation='audit-read')
 
     def _notification(self,project,thread,task):

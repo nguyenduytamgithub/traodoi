@@ -2270,24 +2270,41 @@ def _reply_command_prefix(args):
     return [str(part) for part in prefix]
 
 
+def _powershell_command(parts):
+    """Render an original native PowerShell action from printable argv only."""
+    parts = [str(part) for part in parts]
+    if os.name != "nt" or not all(part.isprintable() for part in parts):
+        return None
+    def literal(part):
+        if re.fullmatch(r"[A-Za-z0-9_./:\\-]+", part):
+            return part
+        return "'" + part.replace("'", "''") + "'"
+    # A pipeline waits for GUI-subsystem native programs too and sets LASTEXITCODE.
+    return ("$ErrorActionPreference = 'Stop'; "
+            "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
+            "& " + " ".join(literal(part) for part in parts) + " | Out-Host; exit $LASTEXITCODE")
+
+
 def _shell_command(parts):
     """Render shell source containing arguments only, never a message body."""
     parts = [str(part) for part in parts]
     if not all(part.isprintable() for part in parts):
         return None
     if os.name == "nt":
-        def literal(part):
-            if re.fullmatch(r"[A-Za-z0-9_./:\\-]+", part):
-                return part
-            return "'" + part.replace("'", "''") + "'"
-        script = ("$ErrorActionPreference = 'Stop'; "
-                  "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
-                  # A pipeline waits for GUI-subsystem native programs too and
-                  # sets LASTEXITCODE; bare invocation can report their failure as 0.
-                  "& " + " ".join(literal(part) for part in parts) + " | Out-Host; exit $LASTEXITCODE")
+        script = _powershell_command(parts)
         encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
         return "powershell.exe -NoProfile -NonInteractive -EncodedCommand " + encoded
     return shlex.join(parts)
+
+
+def _audit_powershell_guidance():
+    return ('Trong tool PowerShell trên Windows, ưu tiên lệnh gốc *_POWERSHELL_COMMAND do app sinh '
+            '(CHECK dùng *_CHECK_POWERSHELL_COMMAND), cùng FILE/SUBMISSION_FILE đã in. '
+            'Chạy nguyên dòng rõ trực tiếp làm toàn bộ command của tool; không Get-Content/Invoke-Expression, '
+            'ScriptBlock hay giải mã/dựng lại launcher. Shell khác dùng nguyên *_COMMAND mã hóa hiện có. '
+            'Chỉ chọn một transport cho mỗi thao tác, không chạy cả hai. Lệnh rõ giữ cùng khóa/snapshot/quyền; '
+            'không cấp quyền mới. Nếu bộ duyệt từ chối thì ghi nguyên kết quả và dừng phần bị chặn, '
+            'không đổi permission/Trust hoặc thử transport còn lại để né chặn.\n') if os.name == 'nt' else ''
 
 
 def _body_file(thread_id, agent, purpose, position, status="", *, session=None):
@@ -2308,11 +2325,12 @@ def _report_file(thread_id, agent, decision_index, status, *, review=False, cycl
     return _body_file(thread_id, agent, purpose, decision_index, status, session=session)
 
 
-def _assigned_report_command(args, thread_id, decision_index, status, *, review=False, cycle=None, verdict=None, evidence=False, artifact_snapshot=None, check_only=False,audit=None):
+def _assigned_report_command(args, thread_id, decision_index, status, *, review=False, cycle=None, verdict=None, evidence=False, artifact_snapshot=None, check_only=False,audit=None,powershell=False):
     if audit is not None and (audit.get('agent')!=args.agent
             or audit.get('session_id')!=getattr(args,'session',None)):
         return None
-    return _shell_command([
+    if powershell and audit is None:return None
+    return (_powershell_command if powershell else _shell_command)([
         *_reply_command_prefix(args),
         "--home", BUS, "report", thread_id, "--from", args.agent,
         "--decision-index", str(decision_index), "--status", status,
@@ -2331,7 +2349,7 @@ def _assigned_report_command(args, thread_id, decision_index, status, *, review=
     ])
 
 
-def _audit_read_command(args,thread_id,task):
+def _audit_read_command(args,thread_id,task,*,powershell=False):
     if (task.get('agent')!=args.agent or task.get('session_id')!=getattr(args,'session',None)
             or task.get('origin',{}).get('kind') not in ('review','discussion') or not getattr(args,'project',None)):
         return None
@@ -2340,7 +2358,7 @@ def _audit_read_command(args,thread_id,task):
     # packaged CLI entry point regardless of which process generated it.
     if len(prefix)==1 and Path(prefix[0]).name.casefold() in ('traodoi.exe','traodoi-gui.exe'):
         prefix=[str(Path(prefix[0]).with_name('TraoDoi.exe'))]
-    return _shell_command([*prefix,'--home',BUS,'audit-read',thread_id,
+    return (_powershell_command if powershell else _shell_command)([*prefix,'--home',BUS,'audit-read',thread_id,
         '--as',args.agent,'--project',args.project,'--scope',task['origin']['kind'],'--session',task['session_id'],
         '--task-key',task['task_key']])
 
@@ -2436,6 +2454,10 @@ def _audit_review_output(args,task,artifacts,snapshot):
                 **options,evidence=True,artifact_snapshot=snapshot,check_only=check)
             if not command:raise SystemExit('Không tạo được lệnh audit đúng phiên; chưa giao gói.')
             print(prefix+label+'='+command)
+            native=_assigned_report_command(args,args.thread,task['origin']['owner_index'],status,
+                **options,evidence=True,artifact_snapshot=snapshot,check_only=check,powershell=True)
+            if native:print(prefix+label.replace('_COMMAND','_POWERSHELL_COMMAND')+'='+native)
+    print(_audit_powershell_guidance(),end='')
     print('Ghi đủ KẾT QUẢ, BẰNG CHỨNG, CÒN VƯỚNG, TỰ KIỂM, PHẢN VÍ DỤ, CHƯA CHỨNG MINH. '
           'Tự kiểm đúng bản/mức bàn giao, gắn log thật; không thay runtime/cài đặt bằng unit/source. '
           'Dùng nguyên CHECK_COMMAND trước COMMAND. CHECK_COMMAND chỉ kiểm đầu vào, không lưu; '
@@ -2821,7 +2843,11 @@ def cmd_join(args):
             task=routed['task']
             command=_audit_read_command(args,routed['thread'],task) if task else None
             if command:
-                output+=('TRAODOI_AUDIT_READ_COMMAND='+command+'\n'
+                output+='TRAODOI_AUDIT_READ_COMMAND='+command+'\n'
+                native=_audit_read_command(args,routed['thread'],task,powershell=True)
+                if native:output+='TRAODOI_AUDIT_READ_POWERSHELL_COMMAND='+native+'\n'
+                output+=_audit_powershell_guidance()
+                output+=(
                     'Phiên phụ rà độc lập: chạy nguyên lệnh đọc gói một lần; không đọc lịch sử kênh, '
                     'không bind/auto-bind. Chỉ lệnh đọc gói phát phạm vi kiểm và lệnh báo cáo hiện hành.\n')
             else:output+='Chưa có gói rà mới cho phiên phụ này; không chuyển sang lịch sử/kết luận của phiên chính.\n'
