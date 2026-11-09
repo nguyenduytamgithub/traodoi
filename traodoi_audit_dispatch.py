@@ -140,8 +140,15 @@ class AuditDispatcher(LaunchDispatcher):
             if existing and _digest(existing)!=_digest(descriptor):
                 raise InvalidStateError('Bản chuẩn bị audit cùng định danh đã đổi; không ghi đè.')
             if not existing:write_mapping_atomic(path,descriptor)
+            from traodoi_audit import autostart_grant
             return self.manager.prepare(project,request_id,thread,list(state['participants']),
-                owner_action_hash=_digest(descriptor),purpose='audit',audit_scope=scope)
+                owner_action_hash=_digest(descriptor),purpose='audit',audit_scope=scope,
+                grant=autostart_grant(events,kind,_read_app(self.paths,project)))
+
+    @staticmethod
+    def request_grant(record):
+        """The auto-Start grant snapshot taken when this request was prepared, or None."""
+        return record.get('grant') if record else None
 
     @staticmethod
     def _reopen_nonce(events,scope,nonce=None):

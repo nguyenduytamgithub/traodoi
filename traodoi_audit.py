@@ -48,6 +48,38 @@ def _origin(state,event):
                 for key,expected in state['origin'].items()))
 
 
+def _owner_of(events,origin):
+    index=0
+    for event in events:
+        if event.get('kind') in ('message','decision'):
+            index+=1
+            if index==origin['owner_index']:
+                return event if event.get('owner_action_id')==origin['owner_action_id'] else None
+    return None
+
+
+def autostart_grant(events,kind,app):
+    """SPEC V6.5 A: the owner's auto-Start grant for the current scope, or None (manual).
+
+    The scope is the work (this thread), the origin and the primary pair confirmed with
+    it; it is not tied to a cycle. Stop, close/terminal, a new origin, the owner's off
+    switch or a changed primary pair revoke it; a same-SID binding refresh keeps it.
+    Peer text, autonomy or wakes can never create it.
+    """
+    state=audit_state(events,kind)
+    if not state or state['audit_stopped'] or state['phase'] in _TERMINAL:return None
+    owner=_owner_of(events,state['origin'])
+    if not owner or owner.get('from')!='user' or owner.get('auto_start') is not True:return None
+    pair=owner.get('auto_start_pair')
+    if (not isinstance(pair,dict) or set(pair)!={'claude_session','codex_session'} or not isinstance(app,dict)
+            or any(app.get(key)!=value for key,value in pair.items())):
+        return None
+    if any(event.get('kind')=='audit_autostart' and event.get('from')=='user' and event.get('on') is False
+            and _origin(state,event) for event in events):
+        return None
+    return dict(origin=copy.deepcopy(state['origin']),pair=dict(pair))
+
+
 def _new(event,index,kind,closed):
     try:level=normalize_level(event.get('audit_level',1))
     except ValueError:return None
@@ -290,8 +322,11 @@ def audit_state(events,kind):
                 if _exchange(state):
                     # A new candidate ends this exchange: earlier answers are kept as log only.
                     _log_confirmations(state)
+                    # SPEC V6.5 H: keep each proposal readable (content and argument), not a digest only.
                     state['exchange_log'].append(dict(kind='audit_candidate',proposed_by=event.get('proposed_by'),
-                        candidate_digest=event['candidate_digest'],exchange_revision=state['exchange_revision']))
+                        candidate_digest=event['candidate_digest'],exchange_revision=state['exchange_revision'],
+                        package=copy.deepcopy(package),text=event.get('text',''),
+                        attachments=copy.deepcopy(event.get('attachments',[]))))
                     state['exchange_revision']+=1
                 state.update(candidate=copy.deepcopy(package),candidate_digest=event['candidate_digest'],confirmations={},trigger=event)
     return state

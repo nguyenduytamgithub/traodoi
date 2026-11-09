@@ -158,7 +158,7 @@ class LaunchManager:
             return self._read(project, request_id)
 
     def prepare(self, project, request_id, work_id, agents, *, owner_action_hash,
-                now=None, timeout=600,purpose='new',audit_scope=None):
+                now=None, timeout=600,purpose='new',audit_scope=None,grant=None):
         _identifier(request_id)
         _identifier(work_id)
         if (not isinstance(agents, (list, tuple)) or not agents
@@ -201,6 +201,9 @@ class LaunchManager:
                 agents={agent: dict(attempt_id=secrets.token_hex(16), status='pending',
                     session=None, attempts=[]) for agent in agents})
             if purpose=='audit':record.update(purpose='audit',audit_scope=copy.deepcopy(audit_scope))
+            if grant is not None:
+                # SPEC V6.5 A: the grant in force when this request was prepared.
+                record['grant']=copy.deepcopy(grant)
             write_mapping_atomic(path, record)
             write_mapping_atomic(self._active_file(project), {'request_id': request_id})
             return record

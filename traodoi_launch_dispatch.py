@@ -200,7 +200,8 @@ class LaunchDispatcher:
                 item['dispatch']['card_title'] = card['title']
             # Durable claim precedes any external tool/send. A crash cannot re-offer.
             self.manager._save(project, record)
-            return {'identity':identity, **files, **({'card':card} if card else {})}
+            return {'identity':identity, **files, **({'card':card} if card else {}),
+                'auto_start':bool(record.get('grant'))}
 
     @staticmethod
     def _card_title(attempt_id):
@@ -334,7 +335,9 @@ class LaunchDispatcher:
                 expected = self._identity(record, agent, item['attempt_id'])
                 if isinstance(ready.get('project'),str):
                     ready['project'] = canonical_project(ready['project'])
-                wrong = self._ready_mismatch(ready,expected,dispatch) if ready else []
+                # Only a missing file means "still waiting"; an existing {} names its missing keys.
+                present = bool(ready) or Path(dispatch['ready_file']).exists()
+                wrong = self._ready_mismatch(ready,expected,dispatch) if present else []
                 if not ready or wrong:
                     if wrong:
                         self._note_rejection(project,record,dispatch,kind='envelope',keys=wrong)

@@ -142,6 +142,34 @@ class StopReminderTests(unittest.TestCase):
         self.read_all()
         self.assertNotIn('CHƯA ĐƯỢC AGENT', bridge.listener_status(self.paths, 'claude', self.home))
 
+    def test_two_concurrent_stops_on_one_snapshot_remind_once(self):
+        # Codex early review P2: check-and-persist of the flag must be one transaction.
+        import threading
+        import time
+        self.assertEqual(2, self.hook(active=False)[0])
+        entered, release = threading.Event(), threading.Event()
+        original = traodoi.write_mapping_atomic
+        def slow(path, value):
+            if 'claude_reminders' in str(path) and not entered.is_set():
+                entered.set()
+                release.wait(3)
+            return original(path, value)
+        results = []
+        def call():
+            results.append(traodoi._stop_reminder(self.paths, str(self.home), 'session', 'work', True, 1))
+        with patch.object(traodoi, 'write_mapping_atomic', side_effect=slow):
+            first = threading.Thread(target=call)
+            first.start()
+            self.assertTrue(entered.wait(3))
+            second = threading.Thread(target=call)
+            second.start()
+            time.sleep(0.3)
+            self.assertTrue(second.is_alive())  # Waits for the first check-and-persist.
+            release.set()
+            first.join(5)
+            second.join(5)
+        self.assertEqual([True, False], results)
+
     def test_error_branch_is_neutral(self):
         with patch.object(traodoi, 'wait_for_unread', side_effect=RuntimeError('fixture')):
             result, error = self.hook(active=False)

@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 import re
 import secrets
+import sys
 from types import SimpleNamespace
 
 from traodoi_bridge import canonical_project, read_mapping, write_mapping_atomic, InvalidStateError
@@ -20,7 +21,7 @@ PLANS = ('Codex', 'Claude', 'Kết hợp cả hai', 'Tôi tự quyết')
 ASSIGNEES = {'Codex': 'codex', 'Claude': 'claude', 'Cả hai': 'both',
              'Chưa giao - chỉ ghi nhận': 'none'}
 ACTIONS = frozenset(('chat', 'discussion', 'decision', 'new', 'close', 'reopen', 'allow', 'extend', 'autonomy','audit_stop',
-    'audit_reopen'))
+    'audit_reopen', 'audit_autostart'))
 _STAMP = ContextVar('traodoi_owner_action', default=None)
 
 
@@ -85,7 +86,7 @@ class OwnerActions:
 
     def prepare(self, project, thread, action, *, body='', plan='Codex', assignee='Codex',
                 on=True, discussion=False, action_id=None, attachments=None, launch_mode='current',
-                launch_source='local',audit_level=1,audit_scope=None):
+                launch_source='local',audit_level=1,audit_scope=None,auto_start=None):
         if action not in ACTIONS:
             raise ValueError('Thao tác không được hỗ trợ.')
         if launch_mode not in ('current', 'claude', 'codex', 'both'):
@@ -150,6 +151,17 @@ class OwnerActions:
             if not audit or audit['phase'] in ('cancelled','stopped','complete') or audit['audit_stopped']:
                 raise ValueError('Không có audit đang chạy trong phạm vi này.')
             req['payload']={'scope':audit_scope,'origin':audit['origin']}
+        elif action == 'audit_autostart':
+            # SPEC V6.5 A: the owner turns the auto-Start grant off for the running scope.
+            from traodoi_audit import audit_state
+            if audit_scope not in ('discussion','review') or on is not False:
+                raise ValueError('Chỉ tắt được quyền tự Start của audit Thảo luận hoặc CHỐT đang chạy.')
+            audit=audit_state(state['events'],audit_scope)
+            if (not audit or audit['audit_stopped'] or audit['phase'] in
+                    ('cancelled','stopped','complete','exhausted','needs_user','artifact_changed')):
+                raise ValueError('Không có audit đang chạy trong phạm vi này.')
+            req['payload']={'scope':audit_scope,'origin':audit['origin'],'on':False}
+            req['requires_confirmation']=True
         elif action == 'audit_reopen':
             # SPEC V6.5 C1: one owner step, checked against the current expired request.
             if audit_scope not in ('discussion','review'):
@@ -165,6 +177,11 @@ class OwnerActions:
                 # SPEC V6.5 H: new deep Discussions run each round as an exchange until agreement.
                 from traodoi_audit import EXCHANGE_POLICY
                 req['payload']['discussion_policy']=EXCHANGE_POLICY
+            if sys.platform=='win32':
+                # SPEC V6.5 A: new operations default to ON; the flag is in the fingerprint.
+                if auto_start is not None and type(auto_start) is not bool:
+                    raise ValueError('Lựa chọn tự Start không hợp lệ.')
+                req['payload']['auto_start']=True if auto_start is None else auto_start
         if records:
             req['payload']['attachments'] = records
         if launch_mode != 'current':
@@ -183,6 +200,11 @@ class OwnerActions:
         req['confirmation'] = secrets.token_hex(16)
         req['fingerprint'] = self._fingerprint(req)
         return req
+
+    def _primary_pair(self, project):
+        from traodoi_bridge import RuntimePaths, _read_app
+        app = _read_app(RuntimePaths(Path(self.core.BUS)), project)
+        return {'claude_session': app.get('claude_session'), 'codex_session': app.get('codex_session')}
 
     @staticmethod
     def _fingerprint(req):
@@ -290,6 +312,8 @@ class OwnerActions:
                     and event.get('origin')==req['payload']['origin'])
                 or (action == 'audit_reopen' and kind == 'audit_reopen' and event.get('from')=='user'
                     and event.get('request_id')==req['payload']['request_id'])
+                or (action == 'audit_autostart' and kind == 'audit_autostart' and event.get('from')=='user'
+                    and event.get('origin')==req['payload']['origin'])
                 or (kind == 'meta_update' and (
                     (action == 'close' and event.get('status') == 'closed')
                     or (action == 'reopen' and event.get('status') == 'open')
@@ -373,6 +397,10 @@ class OwnerActions:
                 stamp['audit_level']=req['payload']['audit_level']
             if req['payload'].get('discussion_policy'):
                 stamp['discussion_policy']=req['payload']['discussion_policy']
+            if 'auto_start' in req['payload']:
+                # SPEC V6.5 A: the grant binds to the primary pair at the owner's confirmation.
+                stamp['auto_start']=req['payload']['auto_start']
+                stamp['auto_start_pair']=self._primary_pair(req['project'])
             token = _STAMP.set(stamp)
             try:
                 with redirect_stdout(io.StringIO()):
@@ -415,6 +443,9 @@ class OwnerActions:
         elif action == 'audit_stop':
             args.scope,args.origin=p['scope'],p['origin']
             c.cmd_audit_stop(args)
+        elif action == 'audit_autostart':
+            args.scope,args.origin=p['scope'],p['origin']
+            c.cmd_audit_autostart(args)
         elif action == 'audit_reopen':
             args.scope,args.expected_reopen=p['scope'],{key:value for key,value in p.items() if key!='scope'}
             c.cmd_audit_reopen(args)

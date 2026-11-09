@@ -1,7 +1,7 @@
 """Deep-audit progress on the existing GUI tick; never an authority source."""
 import time
 from types import SimpleNamespace
-from traodoi_audit import audit_state,audit_task,package_digest,_digest
+from traodoi_audit import audit_state,audit_task,autostart_grant,package_digest,_digest
 from traodoi_audit_dispatch import AuditDispatcher
 from traodoi_launch_dispatch import verify_reason_text as _reason_text
 from traodoi_bridge import _app_live,_read_app,_project_state_transaction,canonical_project
@@ -9,8 +9,13 @@ from traodoi_bridge import _app_live,_read_app,_project_state_transaction,canoni
 AUDIT_LEVELS=(('1 · Thường',1),('2 · Hai đợt',2),('3 · Ba đợt',3),('N · Đến khi đạt','N'))
 
 
+AUTO_START_TEXT=('Cho phép TraoDoi tự mở và bấm Start các phiên rà của việc này '
+    '(khi máy rảnh có thể mở đúng chat Claude rồi trả lại màn hình như cũ)')
+
+
 class AuditLevelChoice:
     def __init__(self,parent,scope):
+        import sys
         import tkinter as tk
         from tkinter import ttk
         self.frame=tk.Frame(parent)
@@ -19,9 +24,22 @@ class AuditLevelChoice:
         self.combo=ttk.Combobox(self.frame,name=scope+'_audit_level',textvariable=self.value,
             values=[label for label,_ in AUDIT_LEVELS],state='readonly',width=18)
         self.combo.pack(side='left',padx=(2,6))
+        # SPEC V6.5 A: next to the level selector, only for levels other than 1 and only on Windows.
+        self.windows=sys.platform=='win32'
+        self.auto=tk.BooleanVar(value=True)
+        self.auto_box=tk.Checkbutton(self.frame,text='Tự Start',variable=self.auto)
+        self._tip=AUTO_START_TEXT
+        self.value.trace_add('write',lambda *_:self._show())
+
+    def _show(self):
+        if self.windows and self.level()!=1:self.auto_box.pack(side='left',padx=(0,6))
+        else:self.auto_box.pack_forget()
 
     def level(self):return dict(AUDIT_LEVELS)[self.value.get()]
-    def reset(self):self.value.set(AUDIT_LEVELS[0][0])
+    def auto_start(self):
+        return bool(self.auto.get()) if self.windows and self.level()!=1 else None
+    def reset(self):
+        self.value.set(AUDIT_LEVELS[0][0]);self.auto.set(True)
 
 _PHASES=dict(execution='Chờ thực hiện',preparing='Đang chuẩn bị phiên phụ',
     pending='Đang chuẩn bị phiên phụ',ready='Phiên sẵn sàng; chờ đọc gói',
@@ -59,6 +77,10 @@ def _agent_stage(agent,item):
     if start.get('result')=='invoked' or dispatch.get('session_id'):return 'awaiting_ready',''
     if agent=='claude' and dispatch.get('state') in ('uncertain','created'):
         # Bootstrap contract: a card awaiting Start is reported uncertain with session_id=null.
+        if start.get('result')=='manual':
+            # SPEC V6.5 B: the app could not press it safely; the owner presses Start.
+            return 'awaiting_start',('Chưa tự Start được ('+str(start.get('reason') or 'không rõ')
+                +'); mở đúng chat Claude rồi bấm Start trên thẻ')
         return 'awaiting_start',''
     return 'uncertain',item.get('error') or ''
 
@@ -210,16 +232,25 @@ def audit_snapshot(core,project,events):
                 if problem:status,message='notification_failed',problem
         except (OSError,ValueError,TypeError,KeyError) as error:status,message='blocked',str(error)
         result[kind]=audit_progress(state,status,message)
+        try:
+            from traodoi_bridge import RuntimePaths
+            result[kind]['auto_start']=bool(autostart_grant(events,kind,_read_app(RuntimePaths(Path(core.BUS)),project)))
+        except (OSError,ValueError,TypeError,KeyError):
+            result[kind]['auto_start']=False
     return result
 
 
 class AuditWorkflow:
-    def __init__(self,core,*,parent_notifier=None,recipient_notifier=None):
+    def __init__(self,core,*,parent_notifier=None,recipient_notifier=None,autostart=None):
         from traodoi_bridge import RuntimePaths
         from pathlib import Path
         self.core=core
         self.paths=RuntimePaths(Path(core.BUS))
         self.dispatch=AuditDispatcher(self.paths,core=core)
+        if autostart is None:
+            from traodoi_autostart import AutoStart
+            autostart=AutoStart(self.dispatch)
+        self.autostart=autostart
         self.parent_notifier=parent_notifier or self._notify_parent
         self.recipient_notifier=recipient_notifier or self.dispatch.queue_recipient
         self._checked_artifacts={}
@@ -305,6 +336,9 @@ class AuditWorkflow:
                                 if item.get('status')=='pending' and item.get('dispatch') is None and item.get('notification') is None:
                                     self.parent_notifier(project)
                                     record=self.dispatch.manager._read(project)
+                                # SPEC V6.5 B: press the owner-granted card at most once, only when safe.
+                                self.autostart.step(project,record,autostart_grant(events,kind,app))
+                                record=self.dispatch.manager._read(project)
                             status,message=launch_view(record)
                     # Existing issued tasks remain valid after Stop. The native
                     # dispatcher persists each notification before queueing it.
@@ -319,4 +353,16 @@ class AuditWorkflow:
                 except (OSError,ValueError,KeyError,TypeError) as error:
                     status,message='blocked',str(error)
                 answers[kind]=audit_progress(state,status,message)
+                answers[kind]['auto_start']=bool(autostart_grant(events,kind,app))
+                record=self.dispatch.manager._read(project)
+                start=(((record or {}).get('agents',{}).get('claude') or {}).get('dispatch') or {}).get('start') or {}
+                answers[kind]['open_parent']=bool(record and record.get('purpose')=='audit'
+                    and start.get('result')=='manual' and status in ('awaiting_start',))
             return answers
+
+    def open_parent(self,project):
+        """Owner button "Mở đúng chat Claude": show the parent chat only; never Start or type."""
+        record=self.dispatch.manager.read(project)
+        if not record or record.get('purpose')!='audit':
+            raise ValueError('Không có yêu cầu mở phiên rà đang chờ.')
+        return self.autostart.open_parent(record)

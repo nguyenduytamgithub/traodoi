@@ -1,0 +1,344 @@
+"""SPEC V6.5 B: start an owner-granted Claude audit card on Windows, never blindly.
+
+Runs only from the existing audit tick (no service or watchdog). Before any UI step it
+checks the owner grant (A), the request deadline and binding snapshot, the parent's
+native start_session call and result, the frozen bootstrap, that no child READY or
+earlier intent exists, and that the card is unique. It never presses Start all, Do it
+here, Trust, login or a security confirmation; never types, sends or deletes a draft;
+never changes a binding. Milestone 0 (build 4.16336.0) kept every Invoke behind an
+idle >= 120 s guard, so there is no busy branch. A durable create-exclusive intent
+precedes the single Invoke; a lost result stays uncertain and is never retried.
+"""
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+from traodoi_launch_native import CLAUDE_CARD_BACKGROUND
+
+MIN_IDLE = 120
+HELPER_TIMEOUT = 90
+_START_TOOLS = ('mcp__ccd_session__start_session',)
+
+
+TAIL_BYTES = 16 * 1024 * 1024
+PARENT_RESCAN = 30
+
+
+def _rows(path, tail=TAIL_BYTES):
+    """Rows of the transcript tail: the card call follows the claim, so it is near the end."""
+    with open(path, 'rb') as stream:
+        stream.seek(0, os.SEEK_END)
+        size = stream.tell()
+        stream.seek(max(0, size - tail))
+        raw = stream.read()
+    lines = raw.splitlines()
+    if size > tail and lines:
+        lines = lines[1:]  # The first line of a cut window is partial.
+    for line in lines:
+        if b'start_session' not in line and b'tool_result' not in line:
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict):
+            yield row
+
+
+def parent_card_call(parent_session, bootstrap_text, title, *, claude_home=None):
+    """The parent's native start_session call for exactly this card, with a non-error result.
+
+    Returns the tool_use id, or None when the parent has not (yet) made exactly one such call.
+    """
+    home = Path(claude_home or os.environ.get('CLAUDE_CONFIG_DIR') or Path.home()/'.claude').expanduser()
+    found = list((home/'projects').glob('*/'+parent_session+'.jsonl'))
+    if len(found) != 1:
+        return None
+    calls, results = set(), set()
+    try:
+        rows = list(_rows(found[0]))
+    except OSError:
+        return None
+    for row in rows:
+        message = row.get('message')
+        content = message.get('content') if isinstance(message, dict) else None
+        if not isinstance(content, list):
+            continue
+        for item in content:
+            if not isinstance(item, dict):
+                continue
+            if (row.get('type') == 'assistant' and item.get('type') == 'tool_use'
+                    and item.get('name') in _START_TOOLS and isinstance(item.get('id'), str)):
+                value = item.get('input') or {}
+                if (value.get('prompt') == bootstrap_text and value.get('title') == title
+                        and value.get('background') == CLAUDE_CARD_BACKGROUND
+                        and value.get('initiation') == 'own_initiative' and value.get('context') == 'fresh'
+                        and value.get('use_worktree') is False):
+                    calls.add(item['id'])
+            elif (row.get('type') == 'user' and item.get('type') == 'tool_result'
+                    and item.get('tool_use_id') in calls and not item.get('is_error')):
+                results.add(item['tool_use_id'])
+    return next(iter(results)) if len(calls) == 1 and len(results) == 1 else None
+
+
+def parent_title(parent_session, *, data_root=None):
+    """The Desktop chat title of the parent, only when it is unique among open sessions."""
+    root = Path(data_root or Path(os.environ.get('LOCALAPPDATA', ''))/'Claude-Data')
+    titles, mine = {}, []
+    for path in root.glob('*/claude-code-sessions/*/*/local_*.json'):
+        try:
+            value = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(value, dict) or value.get('isArchived') or not isinstance(value.get('title'), str):
+            continue
+        titles[value['title']] = titles.get(value['title'], 0) + 1
+        if value.get('cliSessionId') == parent_session:
+            mine.append(value['title'])
+    return mine[0] if len(mine) == 1 and titles.get(mine[0]) == 1 else None
+
+
+_SCRIPT = r'''
+$ErrorActionPreference='Stop'
+$P=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__PARAMS__'))|ConvertFrom-Json
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices;
+public static class TDA {
+  [StructLayout(LayoutKind.Sequential)] public struct LII { public uint cbSize; public uint dwTime; }
+  [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LII p);
+  [DllImport("kernel32.dll")] static extern uint GetTickCount();
+  // A failed read is "unknown", never "idle for a long time" (Codex review, milestone 0).
+  public static double Idle(){ var l=new LII(); l.cbSize=(uint)Marshal.SizeOf(l); if(!GetLastInputInfo(ref l)) return -1; return (uint)(GetTickCount()-l.dwTime)/1000.0; }
+  [DllImport("user32.dll")] static extern IntPtr OpenInputDesktop(uint f, bool inherit, uint access);
+  [DllImport("user32.dll")] static extern bool CloseDesktop(IntPtr h);
+  public static bool Desktop(){ IntPtr h=OpenInputDesktop(0,false,0x0100); if(h==IntPtr.Zero) return false; CloseDesktop(h); return true; }
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+}
+'@
+$T=[System.Windows.Automation.ControlType]; $W=[System.Windows.Automation.TreeWalker]::ControlViewWalker
+$out=[ordered]@{status='error';reason='';navigated=$false;intent=$false;view_restored=$null;draft_kept=$null;focus_restored=$null;foreground_restored=$null}
+$script:last=$null
+function Done($status,$reason){ $out.status=$status; $out.reason=$reason; [Console]::Out.Write(($out|ConvertTo-Json -Compress)); exit 0 }
+function Guard($label){
+  # Checked before EVERY UI operation: stop at once on any input, a locked desktop or an unreadable idle time.
+  if(-not [TDA]::Desktop()){ Done ($(if($out.intent){'user_active_after_intent'}else{'busy'})) "desktop_unavailable:$label" }
+  $i=[TDA]::Idle()
+  if($i -lt 0){ Done ($(if($out.intent){'user_active_after_intent'}else{'busy'})) "idle_unreadable:$label" }
+  if($i -lt $P.min_idle -or ($null -ne $script:last -and $i -lt $script:last)){
+    Done ($(if($out.intent){'user_active_after_intent'}elseif($out.navigated){'user_active'}else{'busy'})) "input:$label" }
+  $script:last=$i }
+function All($r){ $r.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition) }
+function Views($all){ @($all|Where-Object {$_.Current.ControlType -eq $T::Document -and $_.Current.Name -like '* - Claude Code'}|ForEach-Object{ $_.Current.Name.Substring(0,$_.Current.Name.Length-14) }) }
+function Rid($e){ (($e.GetRuntimeId()) -join '.') }
+function Sha([string]$s){ (([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($s)))|ForEach-Object{$_.ToString('x2')}) -join '' }
+function Draft($all){
+  $c=@($all|Where-Object {$_.Current.ControlType -eq $T::Edit -and $_.Current.Name -ceq 'Prompt'})
+  if($c.Count -ne 1){ return $null }
+  try{ $v=$c[0].GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value }catch{ $v=$c[0].GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1) }
+  if($null -eq $v){ $v='' }; return (Sha ($v -replace '[\r\n]+$','')) }
+function Card($all){
+  # Grouped cards: [Button <title>] [Dismiss suggestion <title>] [Options] [Do it here] [Start]. Never "Start all".
+  $m=@()
+  foreach($g in @($all|Where-Object {$_.Current.ControlType -eq $T::Group -and $_.Current.Name -match '^\d+ suggested tasks'})){
+    $c=$W.GetFirstChild($g); $found=$false; $steps=0
+    while($c){ $n=$c.Current.Name
+      if(-not $found){ if($c.Current.ControlType -eq $T::Button -and $n -ceq $P.card_title){ $found=$true; $steps=0 } }
+      else{ $steps++
+        if($n -ceq 'Start' -and $c.Current.ControlType -eq $T::Button){ $m+=,$c; $found=$false }
+        elseif($steps -gt 5 -or $n -ceq 'Start all' -or $n.StartsWith('Open session ') -or ($n.StartsWith('Dismiss suggestion ') -and $n -cne ('Dismiss suggestion '+$P.card_title))){ $found=$false } }
+      $c=$W.GetNextSibling($c) } }
+  if($m.Count -eq 0){
+    foreach($s in @($all|Where-Object {$_.Current.ControlType -eq $T::Button -and $_.Current.Name -ceq 'Start'})){
+      $parent=$W.GetParent($s)
+      for($i=0;$i -lt 4 -and $parent;$i++){
+        $sub=@(All $parent)
+        if(@($sub|Where-Object {$_.Current.Name -ceq $P.card_title}).Count -ge 1){
+          if(@($sub|Where-Object {$_.Current.Name -ceq 'Start'}).Count -eq 1 -and @($sub|Where-Object {$_.Current.Name -match '^\d+ suggested tasks'}).Count -eq 0){ $m+=,$s }; break }
+        $parent=$W.GetParent($parent) } } }
+  return ,$m }
+function Entry($all,$title){ ,@($all|Where-Object {$_.Current.Name -ceq $title -and $_.Current.ControlType -ne $T::Document -and $_.Current.ControlType -ne $T::Text -and ($_.Current.ControlType -eq $T::Button -or $_.Current.ControlType -eq $T::ListItem -or $_.Current.ControlType -eq $T::TreeItem -or $_.Current.ControlType -eq $T::Hyperlink)}) }
+function Open($e){ try{ $e.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }catch{ $e.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select() } }
+try{
+  $procs=@(Get-Process -Name claude -ErrorAction SilentlyContinue|Where-Object {$_.MainWindowHandle -ne 0})
+  if($procs.Count -ne 1){ Done 'manual' "claude_windows:$($procs.Count)" }
+  $hwnd=$procs[0].MainWindowHandle; $root=[System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+  $out.build=(Get-Item $procs[0].Path).VersionInfo.ProductVersion
+  if($P.mode -eq 'open'){
+    # Owner pressed "Mở đúng chat Claude": show the parent chat only; never Start, type or send.
+    $go=Entry (All $root) $P.parent_title
+    if($go.Count -eq 1){ Open $go[0] }
+    [void][TDA]::SetForegroundWindow($hwnd)
+    Done 'opened' ($(if($go.Count -eq 1){''}else{"parent_entries:$($go.Count)"})) }
+  Guard 'start'
+  $fg0=[TDA]::GetForegroundWindow(); $focus0=[System.Windows.Automation.AutomationElement]::FocusedElement; $frid=Rid $focus0
+  $all=All $root; $views0=Views $all; $match=Card $all
+  if($match.Count -gt 1){ Done 'manual' 'card_not_unique' }
+  if($match.Count -eq 0){
+    if(-not $P.allow_nav -or -not $P.parent_title){ Done 'manual' 'card_not_visible' }
+    if([TDA]::IsIconic($hwnd)){ Done 'manual' 'window_minimized' }
+    if($views0.Count -ne 1){ Done 'manual' "views:$($views0.Count)" }
+    $back=Entry $all $views0[0]; $go=Entry $all $P.parent_title
+    if($back.Count -ne 1 -or $go.Count -ne 1){ Done 'manual' "sidebar_back:$($back.Count),parent:$($go.Count)" }
+    $draft0=Draft $all
+    Guard 'open_parent'; $out.navigated=$true; Open $go[0]; Start-Sleep -Milliseconds 1200
+    $all=All $root; if((Views $all) -notcontains $P.parent_title){ Done 'user_active' 'parent_not_shown' }
+    $match=Card $all
+    if($match.Count -eq 0){
+      foreach($more in @($all|Where-Object {$_.Current.ControlType -eq $T::Button -and $_.Current.Name -match '^Show \d+ more$'})){
+        Guard 'expand'; $more.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand() }
+      Start-Sleep -Milliseconds 700; $all=All $root; $match=Card $all }
+  }
+  if($match.Count -ne 1){ $status='manual'; $reason="card_after_open:$($match.Count)" }
+  else{
+    $start=$match[0]
+    if($start.Current.IsOffscreen){ Guard 'scroll'; $start.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern).ScrollIntoView(); Start-Sleep -Milliseconds 500 }
+    Guard 'invoke'
+    $rec=[ordered]@{at=(Get-Date).ToString('o');card_title=$P.card_title;request_id=$P.request_id;attempt_id=$P.attempt_id;build=$out.build;navigated=$out.navigated}
+    $f=[IO.File]::Open($P.intent_file,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write)
+    try{ $b=[Text.Encoding]::UTF8.GetBytes(($rec|ConvertTo-Json -Compress)); $f.Write($b,0,$b.Length); $f.Flush($true) }finally{ $f.Dispose() }
+    $out.intent=$true
+    $start.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $status='invoked'; $reason=''
+    Start-Sleep -Milliseconds 800 }
+  # Give the screen back only while the owner is still away; never fight an active user.
+  if($out.navigated){
+    Guard 'restore_view'; $all=All $root; $back=Entry $all $views0[0]
+    if($back.Count -eq 1){ Open $back[0]; Start-Sleep -Milliseconds 1200; $all=All $root }
+    $out.view_restored=((Views $all) -contains $views0[0]); $out.draft_kept=($null -ne $draft0 -and (Draft $all) -eq $draft0) }
+  Guard 'restore_focus'; $all=All $root
+  $again=@($all|Where-Object { (Rid $_) -eq $frid }); if($again.Count -eq 1){ try{ $again[0].SetFocus(); $out.focus_restored=$true }catch{ $out.focus_restored=$false } } else { $out.focus_restored=$false }
+  if([TDA]::GetForegroundWindow() -ne $fg0){ $out.foreground_restored=[TDA]::SetForegroundWindow($fg0) } else { $out.foreground_restored=$true }
+  Done $status $reason
+}catch{ Done ($(if($out.intent){'invoke_error'}else{'error'})) ($_.Exception.GetType().Name) }
+'''
+
+
+def helper_script(params):
+    encoded = base64.b64encode(json.dumps(params, ensure_ascii=False).encode('utf-8')).decode('ascii')
+    return _SCRIPT.replace('__PARAMS__', encoded)
+
+
+def run_helper(params, *, runner=subprocess.run, timeout=HELPER_TIMEOUT):
+    """Run the UIA helper once; any failure to read its answer is reported, never retried here."""
+    script = helper_script(params)
+    command = ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+        '-EncodedCommand', base64.b64encode(script.encode('utf-16-le')).decode('ascii')]
+    try:
+        done = runner(command, capture_output=True, timeout=timeout,
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        value = json.loads(done.stdout.decode('utf-8', 'replace').strip() or '{}')
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        return {'status': 'lost', 'reason': type(error).__name__}
+    return value if isinstance(value, dict) and isinstance(value.get('status'), str) else {'status': 'lost', 'reason': 'no_answer'}
+
+
+def idle_seconds():
+    """Seconds since the last input, or None when unknown (never treated as idle)."""
+    if sys.platform != 'win32':
+        return None
+    import ctypes
+    from ctypes import wintypes
+    class _LII(ctypes.Structure):
+        _fields_ = [('cbSize', wintypes.UINT), ('dwTime', wintypes.DWORD)]
+    value = _LII()
+    value.cbSize = ctypes.sizeof(_LII)
+    if not ctypes.windll.user32.GetLastInputInfo(ctypes.byref(value)):
+        return None
+    return ((ctypes.windll.kernel32.GetTickCount() - value.dwTime) & 0xFFFFFFFF) / 1000.0
+
+
+class AutoStart:
+    """One careful Start per Claude attempt; called from AuditWorkflow.tick under the project lock."""
+    RETRY_MANUAL = 60
+
+    def __init__(self, dispatch, *, runner=run_helper, idle=idle_seconds, claude_home=None,
+                 data_root=None, platform=None, clock=time.time):
+        self.dispatch, self.runner, self.idle, self.clock = dispatch, runner, idle, clock
+        self.claude_home, self.data_root = claude_home, data_root
+        self.platform = platform or sys.platform
+        self._scanned = {}  # attempt -> time of the last parent transcript scan without a match
+
+    def _save(self, project, record, start):
+        record['agents']['claude']['dispatch']['start'] = start
+        self.dispatch.manager._save(project, record)
+
+    def step(self, project, record, grant_now):
+        if self.platform != 'win32' or not record or record.get('purpose') != 'audit':
+            return None
+        if record['status'] not in ('pending', 'uncertain'):
+            return None
+        item = record['agents'].get('claude')
+        if not item or item['status'] not in ('pending', 'uncertain'):
+            return None
+        dispatch = item.get('dispatch') or {}
+        start = dispatch.get('start') or {}
+        if (dispatch.get('state') not in ('uncertain', 'created') or dispatch.get('session_id')
+                or not dispatch.get('card_title') or dispatch.get('verify')
+                or start.get('intent_at') is not None or start.get('result') == 'invoked'):
+            return None
+        if start.get('result') == 'manual' and self.clock() < start.get('next_at', 0):
+            return None
+        snapshot = self.dispatch.request_grant(record)
+        if not snapshot or snapshot != grant_now:
+            return None  # OFF, revoked or a changed scope: never press.
+        intent = Path(dispatch['ready_file']).with_name('start-intent.json')
+        if intent.exists():
+            # A previous run wrote its intent but no result: unclear, never pressed again.
+            self._save(project, record, dict(start, intent_at=intent.stat().st_mtime, result=None, reason='lost'))
+            return 'uncertain'
+        try:
+            self.dispatch.manager._check_snapshot(project, record)
+        except ValueError as error:
+            self._save(project, record, dict(result='manual', reason=str(error), at=self.clock(),
+                next_at=float('inf')))
+            return 'manual'
+        if Path(dispatch['ready_file']).exists():
+            return None
+        idle = self.idle()
+        if idle is None or idle < MIN_IDLE:
+            return None  # Busy or unknown: wait for the next idle period.
+        bootstrap = self.dispatch._read_result(dispatch['bootstrap_file']).get('text')
+        if (not isinstance(bootstrap, str)
+                or hashlib.sha256(bootstrap.encode('utf-8')).hexdigest() != dispatch['bootstrap_sha256']):
+            return None
+        parent = record['previous']['claude_session']
+        if self.clock() < self._scanned.get(item['attempt_id'], -PARENT_RESCAN) + PARENT_RESCAN:
+            return None
+        call = parent_card_call(parent, bootstrap, dispatch['card_title'], claude_home=self.claude_home)
+        if not call:
+            self._scanned[item['attempt_id']] = self.clock()
+            return None  # The parent has not created exactly this card (yet).
+        title = parent_title(parent, data_root=self.data_root)
+        answer = self.runner(dict(mode='start', card_title=dispatch['card_title'], parent_title=title,
+            allow_nav=bool(title), intent_file=str(intent), min_idle=MIN_IDLE,
+            request_id=record['request_id'], attempt_id=item['attempt_id']))
+        status = answer.get('status')
+        if status == 'busy':
+            return None
+        fields = {key: answer.get(key) for key in ('view_restored', 'draft_kept', 'focus_restored',
+            'foreground_restored', 'navigated', 'build')}
+        if status == 'invoked':
+            self._save(project, record, dict(intent_at=self.clock(), result='invoked', tool_use_id=call, **fields))
+        elif intent.exists():
+            self._save(project, record, dict(intent_at=intent.stat().st_mtime, result=None,
+                reason=str(status)+':'+str(answer.get('reason', '')), **fields))
+            status = 'uncertain'
+        else:
+            self._save(project, record, dict(result='manual', reason=str(status)+':'+str(answer.get('reason', '')),
+                at=self.clock(), next_at=self.clock()+self.RETRY_MANUAL, **fields))
+            status = 'manual'
+        return status
+
+    def open_parent(self, record):
+        """Owner button "Mở đúng chat Claude": show the parent chat; never Start or type."""
+        parent = record['previous']['claude_session']
+        return self.runner(dict(mode='open', card_title='', parent_title=parent_title(parent, data_root=self.data_root),
+            allow_nav=False, intent_file='', min_idle=MIN_IDLE, request_id=record['request_id'], attempt_id=''))

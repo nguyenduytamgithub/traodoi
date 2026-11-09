@@ -128,6 +128,41 @@ class AuditHookRecipientTests(unittest.TestCase):
         core._append(core._thread_path('test'), dict(kind='audit_round', **{'from': 'app'}, contexts='damaged'))
         self.direct()
 
+    def other_project(self):
+        other = Path(self.temp.name) / 'other-project'
+        other.mkdir()
+        with redirect_stdout(io.StringIO()):
+            core.cmd_new(argparse.Namespace(title='Khác', sender='user', id='other-work', max_rounds=3,
+                decider='user', debate=False, text='Việc dự án khác', file=None, project=str(other), from_gui=True))
+        bridge.touch_app(self.paths, other, 'other-work')
+        bridge.bind_session(self.paths, 'claude', other, 'other-primary')
+        return other
+
+    def cross_project_human_turn(self, other):
+        before = (self.paths.app_file(other).read_bytes(), self.paths.bindings_file.read_bytes())
+        payload = self.human('audit-claude-1', 'cross')[2]
+        payload['cwd'] = str(other)
+        code, out, err = self.hook(payload)
+        self.assertEqual('other-primary', bridge.read_mapping(self.paths.app_file(other))['claude_session'],
+            'an audit recipient became the primary of another project')
+        self.assertEqual(before, (self.paths.app_file(other).read_bytes(), self.paths.bindings_file.read_bytes()))
+        self.assertNotIn('TRAODOI_CONNECTION=', out)
+
+    def test_retired_auditor_with_cwd_in_another_project_never_becomes_its_primary(self):
+        # Codex early review P1: recognition must cover the registry, not the cwd project only.
+        self.retire()
+        self.cross_project_human_turn(self.other_project())
+
+    def test_auditor_of_a_closed_scope_with_cwd_in_another_project_never_becomes_its_primary(self):
+        self.issue()
+        close = self.owner.prepare(str(self.project), 'test', 'close')
+        self.assertEqual('saved', self.owner.execute(close, confirmation=close['confirmation'])['status'])
+        self.cross_project_human_turn(self.other_project())
+
+    def test_issued_auditor_with_cwd_in_another_project_never_becomes_its_primary(self):
+        self.issue()
+        self.cross_project_human_turn(self.other_project())
+
     def test_ordinary_parent_human_turn_still_reconnects(self):
         self.ready()
         bridge.bind_session(self.paths, 'claude', self.project, 'other-parent')

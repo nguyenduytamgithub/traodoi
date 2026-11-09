@@ -136,6 +136,24 @@ class ExchangePolicyTests(unittest.TestCase):
 
 
 class ExchangeProgressLabelTests(unittest.TestCase):
+    def test_compare_input_keeps_every_earlier_proposal_readable_in_order(self):
+        # Codex early review P2: digests alone cannot be re-read or argued against.
+        events=[exchange_owner()];start(events);first(events,verdict='issues')
+        first_proposal=propose(events,'SPEC-MARKER-ONE','claude')
+        first_proposal['text']='KẾT QUẢ\nLý do đề xuất một'
+        answer(events,status='disputed',agent='codex')
+        propose(events,'SPEC-MARKER-TWO','codex')
+        answer(events,status='disputed',agent='claude')
+        state=audit_state(events,'discussion')
+        value=private_input(state,'claude')
+        proposals=[entry for entry in value['exchange_log'] if entry['kind']=='audit_candidate']
+        self.assertEqual(['SPEC-MARKER-ONE','SPEC-MARKER-TWO'],[entry['package']['spec'] for entry in proposals])
+        self.assertEqual('KẾT QUẢ\nLý do đề xuất một',proposals[0]['text'])
+        self.assertEqual(['claude','codex'],[entry['proposed_by'] for entry in proposals])
+        # The first independent read still carries no peer material.
+        events2=[exchange_owner()];start(events2)
+        self.assertNotIn('exchange_log',private_input(audit_state(events2,'discussion'),'claude'))
+
     def test_exchange_label_shows_round_turn_agreed_count_and_who_is_awaited(self):
         from traodoi_audit_ui import audit_progress
         events=[exchange_owner(level=2)];start(events);first(events,verdict='issues')

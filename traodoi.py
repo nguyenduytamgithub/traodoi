@@ -1947,6 +1947,21 @@ def cmd_decide(args):
 
 
 @_locked_thread_command
+def cmd_audit_autostart(args):
+    """SPEC V6.5 A: the owner turns auto-Start off for the running audit scope."""
+    _require_operator(args)
+    from traodoi_audit import audit_state
+    audit = audit_state(_read_events(args.thread), args.scope)
+    if (not audit or audit['origin'] != args.origin or audit['audit_stopped']
+            or audit['phase'] in ('cancelled', 'stopped', 'complete', 'exhausted', 'needs_user', 'artifact_changed')):
+        raise SystemExit('Audit/mục tiêu đã đổi hoặc không còn chạy; xem trước lại.')
+    _append(_thread_path(args.thread), dict(kind='audit_autostart', **{'from': 'user'}, at=_now(),
+        origin=audit['origin'], on=False))
+    print('Đã tắt tự Start cho phạm vi rà này; thẻ sau cần chủ bấm Start.')
+    return 0
+
+
+@_locked_thread_command
 def cmd_audit_reopen(args):
     """SPEC V6.5 C1: the owner reopens one expired preparation of the same round.
 
@@ -2191,6 +2206,14 @@ def pending_report_agents(state):
         and report.get("report_type", "execution") == "execution"
     }
     return [agent for agent in required if agent not in done]
+
+
+def auto_start_line(req):
+    """SPEC V6.5 A: confirmation dialogs say plainly whether auto-Start is on."""
+    if 'auto_start' not in req['payload']:
+        return ''
+    from traodoi_audit_ui import AUTO_START_TEXT
+    return '\nTự Start: '+('BẬT' if req['payload']['auto_start'] else 'TẮT')+' — '+AUTO_START_TEXT
 
 
 def replacement_warning(states):
@@ -2827,8 +2850,12 @@ def cmd_desktop_launch(args):
                   'context=fresh, use_worktree=false; title, prompt và background lấy nguyên văn '
                   'từ các trường cùng tên của TRAODOI_DESKTOP_CARD_JSON ở trên (background chỉ '
                   'là một dòng, trùng TRAODOI_DESKTOP_CARD_BACKGROUND, không gồm đoạn hướng dẫn này); '
-                  'không tự soạn hay thêm chữ. Chỉ chủ bấm Start trên thẻ: không bấm thay, '
-                  'không dùng user_asked hay đường khác để vượt chặn. Thẻ đã tạo mà chưa có '
+                  'không tự soạn hay thêm chữ. '
+                  + ('Thẻ có thể được TraoDoi bấm Start theo quyền chủ đã chọn; phiên cha vẫn không '
+                     'tự bấm, không dùng user_asked. ' if claim.get('auto_start') else
+                     'Chỉ chủ bấm Start trên thẻ: không bấm thay, '
+                     'không dùng user_asked hay đường khác để vượt chặn. ')
+                  + 'Thẻ đã tạo mà chưa có '
                   'phiên con thì ghi uncertain, session_id=null. '
                   'Không dùng terminal chat, không đổi quyền, không bấm Trust/confirmation bảo mật. '
                   'Không có khả năng hợp lệ thì không gọi create/send. Không gắn quyền CHỐT cũ '
@@ -3020,11 +3047,34 @@ def _audit_recipient_state(paths, project, session):
     Recognition only, through join's existing read-only route: grants no input.
     """
     from traodoi_audit_dispatch import AuditDispatcher
+    from traodoi_bridge import read_mapping
+    dispatcher = AuditDispatcher(paths, core=sys.modules[__name__])
     try:
-        routed = AuditDispatcher(paths, core=sys.modules[__name__]).route(project, "claude", session)
+        routed = dispatcher.route(project, "claude", session)
     except (InvalidStateError, ValueError, KeyError, TypeError, OSError):
         return "invalid"
-    return "recipient" if routed else None
+    if routed:
+        return "recipient"
+    # SPEC V6.5 F1: a current, issued or retired auditor of ANY registered project stays
+    # a recipient even when its cwd now points at another project (Codex early review P1).
+    # Another project's unreadable audit data cannot be tied to this SID, so it is skipped
+    # here; the cwd project above still fails closed.
+    try:
+        files = sorted(paths.apps_dir.glob('*.json'))
+    except OSError:
+        return None
+    current = canonical_project(project)
+    for path in files:
+        try:
+            other = read_mapping(path).get('project')
+            if (not isinstance(other, str) or paths.app_file(other) != path
+                    or canonical_project(other) == current):
+                continue
+            if dispatcher.route(other, "claude", session):
+                return "recipient"
+        except (InvalidStateError, ValueError, KeyError, TypeError, OSError):
+            continue
+    return None
 
 
 def _audit_listener_project(paths, session):
@@ -3094,21 +3144,24 @@ def _stop_reminder(paths, project, session, channel, active_stop, after):
         pass
     if not debts:
         return False
-    base = dict(version=1, project=str(canonical_project(project)), session=session, channel=channel,
-        binding_revision=_read_app(paths, project).get("binding_revision", 0))
-    path = paths.claude_reminder_file(project)
-    try:
-        flag = read_mapping(path)
-    except (OSError, ValueError, InvalidStateError):
-        flag = {}
-    same = all(flag.get(key) == value for key, value in base.items())
-    if same and all(flag.get(key) == value for key, value in debts.items()):
-        return False
-    state = dict(base, wake_upto=flag.get("wake_upto") if same else None,
-        launch=flag.get("launch") if same else None)
-    state.update(debts)
-    write_mapping_atomic(path, state)
-    return True
+    from traodoi_bridge import _project_state_transaction
+    # Check-and-persist is one project transaction: two Stops on one snapshot remind once.
+    with _project_state_transaction(paths, project):
+        base = dict(version=1, project=str(canonical_project(project)), session=session, channel=channel,
+            binding_revision=_read_app(paths, project).get("binding_revision", 0))
+        path = paths.claude_reminder_file(project)
+        try:
+            flag = read_mapping(path)
+        except (OSError, ValueError, InvalidStateError):
+            flag = {}
+        same = all(flag.get(key) == value for key, value in base.items())
+        if same and all(flag.get(key) == value for key, value in debts.items()):
+            return False
+        state = dict(base, wake_upto=flag.get("wake_upto") if same else None,
+            launch=flag.get("launch") if same else None)
+        state.update(debts)
+        write_mapping_atomic(path, state)
+        return True
 
 
 def cmd_hook(args):
@@ -4203,9 +4256,11 @@ def cmd_view(args):
         mode=dict(DESKTOP_LAUNCH_MODES)[desktop_mode.get()]
         req=owner.prepare(state_ref['project'],None,'new',body=body,
             discussion=discussion,attachments=chat_attachments.records(),launch_mode=mode,
-            audit_level=discussion_audit.level() if discussion else 1)
+            audit_level=discussion_audit.level() if discussion else 1,
+            auto_start=discussion_audit.auto_start() if discussion else None)
         warning='Phiên: '+desktop_mode.get()+'\n\n'+req['payload']['text'][:400]
         if req['payload'].get('audit_level',1)!=1:warning+='\nMức rà Thảo luận: '+str(req['payload']['audit_level'])
+        if 'auto_start' in req['payload']:warning+=auto_start_line(req)
         if req['replacing']:
             warning+='\n\n'+replacement_warning([fold(_read_events(item)) for item in req['replacing']])
         if (req['requires_confirmation'] or req['payload'].get('audit_level',1)!=1) and not messagebox.askyesno('Mở việc mới?',warning,parent=root,default='no'):
@@ -4289,9 +4344,10 @@ def cmd_view(args):
                 from traodoi_owner import OwnerActions
                 owner=OwnerActions(sys.modules[__name__])
                 req=owner.prepare(state_ref['project'],state_ref['current'],'discussion',body=body_text,
-                    attachments=chat_attachments.records(),audit_level=discussion_audit.level())
+                    attachments=chat_attachments.records(),audit_level=discussion_audit.level(),
+                    auto_start=discussion_audit.auto_start())
                 if not messagebox.askyesno('Gửi Thảo luận độc lập?',
-                        'Mức rà: '+str(req['payload']['audit_level'])+
+                        'Mức rà: '+str(req['payload']['audit_level'])+auto_start_line(req)+
                         '\n\nGửi Thảo luận với nội dung và tệp đã chọn?\nToàn văn nằm trong ô soạn.',parent=root,default='no'):
                     return 'break'
                 answer=owner.execute(req,confirmation=req['confirmation'])
@@ -4434,6 +4490,8 @@ def cmd_view(args):
     audit_panel=tk.Frame(composer_holder)
     audit_rows={}
     reopen_buttons={}
+    autostart_buttons={}
+    open_buttons={}
     state_ref['audit_choices_context']=None
 
     def stop_audit(scope,origin):
@@ -4446,6 +4504,28 @@ def cmd_view(args):
             chat_msg_var.set('Đã dừng mở đợt rà mới; phần thực hiện đã giao vẫn giữ nguyên.')
         except (ValueError,OSError,SystemExit) as error:chat_msg_var.set('LỖI: '+str(error))
         state_ref['sig']=None
+
+    def autostart_off(scope,origin):
+        # SPEC V6.5 A: the owner revokes the grant for the running scope.
+        try:
+            owner=audit_workflow.dispatch.owner
+            req=owner.prepare(state_ref['project'],state_ref['current'],'audit_autostart',audit_scope=scope,on=False)
+            if req['payload']['origin']!=origin:raise ValueError('Phạm vi rà đã đổi; xem tiến độ mới.')
+            if not messagebox.askyesno('Tắt tự Start?','Thẻ sau cần chủ bấm Start; phần rà đã giao vẫn giữ nguyên.',
+                    parent=root,default='no'):return
+            answer=owner.execute(req,confirmation=req['confirmation'])
+            if answer['status']!='saved':raise ValueError(answer['message'])
+            chat_msg_var.set('Đã tắt tự Start cho phạm vi rà này.')
+        except (ValueError,OSError,SystemExit) as error:chat_msg_var.set('LỖI: '+str(error))
+        state_ref['sig']=None
+
+    def open_parent_chat():
+        # SPEC V6.5 B2 fallback: show the right Claude chat; never Start, type or send.
+        try:
+            answer=audit_workflow.open_parent(state_ref['project'])
+            chat_msg_var.set('Đã mở chat Claude chính; bấm Start trên thẻ rà.' if answer.get('status')=='opened'
+                else 'Chưa mở được chat Claude chính: '+str(answer.get('reason') or answer.get('status')))
+        except (ValueError,OSError) as error:chat_msg_var.set('LỖI: '+str(error))
 
     def reopen_audit(scope,origin):
         # SPEC V6.5 C1: owner-only step; a new request/card, same round, counted only on READY.
@@ -4498,6 +4578,8 @@ def cmd_view(args):
         button.pack(side='right',padx=(6,0))
         audit_rows[scope]=(row,label,button)
         reopen_buttons[scope]=tk.Button(row,text='Mở lại đợt này')
+        autostart_buttons[scope]=tk.Button(row,text='Tắt tự Start')
+        open_buttons[scope]=tk.Button(row,text='Mở đúng chat Claude',command=open_parent_chat)
     candidate_button=tk.Button(audit_rows['discussion'][0],text='Xem đề xuất cuối',command=show_audit_candidate)
 
     def poll_audit():
@@ -4532,6 +4614,13 @@ def cmd_view(args):
                     reopen.configure(command=lambda scope=scope,origin=item['origin']:reopen_audit(scope,origin))
                     reopen.pack(side='right',padx=(6,0))
                 else:reopen.pack_forget()
+                off=autostart_buttons[scope]
+                if item.get('auto_start'):
+                    off.configure(command=lambda scope=scope,origin=item['origin']:autostart_off(scope,origin))
+                    off.pack(side='right',padx=(6,0))
+                else:off.pack_forget()
+                if item.get('open_parent'):open_buttons[scope].pack(side='right',padx=(6,0))
+                else:open_buttons[scope].pack_forget()
                 row.pack(fill='x')
             else:row.pack_forget()
         discussion=progress.get('discussion',{})
@@ -4568,9 +4657,10 @@ def cmd_view(args):
                 from traodoi_owner import OwnerActions
                 owner=OwnerActions(sys.modules[__name__])
                 req=owner.prepare(state_ref['project'],thread_id,'decision',body=body_text,plan=plan.get(),
-                    assignee=doer.get(),attachments=decision_attachments.records(),audit_level=review_audit.level())
+                    assignee=doer.get(),attachments=decision_attachments.records(),audit_level=review_audit.level(),
+                    auto_start=review_audit.auto_start())
                 if not messagebox.askyesno('Xác nhận CHỐT và mức rà?',
-                        'Mức rà CHỐT: '+str(req['payload']['audit_level'])+
+                        'Mức rà CHỐT: '+str(req['payload']['audit_level'])+auto_start_line(req)+
                         '\nPhương án: '+req['payload']['plan']+'\nGiao cho: '+req['payload']['doer']+
                         '\n\nLưu CHỐT với nội dung và tệp đã chọn?\nToàn văn nằm trong ô soạn.',parent=root,default='no'):
                     return

@@ -74,6 +74,26 @@ class CardJsonAndReasonTests(_Base):
                 self.assertNotIn('987654', json.dumps(verify))
                 self.assertIsInstance(verify['at'], (int, float))
 
+    def test_present_but_empty_ready_object_names_every_missing_key(self):
+        # Codex early review P2: an existing {} is not "no file yet".
+        for state in ('pending', 'uncertain'):
+            with self.subTest(state=state):
+                record = self.manager.read(self.project)
+                if record:
+                    self.manager.cancel(self.project, record['request_id'])
+                self.req = self.owner.prepare(str(self.project), None, 'new', body='Rỗng '+state, launch_mode='codex')
+                self.stage()
+                claim = self.claim()
+                if state == 'uncertain':
+                    self.finish(claim, 'uncertain', message='Chưa rõ')
+                write_mapping_atomic(claim['ready_file'], {})
+                record = self.dispatch.collect(self.project, self.req['action_id'])
+                self.assertEqual(state, record['agents']['codex']['status'])
+                verify = self.dispatch_of('codex')['verify']
+                self.assertEqual('envelope', verify['kind'])
+                for key in ('request_id', 'project', 'attempt_id', 'binding_revision', 'session_id', 'bootstrap_received'):
+                    self.assertIn(key, verify['keys'])
+
     def test_unreadable_ready_file_records_a_neutral_read_reason(self):
         self.stage()
         claim = self.claim()
