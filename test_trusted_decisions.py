@@ -333,8 +333,8 @@ class TrustedDecisionTests(unittest.TestCase):
         controls = {'text':traodoi.DISCUSSION_REQUIREMENTS,
                     'enabled':Mock(get=Mock(return_value=True))}
         env = dict(vars(traodoi), colors=traodoi_view_ui.palette('light'),
-                   discussion_audit=SimpleNamespace(level=lambda:1,reset=lambda:None),
-                   review_audit=SimpleNamespace(level=lambda:1,reset=lambda:None),
+                   discussion_audit=SimpleNamespace(level=lambda:1,reset=lambda:None,auto_start=lambda:None),
+                   review_audit=SimpleNamespace(level=lambda:1,reset=lambda:None,auto_start=lambda:None),
                    desktop_launch=DesktopLaunchWorkflow(traodoi),DESKTOP_LAUNCH_MODES=DESKTOP_LAUNCH_MODES,
                    desktop_mode=Mock(get=Mock(return_value='Phiên hiện tại')),desktop_controls=Mock(),listbox=Mock(),
                    discussion_suffix=type('Control', (), controls)(),
