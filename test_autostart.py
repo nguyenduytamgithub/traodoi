@@ -81,6 +81,32 @@ class AutoStartTests(unittest.TestCase):
         from traodoi_audit_ui import _agent_stage
         self.assertEqual('awaiting_ready', _agent_stage('claude', self.record()['agents']['claude'])[0])
 
+    def desktop_session(self, root, name, cli, title, cwd, archived=False):
+        path = root/'acct'/'claude-code-sessions'/'x'/'y'/('local_'+name+'.json')
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(dict(cliSessionId=cli, title=title, cwd=cwd, isArchived=archived),
+                                   ensure_ascii=False), encoding='utf-8')
+
+    def test_parent_title_and_project_folder_come_from_the_unique_desktop_record(self):
+        # Native NT3: the parent row sits in a collapsed project group; B2 must know its folder.
+        from traodoi_autostart import parent_group, parent_title
+        root = Path(self.temp.name)/'desktop-data'
+        self.desktop_session(root, 'a', 'primary-claude', 'Phiên chính kiem4', 'C:\\Users\\A\\CODE\\traodoi-kiem4')
+        self.desktop_session(root, 'b', 'other', 'Phiên khác', 'C:\\Users\\A\\CODE\\traodoi')
+        self.assertEqual('Phiên chính kiem4', parent_title('primary-claude', data_root=root))
+        self.assertEqual('traodoi-kiem4', parent_group('primary-claude', data_root=root))
+        self.desktop_session(root, 'c', 'primary-claude', 'Phiên chính kiem4', 'C:\\Users\\A\\CODE\\khac')
+        self.assertIsNone(parent_group('primary-claude', data_root=root))  # Ambiguous: never guess.
+        self.assertIsNone(parent_group('missing', data_root=root))
+
+    def test_helper_gets_the_parent_project_folder_for_a_collapsed_group(self):
+        root = Path(self.temp.name)/'no-desktop-data'
+        self.desktop_session(root, 'a', 'primary-claude', 'Phiên chính', 'C:\\Users\\A\\CODE\\traodoi-kiem4')
+        runner = Runner()
+        self.step(runner)
+        self.assertEqual(('Phiên chính', 'traodoi-kiem4', True),
+            (runner.calls[0]['parent_title'], runner.calls[0]['parent_group'], runner.calls[0]['allow_nav']))
+
     def test_never_presses_without_a_current_grant(self):
         runner = Runner()
         auto = self.auto(runner)
@@ -213,6 +239,28 @@ class HelperScriptTests(unittest.TestCase):
         self.assertEqual('busy', answer['status'])
         self.assertLess(len(' '.join(captured[0])), 32000)
 
+    def test_parameters_travel_in_the_environment_so_long_paths_never_break_the_limit(self):
+        # Native NT3 (22:2x): realistic launch paths pushed the embedded command past 32767.
+        import base64
+        captured = []
+        def runner(command, **kw):
+            captured.append((command, kw))
+            class Done:
+                stdout = b'{"status":"busy","reason":"input:start"}'
+            return Done()
+        long = 'C:\\Users\\Admin\\.traodoi\\launches\\' + 'b'*64 + '\\dispatch\\' + 'c'*64
+        params = dict(mode='start', card_title='TraoDoi rà độc lập · '+'a'*8, parent_title='Phiên chính '+'x'*200,
+            parent_group='traodoi-kiem4', allow_nav=True, intent_file=long+'\\start-intent.json', min_idle=120,
+            request_id='r'*54, attempt_id='a'*32, deadline=1.0, ready_file=long+'\\ready.json',
+            app_file='C:\\x\\'+'e'*64+'.json', app_expected=dict(channel='c'*40, binding_revision=10))
+        run_helper(params, runner=runner)
+        command, kw = captured[0]
+        self.assertLess(len(' '.join(command)), 32000)
+        decoded = base64.b64decode(command[-1]).decode('utf-16-le')
+        self.assertNotIn('x'*200, decoded)
+        sent = json.loads(base64.b64decode(kw['env']['TRAODOI_AUTOSTART_PARAMS']).decode('utf-8'))
+        self.assertEqual(params, sent)
+
     def test_script_never_names_forbidden_controls_as_targets(self):
         script = helper_script({})
         for word in ('Do it here', 'Trust', 'SendKeys', 'SendInput'):
@@ -258,6 +306,29 @@ class HelperScriptTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder)/'helper.ps1'
             path.write_text(helper_script({'mode': 'start'}), encoding='utf-8-sig')
+            command = ("$e=$null;$t=$null;[void][System.Management.Automation.Language.Parser]::ParseFile('"
+                       + str(path) + "',[ref]$t,[ref]$e);$e.Count")
+            done = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', command],
+                                  capture_output=True, text=True, timeout=60)
+        self.assertEqual('0', done.stdout.strip(), done.stdout + done.stderr)
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell parser')
+    def test_compacted_script_that_actually_runs_parses_and_keeps_every_check(self):
+        import re
+        import subprocess
+        import tempfile
+        from traodoi_autostart import compact_script
+        full = helper_script({'mode': 'start'})
+        small = compact_script(full)
+        self.assertLess(len(small), len(full))
+        self.assertNotRegex(small, r'(?m)^\s*#')
+        guards = lambda s: sorted(re.findall(r"Guard '([a-z_]+)'", s))
+        self.assertEqual(guards(full), guards(small))
+        for word in ('Fence', 'CreateNew', "'@", 'Done '):
+            self.assertEqual(full.count(word), small.count(word), word)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/'helper.ps1'
+            path.write_text(small, encoding='utf-8-sig')
             command = ("$e=$null;$t=$null;[void][System.Management.Automation.Language.Parser]::ParseFile('"
                        + str(path) + "',[ref]$t,[ref]$e);$e.Count")
             done = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', command],
@@ -318,6 +389,101 @@ class HelperScriptTests(unittest.TestCase):
                 self.assertEqual(['Open', 'SetFocus'] if navigated else ['SetFocus'], answer['calls'],
                                  done.stdout + done.stderr)
                 self.assertEqual('invoked', answer['status'])
+
+    def name_match_run(self, function, title, rows):
+        """Run the real sidebar matching function on fake UIA rows (no Claude, no input)."""
+        import json
+        import subprocess
+        import tempfile
+        script = helper_script({})
+        start = script.index('function Row(')
+        end = script.index('function Open(')
+        harness = (
+            "$ErrorActionPreference='Stop'\nAdd-Type -AssemblyName UIAutomationTypes\n"
+            "$T=[System.Windows.Automation.ControlType]\n"
+            "$rows=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('"
+            + __import__('base64').b64encode(json.dumps(rows, ensure_ascii=False).encode('utf-8')).decode('ascii')
+            + "'))|ConvertFrom-Json\n"
+            "$all=@($rows|ForEach-Object { [pscustomobject]@{Current=[pscustomobject]@{Name=$_.name;"
+            "ControlType=$T::($_.type)}} })\n"
+            + script[start:end] +
+            "$title=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('"
+            + __import__('base64').b64encode(title.encode('utf-8')).decode('ascii') + "'))\n"
+            "$hit=" + function + " $all $title\n"
+            "[Console]::Out.Write((@($hit|ForEach-Object { $_.Current.Name })|ConvertTo-Json -Compress))\n")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/'names.ps1'
+            path.write_text(harness, encoding='utf-8-sig')
+            done = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+                                   '-File', str(path)], capture_output=True, timeout=60)
+        out = done.stdout.decode('utf-8', 'replace').strip()
+        value = json.loads(out) if out else None
+        return ([value] if isinstance(value, str) else (value or [])), done
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell')
+    def test_sidebar_rows_with_status_suffixes_match_only_the_exact_session(self):
+        # Native NT3 21:52 (Claude Desktop 4.16336.0): rows read "<title> Running",
+        # "<title> Started by Claude from <parent>", so an exact name never matched (B2 manual).
+        parent = 'TraoDoi kiểm định danh phiên mới f16132ff'
+        mine = 'Phiên mới tiếp nhận handoff'
+        rows = [
+            dict(name=mine + ' Running', type='Button'),
+            dict(name=mine, type='Text'),
+            dict(name='More options for ' + mine, type='Button'),
+            dict(name='Hide nested sessions ' + mine, type='Button'),
+            dict(name=mine + ', rename session', type='Button'),
+            dict(name=mine + ' 2 Running', type='Button'),
+            dict(name=parent + ' Started by Claude from TraoDoi kiểm định danh phiên Desktop 7bbd1a92', type='Button'),
+            dict(name='More options for ' + parent, type='Button'),
+            dict(name='TraoDoi rà độc lập · cec52a25 Started by Claude from ' + parent, type='Button'),
+            dict(name='Open session TraoDoi rà độc lập · cec52a25 (Working)', type='Button'),
+        ]
+        for title, expected in ((mine, [mine + ' Running']),
+                                (parent, [parent + ' Started by Claude from TraoDoi kiểm định danh phiên Desktop 7bbd1a92'])):
+            with self.subTest(title=title):
+                hit, done = self.name_match_run('Entry', title, rows)
+                self.assertEqual(expected, hit, done.stdout.decode('utf-8', 'replace') + done.stderr.decode('utf-8', 'replace'))
+        hit, _ = self.name_match_run('Entry', mine + ' Unread', [dict(name=mine + ' Unread response', type='Button')])
+        self.assertEqual([], hit)  # A different title that is only a prefix of a status word.
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell')
+    def test_a_single_open_view_keeps_its_whole_title(self):
+        # Live check 22:2x: with one view PowerShell unrolled @('<title>') to a string, so
+        # $views0[0] was its first letter ('P') and the restore row was searched by that letter.
+        import json
+        import subprocess
+        import tempfile
+        script = helper_script({})
+        views = script[script.index('function Views('):script.index('function Rid(')]
+        harness = ("$ErrorActionPreference='Stop'\nAdd-Type -AssemblyName UIAutomationTypes\n"
+            "$T=[System.Windows.Automation.ControlType]\n" + views +
+            "$all=@([pscustomobject]@{Current=[pscustomobject]@{Name='Phien chinh - Claude Code';ControlType=$T::Document}})\n"
+            "$v=Views $all\n[Console]::Out.Write((@{count=$v.Count;first=[string]$v[0]}|ConvertTo-Json -Compress))\n")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/'views.ps1'
+            path.write_text(harness, encoding='utf-8-sig')
+            done = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+                                   '-File', str(path)], capture_output=True, text=True, timeout=60)
+        self.assertEqual({'count': 1, 'first': 'Phien chinh'}, json.loads(done.stdout or '{}'), done.stderr)
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell')
+    def test_collapsed_project_group_button_matches_its_folder_only(self):
+        rows = [dict(name='traodoi-kiem4 Unread response', type='Button'),
+                dict(name='traodoi-kiem4-rearm Unread response', type='Button'),
+                dict(name='New session in traodoi-kiem4', type='Button'),
+                dict(name='traodoi-kiem4', type='Text')]
+        hit, done = self.name_match_run('GroupButtons', 'traodoi-kiem4', rows)
+        self.assertEqual(['traodoi-kiem4 Unread response'], hit,
+                         done.stdout.decode('utf-8', 'replace') + done.stderr.decode('utf-8', 'replace'))
+
+    def test_group_expansion_is_guarded_fenced_and_restored(self):
+        script = helper_script({})
+        body = script[script.index("Guard 'start'"):]
+        expand = body.index("Guard 'expand_group'")
+        self.assertIn("Fence 'expand_group'", body[:expand])
+        self.assertIn("Guard 'restore_group'", body)
+        self.assertIn('Collapse()', body[body.index("Guard 'restore_group'"):])
+        self.assertIn('group_restored', script)
 
     def test_unreadable_answer_is_lost_not_success(self):
         def runner(command, **kw):

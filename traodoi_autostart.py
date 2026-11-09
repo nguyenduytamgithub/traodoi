@@ -103,9 +103,25 @@ def parent_title(parent_session, *, data_root=None):
     return mine[0] if len(mine) == 1 and titles.get(mine[0]) == 1 else None
 
 
+def parent_group(parent_session, *, data_root=None):
+    """The parent's project folder name (its sidebar group), only when exactly one record matches."""
+    import re
+    root = Path(data_root or Path(os.environ.get('LOCALAPPDATA', ''))/'Claude-Data')
+    found = []
+    for path in root.glob('*/claude-code-sessions/*/*/local_*.json'):
+        try:
+            value = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        if (isinstance(value, dict) and not value.get('isArchived') and value.get('cliSessionId') == parent_session
+                and isinstance(value.get('cwd'), str) and value['cwd'].strip()):
+            found.append(re.split(r'[\\/]', value['cwd'].strip().rstrip('\\/'))[-1])
+    return found[0] if len(found) == 1 and found[0] else None
+
+
 _SCRIPT = r'''
 $ErrorActionPreference='Stop'
-$P=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__PARAMS__'))|ConvertFrom-Json
+$P=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($(if($env:TRAODOI_AUTOSTART_PARAMS){$env:TRAODOI_AUTOSTART_PARAMS}else{'__PARAMS__'})))|ConvertFrom-Json
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 Add-Type -TypeDefinition @'
 using System; using System.Runtime.InteropServices;
@@ -124,7 +140,8 @@ public static class TDA {
 }
 '@
 $T=[System.Windows.Automation.ControlType]; $W=[System.Windows.Automation.TreeWalker]::ControlViewWalker
-$out=[ordered]@{status='error';reason='';navigated=$false;intent=$false;view_restored=$null;draft_kept=$null;focus_restored=$null;foreground_restored=$null}
+$EC=[System.Windows.Automation.ExpandCollapsePattern]::Pattern; $IV=[System.Windows.Automation.InvokePattern]::Pattern
+$out=[ordered]@{status='error';reason='';navigated=$false;intent=$false;view_restored=$null;draft_kept=$null;focus_restored=$null;foreground_restored=$null;group_expanded=$false;group_restored=$null}
 $script:last=$null
 function Done($status,$reason){ $out.status=$status; $out.reason=$reason; [Console]::Out.Write(($out|ConvertTo-Json -Compress)); exit 0 }
 function Guard($label){
@@ -147,7 +164,7 @@ function Fence($label){
       if([string]$v -cne [string]$k.Value){ return "fence_binding:$label" } } }
   return $null }
 function All($r){ $r.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition) }
-function Views($all){ @($all|Where-Object {$_.Current.ControlType -eq $T::Document -and $_.Current.Name -like '* - Claude Code'}|ForEach-Object{ $_.Current.Name.Substring(0,$_.Current.Name.Length-14) }) }
+function Views($all){ ,@($all|Where-Object {$_.Current.ControlType -eq $T::Document -and $_.Current.Name -like '* - Claude Code'}|ForEach-Object{ $_.Current.Name.Substring(0,$_.Current.Name.Length-14) }) }
 function Rid($e){ (($e.GetRuntimeId()) -join '.') }
 function Sha([string]$s){ (([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($s)))|ForEach-Object{$_.ToString('x2')}) -join '' }
 function Draft($all){
@@ -175,8 +192,15 @@ function Card($all){
           if(@($sub|Where-Object {$_.Current.Name -ceq 'Start'}).Count -eq 1 -and @($sub|Where-Object {$_.Current.Name -match '^\d+ suggested tasks'}).Count -eq 0){ $m+=,$s }; break }
         $parent=$W.GetParent($parent) } } }
   return ,$m }
-function Entry($all,$title){ ,@($all|Where-Object {$_.Current.Name -ceq $title -and $_.Current.ControlType -ne $T::Document -and $_.Current.ControlType -ne $T::Text -and ($_.Current.ControlType -eq $T::Button -or $_.Current.ControlType -eq $T::ListItem -or $_.Current.ControlType -eq $T::TreeItem -or $_.Current.ControlType -eq $T::Hyperlink)}) }
-function Open($e,$label){ try{ $e.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }catch{ Guard ($label+'_select'); $e.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select() } }
+function Row([string]$n,[string]$title){
+  # Sidebar rows carry status words after the title (build 4.16336.0): "<title> Running",
+  # "<title> Started by Claude from <parent>". Accept only these exact suffixes.
+  if(-not $title){ return $false }
+  return $n -cmatch ('^'+[regex]::Escape($title)+'(?: (?:Running|Unread response|Done|Working))*(?: Started by (?:Claude|Codex) from .+)?$') }
+function GroupButtons($all,$leaf){ ,@($all|Where-Object {$leaf -and $_.Current.ControlType -eq $T::Button -and $_.Current.Name -cmatch ('^'+[regex]::Escape($leaf)+'(?: (?:Running|Unread response))*$')}) }
+function Entry($all,$title){ ,@($all|Where-Object {(Row $_.Current.Name $title) -and $_.Current.ControlType -ne $T::Document -and $_.Current.ControlType -ne $T::Text -and ($_.Current.ControlType -eq $T::Button -or $_.Current.ControlType -eq $T::ListItem -or $_.Current.ControlType -eq $T::TreeItem -or $_.Current.ControlType -eq $T::Hyperlink)}) }
+function Collapsed($g){ try{ return [string]$g.GetCurrentPattern($EC).Current.ExpandCollapseState -eq 'Collapsed' }catch{ return $false } }
+function Open($e,$label){ try{ $e.GetCurrentPattern($IV).Invoke() }catch{ Guard ($label+'_select'); $e.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select() } }
 try{
   $procs=@(Get-Process -Name claude -ErrorAction SilentlyContinue|Where-Object {$_.MainWindowHandle -ne 0})
   if($procs.Count -ne 1){ Done 'manual' "claude_windows:$($procs.Count)" }
@@ -187,6 +211,9 @@ try{
     # "opened" only after reading the parent back; foregrounding Claude alone is not success.
     if(-not $P.parent_title){ Done 'manual' 'parent_unknown' }
     $go=Entry (All $root) $P.parent_title
+    if($go.Count -eq 0 -and $P.parent_group){
+      $grp=GroupButtons (All $root) $P.parent_group
+      if($grp.Count -eq 1 -and (Collapsed $grp[0])){ $grp[0].GetCurrentPattern($EC).Expand(); Start-Sleep -Milliseconds 900; $go=Entry (All $root) $P.parent_title } }
     if($go.Count -ne 1){ Done 'manual' "parent_entries:$($go.Count)" }
     Open $go[0] 'open_mode'; Start-Sleep -Milliseconds 1200
     [void][TDA]::SetForegroundWindow($hwnd)
@@ -201,7 +228,16 @@ try{
     if([TDA]::IsIconic($hwnd)){ Done 'manual' 'window_minimized' }
     if($views0.Count -ne 1){ Done 'manual' "views:$($views0.Count)" }
     $back=Entry $all $views0[0]; $go=Entry $all $P.parent_title
-    if($back.Count -ne 1 -or $go.Count -ne 1){ Done 'manual' "sidebar_back:$($back.Count),parent:$($go.Count)" }
+    if($go.Count -eq 0 -and $P.parent_group){
+      # The parent row is hidden inside its collapsed project group: open that one group only.
+      $grp=GroupButtons $all $P.parent_group
+      if($grp.Count -eq 1 -and (Collapsed $grp[0])){
+        $fence=Fence 'expand_group'; if($fence){ Done 'manual' $fence }
+        Guard 'expand_group'; $grp[0].GetCurrentPattern($EC).Expand(); $out.group_expanded=$true
+        Start-Sleep -Milliseconds 900; $all=All $root; $back=Entry $all $views0[0]; $go=Entry $all $P.parent_title } }
+    if($back.Count -ne 1 -or $go.Count -ne 1){
+      if($out.group_expanded){ $g=GroupButtons (All $root) $P.parent_group; if($g.Count -eq 1 -and -not (Collapsed $g[0])){ Guard 'restore_group'; $g[0].GetCurrentPattern($EC).Collapse(); $out.group_restored=$true } }
+      Done 'manual' "sidebar_back:$($back.Count),parent:$($go.Count)" }
     $draft0=Draft $all
     $fence=Fence 'open_parent'; if($fence){ Done 'manual' $fence }
     Guard 'open_parent'; $out.navigated=$true; Open $go[0] 'open_parent'; Start-Sleep -Milliseconds 1200
@@ -209,7 +245,7 @@ try{
     $match=Card $all
     if($match.Count -eq 0){
       foreach($more in @($all|Where-Object {$_.Current.ControlType -eq $T::Button -and $_.Current.Name -match '^Show \d+ more$'})){
-        Guard 'expand'; $more.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand() }
+        Guard 'expand'; $more.GetCurrentPattern($EC).Expand() }
       Start-Sleep -Milliseconds 700; $all=All $root; $match=Card $all }
   }
   $fence=$null
@@ -226,7 +262,7 @@ try{
     $f=[IO.File]::Open($P.intent_file,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write)
     try{ $b=[Text.Encoding]::UTF8.GetBytes(($rec|ConvertTo-Json -Compress)); $f.Write($b,0,$b.Length); $f.Flush($true) }finally{ $f.Dispose() }
     $out.intent=$true
-    $start.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $start.GetCurrentPattern($IV).Invoke()
     $status='invoked'; $reason=''
     Start-Sleep -Milliseconds 800 } }
   # Give the screen back only while the owner is still away; never fight an active user.
@@ -235,6 +271,9 @@ try{
     $all=All $root; $back=Entry $all $views0[0]
     if($back.Count -eq 1){ Guard 'restore_view'; Open $back[0] 'restore_view'; Start-Sleep -Milliseconds 1200; $all=All $root }
     $out.view_restored=((Views $all) -contains $views0[0]); $out.draft_kept=($null -ne $draft0 -and (Draft $all) -eq $draft0) }
+  if($out.group_expanded){
+    $g=GroupButtons (All $root) $P.parent_group
+    if($g.Count -eq 1 -and -not (Collapsed $g[0])){ Guard 'restore_group'; $g[0].GetCurrentPattern($EC).Collapse(); $out.group_restored=$true } }
   $all=All $root
   $again=@($all|Where-Object { (Rid $_) -eq $frid })
   if($again.Count -eq 1){ Guard 'restore_focus'; try{ $again[0].SetFocus(); $out.focus_restored=$true }catch{ $out.focus_restored=$false } } else { $out.focus_restored=$false }
@@ -251,14 +290,36 @@ def helper_script(params):
     return _SCRIPT.replace('__PARAMS__', encoded)
 
 
+def compact_script(script):
+    """Drop full-line '#' comments, blank lines and indentation before encoding.
+
+    The command line limit is 32767 characters; the reviewed script keeps its comments in the
+    source. Nothing else changes: here-string bodies (C#) carry no '#' lines, and the closing
+    '@ of a here-string must start a line anyway.
+    """
+    lines = []
+    for line in script.splitlines():
+        text = line.lstrip(' ')
+        if not text or text.startswith('#'):
+            continue
+        lines.append(text)
+    return '\n'.join(lines) + '\n'
+
+
 def run_helper(params, *, runner=subprocess.run, timeout=HELPER_TIMEOUT):
-    """Run the UIA helper once; any failure to read its answer is reported, never retried here."""
-    script = helper_script(params)
+    """Run the UIA helper once; any failure to read its answer is reported, never retried here.
+
+    The parameters travel in the child's environment, not on the command line, so long titles
+    and paths can never push the encoded command past the 32767-character Windows limit.
+    """
+    script = compact_script(helper_script({}))
     command = ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
         '-EncodedCommand', base64.b64encode(script.encode('utf-16-le')).decode('ascii')]
+    env = dict(os.environ, TRAODOI_AUTOSTART_PARAMS=base64.b64encode(
+        json.dumps(params, ensure_ascii=False).encode('utf-8')).decode('ascii'))
     try:
         done = runner(command, capture_output=True, timeout=timeout,
-            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0), env=env)
         value = json.loads(done.stdout.decode('utf-8', 'replace').strip() or '{}')
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         return {'status': 'lost', 'reason': type(error).__name__}
@@ -342,6 +403,7 @@ class AutoStart:
             self._scanned[item['attempt_id']] = self.clock()
             return None  # The parent has not created exactly this card (yet).
         title = parent_title(parent, data_root=self.data_root)
+        group = parent_group(parent, data_root=self.data_root) if title else None
         # The scan/title steps can be slow: re-check the frozen snapshot and READY now.
         try:
             self.dispatch.manager._check_snapshot(project, record)
@@ -350,7 +412,7 @@ class AutoStart:
         if Path(dispatch['ready_file']).exists():
             return None
         answer = self.runner(dict(mode='start', card_title=dispatch['card_title'], parent_title=title,
-            allow_nav=bool(title), intent_file=str(intent), min_idle=MIN_IDLE,
+            parent_group=group, allow_nav=bool(title), intent_file=str(intent), min_idle=MIN_IDLE,
             request_id=record['request_id'], attempt_id=item['attempt_id'],
             deadline=record['deadline'], ready_file=dispatch['ready_file'],
             app_file=str(self.dispatch.paths.app_file(project)),
@@ -359,7 +421,7 @@ class AutoStart:
         if status == 'busy':
             return None
         fields = {key: answer.get(key) for key in ('view_restored', 'draft_kept', 'focus_restored',
-            'foreground_restored', 'navigated', 'build')}
+            'foreground_restored', 'navigated', 'group_expanded', 'group_restored', 'build')}
         if status == 'invoked':
             self._save(project, record, dict(intent_at=self.clock(), result='invoked', tool_use_id=call, **fields))
         elif intent.exists():
@@ -375,5 +437,7 @@ class AutoStart:
     def open_parent(self, record):
         """Owner button "Mở đúng chat Claude": show the parent chat; never Start or type."""
         parent = record['previous']['claude_session']
-        return self.runner(dict(mode='open', card_title='', parent_title=parent_title(parent, data_root=self.data_root),
+        title = parent_title(parent, data_root=self.data_root)
+        return self.runner(dict(mode='open', card_title='', parent_title=title,
+            parent_group=parent_group(parent, data_root=self.data_root) if title else None,
             allow_nav=False, intent_file='', min_idle=MIN_IDLE, request_id=record['request_id'], attempt_id=''))
