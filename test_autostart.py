@@ -90,21 +90,30 @@ class AutoStartTests(unittest.TestCase):
     def test_parent_title_and_project_folder_come_from_the_unique_desktop_record(self):
         # Native NT3: the parent row sits in a collapsed project group; B2 must know its folder.
         from traodoi_autostart import parent_group, parent_title
+        project = 'c:\\users\\a\\code\\traodoi-kiem4'  # canonical form, as in the request
         root = Path(self.temp.name)/'desktop-data'
         self.desktop_session(root, 'a', 'primary-claude', 'Phiên chính kiem4', 'C:\\Users\\A\\CODE\\traodoi-kiem4')
         self.desktop_session(root, 'b', 'other', 'Phiên khác', 'C:\\Users\\A\\CODE\\traodoi')
         self.assertEqual('Phiên chính kiem4', parent_title('primary-claude', data_root=root))
-        self.assertEqual('traodoi-kiem4', parent_group('primary-claude', data_root=root))
-        self.desktop_session(root, 'c', 'primary-claude', 'Phiên chính kiem4', 'C:\\Users\\A\\CODE\\khac')
-        self.assertIsNone(parent_group('primary-claude', data_root=root))  # Ambiguous: never guess.
-        self.assertIsNone(parent_group('missing', data_root=root))
+        self.assertEqual('traodoi-kiem4', parent_group('primary-claude', project, data_root=root))
+        # Not proven: no project, the parent works elsewhere (e.g. a worktree), or unknown parent.
+        self.assertIsNone(parent_group('primary-claude', data_root=root))
+        self.assertIsNone(parent_group('primary-claude', 'c:\\users\\a\\code\\traodoi-kiem4\\.worktrees\\x', data_root=root))
+        self.assertIsNone(parent_group('missing', project, data_root=root))
+        # Another folder with the same name somewhere else: the group header could be that one.
+        self.desktop_session(root, 'd', 'someone', 'Khác cùng tên', 'D:\\Other\\traodoi-kiem4')
+        self.assertIsNone(parent_group('primary-claude', project, data_root=root))
+        root2 = Path(self.temp.name)/'desktop-data-2'
+        self.desktop_session(root2, 'a', 'primary-claude', 'Phiên chính kiem4', 'C:\\Users\\A\\CODE\\traodoi-kiem4')
+        self.desktop_session(root2, 'c', 'primary-claude', 'Phiên chính kiem4', 'C:\\Users\\A\\CODE\\khac')
+        self.assertIsNone(parent_group('primary-claude', project, data_root=root2))  # Ambiguous parent.
 
     def test_helper_gets_the_parent_project_folder_for_a_collapsed_group(self):
         root = Path(self.temp.name)/'no-desktop-data'
-        self.desktop_session(root, 'a', 'primary-claude', 'Phiên chính', 'C:\\Users\\A\\CODE\\traodoi-kiem4')
+        self.desktop_session(root, 'a', 'primary-claude', 'Phiên chính', str(self.project))
         runner = Runner()
         self.step(runner)
-        self.assertEqual(('Phiên chính', 'traodoi-kiem4', True),
+        self.assertEqual(('Phiên chính', self.project.name, True),
             (runner.calls[0]['parent_title'], runner.calls[0]['parent_group'], runner.calls[0]['allow_nav']))
 
     def test_never_presses_without_a_current_grant(self):
@@ -406,6 +415,10 @@ class HelperScriptTests(unittest.TestCase):
             + "'))|ConvertFrom-Json\n"
             "$all=@($rows|ForEach-Object { [pscustomobject]@{Current=[pscustomobject]@{Name=$_.name;"
             "ControlType=$T::($_.type)}} })\n"
+            # Sidebar order: each element's next sibling is the following row of the list.
+            "for($i=0;$i -lt $all.Count;$i++){ $all[$i]|Add-Member -NotePropertyName Next -NotePropertyValue "
+            "$(if($i+1 -lt $all.Count){$all[$i+1]}else{$null}) }\n"
+            "function Next($e){ $e.Next }\n"
             + script[start:end] +
             "$title=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('"
             + __import__('base64').b64encode(title.encode('utf-8')).decode('ascii') + "'))\n"
@@ -424,27 +437,52 @@ class HelperScriptTests(unittest.TestCase):
     def test_sidebar_rows_with_status_suffixes_match_only_the_exact_session(self):
         # Native NT3 21:52 (Claude Desktop 4.16336.0): rows read "<title> Running",
         # "<title> Started by Claude from <parent>", so an exact name never matched (B2 manual).
+        # The row is the one followed by its own menu button "More options for <title>" (live order).
         parent = 'TraoDoi kiểm định danh phiên mới f16132ff'
         mine = 'Phiên mới tiếp nhận handoff'
+        child = 'TraoDoi rà độc lập · cec52a25'
         rows = [
+            dict(name='New session in traodoi', type='Button'),
             dict(name=mine + ' Running', type='Button'),
-            dict(name=mine, type='Text'),
             dict(name='More options for ' + mine, type='Button'),
             dict(name='Hide nested sessions ' + mine, type='Button'),
             dict(name=mine + ', rename session', type='Button'),
+            dict(name=mine, type='Text'),
             dict(name=mine + ' 2 Running', type='Button'),
+            dict(name='More options for ' + mine + ' 2', type='Button'),
             dict(name=parent + ' Started by Claude from TraoDoi kiểm định danh phiên Desktop 7bbd1a92', type='Button'),
             dict(name='More options for ' + parent, type='Button'),
-            dict(name='TraoDoi rà độc lập · cec52a25 Started by Claude from ' + parent, type='Button'),
-            dict(name='Open session TraoDoi rà độc lập · cec52a25 (Working)', type='Button'),
+            dict(name=child + ' Started by Claude from ' + parent, type='Button'),
+            dict(name='More options for ' + child, type='Button'),
+            dict(name='Open session ' + child + ' (Working)', type='Button'),
         ]
         for title, expected in ((mine, [mine + ' Running']),
-                                (parent, [parent + ' Started by Claude from TraoDoi kiểm định danh phiên Desktop 7bbd1a92'])):
+                                (parent, [parent + ' Started by Claude from TraoDoi kiểm định danh phiên Desktop 7bbd1a92']),
+                                (mine + ' 2', [mine + ' 2 Running'])):
             with self.subTest(title=title):
                 hit, done = self.name_match_run('Entry', title, rows)
                 self.assertEqual(expected, hit, done.stdout.decode('utf-8', 'replace') + done.stderr.decode('utf-8', 'replace'))
-        hit, _ = self.name_match_run('Entry', mine + ' Unread', [dict(name=mine + ' Unread response', type='Button')])
-        self.assertEqual([], hit)  # A different title that is only a prefix of a status word.
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell')
+    def test_a_session_really_named_like_title_plus_status_is_never_taken(self):
+        # Codex R13 counterexample: target "Base" is hidden; another session is REALLY named
+        # "Base Running" / "Base Started by Claude from Other". Its menu names its real title.
+        for real in ('Base Running', 'Base Started by Claude from Other', 'Base Unread response'):
+            with self.subTest(real=real):
+                rows = [dict(name=real, type='Button'), dict(name='More options for ' + real, type='Button')]
+                hit, done = self.name_match_run('Entry', 'Base', rows)
+                self.assertEqual([], hit, done.stderr.decode('utf-8', 'replace'))
+        # Two rows that both look like "Base": both are returned, so the caller's "exactly one" fails.
+        rows = [dict(name='Base Running', type='Button'), dict(name='More options for Base', type='Button'),
+                dict(name='Base', type='Button'), dict(name='More options for Base', type='Button')]
+        hit, _ = self.name_match_run('Entry', 'Base', rows)
+        self.assertEqual(['Base Running', 'Base'], hit)
+        # A menu, a Text or a row without its menu right after it never counts.
+        rows = [dict(name='More options for Base', type='Button'), dict(name='Base', type='Text'),
+                dict(name='More options for Base', type='Button'), dict(name='Base Running', type='Button'),
+                dict(name='Hide nested sessions Base', type='Button')]
+        hit, _ = self.name_match_run('Entry', 'Base', rows)
+        self.assertEqual([], hit)
 
     @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell')
     def test_a_single_open_view_keeps_its_whole_title(self):
@@ -469,12 +507,66 @@ class HelperScriptTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell')
     def test_collapsed_project_group_button_matches_its_folder_only(self):
         rows = [dict(name='traodoi-kiem4 Unread response', type='Button'),
-                dict(name='traodoi-kiem4-rearm Unread response', type='Button'),
                 dict(name='New session in traodoi-kiem4', type='Button'),
+                dict(name='traodoi-kiem4-rearm Unread response', type='Button'),
+                dict(name='New session in traodoi-kiem4-rearm', type='Button'),
                 dict(name='traodoi-kiem4', type='Text')]
         hit, done = self.name_match_run('GroupButtons', 'traodoi-kiem4', rows)
         self.assertEqual(['traodoi-kiem4 Unread response'], hit,
                          done.stdout.decode('utf-8', 'replace') + done.stderr.decode('utf-8', 'replace'))
+        # No "New session in <folder>" (no such group) or two of them (same folder name twice): none.
+        without = [r for r in rows if r['name'] != 'New session in traodoi-kiem4']
+        twice = rows + [dict(name='traodoi-kiem4', type='Button'), dict(name='New session in traodoi-kiem4', type='Button')]
+        for case in (without, twice):
+            hit, _ = self.name_match_run('GroupButtons', 'traodoi-kiem4', case)
+            self.assertEqual([], hit)
+
+    def finish_run(self, expanded, restored=None, idle=130, state='Expanded'):
+        """Run the real Finish (leave after a group expansion) with stubs; no Win32/UIA."""
+        import json
+        import subprocess
+        import tempfile
+        script = helper_script({})
+        guard = script[script.index('function Guard($label){'):script.index('function Fence($label){')]
+        finish = script[script.index('function Collapsed('):script.index('function Open(')]
+        harness = (
+            "$ErrorActionPreference='Stop'\n$P=[pscustomobject]@{mode='start';min_idle=120;parent_group='traodoi-kiem4'}\n"
+            "Add-Type -TypeDefinition @'\nusing System;\npublic static class TDA {\n"
+            " public static double Idle(){ return " + str(idle) + "; }\n public static bool Desktop(){ return true; }\n}\n'@\n"
+            "$EC='ec'; $global:calls=@()\n"
+            "$out=[ordered]@{navigated=$true;intent=$false;group_expanded=$" + ('true' if expanded else 'false')
+            + ";group_restored=" + ('$true' if restored else '$null') + "}\n$script:last=$null\n"
+            "function Done($s,$r){ [Console]::Out.Write((@{status=$s;reason=$r;calls=@($global:calls);"
+            "restored=$out.group_restored}|ConvertTo-Json -Compress)); exit 0 }\n" + guard +
+            "$pat=[pscustomobject]@{Current=[pscustomobject]@{ExpandCollapseState='" + state + "'}}\n"
+            "$pat|Add-Member -MemberType ScriptMethod -Name Collapse -Value { $global:calls+='Collapse' }\n"
+            "$g=[pscustomobject]@{Name='grp'}\n"
+            "$g|Add-Member -MemberType ScriptMethod -Name GetCurrentPattern -Value { param($x) $pat }\n"
+            "function All($r){ @() }\nfunction GroupButtons($all,$leaf){ ,@($g) }\n$root=$null\n"
+            + finish + "Finish 'manual' 'card_after_open:0'\n")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/'finish.ps1'
+            path.write_text(harness, encoding='utf-8-sig')
+            done = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+                                   '-File', str(path)], capture_output=True, text=True, timeout=60)
+        return json.loads(done.stdout.strip() or '{}'), done
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell')
+    def test_leaving_early_closes_only_the_group_the_helper_opened(self):
+        answer, done = self.finish_run(expanded=True)
+        self.assertEqual((['Collapse'], True, 'manual'), (answer.get('calls'), answer.get('restored'), answer.get('status')),
+                         done.stdout + done.stderr)
+        answer, _ = self.finish_run(expanded=False)  # The group was already open: leave it open.
+        self.assertEqual(([], None), (answer.get('calls'), answer.get('restored')))
+        answer, _ = self.finish_run(expanded=True, state='Collapsed')  # Already closed again: nothing to do.
+        self.assertEqual(([], False), (answer.get('calls'), answer.get('restored')))
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell')
+    def test_owner_back_before_the_group_restore_stops_without_collapsing(self):
+        answer, done = self.finish_run(expanded=True, idle=3)
+        self.assertEqual([], answer.get('calls'), done.stdout + done.stderr)
+        self.assertIn('input:restore_group', answer.get('reason', ''))
+        self.assertIsNone(answer.get('restored'))
 
     def test_group_expansion_is_guarded_fenced_and_restored(self):
         script = helper_script({})

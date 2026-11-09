@@ -103,20 +103,42 @@ def parent_title(parent_session, *, data_root=None):
     return mine[0] if len(mine) == 1 and titles.get(mine[0]) == 1 else None
 
 
-def parent_group(parent_session, *, data_root=None):
-    """The parent's project folder name (its sidebar group), only when exactly one record matches."""
+def _folder(path):
+    """(normalised full path, last folder name) of a Desktop cwd string."""
     import re
+    text = path.strip().replace('/', '\\').rstrip('\\')
+    return text.casefold(), re.split(r'\\', text)[-1]
+
+
+def parent_group(parent_session, project=None, *, data_root=None):
+    """The sidebar group (folder name) of the parent, only when the mapping is proven.
+
+    Proven means: exactly one Desktop record of the parent; its cwd is the request's project
+    itself (not a worktree or another folder); and no other Desktop session has a different
+    folder with the same name, so the group header cannot belong to another project.
+    """
+    if not project:
+        return None
     root = Path(data_root or Path(os.environ.get('LOCALAPPDATA', ''))/'Claude-Data')
-    found = []
+    cwds, mine = [], []
     for path in root.glob('*/claude-code-sessions/*/*/local_*.json'):
         try:
             value = json.loads(path.read_text(encoding='utf-8'))
         except (OSError, ValueError):
             continue
-        if (isinstance(value, dict) and not value.get('isArchived') and value.get('cliSessionId') == parent_session
-                and isinstance(value.get('cwd'), str) and value['cwd'].strip()):
-            found.append(re.split(r'[\\/]', value['cwd'].strip().rstrip('\\/'))[-1])
-    return found[0] if len(found) == 1 and found[0] else None
+        if not isinstance(value, dict) or not isinstance(value.get('cwd'), str) or not value['cwd'].strip():
+            continue
+        cwds.append(_folder(value['cwd']))
+        if not value.get('isArchived') and value.get('cliSessionId') == parent_session:
+            mine.append(_folder(value['cwd']))
+    if len(mine) != 1:
+        return None
+    full, leaf = mine[0]
+    if not leaf or full != _folder(str(project))[0]:
+        return None
+    if any(other_leaf.casefold() == leaf.casefold() and other_full != full for other_full, other_leaf in cwds):
+        return None
+    return leaf
 
 
 _SCRIPT = r'''
@@ -192,14 +214,28 @@ function Card($all){
           if(@($sub|Where-Object {$_.Current.Name -ceq 'Start'}).Count -eq 1 -and @($sub|Where-Object {$_.Current.Name -match '^\d+ suggested tasks'}).Count -eq 0){ $m+=,$s }; break }
         $parent=$W.GetParent($parent) } } }
   return ,$m }
+function Next($e){ $W.GetNextSibling($e) }
 function Row([string]$n,[string]$title){
   # Sidebar rows carry status words after the title (build 4.16336.0): "<title> Running",
   # "<title> Started by Claude from <parent>". Accept only these exact suffixes.
   if(-not $title){ return $false }
   return $n -cmatch ('^'+[regex]::Escape($title)+'(?: (?:Running|Unread response|Done|Working))*(?: Started by (?:Claude|Codex) from .+)?$') }
-function GroupButtons($all,$leaf){ ,@($all|Where-Object {$leaf -and $_.Current.ControlType -eq $T::Button -and $_.Current.Name -cmatch ('^'+[regex]::Escape($leaf)+'(?: (?:Running|Unread response))*$')}) }
-function Entry($all,$title){ ,@($all|Where-Object {(Row $_.Current.Name $title) -and $_.Current.ControlType -ne $T::Document -and $_.Current.ControlType -ne $T::Text -and ($_.Current.ControlType -eq $T::Button -or $_.Current.ControlType -eq $T::ListItem -or $_.Current.ControlType -eq $T::TreeItem -or $_.Current.ControlType -eq $T::Hyperlink)}) }
+function Entry($all,$title){
+  # The row is identified by its own menu button, the next sibling "More options for <title>",
+  # which carries the bare title: a session really named "<title> Running" has a different menu.
+  ,@($all|Where-Object {$_.Current.ControlType -eq $T::Button -and (Row $_.Current.Name $title) -and ($s=Next $_) -and $s.Current.Name -ceq ('More options for '+$title)}) }
+function GroupButtons($all,$leaf){
+  # One project group only: its header plus exactly one "New session in <folder>" button.
+  if(-not $leaf -or @($all|Where-Object {$_.Current.ControlType -eq $T::Button -and $_.Current.Name -ceq ('New session in '+$leaf)}).Count -ne 1){ return ,@() }
+  ,@($all|Where-Object {$_.Current.ControlType -eq $T::Button -and $_.Current.Name -cmatch ('^'+[regex]::Escape($leaf)+'(?: (?:Running|Unread response))*$')}) }
 function Collapsed($g){ try{ return [string]$g.GetCurrentPattern($EC).Current.ExpandCollapseState -eq 'Collapsed' }catch{ return $false } }
+function Finish($st,$why){
+  # Leaving after the helper opened a project group: close only that group, and only while the
+  # owner is still away (Guard ends the run otherwise and the group stays as the owner sees it).
+  if($out.group_expanded -and $null -eq $out.group_restored){
+    $g=GroupButtons (All $root) $P.parent_group
+    if($g.Count -eq 1 -and -not (Collapsed $g[0])){ Guard 'restore_group'; $g[0].GetCurrentPattern($EC).Collapse(); $out.group_restored=$true } else { $out.group_restored=$false } }
+  Done $st $why }
 function Open($e,$label){ try{ $e.GetCurrentPattern($IV).Invoke() }catch{ Guard ($label+'_select'); $e.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select() } }
 try{
   $procs=@(Get-Process -Name claude -ErrorAction SilentlyContinue|Where-Object {$_.MainWindowHandle -ne 0})
@@ -235,13 +271,11 @@ try{
         $fence=Fence 'expand_group'; if($fence){ Done 'manual' $fence }
         Guard 'expand_group'; $grp[0].GetCurrentPattern($EC).Expand(); $out.group_expanded=$true
         Start-Sleep -Milliseconds 900; $all=All $root; $back=Entry $all $views0[0]; $go=Entry $all $P.parent_title } }
-    if($back.Count -ne 1 -or $go.Count -ne 1){
-      if($out.group_expanded){ $g=GroupButtons (All $root) $P.parent_group; if($g.Count -eq 1 -and -not (Collapsed $g[0])){ Guard 'restore_group'; $g[0].GetCurrentPattern($EC).Collapse(); $out.group_restored=$true } }
-      Done 'manual' "sidebar_back:$($back.Count),parent:$($go.Count)" }
+    if($back.Count -ne 1 -or $go.Count -ne 1){ Finish 'manual' "sidebar_back:$($back.Count),parent:$($go.Count)" }
     $draft0=Draft $all
-    $fence=Fence 'open_parent'; if($fence){ Done 'manual' $fence }
+    $fence=Fence 'open_parent'; if($fence){ Finish 'manual' $fence }
     Guard 'open_parent'; $out.navigated=$true; Open $go[0] 'open_parent'; Start-Sleep -Milliseconds 1200
-    $all=All $root; if((Views $all) -notcontains $P.parent_title){ Done 'user_active' 'parent_not_shown' }
+    $all=All $root; if((Views $all) -notcontains $P.parent_title){ Finish 'user_active' 'parent_not_shown' }
     $match=Card $all
     if($match.Count -eq 0){
       foreach($more in @($all|Where-Object {$_.Current.ControlType -eq $T::Button -and $_.Current.Name -match '^Show \d+ more$'})){
@@ -273,7 +307,7 @@ try{
     $out.view_restored=((Views $all) -contains $views0[0]); $out.draft_kept=($null -ne $draft0 -and (Draft $all) -eq $draft0) }
   if($out.group_expanded){
     $g=GroupButtons (All $root) $P.parent_group
-    if($g.Count -eq 1 -and -not (Collapsed $g[0])){ Guard 'restore_group'; $g[0].GetCurrentPattern($EC).Collapse(); $out.group_restored=$true } }
+    if($g.Count -eq 1 -and -not (Collapsed $g[0])){ Guard 'restore_group'; $g[0].GetCurrentPattern($EC).Collapse(); $out.group_restored=$true } else { $out.group_restored=$false } }
   $all=All $root
   $again=@($all|Where-Object { (Rid $_) -eq $frid })
   if($again.Count -eq 1){ Guard 'restore_focus'; try{ $again[0].SetFocus(); $out.focus_restored=$true }catch{ $out.focus_restored=$false } } else { $out.focus_restored=$false }
@@ -403,7 +437,7 @@ class AutoStart:
             self._scanned[item['attempt_id']] = self.clock()
             return None  # The parent has not created exactly this card (yet).
         title = parent_title(parent, data_root=self.data_root)
-        group = parent_group(parent, data_root=self.data_root) if title else None
+        group = parent_group(parent, record.get('project'), data_root=self.data_root) if title else None
         # The scan/title steps can be slow: re-check the frozen snapshot and READY now.
         try:
             self.dispatch.manager._check_snapshot(project, record)
@@ -439,5 +473,5 @@ class AutoStart:
         parent = record['previous']['claude_session']
         title = parent_title(parent, data_root=self.data_root)
         return self.runner(dict(mode='open', card_title='', parent_title=title,
-            parent_group=parent_group(parent, data_root=self.data_root) if title else None,
+            parent_group=parent_group(parent, record.get('project'), data_root=self.data_root) if title else None,
             allow_nav=False, intent_file='', min_idle=MIN_IDLE, request_id=record['request_id'], attempt_id=''))
