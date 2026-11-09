@@ -19,7 +19,8 @@ from traodoi_suffixes import append_suffix, load_setting
 PLANS = ('Codex', 'Claude', 'Kết hợp cả hai', 'Tôi tự quyết')
 ASSIGNEES = {'Codex': 'codex', 'Claude': 'claude', 'Cả hai': 'both',
              'Chưa giao - chỉ ghi nhận': 'none'}
-ACTIONS = frozenset(('chat', 'discussion', 'decision', 'new', 'close', 'reopen', 'allow', 'extend', 'autonomy','audit_stop'))
+ACTIONS = frozenset(('chat', 'discussion', 'decision', 'new', 'close', 'reopen', 'allow', 'extend', 'autonomy','audit_stop',
+    'audit_reopen'))
 _STAMP = ContextVar('traodoi_owner_action', default=None)
 
 
@@ -149,6 +150,15 @@ class OwnerActions:
             if not audit or audit['phase'] in ('cancelled','stopped','complete') or audit['audit_stopped']:
                 raise ValueError('Không có audit đang chạy trong phạm vi này.')
             req['payload']={'scope':audit_scope,'origin':audit['origin']}
+        elif action == 'audit_reopen':
+            # SPEC V6.5 C1: one owner step, checked against the current expired request.
+            if audit_scope not in ('discussion','review'):
+                raise ValueError('Chọn đúng audit Thảo luận hoặc CHỐT để mở lại đợt.')
+            from traodoi_audit_dispatch import AuditDispatcher
+            from traodoi_bridge import RuntimePaths
+            found=AuditDispatcher(RuntimePaths(Path(self.core.BUS)),core=self.core).reopen_scope(project,thread,audit_scope)
+            req['payload']={'scope':audit_scope,**found}
+            req['requires_confirmation']=True
         if audit_level!=1:
             req['payload']['audit_level']=audit_level
             if kind=='discussion':
@@ -278,6 +288,8 @@ class OwnerActions:
                 or (action == 'decision' and kind == 'decision' and event.get('from') == 'user')
                 or (action == 'audit_stop' and kind == 'audit_stop' and event.get('from')=='user'
                     and event.get('origin')==req['payload']['origin'])
+                or (action == 'audit_reopen' and kind == 'audit_reopen' and event.get('from')=='user'
+                    and event.get('request_id')==req['payload']['request_id'])
                 or (kind == 'meta_update' and (
                     (action == 'close' and event.get('status') == 'closed')
                     or (action == 'reopen' and event.get('status') == 'open')
@@ -403,6 +415,9 @@ class OwnerActions:
         elif action == 'audit_stop':
             args.scope,args.origin=p['scope'],p['origin']
             c.cmd_audit_stop(args)
+        elif action == 'audit_reopen':
+            args.scope,args.expected_reopen=p['scope'],{key:value for key,value in p.items() if key!='scope'}
+            c.cmd_audit_reopen(args)
         elif action == 'new':
             args.title, args.id, args.text = p['title'], req['thread'], p['text']
             args.max_rounds = args.decider = None

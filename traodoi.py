@@ -1947,6 +1947,27 @@ def cmd_decide(args):
 
 
 @_locked_thread_command
+def cmd_audit_reopen(args):
+    """SPEC V6.5 C1: the owner reopens one expired preparation of the same round.
+
+    Only owner-stamped events (OwnerActions.execute) are honoured by the dispatcher;
+    a peer or CLI message cannot create a reopen nonce.
+    """
+    _require_operator(args)
+    from traodoi_audit_dispatch import AuditDispatcher
+    project = fold(_read_events(args.thread)).get("project")
+    found = AuditDispatcher(RuntimePaths(Path(BUS)), core=sys.modules[__name__]).reopen_scope_locked(
+        project, args.thread, args.scope)
+    if found != args.expected_reopen:
+        raise SystemExit('Yêu cầu chuẩn bị/đợt rà đã đổi; xem tiến độ mới trước khi mở lại.')
+    _append(_thread_path(args.thread), dict(kind='audit_reopen', **{'from': 'user'}, at=_now(),
+        origin=found['origin'], request_id=found['request_id'], audit_round=found['audit_round'],
+        cycle=found['cycle'], input_digest=found['input_digest']))
+    print('Đã mở lại đợt rà này bằng yêu cầu mới; đợt chỉ được tính khi phiên mới sẵn sàng.')
+    return 0
+
+
+@_locked_thread_command
 def cmd_audit_stop(args):
     """An explicit owner operation stops new scans, preserving CHỐT work."""
     _require_operator(args)
@@ -4351,6 +4372,7 @@ def cmd_view(args):
     decision_attachments.frame.pack(side="left", fill="x", expand=True)
     audit_panel=tk.Frame(composer_holder)
     audit_rows={}
+    reopen_buttons={}
     state_ref['audit_choices_context']=None
 
     def stop_audit(scope,origin):
@@ -4361,6 +4383,21 @@ def cmd_view(args):
             answer=owner.execute(req)
             if answer['status']!='saved':raise ValueError(answer['message'])
             chat_msg_var.set('Đã dừng mở đợt rà mới; phần thực hiện đã giao vẫn giữ nguyên.')
+        except (ValueError,OSError,SystemExit) as error:chat_msg_var.set('LỖI: '+str(error))
+        state_ref['sig']=None
+
+    def reopen_audit(scope,origin):
+        # SPEC V6.5 C1: owner-only step; a new request/card, same round, counted only on READY.
+        try:
+            owner=audit_workflow.dispatch.owner
+            req=owner.prepare(state_ref['project'],state_ref['current'],'audit_reopen',audit_scope=scope)
+            if req['payload']['origin']!=origin:raise ValueError('Phạm vi rà đã đổi; xem tiến độ mới trước khi mở lại.')
+            from traodoi_audit_ui import reopen_note
+            note=reopen_note(req['payload'])
+            if not messagebox.askyesno('Mở lại đợt này?',note,parent=root,default='no'):return
+            answer=owner.execute(req,confirmation=req['confirmation'])
+            if answer['status']!='saved':raise ValueError(answer['message'])
+            chat_msg_var.set('Đã mở lại đợt rà bằng yêu cầu mới; chờ phiên chính tạo thẻ mới.')
         except (ValueError,OSError,SystemExit) as error:chat_msg_var.set('LỖI: '+str(error))
         state_ref['sig']=None
 
@@ -4399,6 +4436,7 @@ def cmd_view(args):
         button=tk.Button(row,text='Dừng rà '+('Thảo luận' if scope=='discussion' else 'CHỐT'))
         button.pack(side='right',padx=(6,0))
         audit_rows[scope]=(row,label,button)
+        reopen_buttons[scope]=tk.Button(row,text='Mở lại đợt này')
     candidate_button=tk.Button(audit_rows['discussion'][0],text='Xem đề xuất cuối',command=show_audit_candidate)
 
     def poll_audit():
@@ -4428,6 +4466,11 @@ def cmd_view(args):
                     command=lambda scope=scope,origin=item['origin']:stop_audit(scope,origin))
                 if item['can_stop']:button.pack(side='right',padx=(6,0))
                 else:button.pack_forget()
+                reopen=reopen_buttons[scope]
+                if item.get('can_reopen'):
+                    reopen.configure(command=lambda scope=scope,origin=item['origin']:reopen_audit(scope,origin))
+                    reopen.pack(side='right',padx=(6,0))
+                else:reopen.pack_forget()
                 row.pack(fill='x')
             else:row.pack_forget()
         discussion=progress.get('discussion',{})

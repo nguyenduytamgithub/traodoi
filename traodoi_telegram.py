@@ -167,6 +167,8 @@ class TelegramController:
         for scope,item in progress.items():
             if item['can_stop']:buttons.append(('Dừng rà '+('Thảo luận' if scope=='discussion' else 'CHỐT'),
                 'audit_stop',dict(scope=scope,origin=item['origin'])))
+            if item.get('can_reopen'):buttons.append(('Mở lại đợt '+('Thảo luận' if scope=='discussion' else 'CHỐT'),
+                'audit_reopen',dict(scope=scope,origin=item['origin'])))
         discussion=progress.get('discussion',{})
         if discussion.get('count',0)>0 and discussion.get('status') in ('complete','exhausted','stopped','needs_user','artifact_changed'):
             result=discussion_result(self.core,context['thread'])
@@ -492,6 +494,14 @@ class TelegramController:
             self._emit('Dừng mở đợt rà mới của '+('Thảo luận' if payload['scope']=='discussion' else 'CHỐT')
                 +'. Phần thực hiện đã giao vẫn giữ nguyên; kết quả rà chưa hoàn tất.',
                 [('Xác nhận dừng rà','confirm',request),('Hủy','cancel',None)])
+        elif action=='audit_reopen':
+            # SPEC V6.5 C1: same owner step as the Desktop button, confirmed here.
+            from traodoi_audit_ui import reopen_note
+            context=self._context()
+            request=self.owner.prepare(context['project'],context['thread'],'audit_reopen',audit_scope=payload['scope'])
+            if request['payload']['origin']!=payload['origin']:raise ValueError('Phạm vi rà đã đổi; mở menu tiến độ mới.')
+            self._emit(reopen_note(request['payload']),
+                [('Xác nhận mở lại đợt','confirm',request),('Hủy','cancel',None)])
         elif action in ('audit_result','audit_result_draft'):
             from traodoi_audit_ui import discussion_result
             context=self._context();result=discussion_result(self.core,context['thread'])

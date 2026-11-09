@@ -56,7 +56,8 @@ class AuditDispatcher(LaunchDispatcher):
         if record.get('purpose')!='audit':raise ValueError('Không phải chuẩn bị audit.')
         request=read_mapping(self.descriptor_file(record['request_id']))
         scope=record['audit_scope']
-        if (set(request)!={'version','request_id','project','thread','scope','level','participants','package'}
+        keys={'version','request_id','project','thread','scope','level','participants','package'}
+        if (set(request) not in (keys,keys|{'reopen'})
                 or type(request.get('version')) is not int or request['version']!=1
                 or request.get('request_id')!=record['request_id'] or request.get('project')!=record['project']
                 or request.get('thread')!=record['work_id'] or _digest(request.get('scope'))!=_digest(scope)
@@ -66,6 +67,9 @@ class AuditDispatcher(LaunchDispatcher):
             raise InvalidStateError('Gói chuẩn bị audit đã đổi hoặc thiếu; không dùng đường Việc mới thay thế.')
         events=self.core._read_events(record['work_id'])
         owner=self._owner_event(events,scope['origin'])
+        if 'reopen' in request and self._reopen_nonce(events,scope,request['reopen'])!=request['reopen']:
+            # SPEC V6.5 C1: a nonce request exists only for a real owner-stamped reopen.
+            raise InvalidStateError('Yêu cầu mở lại đợt không khớp thao tác chủ.')
         if request['level']!=owner.get('audit_level') or (
                 scope['origin']['kind']=='review' and owner.get('review_contract')!='evidence_v1'):
             raise InvalidStateError('Mức/hợp đồng audit không khớp thao tác chủ gốc.')
@@ -124,9 +128,13 @@ class AuditDispatcher(LaunchDispatcher):
             package=self._package(state,owner)
             scope=dict(origin=state['origin'],audit_round=state['audit_round']+1,
                 cycle=state['cycle'],input_digest=package_digest(package))
-            request_id='audit-'+_digest(scope)[:48]
+            # SPEC V6.5 C1: after the owner's reopen, keep its nonce request instead
+            # of recomputing the deterministic id that already expired.
+            reopen=self._reopen_nonce(events,scope)
+            request_id='audit-'+_digest(scope if reopen is None else dict(scope,reopen=reopen))[:48]
             descriptor=dict(version=1,request_id=request_id,project=canonical_project(project),thread=thread,
-                scope=scope,level=state['level'],participants=list(state['participants']),package=package)
+                scope=scope,level=state['level'],participants=list(state['participants']),package=package,
+                **({} if reopen is None else {'reopen':reopen}))
             path=self.descriptor_file(request_id)
             existing=read_mapping(path)
             if existing and _digest(existing)!=_digest(descriptor):
@@ -134,6 +142,53 @@ class AuditDispatcher(LaunchDispatcher):
             if not existing:write_mapping_atomic(path,descriptor)
             return self.manager.prepare(project,request_id,thread,list(state['participants']),
                 owner_action_hash=_digest(descriptor),purpose='audit',audit_scope=scope)
+
+    @staticmethod
+    def _reopen_nonce(events,scope,nonce=None):
+        """Latest owner-stamped reopen for exactly this round/cycle/input; else None."""
+        for event in reversed(events):
+            if (event.get('kind')=='audit_reopen' and event.get('from')=='user'
+                    and isinstance(event.get('owner_action_id'),str) and isinstance(event.get('owner_action_hash'),str)
+                    and isinstance(event.get('origin'),dict) and _digest(event['origin'])==_digest(scope['origin'])
+                    and event.get('audit_round')==scope['audit_round'] and event.get('cycle')==scope['cycle']
+                    and event.get('input_digest')==scope['input_digest']
+                    and (nonce is None or event['owner_action_id']==nonce)):
+                return event['owner_action_id']
+        return None
+
+    def reopen_scope(self,project,thread,kind):
+        """Read-only precondition of the owner's "Mở lại đợt này" (SPEC V6.5 C1)."""
+        with _project_state_transaction(self.paths,project),self.core._thread_write_transaction(thread):
+            return self.reopen_scope_locked(project,thread,kind)
+
+    def reopen_scope_locked(self,project,thread,kind):
+        """Caller holds the project transaction and the thread write lock."""
+        events=self.core._read_events(thread)
+        state=audit_state(events,kind)
+        if not state or state['phase']!='preparing' or state['audit_stopped']:
+            raise ValueError('Không có đợt rà đang chờ mở phiên trong phạm vi này.')
+        record=self.manager._read(project)
+        if (not record or record.get('purpose')!='audit' or record['status']!='expired'
+                or record['work_id']!=thread
+                or _digest(record['audit_scope']['origin'])!=_digest(state['origin'])
+                or record['audit_scope']['cycle']!=state['cycle']
+                or record['audit_scope']['audit_round']!=state['audit_round']+1):
+            raise ValueError('Chỉ mở lại được yêu cầu chuẩn bị đã hết hạn của đúng đợt hiện tại.')
+        owner=self._owner_event(events,state['origin'])
+        package=self._package(state,owner)
+        try:
+            if package_digest(package)!=record['audit_scope']['input_digest']:
+                raise ValueError('nội dung rà đã khác lúc chuẩn bị')
+            self._check_artifacts(dict(package=package),owner)
+        except (OSError,ValueError) as error:
+            raise ValueError('Phạm vi/bản rà đã đổi ('+str(error)+'); không mở lại nguyên trạng, '
+                'cần thao tác mới của chủ (Thảo luận/CHỐT mới hoặc Dừng rà).') from error
+        # An expired attempt is no proof that nothing was created or sent.
+        unsure=sorted(agent for agent,item in record['agents'].items()
+            if (item.get('dispatch') or {}).get('state') in ('created','uncertain'))
+        return dict(request_id=record['request_id'],origin=state['origin'],
+            audit_round=record['audit_scope']['audit_round'],cycle=state['cycle'],
+            input_digest=record['audit_scope']['input_digest'],unsure=unsure)
 
     def prepared(self,project,thread,agent,session,*,check=True,freeze=False):
         """A virtual offer only; no event/count, input receipt or primary grant."""

@@ -106,7 +106,8 @@ def audit_progress(state,status=None,message=''):
         return dict(scope=state['kind'],origin=state['origin'],level=state['level'],count=_agreed(state),
             status=status,summary=text,short_text=short,message=message,text=text+(f' · {message}' if message else ''),
             can_stop=not state['audit_stopped'] and state['phase'] not in
-                ('complete','cancelled','stopped','needs_user','exhausted','artifact_changed'))
+                ('complete','cancelled','stopped','needs_user','exhausted','artifact_changed'),
+            can_reopen=_can_reopen(state,status))
     text=f"Rà {label} · mức {state['level']} · đã giao {state['audit_round']} đợt · "+_PHASES.get(status,status)
     short=f"Rà {label} {state['audit_round']}/{state['level']} · "+_PHASES.get(status,status)
     if state['kind']=='review' and state['level']=='N':
@@ -115,7 +116,24 @@ def audit_progress(state,status=None,message=''):
     return dict(scope=state['kind'],origin=state['origin'],level=state['level'],count=state['audit_round'],
         status=status,summary=text,short_text=short,message=message,text=text+(f' · {message}' if message else ''),
         can_stop=not state['audit_stopped'] and state['phase'] not in
-            ('complete','cancelled','stopped','needs_user','exhausted','artifact_changed'))
+            ('complete','cancelled','stopped','needs_user','exhausted','artifact_changed'),
+        can_reopen=_can_reopen(state,status))
+
+
+def reopen_note(payload):
+    """Owner-facing preview of "Mở lại đợt này"; shared by GUI and Telegram."""
+    text=('Mở lại đợt '+str(payload['audit_round'])+' bằng yêu cầu mới: phiên con mới, thẻ mới. '
+        'Không tăng số đợt hay vòng CHỐT; đợt chỉ được tính khi phiên mới sẵn sàng.')
+    if payload.get('unsure'):
+        text+=('\nLượt cũ của '+', '.join(agent.title() for agent in payload['unsure'])
+            +' có thể đã tạo phiên/thẻ. Phiên cũ (nếu có) chỉ còn là phiên phụ cũ, không nhận việc; '
+            'không bấm Start trên thẻ cũ.')
+    return text
+
+
+def _can_reopen(state,status):
+    # SPEC V6.5 C1: offered only for an expired preparation of a running scope.
+    return status in ('expired','verify_expired') and state['phase']=='preparing' and not state['audit_stopped']
 
 
 def _notification_problem(state,record):
