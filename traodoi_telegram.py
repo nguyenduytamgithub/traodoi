@@ -178,7 +178,8 @@ class TelegramController:
             ('Hậu tố CHỐT', 'suffix', 'decision'), ('Mở thư mục dự án', 'open_draft', None),
             ('Trợ giúp', 'help', None), ('Xem tin nhắn', 'conversation', None)]
         from traodoi_audit_ui import audit_snapshot,discussion_result
-        progress=audit_snapshot(self.core,context['project'],self.core._read_events(context['thread']) if context['thread'] else [])
+        progress=audit_snapshot(self.core,context['project'],self.core._read_events(context['thread']) if context['thread'] else [],
+            thread=context['thread'])
         for scope,item in progress.items():
             if item['can_stop']:buttons.append(('Dừng rà '+('Thảo luận' if scope=='discussion' else 'CHỐT'),
                 'audit_stop',dict(scope=scope,origin=item['origin'])))
@@ -935,7 +936,7 @@ class TelegramController:
         else:
             lines.append('Chưa có CHỐT giao việc đang theo dõi thực hiện và review.')
         from traodoi_audit_ui import audit_snapshot
-        lines.extend(item['text'] for item in audit_snapshot(self.core,c['project'],state.get('events',[])).values())
+        lines.extend(item['text'] for item in audit_snapshot(self.core,c['project'],state.get('events',[]),thread=c['thread']).values())
         receipt = self.store.read('last-confirmed')
         if receipt:
             lines.append(f"Biên nhận lưu gần nhất: {receipt.get('thread', '')} #{receipt.get('event_index', '-')} — {receipt.get('message', '')}")

@@ -73,6 +73,46 @@ class AuditWakeF1Tests(unittest.TestCase):
         self.assertIn('launch_child_wait', phases)
         self.assertEqual('primary-claude', bridge.read_mapping(self.paths.app_file(self.project))['claude_session'])
 
+    def test_auditor_that_already_answered_keeps_waiting_from_outside_cwd_without_a_wake(self):
+        # SPEC F1: audit_task=None after its answer is not the end of the listener.
+        # The fixture review has one auditor; model the two-sided comparing turn in which
+        # Claude has already confirmed and Codex is still answering.
+        import traodoi_audit_dispatch
+        from traodoi_audit import audit_state as real_state, audit_task
+        self.issue()
+        def answered(events, kind):
+            state = real_state(events, kind)
+            if state and state['phase'] == 'scanning':
+                state = dict(state, phase='comparing', participants=('claude', 'codex'),
+                    findings={'claude': {}, 'codex': {}}, confirmations={'claude': {'status': 'accepted'}})
+            return state
+        self.enterContext(patch.object(traodoi_audit_dispatch, 'audit_state', side_effect=answered))
+        state = answered(self.events(), 'review')
+        self.assertIsNone(audit_task(state, 'claude', 'audit-claude-1'))
+        self.assertIsNotNone(self.dispatch.claude_child_wait(self.project, 'audit-claude-1'))
+        outside = Path(self.temp.name) / 'elsewhere'
+        outside.mkdir()
+        code, out, err = self.hook(dict(hook_event_name='Stop', cwd=str(outside), session_id='audit-claude-1',
+                                        stop_hook_active=False))
+        phases = [row.get('phase') for row in self.diagnostics('audit-claude-1')]
+        self.assertIn('audit_project_located', phases)
+        self.assertIn('launch_child_wait', phases)
+        self.assertNotIn('[TRAODOI_WAKE]', err)
+        self.assertEqual('primary-claude', bridge.read_mapping(self.paths.app_file(self.project))['claude_session'])
+
+    def test_two_projects_claiming_one_auditor_is_ambiguous_and_never_wakes(self):
+        self.issue()
+        other = Path(self.temp.name) / 'other-project'
+        other.mkdir()
+        bridge.touch_app(self.paths, other, 'other-work')
+        from traodoi_audit_dispatch import AuditDispatcher
+        with patch.object(AuditDispatcher, 'claude_child_wait', return_value={'request_id': 'x'}):
+            code, out, err = self.hook(dict(hook_event_name='Stop', cwd=str(Path(self.temp.name)),
+                                            session_id='audit-claude-1', stop_hook_active=False))
+        reasons = [row.get('reason') for row in self.diagnostics('audit-claude-1')]
+        self.assertIn('audit_ambiguous', reasons)
+        self.assertNotIn('[TRAODOI_WAKE]', err)
+
     def test_non_auditor_stop_from_a_subfolder_stays_unbound(self):
         self.issue()
         nested = self.project / 'sub'

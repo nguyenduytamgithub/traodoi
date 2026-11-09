@@ -114,8 +114,30 @@ def _awaited(state):
     return ', '.join(who.title() for who in pending)
 
 
-def audit_progress(state,status=None,message=''):
+def wake_stages(core,thread,state):
+    """SPEC V6.5 F: per awaited auditor, queued wake vs real read; never "đã rà" from a queue."""
+    from traodoi_bridge import read_mapping
+    stages={}
+    if not state or state['phase'] not in ('scanning','comparing'):return stages
+    for agent in state['participants']:
+        session=(state['contexts'].get(agent) or {}).get('session_id')
+        task=audit_task(state,agent,session) if session else None
+        if not task:continue  # Already answered for this turn.
+        read=core._audit_read_file(thread,task)
+        receipt=read_mapping(read)
+        if receipt and core._audit_read_receipt_matches(receipt,core._audit_read_identity(thread,task)):
+            stages[agent]='đã đọc gói, chờ báo cáo'
+        elif read.with_suffix('.notify.json').exists():
+            stages[agent]=f'đã xếp đánh thức, chờ {agent.title()} đọc gói'
+        else:
+            stages[agent]='chưa xếp đánh thức'
+    return stages
+
+
+def audit_progress(state,status=None,message='',waits=None):
     status=status or ('stopped' if state['audit_stopped'] else state['phase'])
+    if waits:
+        message='; '.join(f'{agent.title()}: {text}' for agent,text in waits.items())+(f' · {message}' if message else '')
     label='Thảo luận' if state['kind']=='discussion' else 'CHỐT'
     if state.get('policy')=='exchange_v1':
         # SPEC V6.5 H: never call an unagreed round "delivered"; show the real exchange turn.
@@ -213,8 +235,9 @@ def discussion_result(core,thread):
     return dict(body=body,signature=signature,complete=complete,phase=state['phase'])
 
 
-def audit_snapshot(core,project,events):
+def audit_snapshot(core,project,events,thread=None):
     """Read-only counterpart for Telegram; never collect, launch or retry."""
+    events_thread=thread
     from pathlib import Path
     from traodoi_bridge import RuntimePaths
     from traodoi_launch import LaunchManager
@@ -231,7 +254,9 @@ def audit_snapshot(core,project,events):
                 problem=_notification_problem(state,record)
                 if problem:status,message='notification_failed',problem
         except (OSError,ValueError,TypeError,KeyError) as error:status,message='blocked',str(error)
-        result[kind]=audit_progress(state,status,message)
+        try:waits=wake_stages(core,events_thread,state) if status is None and events_thread else None
+        except (OSError,ValueError,TypeError,KeyError):waits=None
+        result[kind]=audit_progress(state,status,message,waits=waits)
         try:
             from traodoi_bridge import RuntimePaths
             result[kind]['auto_start']=bool(autostart_grant(events,kind,_read_app(RuntimePaths(Path(core.BUS)),project)))
@@ -352,7 +377,9 @@ class AuditWorkflow:
                         if problem:status,message='notification_failed',problem
                 except (OSError,ValueError,KeyError,TypeError) as error:
                     status,message='blocked',str(error)
-                answers[kind]=audit_progress(state,status,message)
+                try:waits=wake_stages(self.core,thread,state) if status is None else None
+                except (OSError,ValueError,TypeError,KeyError):waits=None
+                answers[kind]=audit_progress(state,status,message,waits=waits)
                 answers[kind]['auto_start']=bool(autostart_grant(events,kind,app))
                 record=self.dispatch.manager._read(project)
                 start=(((record or {}).get('agents',{}).get('claude') or {}).get('dispatch') or {}).get('start') or {}
