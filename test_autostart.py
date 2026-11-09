@@ -167,6 +167,10 @@ class AutoStartTests(unittest.TestCase):
 
 
 class HelperScriptTests(unittest.TestCase):
+    def test_helper_module_ships_with_the_runtime(self):
+        import install
+        self.assertIn('traodoi_autostart.py', install.RUNTIME_FILES)
+
     def test_encoded_command_stays_under_the_windows_limit(self):
         captured = []
         def runner(command, **kw):

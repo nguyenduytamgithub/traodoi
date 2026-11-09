@@ -6,9 +6,16 @@ import sys
 from traodoi_brand import DISPLAY_NAME
 
 # Windows and macOS share one release identity from the 3.2.8 union onward.
-VERSION = "4.0.1"
-RELEASE_DATE = "2026-11-07"
+VERSION = "4.0.2"
+RELEASE_DATE = "2026-11-09"
 RELEASE_NOTES = (
+    'Bản vá 4.0.2 chỉ cho Windows (máy chính); gói macOS vẫn là 4.0.0, máy phụ 1 vẫn 4.0.1.',
+    'Thảo luận mức 2/3/N mới: mỗi đợt rà là một cuộc trao đổi nhiều lượt đến khi hai bên chấp nhận cùng một bản; chỉ đợt đã thống nhất mới được đếm. Thảo luận cũ giữ luật 4.0.1.',
+    'Yêu cầu mở phiên rà quá hạn tự kết thúc, không chặn việc mới; chủ bấm "Mở lại đợt này" để mở lại đúng đợt bằng phiên mới.',
+    'Tùy chọn "Tự Start" (Windows, mặc định bật): khi máy rảnh ≥120 giây, TraoDoi tự bấm Start trên đúng thẻ rà rồi trả lại màn hình; không chắc chắn thì để chủ bấm và hiện lý do.',
+    'Nhãn tiến độ nói rõ đang chờ gì: phiên chính nhận yêu cầu, Start, READY, đã xếp đánh thức, đã đọc gói; hiện lý do khi phiên con chưa xác minh được.',
+    'Telegram không phát lại tin cũ khi bật lại, ghép lại hay cho phép lại dự án; lịch sử chỉ hiện khi bấm "Xem tin nhắn".',
+    'Claude: tin đánh thức nói rõ CHƯA ĐỌC; bỏ qua một lần thì được nhắc đúng một lần.',
     'Bản vá 4.0.1 chỉ cho Windows (máy chính, máy phụ 1); gói macOS vẫn là 4.0.0 cùng nguồn bdc69db.',
     'Claude tự đọc tin cả sau khi im lặng quá hạn nghe (~9 giờ, qua đêm hoặc máy ngủ): khi listener Stop hết hạn mà phiên vẫn sở hữu dự án và GUI còn chạy, hook dùng một lượt kỹ thuật ngắn [TRAODOI_REARM] để nghe lại; giữ nguyên mốc tin, không đổi biên nhận, cursor hay binding. Kiểm một lần (timeout dưới 60 giây) không gia hạn.',
     'Lệnh đánh thức Codex (codex queue) thoát khác 0 hoặc không khởi chạy được hiện WAKE_ERROR kèm mã/lý do thay vì bị coi là đã xếp lệnh; không tự gửi lại cùng snapshot, kể cả sau khi mở lại GUI.',

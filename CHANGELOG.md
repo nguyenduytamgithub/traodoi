@@ -1,5 +1,16 @@
 # Thay đổi phiên bản
 
+## 4.0.2 — 2026-11-09 (Windows)
+
+- Bản vá chỉ cho Windows (máy chính). Gói macOS vẫn là 4.0.0; máy phụ 1 vẫn 4.0.1. Theo CHỐT 471 (SPEC V6.5 rev 2).
+- Thảo luận mức 2/3/N mới mang `discussion_policy=exchange_v1`: mỗi đợt gồm nhận xét đầu độc lập rồi nhiều lượt đối chiếu cho tới khi hai bên cùng accepted một digest; disputed mở lượt mới (`exchange_revision`) thay vì đóng đợt; gói đối chiếu giữ nội dung mọi proposal của đợt. Mức 2/3 chỉ đếm đợt thống nhất. Thảo luận không có trường này giữ luật 4.0.1.
+- Hết hạn và mở lại: yêu cầu chuẩn bị quá hạn (pending/ready/failed/uncertain) thành `expired`, nhả chỗ, không chặn việc mới; publishing/activated không bị expire. Nút "Mở lại đợt này" (Desktop, Telegram) tạo yêu cầu mới có nonce của chủ cho đúng đợt; phiên con cũ là phiên phụ đã nghỉ.
+- Tự Start (Windows): ô cạnh mức rà, mặc định bật, nằm trong dấu vân tay xác nhận; quyền gắn với nguồn rà và cặp phiên chính, thu hồi khi Dừng rà, đóng, Thảo luận/CHỐT mới, đổi phiên chính hoặc chủ tắt. Helper UIA chỉ chạy khi máy rảnh ≥120 giây (kiểm lại trước từng thao tác), ghi intent trước một lần Invoke, không bấm lại khi kết quả chưa rõ; mở đúng chat cha khi tên chat là duy nhất rồi trả lại màn hình.
+- Thẻ Claude: lệnh nhận in `TRAODOI_DESKTOP_CARD_JSON`; app lưu lý do READY bị từ chối và hiện "Chưa xác minh được phiên …" / "Hết hạn xác minh phiên …".
+- Phiên rà phụ: hook tìm đúng dự án qua registry khi auditor đổi cwd; auditor (kể cả đã nghỉ) không bao giờ thành phiên chính ở bất kỳ dự án nào; kết quả rà đã xong được giữ khi đóng việc hay chat thường.
+- Claude wake: `[TRAODOI_WAKE] CHƯA ĐỌC: …; chạy join ngay`; nhắc đúng một lần cho mỗi mốc đã báo còn nợ (tin, báo cáo, nghĩa vụ hoặc yêu cầu mở phiên chưa nhận).
+- Telegram: mọi tin trong outbox mang project/thread; bật lại, ghép lại, cho phép lại dự án không phát backlog; không còn lịch sử tự hiện; bản ghi cũ thiếu phạm vi bị giữ lại kèm biên nhận di trú.
+
 ## 4.0.1 — 2026-11-07 (Windows)
 
 - Bản vá chỉ cho Windows. Gói macOS vẫn là 4.0.0 (nguồn `bdc69db`), không gắn nhãn 4.0.1.
