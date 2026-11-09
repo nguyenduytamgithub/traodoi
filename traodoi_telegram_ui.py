@@ -23,8 +23,9 @@ def _mirror_change(core, store, change):
     """SPEC V6.5 D: a settings change and its tail seed in one "mirror" section.
 
     Lock order is always "mirror" then "settings" (save_settings locks "settings" itself).
-    Any move from "not mirrored" to "mirrored" seeds the current tail before the worker's
-    next mirror tick, so a backlog is never replayed.
+    `change` only builds the new settings; any move from "not mirrored" to "mirrored"
+    seeds the current tail FIRST and commits the enabling settings only afterwards, so a
+    failed seed leaves mirroring off rather than enabled on an old checkpoint.
     """
     with store._locked('mirror'):
         before = store.settings()
@@ -41,7 +42,7 @@ def _mirror_change(core, store, change):
         if seed:
             from traodoi_telegram import seed_mirror
             seed_mirror(core, store, seed, after)
-        return after
+        return store.save_settings(after)
 
 
 def allow_project(core, store, project):
@@ -49,7 +50,7 @@ def allow_project(core, store, project):
     def change(cfg):
         if project in cfg['projects']:
             return None
-        return store.save_settings({**cfg, 'projects': [*cfg['projects'], project]})
+        return {**cfg, 'projects': [*cfg['projects'], project]}
     return _mirror_change(core, store, change)
 
 
@@ -58,7 +59,7 @@ def remove_project(store, project):
     def change(cfg):
         if project not in cfg['projects']:
             return None
-        return store.save_settings({**cfg, 'projects': [p for p in cfg['projects'] if p != project]})
+        return {**cfg, 'projects': [p for p in cfg['projects'] if p != project]}
     return _mirror_change(None, store, change)
 
 
@@ -83,7 +84,7 @@ class SetupActions:
             if cfg['bot_id'] != who['id']:
                 cfg.update(owner_user_id=None, chat_id=None)
             cfg['bot_id'] = who['id']
-            return self.store.save_settings(cfg)
+            return cfg
         self._change(change)
         self.store.cancel_pairing()
         self.store.set_token(token)
@@ -93,24 +94,25 @@ class SetupActions:
     def begin_pairing(self):
         if not self.store.get_token() or not self.store.settings()['bot_id']:
             raise ValueError('Kiểm tra và lưu token trước khi ghép tài khoản.')
-        self._change(lambda cfg: self.store.save_settings(dict(cfg, enabled=False)))
+        self._change(lambda cfg: dict(cfg, enabled=False))
         return self.store.begin_pairing()
 
     def confirm_pairing(self, user_id, chat_id):
         def change(_):
-            # Pairing locks "pairing" then "settings", still inside "mirror".
+            # Pairing locks "pairing" then "settings", still inside "mirror"; it saves the new
+            # identity disabled, and enabling is committed only after the seed.
             cfg = self.store.confirm_pairing(user_id, chat_id)
             if self.project not in cfg['projects']:
                 cfg['projects'].append(self.project)
             cfg['enabled'] = True
-            return self.store.save_settings(cfg)
+            return cfg
         self._change(change)
 
     def enable(self):
-        self._change(lambda cfg: self.store.save_settings(dict(cfg, enabled=True)))
+        self._change(lambda cfg: dict(cfg, enabled=True))
 
     def disable(self):
-        self._change(lambda cfg: self.store.save_settings(dict(cfg, enabled=False)))
+        self._change(lambda cfg: dict(cfg, enabled=False))
         self.store.cancel_pairing()
 
 
@@ -227,7 +229,8 @@ class TelegramSettings:
         self.projects.pack(fill='x', pady=4)
         row = ttk.Frame(panel)
         row.pack(fill='x')
-        def add_project():
+        # Callback names must not shadow the module helpers allow_project/remove_project.
+        def on_add_project():
             path = filedialog.askdirectory(parent=self.window, title='Cho phép dự án dùng Telegram')
             if path:
                 try:
@@ -235,13 +238,16 @@ class TelegramSettings:
                     self.refresh_projects()
                 except (ValueError, OSError):
                     self.status.set('Chưa lưu được danh sách dự án.')
-        def remove_project():
+        def on_remove_project():
             selected = self.projects.curselection()
             if selected:
-                remove_project(store, self.projects.get(selected[0]))
-                self.refresh_projects()
-        ttk.Button(row, text='Thêm dự án…', command=add_project).pack(side='left')
-        ttk.Button(row, text='Bỏ dự án đã chọn', command=remove_project).pack(side='left', padx=6)
+                try:
+                    remove_project(store, self.projects.get(selected[0]))
+                    self.refresh_projects()
+                except (ValueError, OSError):
+                    self.status.set('Chưa lưu được danh sách dự án.')
+        ttk.Button(row, text='Thêm dự án…', command=on_add_project).pack(side='left')
+        ttk.Button(row, text='Bỏ dự án đã chọn', command=on_remove_project).pack(side='left', padx=6)
         row = ttk.Frame(panel)
         row.pack(fill='x', pady=10)
         ttk.Button(row, text='Bật / kết nối lại', command=self.enable).pack(side='left')

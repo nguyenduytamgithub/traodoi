@@ -89,6 +89,30 @@ class MirrorScopeTests(ControllerFixture):
         self.text('Xem tin nhắn')
         self.assertIn('Tin lúc tắt Telegram', self.texts())
 
+    def test_failed_seed_never_leaves_mirroring_enabled_on_the_old_checkpoint(self):
+        # Codex review r2 P2: seed first, commit the enabling settings only after it.
+        import traodoi_telegram
+        self.controller.sync_events(now=100)
+        self.setup.disable()
+        self.post('Tin lúc tắt khi seed lỗi')
+        with patch.object(traodoi_telegram, 'seed_mirror', side_effect=OSError('seed failed')):
+            with self.assertRaises(OSError):
+                self.setup.enable()
+        self.assertFalse(self.store.settings()['enabled'])
+        self.controller.sync_events(now=100)
+        self.assertNotIn('Tin lúc tắt khi seed lỗi', self.texts())
+        self.setup.enable()  # A later successful enable recovers safely.
+        ui.remove_project(self.store, self.project)
+        self.post('Tin lúc gỡ dự án khi seed lỗi')
+        with patch.object(traodoi_telegram, 'seed_mirror', side_effect=OSError('seed failed')):
+            with self.assertRaises(OSError):
+                ui.allow_project(core, self.store, self.project)
+        self.assertNotIn(canonical_project(self.project), self.store.settings()['projects'])
+        ui.allow_project(core, self.store, self.project)
+        self.controller.sync_events(now=100)
+        self.assertNotIn('Tin lúc tắt khi seed lỗi', self.texts())
+        self.assertNotIn('Tin lúc gỡ dự án khi seed lỗi', self.texts())
+
     def test_repairing_the_same_identity_does_not_replay_backlog(self):
         self.controller.sync_events(now=100)
         code = self.setup.begin_pairing()
@@ -117,6 +141,46 @@ class MirrorScopeTests(ControllerFixture):
         self.assertNotIn('Lịch sử gần nhất', self.texts())
         self.text('Xem tin nhắn')
         self.assertIn('Việc khác', self.texts())
+
+    def settings_window(self):
+        import tkinter as tk
+        try:
+            root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(str(error))
+        root.withdraw()
+        def cleanup():
+            # Destroy and collect Tk objects on the main thread; a later threaded test must
+            # never finalize them (Tcl_AsyncDelete).
+            import gc
+            root.destroy()
+            gc.collect()
+        self.addCleanup(cleanup)
+        with patch.object(ui.TelegramSettings, 'refresh', lambda self: None):
+            return ui.TelegramSettings(root, core, self.store, self.project, restart=lambda: None)
+
+    @staticmethod
+    def button(widget, text):
+        for child in widget.winfo_children():
+            try:
+                if child.cget('text') == text:
+                    return child
+            except Exception:
+                pass
+            found = MirrorScopeTests.button(child, text)
+            if found is not None:
+                return found
+        return None
+
+    def test_settings_window_buttons_remove_and_allow_projects(self):
+        # Codex review r2 P2: the real button callbacks, not only the helpers.
+        window = self.settings_window()
+        window.projects.selection_set(0)
+        self.button(window.window, 'Bỏ dự án đã chọn').invoke()
+        self.assertNotIn(canonical_project(self.project), self.store.settings()['projects'])
+        with patch('tkinter.filedialog.askdirectory', return_value=str(self.project)):
+            self.button(window.window, 'Thêm dự án…').invoke()
+        self.assertIn(canonical_project(self.project), self.store.settings()['projects'])
 
     def test_legacy_pending_text_without_scope_is_held_with_a_migration_receipt(self):
         self.store.write('out-legacy1', dict(method='sendMessage', status='pending', order=1, created_at=1,

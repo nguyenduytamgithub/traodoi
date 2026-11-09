@@ -159,6 +159,29 @@ class AuditHookRecipientTests(unittest.TestCase):
         self.assertEqual('saved', self.owner.execute(close, confirmation=close['confirmation'])['status'])
         self.cross_project_human_turn(self.other_project())
 
+    def corrupt_requests(self):
+        for path in (self.home / 'launches').rglob('requests/*.json'):
+            path.write_text('{}', encoding='utf-8')
+
+    def test_auditor_of_a_corrupt_own_audit_project_never_becomes_another_projects_primary(self):
+        # Codex review r2 P1: contexts still prove the SID even when the request is broken.
+        self.issue()
+        close = self.owner.prepare(str(self.project), 'test', 'close')
+        self.assertEqual('saved', self.owner.execute(close, confirmation=close['confirmation'])['status'])
+        other = self.other_project()
+        self.corrupt_requests()
+        self.cross_project_human_turn(other)
+
+    def test_unrelated_corrupt_audit_project_does_not_block_an_ordinary_primary(self):
+        self.issue()
+        other = self.other_project()
+        self.corrupt_requests()
+        payload = self.human('new-human-session', 'ordinary')[2]
+        payload['cwd'] = str(other)
+        code, out, err = self.hook(payload)
+        self.assertEqual('new-human-session', bridge.read_mapping(self.paths.app_file(other))['claude_session'])
+        self.assertIn('TRAODOI_CONNECTION=', out)
+
     def test_issued_auditor_with_cwd_in_another_project_never_becomes_its_primary(self):
         self.issue()
         self.cross_project_human_turn(self.other_project())

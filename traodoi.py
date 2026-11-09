@@ -3057,8 +3057,9 @@ def _audit_recipient_state(paths, project, session):
         return "recipient"
     # SPEC V6.5 F1: a current, issued or retired auditor of ANY registered project stays
     # a recipient even when its cwd now points at another project (Codex early review P1).
-    # Another project's unreadable audit data cannot be tied to this SID, so it is skipped
-    # here; the cwd project above still fails closed.
+    # When another project's audit data cannot be verified, readable evidence that names
+    # this SID as an auditor still blocks this SID only; an unrelated broken project does
+    # not block ordinary primaries (Codex review r2 P1).
     try:
         files = sorted(paths.apps_dir.glob('*.json'))
     except OSError:
@@ -3070,11 +3071,64 @@ def _audit_recipient_state(paths, project, session):
             if (not isinstance(other, str) or paths.app_file(other) != path
                     or canonical_project(other) == current):
                 continue
+        except (InvalidStateError, ValueError, KeyError, TypeError, OSError):
+            continue
+        try:
             if dispatcher.route(other, "claude", session):
                 return "recipient"
         except (InvalidStateError, ValueError, KeyError, TypeError, OSError):
-            continue
+            if _audit_sid_evidence(paths, other, session):
+                return "invalid"
     return None
+
+
+def _audit_sid_evidence(paths, project, session):
+    """Readable audit evidence of `project` naming `session` as an auditor (never the primary).
+
+    Used only when the full audit route of that project cannot be verified.
+    """
+    from traodoi_launch import LaunchManager
+    try:
+        threads = list(thread_ids_for_project(project))
+    except (InvalidStateError, ValueError, OSError):
+        threads = []
+    for thread in threads:
+        try:
+            lines = Path(_thread_path(thread)).read_text(encoding='utf-8', errors='replace').splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            if 'audit_round' not in line or session not in line:
+                continue
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            contexts = event.get('contexts') if isinstance(event, dict) else None
+            if (event.get('kind') == 'audit_round' and isinstance(contexts, dict)
+                    and any(isinstance(item, dict) and item.get('session_id') == session
+                            for item in contexts.values())):
+                return True
+    try:
+        directory = LaunchManager(paths)._directory(project)
+        found = list(directory.rglob('*.json')) if directory.exists() else []
+    except (InvalidStateError, ValueError, OSError):
+        found = []
+    for path in found:
+        try:
+            value = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(value, dict):
+            continue
+        if path.name in ('ready.json', 'result.json') and value.get('session_id') == session:
+            return True
+        agents = value.get('agents')
+        if isinstance(agents, dict) and any(isinstance(item, dict) and (item.get('session') == session
+                or isinstance(item.get('dispatch'), dict) and item['dispatch'].get('session_id') == session)
+                for item in agents.values()):
+            return True
+    return False
 
 
 def _audit_listener_project(paths, session):

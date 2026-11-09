@@ -138,6 +138,35 @@ class AutoStartTests(unittest.TestCase):
         self.assertIsNone(self.step(runner))
         self.assertEqual(1, len(runner.calls))
 
+    def test_deadline_passing_during_the_slow_scan_presses_nothing(self):
+        # Codex review r2 P2: re-check the frozen snapshot after the slow steps.
+        import traodoi_autostart
+        from unittest.mock import patch
+        deadline = self.record()['deadline']
+        late = {'on': False}
+        real = traodoi_autostart.parent_card_call
+        def slow(*args, **kwargs):
+            late['on'] = True
+            return real(*args, **kwargs)
+        import time
+        runner = Runner()
+        with patch.object(traodoi_autostart, 'parent_card_call', side_effect=slow), \
+                patch('traodoi_launch._clock', side_effect=lambda now=None: (deadline + 1 if late['on'] else time.time())
+                      if now is None else now):
+            self.step(runner)
+        self.assertTrue(late['on'], 'the scan was reached')
+        self.assertEqual([], runner.calls)
+
+    def test_helper_gets_the_frozen_fences_to_check_right_before_intent(self):
+        runner = Runner()
+        self.step(runner)
+        params = runner.calls[0]
+        record = self.record()
+        self.assertEqual(record['deadline'], params['deadline'])
+        self.assertEqual(record['agents']['claude']['dispatch']['ready_file'], params['ready_file'])
+        self.assertEqual(str(self.paths.app_file(self.project)), params['app_file'])
+        self.assertEqual(dict(record['previous'], binding_revision=record['binding_revision']), params['app_expected'])
+
     def test_gui_tick_offers_the_current_grant_to_autostart_and_reports_it(self):
         import traodoi as core
         from traodoi_audit_ui import AuditWorkflow
@@ -190,6 +219,50 @@ class HelperScriptTests(unittest.TestCase):
             self.assertNotIn("-ceq '"+word+"'", script)
         self.assertIn("Start all", script)  # Only as a stop marker in the card walk.
         self.assertIn('CreateNew', script)
+
+    def test_every_ui_action_has_its_own_check_and_fences_precede_intent(self):
+        # Codex review r2 P2: a check right before each action, and deadline/READY/binding
+        # fences right before navigation and the intent/Invoke.
+        script = helper_script({})
+        # The unattended start path; the owner-clicked "open" mode is not idle-gated by design.
+        body = script[script.index("Guard 'start'"):]
+        lines = body.splitlines()
+        actions = ('SetFocus()', 'SetForegroundWindow($fg0)', '.Select()', 'Open $go[0]', 'Open $back[0]',
+                   'ScrollIntoView()', 'Expand()', '.Invoke()')
+        for action in actions:
+            for number, line in enumerate(lines):
+                if action in line and 'Guard' not in line and 'function' not in line:
+                    # The Start Invoke follows only the durable intent write (no UI step between).
+                    reach = 6 if action == '.Invoke()' else 2
+                    window = '\n'.join(lines[max(0, number-reach):number+1])
+                    self.assertRegex(window, r"Guard '|Guard \(", f'no fresh input check before {action}')
+        intent = body.index('[IO.FileMode]::CreateNew')
+        self.assertIn("Fence 'invoke'", body[:intent])
+        self.assertIn("Fence 'open_parent'", body)
+        for word in ('deadline', 'ready_file', 'app_expected'):
+            self.assertIn('$P.'+word, script)
+
+    def test_open_mode_reports_opened_only_after_reading_the_parent_back(self):
+        # Codex review r2 P2: foregrounding Claude is not "the right chat is open".
+        script = helper_script({})
+        block = script[script.index("if($P.mode -eq 'open')"):script.index("Guard 'start'")]
+        self.assertIn("Done 'manual'", block)
+        opened = block.index("Done 'opened'")
+        self.assertIn('Views', block[:opened])
+        self.assertIn('parent_title', block[block.index('-contains'):] if '-contains' in block else '')
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell parser')
+    def test_embedded_script_parses_without_errors(self):
+        import subprocess
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/'helper.ps1'
+            path.write_text(helper_script({'mode': 'start'}), encoding='utf-8-sig')
+            command = ("$e=$null;$t=$null;[void][System.Management.Automation.Language.Parser]::ParseFile('"
+                       + str(path) + "',[ref]$t,[ref]$e);$e.Count")
+            done = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', command],
+                                  capture_output=True, text=True, timeout=60)
+        self.assertEqual('0', done.stdout.strip(), done.stdout + done.stderr)
 
     def test_unreadable_answer_is_lost_not_success(self):
         def runner(command, **kw):

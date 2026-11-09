@@ -129,12 +129,23 @@ $script:last=$null
 function Done($status,$reason){ $out.status=$status; $out.reason=$reason; [Console]::Out.Write(($out|ConvertTo-Json -Compress)); exit 0 }
 function Guard($label){
   # Checked before EVERY UI operation: stop at once on any input, a locked desktop or an unreadable idle time.
+  if($P.mode -eq 'open'){ return }
   if(-not [TDA]::Desktop()){ Done ($(if($out.intent){'user_active_after_intent'}else{'busy'})) "desktop_unavailable:$label" }
   $i=[TDA]::Idle()
   if($i -lt 0){ Done ($(if($out.intent){'user_active_after_intent'}else{'busy'})) "idle_unreadable:$label" }
   if($i -lt $P.min_idle -or ($null -ne $script:last -and $i -lt $script:last)){
     Done ($(if($out.intent){'user_active_after_intent'}elseif($out.navigated){'user_active'}else{'busy'})) "input:$label" }
   $script:last=$i }
+function Fence($label){
+  # Frozen request fences right before navigation and the intent/Invoke: deadline, READY, binding.
+  if($null -ne $P.deadline -and ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()/1000.0) -ge [double]$P.deadline){ return "fence_deadline:$label" }
+  if($P.ready_file -and (Test-Path -LiteralPath $P.ready_file)){ return "fence_ready:$label" }
+  if($P.app_file){
+    try{ $a=Get-Content -LiteralPath $P.app_file -Raw -Encoding UTF8|ConvertFrom-Json }catch{ return "fence_app_unreadable:$label" }
+    foreach($k in $P.app_expected.PSObject.Properties){
+      $v=$a.($k.Name); if($null -eq $v -and $k.Name -eq 'binding_revision'){ $v=0 }
+      if([string]$v -cne [string]$k.Value){ return "fence_binding:$label" } } }
+  return $null }
 function All($r){ $r.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition) }
 function Views($all){ @($all|Where-Object {$_.Current.ControlType -eq $T::Document -and $_.Current.Name -like '* - Claude Code'}|ForEach-Object{ $_.Current.Name.Substring(0,$_.Current.Name.Length-14) }) }
 function Rid($e){ (($e.GetRuntimeId()) -join '.') }
@@ -165,7 +176,7 @@ function Card($all){
         $parent=$W.GetParent($parent) } } }
   return ,$m }
 function Entry($all,$title){ ,@($all|Where-Object {$_.Current.Name -ceq $title -and $_.Current.ControlType -ne $T::Document -and $_.Current.ControlType -ne $T::Text -and ($_.Current.ControlType -eq $T::Button -or $_.Current.ControlType -eq $T::ListItem -or $_.Current.ControlType -eq $T::TreeItem -or $_.Current.ControlType -eq $T::Hyperlink)}) }
-function Open($e){ try{ $e.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }catch{ $e.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select() } }
+function Open($e,$label){ try{ $e.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }catch{ Guard ($label+'_select'); $e.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select() } }
 try{
   $procs=@(Get-Process -Name claude -ErrorAction SilentlyContinue|Where-Object {$_.MainWindowHandle -ne 0})
   if($procs.Count -ne 1){ Done 'manual' "claude_windows:$($procs.Count)" }
@@ -173,10 +184,14 @@ try{
   $out.build=(Get-Item $procs[0].Path).VersionInfo.ProductVersion
   if($P.mode -eq 'open'){
     # Owner pressed "Mở đúng chat Claude": show the parent chat only; never Start, type or send.
+    # "opened" only after reading the parent back; foregrounding Claude alone is not success.
+    if(-not $P.parent_title){ Done 'manual' 'parent_unknown' }
     $go=Entry (All $root) $P.parent_title
-    if($go.Count -eq 1){ Open $go[0] }
+    if($go.Count -ne 1){ Done 'manual' "parent_entries:$($go.Count)" }
+    Open $go[0] 'open_mode'; Start-Sleep -Milliseconds 1200
     [void][TDA]::SetForegroundWindow($hwnd)
-    Done 'opened' ($(if($go.Count -eq 1){''}else{"parent_entries:$($go.Count)"})) }
+    if((Views (All $root)) -contains $P.parent_title){ Done 'opened' '' }
+    Done 'failed' 'parent_not_shown' }
   Guard 'start'
   $fg0=[TDA]::GetForegroundWindow(); $focus0=[System.Windows.Automation.AutomationElement]::FocusedElement; $frid=Rid $focus0
   $all=All $root; $views0=Views $all; $match=Card $all
@@ -188,7 +203,8 @@ try{
     $back=Entry $all $views0[0]; $go=Entry $all $P.parent_title
     if($back.Count -ne 1 -or $go.Count -ne 1){ Done 'manual' "sidebar_back:$($back.Count),parent:$($go.Count)" }
     $draft0=Draft $all
-    Guard 'open_parent'; $out.navigated=$true; Open $go[0]; Start-Sleep -Milliseconds 1200
+    $fence=Fence 'open_parent'; if($fence){ Done 'manual' $fence }
+    Guard 'open_parent'; $out.navigated=$true; Open $go[0] 'open_parent'; Start-Sleep -Milliseconds 1200
     $all=All $root; if((Views $all) -notcontains $P.parent_title){ Done 'user_active' 'parent_not_shown' }
     $match=Card $all
     if($match.Count -eq 0){
@@ -196,10 +212,15 @@ try{
         Guard 'expand'; $more.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand() }
       Start-Sleep -Milliseconds 700; $all=All $root; $match=Card $all }
   }
+  $fence=$null
   if($match.Count -ne 1){ $status='manual'; $reason="card_after_open:$($match.Count)" }
+  elseif($fence=Fence 'scroll'){ $status='manual'; $reason=$fence }
   else{
     $start=$match[0]
     if($start.Current.IsOffscreen){ Guard 'scroll'; $start.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern).ScrollIntoView(); Start-Sleep -Milliseconds 500 }
+    $fence=Fence 'invoke'
+    if($fence){ $status='manual'; $reason=$fence }
+    else{
     Guard 'invoke'
     $rec=[ordered]@{at=(Get-Date).ToString('o');card_title=$P.card_title;request_id=$P.request_id;attempt_id=$P.attempt_id;build=$out.build;navigated=$out.navigated}
     $f=[IO.File]::Open($P.intent_file,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write)
@@ -207,15 +228,17 @@ try{
     $out.intent=$true
     $start.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
     $status='invoked'; $reason=''
-    Start-Sleep -Milliseconds 800 }
+    Start-Sleep -Milliseconds 800 } }
   # Give the screen back only while the owner is still away; never fight an active user.
   if($out.navigated){
     Guard 'restore_view'; $all=All $root; $back=Entry $all $views0[0]
-    if($back.Count -eq 1){ Open $back[0]; Start-Sleep -Milliseconds 1200; $all=All $root }
+    if($back.Count -eq 1){ Open $back[0] 'restore_view'; Start-Sleep -Milliseconds 1200; $all=All $root }
     $out.view_restored=((Views $all) -contains $views0[0]); $out.draft_kept=($null -ne $draft0 -and (Draft $all) -eq $draft0) }
   Guard 'restore_focus'; $all=All $root
   $again=@($all|Where-Object { (Rid $_) -eq $frid }); if($again.Count -eq 1){ try{ $again[0].SetFocus(); $out.focus_restored=$true }catch{ $out.focus_restored=$false } } else { $out.focus_restored=$false }
-  if([TDA]::GetForegroundWindow() -ne $fg0){ $out.foreground_restored=[TDA]::SetForegroundWindow($fg0) } else { $out.foreground_restored=$true }
+  if([TDA]::GetForegroundWindow() -ne $fg0){
+    Guard 'restore_foreground'
+    $out.foreground_restored=[TDA]::SetForegroundWindow($fg0) } else { $out.foreground_restored=$true }
   Done $status $reason
 }catch{ Done ($(if($out.intent){'invoke_error'}else{'error'})) ($_.Exception.GetType().Name) }
 '''
@@ -317,9 +340,19 @@ class AutoStart:
             self._scanned[item['attempt_id']] = self.clock()
             return None  # The parent has not created exactly this card (yet).
         title = parent_title(parent, data_root=self.data_root)
+        # The scan/title steps can be slow: re-check the frozen snapshot and READY now.
+        try:
+            self.dispatch.manager._check_snapshot(project, record)
+        except ValueError:
+            return None  # Expiry or a changed binding is handled by the ordinary tick.
+        if Path(dispatch['ready_file']).exists():
+            return None
         answer = self.runner(dict(mode='start', card_title=dispatch['card_title'], parent_title=title,
             allow_nav=bool(title), intent_file=str(intent), min_idle=MIN_IDLE,
-            request_id=record['request_id'], attempt_id=item['attempt_id']))
+            request_id=record['request_id'], attempt_id=item['attempt_id'],
+            deadline=record['deadline'], ready_file=dispatch['ready_file'],
+            app_file=str(self.dispatch.paths.app_file(project)),
+            app_expected=dict(record['previous'], binding_revision=record['binding_revision'])))
         status = answer.get('status')
         if status == 'busy':
             return None
