@@ -73,6 +73,10 @@ class DeferredPromptOriginTests(unittest.TestCase):
         self.assertEqual('', out)
         self.assertEqual('old', self.owner())
         self.assertIn('[TRAODOI_WAKE]', err)
+        # SPEC V6.5 G: the ignored wake is reminded exactly once, then nothing repeats.
+        code, _, err = self.hook(self.event(payload, 'Stop', stop_hook_active=True))
+        self.assertEqual(2, code)
+        self.assertTrue(err.startswith('[TRAODOI_WAKE] NHẮC MỘT LẦN'))
         self.assertEqual(0, self.hook(self.event(payload, 'Stop', stop_hook_active=True))[0])
 
     def test_background_envelope_after_submit_never_rebinds(self):

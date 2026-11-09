@@ -75,6 +75,12 @@ class RuntimePaths:
         key = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
         return self.home / "claude_wakes" / f"{key}.json"
 
+    def claude_reminder_file(self, project) -> Path:
+        # SPEC V6.5 G: one-shot Stop reminder flag, separate from the strict wake v1 file.
+        canonical = str(_project(project))
+        key = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        return self.home / "claude_reminders" / f"{key}.json"
+
     def claude_rearm_file(self, project) -> Path:
         canonical = str(_project(project))
         key = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
@@ -498,6 +504,9 @@ def listener_status(paths, agent, project=None, *, baseline=None, wake_error=Fal
         if not state["channel"]:
             return "ĐÃ NHỚ, CHỜ VIỆC"
         _, count, age = unread_info(paths, agent, state["channel"], now=now)
+        if agent == "claude" and claude_reminded(paths, state.get("project") or project,
+                                                 state["claude_session"], state["channel"]):
+            return "CHƯA ĐƯỢC AGENT NHẬN/XỬ LÝ (đã nhắc một lần)"
         if count:
             return "KHÔNG PHẢN HỒI" if age is not None and age >= 45 else "ĐANG GỌI"
         if baseline is not None and _cursor_position(paths, agent, state["channel"]) > baseline:
@@ -905,6 +914,19 @@ def claude_wake_baseline(paths, project, session, channel, *, fallback, missing=
     except (OSError, ValueError, InvalidStateError):
         pass
     return fallback if missing is None else missing
+
+
+def claude_reminded(paths, project, session, channel):
+    """SPEC V6.5 G: the one reminder was sent and its message snapshot is still unhandled."""
+    try:
+        flag = read_mapping(paths.claude_reminder_file(project))
+    except (OSError, ValueError, InvalidStateError):
+        return False
+    upto = flag.get("wake_upto")
+    if (flag.get("project") != str(_project(project)) or flag.get("session") != session
+            or flag.get("channel") != channel or type(upto) is not int or not channel):
+        return False
+    return 0 < _unread_upto(paths, "claude", channel) <= upto
 
 
 def save_claude_wake(paths, project, session, wake):

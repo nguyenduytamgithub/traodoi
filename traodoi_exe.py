@@ -268,7 +268,8 @@ def _confirm_install(message, parent_hwnd):
 
 
 _SOURCE_WAKE_COMMAND = re.compile(
-    r'(?m)^(\[TRAODOI_WAKE\] Run: )"[^"\r\n]*" "[^"\r\n]*" (?=--home )'
+    # SPEC V6.5 G: a short quote-free notice may sit between the token and "Run:".
+    r'(?m)^(\[TRAODOI_WAKE\] (?:[^"\r\n]* )?Run: )"[^"\r\n]*" "[^"\r\n]*" (?=--home )'
 )
 
 

@@ -1652,6 +1652,10 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         # Leave the delivered message unread: no join, ACK or response.
 
         payload["stop_hook_active"] = True
+        # SPEC V6.5 G: the ignored wake is reminded exactly once; the next active Stop waits.
+        reminder = self.hook(payload, "--timeout", "0")
+        self.assertEqual(2, reminder.returncode)
+        self.assertIn("NHẮC MỘT LẦN", reminder.stderr)
         command = [sys.executable, str(self.script), "--home", str(self.home),
                    "hook", "--timeout", "2"]
         waiter = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,

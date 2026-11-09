@@ -53,7 +53,11 @@ class WakeOriginRegressions(unittest.TestCase):
         payload = dict(hook_event_name='Stop', cwd=str(self.project), session_id='new',
                        stop_hook_active=False)
         self.assertEqual(2, self.hook(payload)[0])
-        for active in (True, False, True):
+        # SPEC V6.5 G: the assigned task is still open in the notified snapshot, so the
+        # next active Stop reminds exactly once; nothing repeats after that.
+        payload['stop_hook_active'] = True
+        self.assertEqual(2, self.hook(payload)[0], 'one reminder for the open task')
+        for active in (False, True, False, True):
             payload['stop_hook_active'] = active
             self.assertEqual(0, self.hook(payload)[0], 'unchanged pending task woke again')
         with redirect_stdout(io.StringIO()):

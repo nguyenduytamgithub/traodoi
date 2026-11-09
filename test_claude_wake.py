@@ -45,6 +45,7 @@ class ClaudeWakeTests(unittest.TestCase):
         self.assertEqual(0,self.hook()[0])
         self.assertFalse(self.paths.claude_wake_file(self.home).exists())
         self.assertEqual(2,self.hook(active=False)[0])
+        self.assertEqual(2,self.hook()[0])  # SPEC V6.5 G: one reminder for the ignored wake.
         self.assertEqual(0,self.hook()[0])
         self.append()
         self.assertEqual(2,self.hook()[0])
@@ -69,6 +70,7 @@ class ClaudeWakeTests(unittest.TestCase):
         self.assertEqual(2,self.hook()[0])
         state=json.loads(self.paths.claude_wake_file(self.home).read_text(encoding='utf-8'))
         self.assertEqual(2,state['upto'])
+        self.assertEqual(2,self.hook()[0])  # SPEC V6.5 G: one reminder, then quiet.
         self.assertEqual(0,self.hook()[0])
 
     def test_late_arrival_after_wait_returns_is_not_swallowed_in_receipt(self):
@@ -82,6 +84,7 @@ class ClaudeWakeTests(unittest.TestCase):
         state=json.loads(self.paths.claude_wake_file(self.home).read_text(encoding='utf-8'))
         self.assertEqual(1,state['upto'])
         self.assertEqual(2,self.hook()[0])
+        self.assertEqual(2,self.hook()[0])  # SPEC V6.5 G: one reminder, then quiet.
         self.assertEqual(0,self.hook()[0])
 
     def test_channel_change_after_wait_does_not_save_or_emit_wrong_wake(self):

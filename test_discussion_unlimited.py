@@ -120,9 +120,10 @@ class UnlimitedDiscussionTests(fixtures.TraoDoiCliTestCase):
         self.join(thread,'claude')
         through=len(self.state(thread)['messages'])
         self.new_peer_evidence(thread, peer)
-        for expected in (2,0):
+        # SPEC V6.5 G: wake, then exactly one reminder for the ignored snapshot, then quiet.
+        for expected,active in ((2,False),(2,True),(0,True)):
             payload=json.dumps(dict(hook_event_name='Stop',cwd=str(self.home),
-                session_id='claude-1',stop_hook_active=expected==0))
+                session_id='claude-1',stop_hook_active=active))
             result=subprocess.run([*self.program(),'--home',str(self.home),'hook','--timeout','0'],
                 input=payload,env=self.env,capture_output=True,text=True,encoding='utf-8',timeout=30)
             self.assertEqual(expected,result.returncode,result.stdout+result.stderr)

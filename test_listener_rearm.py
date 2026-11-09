@@ -158,10 +158,19 @@ class ListenerRearmTests(unittest.TestCase):
             record = bridge.read_mapping(self.paths.claude_rearm_file(self.project))
             self.assertEqual((1, generation), (record['after'], record['generation']))
 
+    def reminded(self, upto):
+        # SPEC V6.5 G: the one reminder for this notified snapshot was already given, so
+        # these cases exercise only the re-arm baseline.
+        bridge.write_mapping_atomic(self.paths.claude_reminder_file(self.project), dict(version=1,
+            project=str(bridge.canonical_project(self.project)), session='owner', channel='first',
+            binding_revision=bridge._read_app(self.paths, self.project).get('binding_revision', 0),
+            wake_upto=upto, launch=None))
+
     def test_rearm_record_is_used_once_and_only_by_the_same_session_and_channel(self):
         bridge.save_claude_rearm(self.paths, self.project, 'other-session', 'first', 0, 4)
         self.post('Tin cũ đã có biên nhận')
         bridge.save_claude_wake(self.paths, self.project, 'owner', bridge.ClaudeWake('first', 2))
+        self.reminded(2)
         code, _, err = self.hook(active=True)
         self.assertEqual(2, code)
         self.assertIn('[TRAODOI_REARM]', err)  # foreign record ignored: receipt baseline 2 kept
@@ -192,6 +201,7 @@ class ListenerRearmTests(unittest.TestCase):
     def test_damaged_record_with_receipt_keeps_receipt_dedup(self):
         self.post('Tin đã báo trước')
         bridge.save_claude_wake(self.paths, self.project, 'owner', bridge.ClaudeWake('first', 2))
+        self.reminded(2)
         path = self.paths.claude_rearm_file(self.project)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text('[]', encoding='utf-8')
@@ -277,6 +287,7 @@ class ListenerRearmTests(unittest.TestCase):
         path.write_text('{"version": 1, "after": "x"}', encoding='utf-8')
         self.post('Tin đã báo')
         bridge.save_claude_wake(self.paths, self.project, 'owner', bridge.ClaudeWake('first', 2))
+        self.reminded(2)
         code, _, err = self.hook(active=True)
         self.assertIn('[TRAODOI_REARM]', err)
         self.assertEqual(2, bridge.read_mapping(path)['after'])

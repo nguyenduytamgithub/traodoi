@@ -3057,6 +3057,60 @@ def _audit_listener_project(paths, session):
     return (None, 'ambiguous') if matches else (None, None)
 
 
+def _autonomy_policy_line(project):
+    """The short ON/OFF/revision/blocked line only; full scope comes from join."""
+    try:
+        from traodoi_autonomy import policy_banner, read_policy
+        return policy_banner(read_policy(BUS, project), '').splitlines()[0]
+    except (InvalidStateError, OSError, ValueError, KeyError, TypeError):
+        return 'TRAODOI_AUTONOMY=UNKNOWN; đọc lại bằng join.'
+
+
+def _stop_reminder(paths, project, session, channel, active_stop, after):
+    """SPEC V6.5 G: remind once per notified snapshot; never mark read, replay, bind or grant.
+
+    (i) the notified message snapshot still has unread messages/reports/obligations;
+    (ii) the current launch attempt was notified but is still unclaimed and unexpired.
+    The flag is written before the feedback; a smaller debt never makes a new key.
+    A newer mark than the listener baseline is the ordinary wake's job, not a reminder.
+    """
+    from traodoi_bridge import _read_app, _unread_upto, read_mapping
+    if channel and _unread_upto(paths, "claude", channel) > after:
+        return False
+    debts = {}
+    if active_stop and channel:
+        saved = claude_wake_baseline(paths, project, session, channel,
+            fallback=channel_message_count(paths, channel), missing=-1)
+        if saved > 0 and 0 < _unread_upto(paths, "claude", channel) <= saved:
+            debts["wake_upto"] = saved
+    try:
+        dispatch = _desktop_dispatcher(paths, project)
+        offer = dispatch.offer(project, "claude", session)
+        if offer:
+            record = dispatch.manager.read(project, offer["request_id"])
+            if record["agents"]["claude"].get("notification") and time.time() < record["deadline"]:
+                debts["launch"] = [offer["request_id"], offer["attempt_id"]]
+    except (InvalidStateError, OSError, ValueError, KeyError, TypeError):
+        pass
+    if not debts:
+        return False
+    base = dict(version=1, project=str(canonical_project(project)), session=session, channel=channel,
+        binding_revision=_read_app(paths, project).get("binding_revision", 0))
+    path = paths.claude_reminder_file(project)
+    try:
+        flag = read_mapping(path)
+    except (OSError, ValueError, InvalidStateError):
+        flag = {}
+    same = all(flag.get(key) == value for key, value in base.items())
+    if same and all(flag.get(key) == value for key, value in debts.items()):
+        return False
+    state = dict(base, wake_upto=flag.get("wake_upto") if same else None,
+        launch=flag.get("launch") if same else None)
+    state.update(debts)
+    write_mapping_atomic(path, state)
+    return True
+
+
 def cmd_hook(args):
     identity = {}
     prompt_guard = ExitStack()
@@ -3069,13 +3123,15 @@ def cmd_hook(args):
     def finish(reason, code=0):
         trace("exit", reason=reason, code=code)
         return code
-    def notify_join():
-        print(f'[TRAODOI_WAKE] Run: "{sys.executable}" "{os.path.abspath(__file__)}" --home "{BUS}" join --as claude --project "{identity["project"]}" --session "{identity["session"]}"', file=sys.stderr)
-        print(autonomy_context(identity["project"], "claude", identity["session"]), file=sys.stderr)
-        print('Nếu join không có POST nhưng có bằng chứng/kết quả/SHA/số đo mới, có thể xin compose '
-              'bằng cùng executable/home/as/project/session, bỏ --bind. Chỉ một lượt chủ động đến khi '
-              'chủ/đối tác có tin mới; dùng lệnh sinh sẵn, không sửa snapshot, không retry bài chưa rõ kết quả. '
-              'Compose không cấp CHỐT/thực thi/review và không thay report đang được giao.', file=sys.stderr)
+    def notify_join(kind="wake"):
+        # SPEC V6.5 G: "[TRAODOI_WAKE]" stays the first token (UserPromptSubmit keys on it).
+        # Nothing here may look like join output; authority comes only from a fresh join.
+        lead = {"wake": "CHƯA ĐỌC: có tin/yêu cầu mở phiên đang chờ; chạy join ngay.",
+                "reminder": ("NHẮC MỘT LẦN: lượt trước chưa xử lý tin/báo cáo/nghĩa vụ hoặc yêu cầu "
+                             "mở phiên đang chờ; chạy join ngay."),
+                "error": "Listener gặp lỗi; chạy join để kiểm tin chưa đọc."}[kind]
+        print(f'[TRAODOI_WAKE] {lead} Run: "{sys.executable}" "{os.path.abspath(__file__)}" --home "{BUS}" join --as claude --project "{identity["project"]}" --session "{identity["session"]}"', file=sys.stderr)
+        print(_autonomy_policy_line(identity["project"]), file=sys.stderr)
     trace("start", listen=bool(args.listen), timeout=args.timeout)
     try:
         payload = json.load(sys.stdin); event = payload.get("hook_event_name")
@@ -3294,6 +3350,11 @@ def cmd_hook(args):
                         baseline = min(baseline, consumed)
         if rearmed:
             trace("rearm_resumed", channel=channel, after=baseline, generation=rearmed["generation"])
+        if (event == "Stop" and channel is not None
+                and _stop_reminder(paths, project, session, channel, active_stop, baseline)):
+            trace("stop_reminder", channel=channel)
+            notify_join("reminder")
+            return finish("stop_reminder", 2)
         wake = wait_for_unread(paths, project, session, timeout=timeout, after=baseline, rearm=event == "Stop",
                            exclusive=True, channel=channel,
                            should_continue=lambda: not _is_scheduled_session(paths, project, session),
@@ -3317,7 +3378,7 @@ def cmd_hook(args):
                 # message, so ask the session to read now (existing error path).
                 print("TRAODOI_HOOK_ERROR: Listener could not keep its re-arm baseline; "
                       "run join now to read unread work.", file=sys.stderr)
-                notify_join()
+                notify_join("error")
                 return finish("rearm_state_error", 2)
             print(f"[TRAODOI_REARM] Gia hạn nghe tin kỹ thuật (lần {generation}); không có tin mới. "
                   "Kết thúc lượt ngay: không chạy join, POST hay công cụ nào, chỉ trả lời OK. "
@@ -3352,7 +3413,7 @@ def cmd_hook(args):
         if identity.get("event") in {"Stop", "SessionStart"}:
             print("TRAODOI_HOOK_ERROR: Listener stopped; inspect hook-diagnostics.jsonl "
                   "and run join to check unread work.", file=sys.stderr)
-            notify_join()
+            notify_join("error")
             return finish("exception", 2)
         return finish("exception")
     finally:

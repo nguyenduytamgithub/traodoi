@@ -4,6 +4,7 @@ import inspect
 import io
 import json
 import base64
+import re
 from contextlib import redirect_stderr
 from pathlib import Path
 import shutil
@@ -74,9 +75,19 @@ class EntrypointTests(unittest.TestCase):
 
         output = stderr.getvalue()
         self.assertEqual(2, result)
-        self.assertIn(f'[TRAODOI_WAKE] Run: "{launcher}" --home ', output)
+        # SPEC V6.5 G: the token stays first, then the unread notice, then the one command.
+        self.assertRegex(output, r'(?m)^\[TRAODOI_WAKE\] CHƯA ĐỌC: [^"\r\n]* Run: "'
+                         + re.escape(str(launcher)) + '" --home ')
         self.assertNotIn("python.exe", output)
         self.assertNotIn("traodoi.py", output)
+
+    def test_reminder_and_error_wake_lines_are_rewritten_too(self):
+        traodoi_exe = importlib.import_module("traodoi_exe")
+        for lead in ("NHẮC MỘT LẦN: lượt trước chưa xử lý tin/báo cáo/nghĩa vụ hoặc yêu cầu mở phiên đang chờ; chạy join ngay.",
+                     "Listener gặp lỗi; chạy join để kiểm tin chưa đọc."):
+            line = f'[TRAODOI_WAKE] {lead} Run: "C:\\Python\\python.exe" "C:\\src\\traodoi.py" --home "H" join'
+            rewritten = traodoi_exe._SOURCE_WAKE_COMMAND.sub(lambda m: f'{m.group(1)}"T.exe" ', line)
+            self.assertEqual(f'[TRAODOI_WAKE] {lead} Run: "T.exe" --home "H" join', rewritten)
 
     def test_compiled_user_prompt_hook_keeps_structured_context_on_stdout(self):
         traodoi_exe = importlib.import_module("traodoi_exe")

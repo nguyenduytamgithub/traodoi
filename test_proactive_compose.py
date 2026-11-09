@@ -164,10 +164,11 @@ class ProactiveComposeTests(fixtures.TraoDoiCliTestCase):
         flags = metadata(self.compose('codex'))
         Path(flags['TRAODOI_REPLY_FILE']).write_text('Số đo mới cần Claude phản biện.', encoding='utf-8')
         self.generated(flags['TRAODOI_POST_COMMAND'])
-        for expected in (2, 0):
+        # SPEC V6.5 G: wake, then exactly one reminder for the ignored snapshot, then quiet.
+        for expected, active in ((2, False), (2, True), (0, True)):
             result = subprocess.run([*self.program(), '--home', str(self.home), 'hook', '--timeout', '0'],
                 input=json.dumps(dict(hook_event_name='Stop', cwd=str(self.home),
-                                      session_id='claude-1', stop_hook_active=expected == 0)),
+                                      session_id='claude-1', stop_hook_active=active)),
                 env=self.env, capture_output=True, text=True, encoding='utf-8', timeout=30)
             self.assertEqual(expected, result.returncode, result.stdout + result.stderr)
             self.assertEqual(expected == 2, '[TRAODOI_WAKE]' in result.stdout + result.stderr)

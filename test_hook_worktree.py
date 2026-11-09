@@ -122,9 +122,11 @@ class HookWorktreeTests(unittest.TestCase):
 
     def test_active_worktree_stop_preserves_delivery_receipt_and_no_repeat(self):
         self.assertEqual(2, self.hook()[0])
+        self.assertEqual(2, self.hook(active=True)[0])  # SPEC V6.5 G: one reminder.
         self.assertEqual(0, self.hook(active=True)[0])
         self.append()
         self.assertEqual(2, self.hook(active=True)[0])
+        self.assertEqual(2, self.hook(active=True)[0])  # One reminder for the new snapshot.
         self.assertEqual(0, self.hook(active=True)[0])
 
     def test_worktree_outside_project_directory_still_resolves(self):
