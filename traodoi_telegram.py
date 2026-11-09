@@ -25,6 +25,19 @@ def project_key(project):
     return hashlib.sha256(canonical_project(project).encode()).hexdigest()[:24]
 
 
+def seed_mirror(core, store, projects, cfg):
+    """SPEC V6.5 D: mark the current tail as mirrored. Caller holds store._locked('mirror')."""
+    identity = [cfg[k] for k in ('bot_id', 'owner_user_id', 'chat_id')]
+    for project in projects:
+        name = 'mirror-' + _id(identity, project_key(project))
+        if core is None:
+            # Without the core we cannot read tails; a missing checkpoint seeds at the next tick.
+            store.remove(name)
+            continue
+        store.write(name, {'tails': {thread: len(core._read_events(thread) or [])
+                                     for thread in core.thread_ids_for_project(project)}})
+
+
 MAIN_KEYBOARD = (('Chat', 'Thảo luận', 'CHỐT'), ('Việc mới', 'Danh sách việc'),
     ('Xem tin nhắn', 'Cấu hình'))
 # Jobs that hold the draft that produced them until their own receipt arrives. One list for
@@ -68,7 +81,7 @@ class TelegramController:
             raise ValueError('Lựa chọn trên PC đã đổi. Bản nháp được giữ lại; dùng nút Hủy soạn và theo PC để đổi đích.')
         return context
 
-    def _emit(self, text, buttons=(), *, key=None, chat_id=None, persistent=False):
+    def _emit(self, text, buttons=(), *, key=None, chat_id=None, persistent=False, project=None, thread=None):
         self.serial += 1
         key = _id(self.identity, key or _id(self.source, self.serial))
         context = self.store.read('session').get('context')
@@ -95,9 +108,11 @@ class TelegramController:
                 parameters['reply_markup'] = {'keyboard': [[{'text': label} for label in row]
                     for row in MAIN_KEYBOARD], 'resize_keyboard': True,
                     'is_persistent': True, 'one_time_keyboard': False}
+            # SPEC V6.5 D: every chunk carries its own scope, never the active context's.
+            scope = {'project': canonical_project(project), 'thread': thread} if project else {}
             self.store.write(record_name, dict(method='sendMessage', parameters=parameters,
                 status='pending', order=sequence, created_at=self.now, identity=self.identity,
-                pairing=chat_id is not None))
+                pairing=chat_id is not None, scope_version=1, **scope))
 
     def _session(self, **changes):
         return self.store.mutate('session', lambda s: {**s, **changes,
@@ -129,7 +144,7 @@ class TelegramController:
         sequence = self.store.mutate('sequence', lambda s: {'value': s.get('value', 0) + 1})['value']
         self.store.write(name, {'method': 'answerCallbackQuery',
             'parameters': {'callback_query_id': callback_id}, 'identity': self.identity,
-            'status': 'pending', 'order': sequence, 'created_at': self.now})
+            'status': 'pending', 'order': sequence, 'created_at': self.now, 'scope_version': 1})
 
     def _projects(self):
         projects = self.store.settings()['projects']
@@ -801,7 +816,35 @@ class TelegramController:
         for part_index, part in enumerate(parts):
             suffix = f' · phần {part_index + 1}/{len(parts)}' if len(parts) > 1 else ''
             self._emit(heading + suffix + '\n' + part,
-                key=_id(key, part_index) if key else None)
+                key=_id(key, part_index) if key else None, project=project, thread=thread)
+
+    def _mirror(self):
+        """SPEC V6.5 D: settings, decision, events, outbox and checkpoint in one "mirror" section."""
+        lock = self.store._locked('mirror')
+        try:
+            lock.__enter__()
+        except OSError:
+            return  # The GUI is changing the mirror; skip this tick, write nothing.
+        try:
+            cfg = self.store.settings()
+            if not cfg['enabled'] or [cfg[k] for k in ('bot_id', 'owner_user_id', 'chat_id')] != self.identity:
+                return
+            for project in cfg['projects']:
+                name = 'mirror-' + _id(self.identity, project_key(project))
+                checkpoint = self.store.read(name)
+                tails = checkpoint.get('tails', {})
+                updated = dict(tails)
+                for thread in self.core.thread_ids_for_project(project):
+                    events = self.core._read_events(thread) or []
+                    start = tails.get(thread, 0) if checkpoint else len(events)
+                    for index, event in enumerate(events[start:], start + 1):
+                        if event.get('kind') in ('message', 'decision', 'report','audit_report','audit_candidate','audit_confirm'):
+                            self._emit_event(project, thread, index, event,
+                                key=_id('mirror', project, thread, index, event))
+                    updated[thread] = len(events)
+                self.store.write(name, {'tails': updated})
+        finally:
+            lock.__exit__(None, None, None)
 
     def _history(self, page):
         c = self._context()
@@ -831,7 +874,7 @@ class TelegramController:
             self.store.write(name, {'method': 'sendDocument', 'parameters': {'chat_id': self.identity[2]},
                 'document': {'filename': 'traodoi-history.txt', 'text': content,
                     'caption': f"Lịch sử công việc {context['thread']} — {len(events)} sự kiện."},
-                'project': context['project'], 'thread': context['thread'],
+                'project': context['project'], 'thread': context['thread'], 'scope_version': 1,
                 'status': 'pending', 'identity': self.identity, 'order': sequence, 'created_at': self.now})
 
     def _status(self):
@@ -886,9 +929,8 @@ class TelegramController:
                     else:
                         self.source, self.serial = 'initial-ui-ready', 0
                         self._session(context=view, last_view=view, ui_ready=True)
+                        # SPEC V6.5 D: no implicit history; "Xem tin nhắn" shows it on request.
                         self._panel()
-                        if view['thread']:
-                            self._history(0)
                 else:
                     self.source, self.serial = 'initial-ui-projects', 0
                     self._projects()
@@ -902,8 +944,6 @@ class TelegramController:
                     self.source, self.serial = 'upgrade-ui-' + _id(view), 0
                     self._session(ui_ready=True, last_view=view)
                     self._panel()
-                    if view['thread']:
-                        self._history(0)
                 elif view and view != context and view != session.get('last_view') and view != session.get('pending_view'):
                     self.source, self.serial = 'view-' + _id(view), 0
                     if session.get('draft'):
@@ -915,22 +955,7 @@ class TelegramController:
                         self._session(context=view, last_view=view, ui_ready=True,
                             confirm_next_chat=True, pending_view=None)
                         self._panel()
-                        if view['thread']:
-                            self._history(0)
-            for project in cfg['projects']:
-                name = 'mirror-' + _id(self.identity, project_key(project))
-                checkpoint = self.store.read(name)
-                tails = checkpoint.get('tails', {})
-                updated = dict(tails)
-                for thread in self.core.thread_ids_for_project(project):
-                    events = self.core._read_events(thread) or []
-                    start = tails.get(thread, 0) if checkpoint else len(events)
-                    for index, event in enumerate(events[start:], start + 1):
-                        if event.get('kind') in ('message', 'decision', 'report','audit_report','audit_candidate','audit_confirm'):
-                            self._emit_event(project, thread, index, event,
-                                key=_id('mirror', project, thread, index, event))
-                    updated[thread] = len(events)
-                self.store.write(name, {'tails': updated})
+            self._mirror()
             for name, result in self.store.records('result-'):
                 if result.get('status') not in ('saved', 'rejected', 'uncertain', 'needs_confirmation',
                                                'preparing','ready','failed','cancelled','expired'):
@@ -963,7 +988,8 @@ class TelegramController:
                 self._emit(f"{Path(result['project']).name}\n{self._thread_title(result['thread']) if result.get('thread') else ''}\n"
                     f"{labels[result['status']]}: {result.get('message', '')}\n"
                     'Biên nhận lưu không phải báo cáo hoàn thành của agent.',
-                    buttons,key=_id('result',ident,revision) if launch else _id('result', ident))
+                    buttons,key=_id('result',ident,revision) if launch else _id('result', ident),
+                    project=result['project'], thread=result.get('thread'))
                 if launch and result['status'] in ('cancelled','expired'):
                     draft=self.store.read('session').get('draft') or {}
                     if draft.get('pending_job')==ident:
@@ -997,6 +1023,14 @@ class TelegramController:
                 (item[1].get('method') != 'answerCallbackQuery', item[1].get('order', 0)))
             for name, record in rows:
                 if record.get('status') != 'pending':
+                    continue
+                if ('scope_version' not in record and record.get('method') != 'answerCallbackQuery'
+                        and not record.get('project') and not record.get('pairing')):
+                    # SPEC V6.5 D: an older record cannot prove its project; keep it unsent.
+                    self.store.write(name, {**record, 'status': 'held',
+                        'reason': 'Legacy record without project scope; not sent'})
+                    self.store.mutate('migration-scope', lambda s: {**s,
+                        'held': sorted(set(s.get('held', [])) | {name})})
                     continue
                 cfg = self.store.settings()
                 pairing = self.store.read('pairing')

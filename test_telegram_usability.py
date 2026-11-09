@@ -22,7 +22,8 @@ class Usability(ControllerFixture):
         before = core._read_events('test')
         self.controller.sync_events(now=100)
         self.assertEqual(self.view['thread'], self.store.read('session').get('context', {}).get('thread'))
-        self.assertTrue(any('Start' in r['parameters']['text'] for r in self.outputs()))
+        # SPEC V6.5 D: no implicit history on the first panel; "Xem tin nhắn" shows it.
+        self.assertFalse(any('Start' in r['parameters']['text'] for r in self.outputs()))
         markup = self.keyboard()
         self.assertTrue(markup.get('is_persistent'))
         self.assertFalse(markup.get('one_time_keyboard', False))
@@ -37,6 +38,8 @@ class Usability(ControllerFixture):
         restart = TelegramController(core, self.store, self.api)
         restart.sync_events(now=100)
         self.assertEqual(output_before, self.store.records('out-'))
+        self.text('Xem tin nhắn')
+        self.assertTrue(any('Start' in r['parameters']['text'] for r in self.outputs()))
 
     def test_sole_project_opens_when_pc_view_appears_after_first_sync(self):
         self.store.write(self.view_name, {})
@@ -56,7 +59,8 @@ class Usability(ControllerFixture):
         before = core._read_events('test')
         self.controller.sync_events(now=100)
         self.assertTrue(self.keyboard().get('is_persistent'))
-        self.assertTrue(any('Start' in r['parameters']['text'] for r in self.outputs()))
+        # SPEC V6.5 D: the upgrade panel no longer emits history by itself.
+        self.assertFalse(any('Start' in r['parameters']['text'] for r in self.outputs()))
         self.assertEqual(draft, self.store.read('session')['draft'])
         self.assertEqual(4, self.store.read('session')['intent_revision'])
         self.assertEqual([], self.jobs())
@@ -100,6 +104,7 @@ class Usability(ControllerFixture):
             req = OwnerActions(core).prepare(str(self.project), 'test', 'chat', body=f'Body {i:02}')
             OwnerActions(core).execute(req)
         self.controller.sync_events(now=100)
+        self.text('Xem tin nhắn')  # SPEC V6.5 D: history is shown on request only.
         texts = '\n'.join(r['parameters']['text'] for r in self.outputs())
         self.assertIn('Body 11', texts)
         self.assertNotIn('Body 00', texts)

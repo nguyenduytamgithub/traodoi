@@ -7,6 +7,7 @@ import secrets
 import subprocess
 import sys
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
 from traodoi_bridge import canonical_project
@@ -18,9 +19,56 @@ from traodoi_telegram_api import BotAPI
 WORKER_BUDGET_COOLDOWN = 300
 
 
+def _mirror_change(core, store, change):
+    """SPEC V6.5 D: a settings change and its tail seed in one "mirror" section.
+
+    Lock order is always "mirror" then "settings" (save_settings locks "settings" itself).
+    Any move from "not mirrored" to "mirrored" seeds the current tail before the worker's
+    next mirror tick, so a backlog is never replayed.
+    """
+    with store._locked('mirror'):
+        before = store.settings()
+        after = change(before)
+        if after is None:
+            return before
+        identity = lambda cfg: [cfg[k] for k in ('bot_id', 'owner_user_id', 'chat_id')]
+        if after['enabled'] and (not before['enabled'] or identity(before) != identity(after)):
+            seed = list(after['projects'])
+        elif after['enabled']:
+            seed = [p for p in after['projects'] if p not in before['projects']]
+        else:
+            seed = []
+        if seed:
+            from traodoi_telegram import seed_mirror
+            seed_mirror(core, store, seed, after)
+        return after
+
+
+def allow_project(core, store, project):
+    project = canonical_project(project)
+    def change(cfg):
+        if project in cfg['projects']:
+            return None
+        return store.save_settings({**cfg, 'projects': [*cfg['projects'], project]})
+    return _mirror_change(core, store, change)
+
+
+def remove_project(store, project):
+    project = canonical_project(project)
+    def change(cfg):
+        if project not in cfg['projects']:
+            return None
+        return store.save_settings({**cfg, 'projects': [p for p in cfg['projects'] if p != project]})
+    return _mirror_change(None, store, change)
+
+
 class SetupActions:
-    def __init__(self, store, project, *, api_factory=BotAPI):
+    def __init__(self, store, project, *, api_factory=BotAPI, core=None):
         self.store, self.project, self.api_factory = store, canonical_project(project), api_factory
+        self.core = core
+
+    def _change(self, change):
+        return _mirror_change(self.core, self.store, change)
 
     def verify_token(self, token):
         api = self.api_factory(token)
@@ -30,12 +78,13 @@ class SetupActions:
         webhook = api.request('getWebhookInfo')
         if not isinstance(webhook, dict) or webhook.get('url') != '':
             raise ValueError('Bot đang dùng webhook ở nơi khác. Hãy tạo bot riêng; app không tự gỡ kết nối cũ.')
-        cfg = self.store.settings()
-        cfg['enabled'] = False
-        if cfg['bot_id'] != who['id']:
-            cfg.update(owner_user_id=None, chat_id=None)
-        cfg['bot_id'] = who['id']
-        self.store.save_settings(cfg)
+        def change(cfg):
+            cfg = dict(cfg, enabled=False)
+            if cfg['bot_id'] != who['id']:
+                cfg.update(owner_user_id=None, chat_id=None)
+            cfg['bot_id'] = who['id']
+            return self.store.save_settings(cfg)
+        self._change(change)
         self.store.cancel_pairing()
         self.store.set_token(token)
         self.store.write('bot-info', {'username': str(who.get('username', '')), 'id': who['id']})
@@ -44,27 +93,24 @@ class SetupActions:
     def begin_pairing(self):
         if not self.store.get_token() or not self.store.settings()['bot_id']:
             raise ValueError('Kiểm tra và lưu token trước khi ghép tài khoản.')
-        cfg = self.store.settings()
-        cfg['enabled'] = False
-        self.store.save_settings(cfg)
+        self._change(lambda cfg: self.store.save_settings(dict(cfg, enabled=False)))
         return self.store.begin_pairing()
 
     def confirm_pairing(self, user_id, chat_id):
-        cfg = self.store.confirm_pairing(user_id, chat_id)
-        if self.project not in cfg['projects']:
-            cfg['projects'].append(self.project)
-        cfg['enabled'] = True
-        self.store.save_settings(cfg)
+        def change(_):
+            # Pairing locks "pairing" then "settings", still inside "mirror".
+            cfg = self.store.confirm_pairing(user_id, chat_id)
+            if self.project not in cfg['projects']:
+                cfg['projects'].append(self.project)
+            cfg['enabled'] = True
+            return self.store.save_settings(cfg)
+        self._change(change)
 
     def enable(self):
-        cfg = self.store.settings()
-        cfg['enabled'] = True
-        self.store.save_settings(cfg)
+        self._change(lambda cfg: self.store.save_settings(dict(cfg, enabled=True)))
 
     def disable(self):
-        cfg = self.store.settings()
-        cfg['enabled'] = False
-        self.store.save_settings(cfg)
+        self._change(lambda cfg: self.store.save_settings(dict(cfg, enabled=False)))
         self.store.cancel_pairing()
 
 
@@ -147,7 +193,7 @@ class TelegramSettings:
         from tkinter import ttk, filedialog
         import queue
         self.store, self.restart = store, restart
-        self.actions = SetupActions(store, project)
+        self.actions = SetupActions(store, project, core=core)
         self.window = tk.Toplevel(parent)
         self.window.title('Telegram — ClaudeGPT')
         self.window.geometry('740x620')
@@ -185,20 +231,14 @@ class TelegramSettings:
             path = filedialog.askdirectory(parent=self.window, title='Cho phép dự án dùng Telegram')
             if path:
                 try:
-                    cfg = store.settings()
-                    path = canonical_project(path)
-                    if path not in cfg['projects']:
-                        cfg['projects'].append(path)
-                        store.save_settings(cfg)
+                    allow_project(core, store, path)
                     self.refresh_projects()
                 except (ValueError, OSError):
                     self.status.set('Chưa lưu được danh sách dự án.')
         def remove_project():
             selected = self.projects.curselection()
             if selected:
-                cfg = store.settings()
-                cfg['projects'].remove(self.projects.get(selected[0]))
-                store.save_settings(cfg)
+                remove_project(store, self.projects.get(selected[0]))
                 self.refresh_projects()
         ttk.Button(row, text='Thêm dự án…', command=add_project).pack(side='left')
         ttk.Button(row, text='Bỏ dự án đã chọn', command=remove_project).pack(side='left', padx=6)
@@ -382,9 +422,12 @@ class DesktopBridge:
         elif op == 'open_project':
             project = canonical_project(payload['path'])
             cfg = self.store.settings()
-            # Caller holds the settings lock; no nested save_settings lock.
+            # Caller holds "mirror" then "settings"; no nested save_settings lock.
             from traodoi_bridge import write_mapping_atomic
             if project not in cfg['projects']:
+                if cfg['enabled']:
+                    from traodoi_telegram import seed_mirror
+                    seed_mirror(self.core, self.store, [project], cfg)
                 cfg['projects'].append(project)
                 write_mapping_atomic(self.store._path('settings'), cfg)
             self.launch_project(project)
@@ -506,7 +549,9 @@ class DesktopBridge:
                 started = False
                 try:
                     # Serialize revocation with execution; old queued IDs cannot outlive a revocation.
-                    with self.store._locked('settings'):
+                    # A job that may allow a project also takes "mirror" first (SPEC V6.5 D lock order).
+                    with (self.store._locked('mirror') if job.get('op') == 'open_project' else nullcontext()), \
+                            self.store._locked('settings'):
                         self._validate(job, now)
                         self.store.write(result_name, {**result, 'status': 'applying', 'message': 'Đang áp dụng.'})
                         started = True
