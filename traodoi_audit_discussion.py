@@ -78,6 +78,9 @@ def submit(core,args):
                 or any(not isinstance(path,str) for path in submission['attach'])):
             raise ValueError('Discussion submission only accepts attach paths')
         common={key:task[key] for key in ('origin','audit_round','attempt_id','cycle','input_digest','session_id')}
+        if 'exchange_revision' in task:
+            # SPEC V6.5 H: answers and proposals are bound to the exchange they were read for.
+            common['exchange_revision']=task['exchange_revision']
         event=dict(common,at=core._now(),text=body)
         if args.choice in ('clean','accepted'):
             package=audit['package'] if args.operation=='findings' else audit['candidate']

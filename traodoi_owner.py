@@ -151,6 +151,10 @@ class OwnerActions:
             req['payload']={'scope':audit_scope,'origin':audit['origin']}
         if audit_level!=1:
             req['payload']['audit_level']=audit_level
+            if kind=='discussion':
+                # SPEC V6.5 H: new deep Discussions run each round as an exchange until agreement.
+                from traodoi_audit import EXCHANGE_POLICY
+                req['payload']['discussion_policy']=EXCHANGE_POLICY
         if records:
             req['payload']['attachments'] = records
         if launch_mode != 'current':
@@ -355,6 +359,8 @@ class OwnerActions:
             stamp={'owner_action_id': req['action_id'], 'owner_action_hash': req['fingerprint']}
             if req['payload'].get('audit_level',1)!=1:
                 stamp['audit_level']=req['payload']['audit_level']
+            if req['payload'].get('discussion_policy'):
+                stamp['discussion_policy']=req['payload']['discussion_policy']
             token = _STAMP.set(stamp)
             try:
                 with redirect_stdout(io.StringIO()):

@@ -3002,6 +3002,36 @@ def _audit_recipient_state(paths, project, session):
     return "recipient" if routed else None
 
 
+def _audit_listener_project(paths, session):
+    """SPEC V6.5 F1: the unique live project whose current audit lists this Claude SID.
+
+    Read-only: the apps registry plus AuditDispatcher's own waiter predicate, so an
+    auditor that changed cwd (incident #456) still reaches its request. Never binds,
+    records owner activity or selects a primary. Returns (project, None), (None,
+    'ambiguous') when more than one live project claims the SID, or (None, None).
+    """
+    from traodoi_audit_dispatch import AuditDispatcher
+    from traodoi_bridge import read_mapping, _app_live
+    matches = []
+    try:
+        files = sorted(paths.apps_dir.glob('*.json'))
+    except OSError:
+        return None, None
+    for path in files:
+        try:
+            app = read_mapping(path)
+            project = app.get('project')
+            if not isinstance(project, str) or paths.app_file(project) != path or not _app_live(app):
+                continue
+            if AuditDispatcher(paths, core=sys.modules[__name__]).claude_child_wait(project, session):
+                matches.append(canonical_project(project))
+        except (InvalidStateError, ValueError, KeyError, TypeError, OSError):
+            continue
+    if len(set(matches)) == 1:
+        return matches[0], None
+    return (None, 'ambiguous') if matches else (None, None)
+
+
 def cmd_hook(args):
     identity = {}
     prompt_guard = ExitStack()
@@ -3084,6 +3114,17 @@ def cmd_hook(args):
             project = resolved
             identity["project"] = project
             trace("project_resolved", hook_cwd=original)
+        if event == "Stop" or direct_prompt:
+            # SPEC V6.5 F1: a current auditor is found by its registered SID, not by cwd.
+            located, problem = _audit_listener_project(paths, session)
+            if problem:
+                trace("audit_project_ambiguous")
+                return finish("audit_ambiguous")
+            if located and located != canonical_project(project):
+                original = project
+                project = located
+                identity["project"] = project
+                trace("audit_project_located", hook_cwd=original)
         if direct_prompt:
             # A current, issued or retired audit recipient never becomes the
             # primary, even on a verified human turn (incident 2026-11-08 21:14):

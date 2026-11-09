@@ -17,6 +17,13 @@ from traodoi_bridge import (InvalidStateError, _app_live, _project,
 
 _AGENTS = {'claude', 'codex'}
 _OPEN = {'pending', 'ready', 'failed', 'uncertain', 'publishing'}
+# SPEC V6.5 C: only these preparation states may become terminal 'expired' past the deadline.
+# 'publishing' stays for the journal recovery (binding may be half moved); activated/published never expire.
+_EXPIRABLE = frozenset({'pending', 'ready', 'failed', 'uncertain'})
+
+
+def _due(record, stamp):
+    return record.get('status') in _EXPIRABLE and stamp >= record['deadline']
 
 
 def _audit_scope_valid(value):
@@ -86,7 +93,7 @@ class LaunchManager:
             and isinstance(record.get('agents'), dict) and bool(record['agents'])
             and not set(record['agents']) - _AGENTS
             and isinstance(record.get('status'), str)
-            and record.get('status') in _OPEN | {'cancelled', 'published','activated'}
+            and record.get('status') in _OPEN | {'cancelled', 'published','activated','expired'}
             and record.get('purpose','new') in ('new','audit')
             and (('audit_scope' not in record) if record.get('purpose','new')=='new' else
                 (_audit_scope_valid(record.get('audit_scope')) and record['work_id']==record['previous']['channel'])))
@@ -120,7 +127,8 @@ class LaunchManager:
                 if valid and record['status'] == 'published':
                     valid = (type(record.get('published_binding_revision')) is int
                              and record['published_binding_revision'] == record['binding_revision']+1)
-            elif valid and record['status'] != 'cancelled' and record['status'] != _status(record['agents']):
+            elif (valid and record['status'] not in ('cancelled', 'expired')
+                    and record['status'] != _status(record['agents'])):
                 valid = False
         if not valid:
             raise InvalidStateError(f'Dữ liệu chuẩn bị phiên Desktop không hợp lệ: {self.request_file(project, request_id)}')
@@ -168,6 +176,8 @@ class LaunchManager:
         deadline = _clock(stamp + timeout)
         with _project_state_transaction(self.paths, project) as canonical:
             active = self._read(project)
+            if active and _due(active, stamp):
+                active = self._expire_locked(project, active, stamp)
             if active and active['request_id'] == request_id:
                 if (active['work_id'] != work_id or set(active['agents']) != set(agents)
                         or active['owner_action_hash'] != owner_action_hash
@@ -219,10 +229,25 @@ class LaunchManager:
         return item
 
     def _save(self, project, record):
-        if record['status'] not in {'cancelled', 'publishing', 'published','activated'}:
+        if record['status'] not in {'cancelled', 'publishing', 'published','activated','expired'}:
             record['status'] = _status(record['agents'])
         write_mapping_atomic(self.request_file(project, record['request_id']), record)
         return record
+
+    def _expire_locked(self, project, record, stamp):
+        """Caller holds the project transaction. Terminal; never re-sends or re-creates."""
+        record['status'] = 'expired'
+        record['expired_at'] = stamp
+        return self._save(project, record)
+
+    def expire_due(self, project, now=None):
+        """SPEC V6.5 C: persist expiry of the active preparation once its deadline passed."""
+        stamp = _clock(now)
+        with _project_state_transaction(self.paths, project):
+            record = self._read(project)
+            if record and _due(record, stamp):
+                record = self._expire_locked(project, record, stamp)
+            return record
 
     def ready(self, project, request_id, agent, session, attempt_id, *, work_id,
               binding_revision, now=None, reconcile=False):
@@ -301,7 +326,8 @@ class LaunchManager:
 def binding_reserved(paths, project):
     """Caller holds the project transaction; corruption must fail closed."""
     record = LaunchManager(paths)._read(project)
-    return bool(record and record['status'] in _OPEN)
+    # SPEC V6.5 C: an expirable preparation past its deadline no longer fences the binding.
+    return bool(record and record['status'] in _OPEN and not _due(record, _clock()))
 
 
 class LaunchPublication:

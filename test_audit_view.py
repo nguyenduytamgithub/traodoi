@@ -120,7 +120,12 @@ class AuditViewTests(unittest.TestCase):
         from traodoi_owner import OwnerActions
         from traodoi_audit import audit_state,package_digest
         owner=OwnerActions(core)
-        owner.execute(owner.prepare(self.project,'long-read','discussion',body='Keep original requirement',audit_level=level))
+        if accepted:
+            owner.execute(owner.prepare(self.project,'long-read','discussion',body='Keep original requirement',audit_level=level))
+        else:
+            # "exhausted" exists only in the 4.0.1 one-shot fold (SPEC V6.5 H): legacy owner event.
+            core._append(core._thread_path('long-read'),dict(kind='message',**{'from':'user'},owner_intent='discussion',
+                text='[THẢO LUẬN]\nKeep original requirement',owner_action_id='legacy-long-read',audit_level=level))
         for number in (1,2):
             state=audit_state(core._read_events('long-read'),'discussion')
             package=dict(request=state['request'],spec='Candidate SPEC',artifacts={})
@@ -131,8 +136,10 @@ class AuditViewTests(unittest.TestCase):
             for agent in ('claude','codex'):
                 core._append(core._thread_path('long-read'),dict(kind='audit_report',**{'from':agent},**identity,
                     session_id=agent+str(number),input_digest=package_digest(package),verdict='clean' if accepted else 'issues',text='Fixture independent finding'))
+            exchange=audit_state(core._read_events('long-read'),'discussion').get('policy')=='exchange_v1'
             for agent in ('claude','codex'):
                 core._append(core._thread_path('long-read'),dict(kind='audit_confirm',**{'from':agent},**identity,
+                    **({'exchange_revision':audit_state(core._read_events('long-read'),'discussion')['exchange_revision']} if exchange else {}),
                     session_id=agent+str(number),candidate_digest=package_digest(package),status='accepted' if accepted else 'disputed',text='Fixture confirmation'))
         return audit_state(core._read_events('long-read'),'discussion')
 

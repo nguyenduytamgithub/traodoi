@@ -7,8 +7,11 @@ import traodoi as core
 class AuditTelegramTests(fixtures.ControllerFixture):
     def seed_exhausted(self):
         from traodoi_audit import audit_state,package_digest
-        self.select();owner=self.controller.owner
-        owner.execute(owner.prepare(self.project,'test','discussion',body='Original finite scope',audit_level=2))
+        self.select()
+        # "exhausted" exists only in the 4.0.1 one-shot fold: seed a legacy owner event without
+        # discussion_policy (SPEC V6.5 H keeps legacy scopes unchanged; exchange_v1 never exhausts).
+        core._append(core._thread_path('test'),dict(kind='message',**{'from':'user'},owner_intent='discussion',
+            text='[THẢO LUẬN]\nOriginal finite scope',owner_action_id='legacy-finite-scope',audit_level=2))
         for number in (1,2):
             state=audit_state(core._read_events('test'),'discussion')
             package=dict(request=state['request'],spec='Finite candidate SPEC',artifacts={})

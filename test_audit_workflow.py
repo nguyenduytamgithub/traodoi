@@ -104,9 +104,13 @@ class AuditWorkflowTests(unittest.TestCase):
     def test_tick_does_not_accept_late_READY_after_uncertain_request_deadline(self):
         record,claim=self.uncertain_parent();self.late_native_ready(claim)
         with patch('traodoi_audit_ui._app_live',return_value=True), \
-                patch('traodoi_audit_ui.time.time',return_value=record['deadline']+1):
+                patch('traodoi_audit_ui.time.time',return_value=record['deadline']+1), \
+                patch('traodoi_launch._clock',side_effect=lambda now=None:record['deadline']+1 if now is None else now):
             self.assertEqual('expired',self.flow().tick(self.project)['review']['status'])
-        self.assertEqual(record,self.dispatch.manager.read(self.project))
+        # SPEC V6.5 C: expiry is persisted (no longer blocks new work) and the late READY is not taken.
+        after=self.dispatch.manager.read(self.project)
+        self.assertEqual('expired',after['status'])
+        self.assertEqual(record['agents'],after['agents'])
         self.assertEqual(0,audit_state(self.events(),'review')['audit_round'])
 
     def test_Stop_cancels_only_unissued_preparation_not_an_assigned_round(self):

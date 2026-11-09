@@ -32,15 +32,32 @@ class AuditResultTests(unittest.TestCase):
         for agent in ('claude','codex'):
             core._append(core._thread_path('test'),dict(kind='audit_report',**{'from':agent},**identity,session_id=agent+str(number),
                 input_digest=package_digest(package),verdict='clean' if accepted else 'issues',text='Unresolved finding '+str(number)))
+        exchange=audit_state(self.events(),'discussion').get('policy')=='exchange_v1'
         for agent in ('claude','codex'):
             core._append(core._thread_path('test'),dict(kind='audit_confirm',**{'from':agent},**identity,session_id=agent+str(number),
+                **({'exchange_revision':audit_state(self.events(),'discussion')['exchange_revision']} if exchange else {}),
                 candidate_digest=package_digest(package),status='accepted' if accepted else 'disputed',text='Fixture comparison'))
 
     def result(self):
         self.assertTrue(callable(getattr(ui,'discussion_result',None)),'Missing terminal candidate/remaining-issues export')
         return ui.discussion_result(core,'test')
 
+    def test_exchange_unfinished_round_stopped_exports_candidate_and_remaining_findings(self):
+        # SPEC V6.5 H: a dispute keeps the round open; an owner Stop is the finite non-complete end.
+        self.round(1)
+        self.assertEqual('comparing',audit_state(self.events(),'discussion')['phase'])
+        self.owner.execute(self.owner.prepare(self.project,'test','audit_stop',audit_scope='discussion'))
+        before=copy.deepcopy(self.events());result=self.result()
+        self.assertFalse(result['complete'])
+        for text in ('CHƯA ĐẠT','Original requirement','Exact candidate SPEC','Unresolved finding 1'):
+            self.assertIn(text,result['body'])
+        self.assertEqual(before,self.events())
+
     def test_exhausted_K_exports_candidate_and_remaining_findings_without_acceptance(self):
+        # Legacy 4.0.1 owner event without discussion_policy keeps the one-shot fold and can exhaust.
+        core._append(core._thread_path('test'),dict(kind='message',**{'from':'user'},owner_intent='discussion',
+            text='[THẢO LUẬN]\nOriginal requirement (legacy 4.0.1)',owner_action_id='legacy4011',audit_level=2))
+        self.assertIsNone(audit_state(self.events(),'discussion').get('policy'))
         self.round(1);self.round(2)
         before=copy.deepcopy(self.events());result=self.result()
         self.assertFalse(result['complete'])

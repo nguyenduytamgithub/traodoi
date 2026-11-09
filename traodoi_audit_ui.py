@@ -34,9 +34,32 @@ _PHASES=dict(execution='Chờ thực hiện',preparing='Đang chuẩn bị phiê
     busy='Đang có yêu cầu mở phiên khác',blocked='Chưa thể tiếp tục')
 
 
+def _agreed(state):
+    return sum(1 for item in state['history'] if item['result']=='accepted')
+
+
+def _awaited(state):
+    if state['phase']=='scanning':pending=[who for who in state['participants'] if who not in state['findings']]
+    elif state['phase']=='comparing':pending=[who for who in state['participants'] if who not in state['confirmations']]
+    else:pending=[]
+    return ', '.join(who.title() for who in pending)
+
+
 def audit_progress(state,status=None,message=''):
     status=status or ('stopped' if state['audit_stopped'] else state['phase'])
     label='Thảo luận' if state['kind']=='discussion' else 'CHỐT'
+    if state.get('policy')=='exchange_v1':
+        # SPEC V6.5 H: never call an unagreed round "delivered"; show the real exchange turn.
+        turn=f" · lượt {state['exchange_revision']}" if state['phase'] in ('scanning','comparing') else ''
+        current=f"Đợt {state['audit_round']}{turn} · " if state['audit_round'] else ''
+        awaited=_awaited(state)
+        text=(f"Rà {label} · mức {state['level']} · {current}đã thống nhất {_agreed(state)}/{state['level']} · "
+            +_PHASES.get(status,status)+(f' · chờ {awaited}' if awaited else ''))
+        short=f"Rà {label} {_agreed(state)}/{state['level']} thống nhất · "+_PHASES.get(status,status)
+        return dict(scope=state['kind'],origin=state['origin'],level=state['level'],count=_agreed(state),
+            status=status,summary=text,short_text=short,message=message,text=text+(f' · {message}' if message else ''),
+            can_stop=not state['audit_stopped'] and state['phase'] not in
+                ('complete','cancelled','stopped','needs_user','exhausted','artifact_changed'))
     text=f"Rà {label} · mức {state['level']} · đã giao {state['audit_round']} đợt · "+_PHASES.get(status,status)
     short=f"Rà {label} {state['audit_round']}/{state['level']} · "+_PHASES.get(status,status)
     if state['kind']=='review' and state['level']=='N':
@@ -83,7 +106,9 @@ def discussion_result(core,thread):
         for artifact in package['artifacts'].values():verify_artifact(artifact)
     except (OSError,ValueError) as error:
         complete=False;problem='Bản ứng viên không còn khớp dữ liệu đã khóa: '+str(error)
-    lines=[('ĐẠT' if complete else 'CHƯA ĐẠT')+f" · Thảo luận mức {state['level']} · {state['audit_round']} đợt đã giao",
+    count=(f" · đã thống nhất {_agreed(state)} đợt" if state.get('policy')=='exchange_v1'
+        else f" · {state['audit_round']} đợt đã giao")
+    lines=[('ĐẠT' if complete else 'CHƯA ĐẠT')+f" · Thảo luận mức {state['level']}"+count,
         _PHASES.get(state['phase'],state['phase']),
         'DẤU VÂN TAY ỨNG VIÊN\n'+package_digest(package),
         'YÊU CẦU GỐC\n'+package['request'],'SPEC ỨNG VIÊN CUỐI\n'+package['spec'],

@@ -415,8 +415,13 @@ class AuditDispatcher(LaunchDispatcher):
                 if not record or record.get('purpose')!='audit':return None
                 self._request(record,check=False)
                 app=_read_app(self.paths,project)
-                if (app.get('binding_revision',0)!=record['binding_revision']
-                        or any(app.get(key)!=value for key,value in record['previous'].items())):return None
+                if any(app.get(key)!=value for key,value in record['previous'].items()):return None
+                # SPEC V6.5 F1: after activation, a same-SID human refresh of the primary raises
+                # binding_revision without changing the receiver pair; the auditor keeps waiting.
+                # Before activation the revision snapshot stays strict (launch fence, A/B).
+                if record['status']!='activated' and app.get('binding_revision',0)!=record['binding_revision']:
+                    return None
+                if record['status']=='activated' and not _app_live(app):return None
                 state=audit_state(self.core._read_events(record['work_id']),record['audit_scope']['origin']['kind'])
                 if (state and state['phase'] in ('scanning','comparing') and state['attempt_id']==record['request_id']
                         and state['contexts'].get('claude',{}).get('session_id')==session):
