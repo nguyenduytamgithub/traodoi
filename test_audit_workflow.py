@@ -26,7 +26,8 @@ class AuditWorkflowTests(unittest.TestCase):
     def test_tick_reuses_one_preparation_without_count_or_binding_change(self):
         flow=self.flow();first=flow.tick(self.project)
         record=self.dispatch.manager.read(self.project)
-        self.assertEqual('preparing',first['review']['status'])
+        # SPEC V6.5 C: the label says what preparation waits for (parent has not claimed).
+        self.assertEqual('awaiting_parent',first['review']['status'])
         self.assertEqual(0,first['review']['count'])
         self.assertEqual(record,self.dispatch.manager.read(self.project))
         self.assertEqual(first,flow.tick(self.project))
@@ -39,7 +40,7 @@ class AuditWorkflowTests(unittest.TestCase):
         self.assertEqual('needs_connection',self.flow().tick(self.project)['review']['status'])
         self.assertFalse(self.dispatch.manager.read(self.project))
         self.paths.app_file(self.project).write_bytes(self.before[0])
-        self.assertEqual('preparing',self.flow().tick(self.project)['review']['status'])
+        self.assertEqual('awaiting_parent',self.flow().tick(self.project)['review']['status'])
 
     def test_failed_preparation_stays_failed_across_restart_without_retry(self):
         self.flow().tick(self.project);record=self.dispatch.manager.read(self.project)
@@ -75,13 +76,21 @@ class AuditWorkflowTests(unittest.TestCase):
 
     def test_tick_accepts_late_native_READY_after_uncertain_parent_without_resend(self):
         record,claim=self.uncertain_parent()
-        self.assertEqual('uncertain',self.flow().tick(self.project)['review']['status'])
+        # SPEC V6.5 C: a created card awaiting Start is not shown as "unclear".
+        self.assertEqual('awaiting_start',self.flow().tick(self.project)['review']['status'])
         self.assertEqual(record,self.dispatch.manager.read(self.project))
         path,row=self.late_native_ready(claim)
         wrong_project=Path(self.temp.name)/'wrong-project';wrong_project.mkdir()
         path.write_text(json.dumps(dict(row,cwd=str(wrong_project)))+'\n',encoding='utf-8')
-        self.assertEqual('uncertain',self.flow().tick(self.project)['review']['status'])
-        self.assertEqual(record,self.dispatch.manager.read(self.project))
+        answer=self.flow().tick(self.project)['review']
+        # SPEC V6.5 I: the verifier reason is kept and shown; nothing else changes.
+        self.assertEqual('verifying',answer['status'])
+        self.assertIn('Chưa xác minh được phiên Claude: Transcript có nguồn phiên/app/dự án khác.',answer['message'])
+        rejected=self.dispatch.manager.read(self.project)
+        verify=rejected['agents']['claude']['dispatch'].pop('verify')
+        rejected['agents']['claude']['dispatch'].pop('verify_log')
+        self.assertEqual('verifier',verify['kind'])
+        self.assertEqual(record,rejected)
         path.write_text(json.dumps(row)+'\n',encoding='utf-8')
         answer=self.flow().tick(self.project)['review']
         self.assertEqual(('ready',0),(answer['status'],answer['count']))

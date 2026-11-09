@@ -3,6 +3,7 @@ import time
 from types import SimpleNamespace
 from traodoi_audit import audit_state,audit_task,package_digest,_digest
 from traodoi_audit_dispatch import AuditDispatcher
+from traodoi_launch_dispatch import verify_reason_text as _reason_text
 from traodoi_bridge import _app_live,_read_app,_project_state_transaction,canonical_project
 
 AUDIT_LEVELS=(('1 · Thường',1),('2 · Hai đợt',2),('3 · Ba đợt',3),('N · Đến khi đạt','N'))
@@ -31,7 +32,53 @@ _PHASES=dict(execution='Chờ thực hiện',preparing='Đang chuẩn bị phiê
     failed='Mở phiên lỗi; chưa rà',uncertain='Mở/gửi chưa rõ kết quả; không tự thử lại',
     notification_failed='Đánh thức phiên rà lỗi; chờ xử lý',
     expired='Hết hạn chuẩn bị; chưa rà',needs_connection='Cần nối phiên Desktop chính',
-    busy='Đang có yêu cầu mở phiên khác',blocked='Chưa thể tiếp tục')
+    busy='Đang có yêu cầu mở phiên khác',blocked='Chưa thể tiếp tục',
+    # SPEC V6.5 C/I: what the preparation is actually waiting for.
+    awaiting_parent='Chờ phiên chính nhận yêu cầu mở phiên',
+    parent_creating='Phiên chính đã nhận; đang tạo phiên/thẻ',
+    awaiting_start='Chờ Start trên thẻ / chờ máy rảnh',
+    awaiting_ready='Chờ phiên con báo READY',
+    verifying='Đang kiểm lại phiên con',
+    verify_expired='Hết hạn; chưa rà')
+
+# Most blocking first: the overall label is the worst agent stage.
+_STAGE_ORDER=('failed','uncertain','verifying','awaiting_parent','parent_creating','awaiting_start','awaiting_ready','ready')
+_EXPIRABLE=('pending','ready','failed','uncertain')
+
+
+def _agent_stage(agent,item):
+    dispatch=item.get('dispatch') or {}
+    start=dispatch.get('start') or {}
+    if item['status']=='ready':return 'ready',''
+    if item['status']=='failed':return 'failed',item.get('error') or ''
+    if not dispatch:return 'awaiting_parent',''
+    if dispatch.get('verify'):
+        return 'verifying',f'Chưa xác minh được phiên {agent.title()}: {_reason_text(dispatch["verify"])}; app đang kiểm lại'
+    if dispatch.get('state')=='claimed':return 'parent_creating',''
+    if start.get('intent_at') is not None and not start.get('result'):return 'uncertain',item.get('error') or ''
+    if start.get('result')=='invoked' or dispatch.get('session_id'):return 'awaiting_ready',''
+    if agent=='claude' and dispatch.get('state') in ('uncertain','created'):
+        # Bootstrap contract: a card awaiting Start is reported uncertain with session_id=null.
+        return 'awaiting_start',''
+    return 'uncertain',item.get('error') or ''
+
+
+def launch_view(record,now=None):
+    """Read-only (status,message) for a preparation; never an authority source."""
+    now=time.time() if now is None else now
+    if record['status']=='cancelled':
+        return 'cancelled','; '.join(item['error'] for item in record['agents'].values() if item.get('error'))
+    if record['status']=='expired' or (record['status'] in _EXPIRABLE and now>=record['deadline']):
+        reasons=[f'Hết hạn xác minh phiên {agent.title()}: {_reason_text(item["dispatch"]["verify"])}'
+            for agent,item in record['agents'].items()
+            if item['status']!='ready' and (item.get('dispatch') or {}).get('verify')]
+        return ('verify_expired','; '.join(reasons)) if reasons else ('expired','')
+    if record['status'] not in _EXPIRABLE:return record['status'],''
+    stages={agent:_agent_stage(agent,item) for agent,item in record['agents'].items()}
+    status=min((stage for stage,_ in stages.values()),key=_STAGE_ORDER.index)
+    details=[text if stage=='verifying' else f'{agent.title()}: {text}'
+        for agent,(stage,text) in stages.items() if text]
+    return status,'; '.join(details)
 
 
 def _agreed(state):
@@ -140,9 +187,7 @@ def audit_snapshot(core,project,events):
             if state['phase'] in ('preparing','scanning','comparing'):
                 record=LaunchManager(RuntimePaths(Path(core.BUS))).read(project)
                 if state['phase']=='preparing' and record and record.get('purpose')=='audit' and record['audit_scope']['origin']==state['origin']:
-                    status=record['status']
-                    if status=='pending':status='preparing'
-                    if status not in ('failed','uncertain','cancelled') and time.time()>=record['deadline']:status='expired'
+                    status,message=launch_view(record)
                 problem=_notification_problem(state,record)
                 if problem:status,message='notification_failed',problem
         except (OSError,ValueError,TypeError,KeyError) as error:status,message='blocked',str(error)
@@ -192,7 +237,7 @@ class AuditWorkflow:
         return self.dispatch.queue_codex(project,join_command=command)
 
     def _retire(self,project,thread,states,record):
-        if not record or record.get('purpose')!='audit' or record['status'] in ('cancelled','activated'):
+        if not record or record.get('purpose')!='audit' or record['status'] in ('cancelled','activated','expired'):
             return
         scope=record['audit_scope'];state=states.get(scope['origin']['kind'])
         if record['work_id']!=thread:
@@ -212,6 +257,8 @@ class AuditWorkflow:
             if not _app_live(app):return {}
             thread=app.get('channel')
             if not thread:return {}
+            # SPEC V6.5 C: persist expiry first so a stale request never fences new work.
+            self.dispatch.manager.expire_due(project)
             events=self.core._read_events(thread)
             states={kind:audit_state(events,kind) for kind in ('discussion','review')}
             for kind in states:states[kind]=self._observe_artifacts(thread,states[kind])
@@ -224,31 +271,23 @@ class AuditWorkflow:
                 try:
                     if state['phase']=='preparing':
                         current=self.dispatch.manager._read(project)
-                        if current and current['status'] not in ('cancelled','published','activated') and (
+                        if current and current['status'] not in ('cancelled','published','activated','expired') and (
                                 current.get('purpose')!='audit' or current['audit_scope']['origin']!=state['origin']):
                             status='busy'
                         elif any(not app.get(agent+'_session') for agent in state['participants']):
                             status='needs_connection'
                         else:
                             record=self.dispatch.prepare(project,thread,kind)
-                            status=record['status']
-                            if status in ('failed','cancelled'):
-                                message='; '.join(item['error'] for item in record['agents'].values() if item.get('error'))
-                            elif time.time()>=record['deadline']:status='expired'
-                            else:
+                            if record['status'] in ('pending','ready','uncertain') and time.time()<record['deadline']:
                                 # A parent may report uncertain while its native
                                 # card awaits Start. Collect identity-only READY;
                                 # the persisted claim still forbids another send.
                                 record=self.dispatch.collect(project,record['request_id'])
-                                status=record['status']
-                                if status=='uncertain':
-                                    message='; '.join(item['error'] for item in record['agents'].values() if item.get('error'))
                                 item=record['agents'].get('codex',{})
                                 if item.get('status')=='pending' and item.get('dispatch') is None and item.get('notification') is None:
                                     self.parent_notifier(project)
                                     record=self.dispatch.manager._read(project)
-                                    status=record['status']
-                                if status=='pending':status='preparing'
+                            status,message=launch_view(record)
                     # Existing issued tasks remain valid after Stop. The native
                     # dispatcher persists each notification before queueing it.
                     record=self.dispatch.manager._read(project)

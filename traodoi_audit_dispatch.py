@@ -103,7 +103,12 @@ class AuditDispatcher(LaunchDispatcher):
         return ('Sau đó trả lời ngắn đã kiểm; chờ gói rà độc lập qua lệnh audit-read sinh sẵn. '
             'Đây là phiên phụ, không phải phiên nhận kênh chính. Không chạy join/read lịch sử kênh, '
             'không auto-bind/bind, không lấy kết luận peer trước báo cáo đầu tiên. '
-            'Gói audit sau mới cấp phạm vi kiểm chỉ đọc; bootstrap này không cấp thực thi hoặc review.')
+            'Gói audit sau mới cấp phạm vi kiểm chỉ đọc; bootstrap này không cấp thực thi hoặc review. '
+            'Đọc nguồn bằng đường dẫn tuyệt đối; không cd ra ngoài thư mục project.')
+
+    @staticmethod
+    def _card_title(attempt_id):
+        return 'TraoDoi rà độc lập · '+attempt_id[:8]
 
     def prepare(self,project,thread,kind):
         with _project_state_transaction(self.paths,project),self.core._thread_write_transaction(thread):

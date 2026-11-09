@@ -923,7 +923,7 @@ class TelegramController:
                 self.store.write(name, {'tails': updated})
             for name, result in self.store.records('result-'):
                 if result.get('status') not in ('saved', 'rejected', 'uncertain', 'needs_confirmation',
-                                               'preparing','ready','failed','cancelled'):
+                                               'preparing','ready','failed','cancelled','expired'):
                     continue
                 if result.get('project') not in cfg['projects']:
                     continue
@@ -940,7 +940,8 @@ class TelegramController:
                     continue
                 labels = {'saved': 'Đã lưu', 'rejected': 'Không lưu', 'uncertain': 'Chưa rõ kết quả',
                     'needs_confirmation': 'Cần xác nhận','preparing':'Đang chuẩn bị phiên',
-                    'ready':'Phiên sẵn sàng, chưa lưu việc','failed':'Mở phiên lỗi','cancelled':'Đã hủy mở phiên'}
+                    'ready':'Phiên sẵn sàng, chưa lưu việc','failed':'Mở phiên lỗi','cancelled':'Đã hủy mở phiên',
+                    'expired':'Hết hạn mở phiên'}
                 buttons=[('Xem tin nhắn', 'conversation', None), ('Trạng thái', 'status', None)]
                 if launch and (result.get('launch_active') or result['status'] in ('preparing','ready','failed','uncertain')):
                     buttons.insert(0,('Hủy mở phiên','launch_cancel',ident))
@@ -953,7 +954,7 @@ class TelegramController:
                     f"{labels[result['status']]}: {result.get('message', '')}\n"
                     'Biên nhận lưu không phải báo cáo hoàn thành của agent.',
                     buttons,key=_id('result',ident,revision) if launch else _id('result', ident))
-                if launch and result['status']=='cancelled':
+                if launch and result['status'] in ('cancelled','expired'):
                     draft=self.store.read('session').get('draft') or {}
                     if draft.get('pending_job')==ident:
                         self._session(draft={key:value for key,value in draft.items() if key!='pending_job'})

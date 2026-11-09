@@ -82,6 +82,27 @@ class TelegramLaunchTests(unittest.TestCase):
         self.assertEqual('cancelled',self.manager.read(self.project)['status'])
         self.assertEqual('test',read_mapping(self.paths.app_file(self.project))['channel'])
 
+    def test_expired_preparation_is_terminal_and_releases_the_phone_draft(self):
+        # SPEC V6.5 C: past the deadline the request ends as expired; no manual cleanup.
+        job=self.confirm()
+        self.bridge.process_jobs(now=100)
+        self.controller.sync_events(now=100)
+        late=self.manager.read(self.project)['deadline']+1
+        with patch('traodoi_launch._clock',side_effect=lambda now=None:late if now is None else now):
+            self.bridge.process_jobs(now=100)
+        result=self.store.read('result-'+job['id'])
+        self.assertEqual('expired',result['status'])
+        self.assertIn('Hết hạn',result['message'])
+        self.assertFalse(result['launch_active'])
+        self.assertEqual('expired',self.manager.read(self.project)['status'])
+        self.controller.sync_events(now=100)
+        draft=self.store.read('session')['draft']
+        self.assertNotIn('pending_job',draft)
+        self.assertEqual(['Giữ nháp điện thoại\nDòng hai'],draft['parts'])
+        notified=self.store.read('result-'+job['id'])
+        self.bridge.process_jobs(now=100)
+        self.assertEqual(notified,self.store.read('result-'+job['id']))
+
     def test_cancel_queued_before_first_gui_apply_prevents_any_reservation(self):
         job=self.confirm()
         self.button('Hủy mở phiên')

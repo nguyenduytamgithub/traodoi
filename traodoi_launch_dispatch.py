@@ -10,12 +10,26 @@ import time
 from traodoi_bridge import (InvalidStateError, _project_state_transaction, _read_app, canonical_project,
     read_mapping, write_mapping_atomic)
 from traodoi_launch import LaunchManager
-from traodoi_launch_native import (verify_claude_desktop_context,
+from traodoi_launch_native import (CLAUDE_CARD_BACKGROUND, verify_claude_desktop_context,
     verify_codex_desktop_context)
 from traodoi_owner import digest
 
 DESKTOP_LAUNCH_MODES=(('Phiên hiện tại','current'),('Claude mới','claude'),
                       ('Codex mới','codex'),('Cả hai mới','both'))
+
+def verify_reason_text(verify):
+    """SPEC V6.5 I: show why a READY was not accepted; key names/types only, no values."""
+    if verify.get('kind')=='envelope':return 'READY sai khóa '+', '.join(verify.get('keys') or [])
+    if verify.get('kind')=='read':return 'tệp READY chưa đọc được ('+str(verify.get('error'))+')'
+    return str(verify.get('message') or 'không rõ lý do')
+
+
+def verify_reasons(record, prefix):
+    """'<prefix> <Agent>: <reason>' for each not-ready agent with a recorded reason."""
+    return [prefix+' '+agent.title()+': '+verify_reason_text(item['dispatch']['verify'])
+        for agent,item in record['agents'].items()
+        if item['status']!='ready' and isinstance(item.get('dispatch'),dict) and item['dispatch'].get('verify')]
+
 
 class LaunchDispatcher:
     purpose='new'
@@ -177,9 +191,20 @@ class LaunchDispatcher:
             item['dispatch'] = {**files, 'attempt_id':attempt_id, 'state':'claimed',
                 'parent_session':parent_session, 'claimed_at':time.time(),
                 'bootstrap_sha256':hashlib.sha256(text.encode('utf-8')).hexdigest()}
+            card = None
+            if agent == 'claude':
+                # SPEC V6.5 I: the parent copies these exact values; the title also
+                # lets the Start helper find this one card.
+                card = {'title':self._card_title(attempt_id), 'prompt':text,
+                    'background':CLAUDE_CARD_BACKGROUND}
+                item['dispatch']['card_title'] = card['title']
             # Durable claim precedes any external tool/send. A crash cannot re-offer.
             self.manager._save(project, record)
-            return {'identity':identity, **files}
+            return {'identity':identity, **files, **({'card':card} if card else {})}
+
+    @staticmethod
+    def _card_title(attempt_id):
+        return 'TraoDoi phiên mới · '+attempt_id[:8]
 
     def _bootstrap_tail(self,record,agent):
         return ('Sau đó trả lời ngắn đã kiểm; chờ TraoDoi giao việc sau công bố. '
@@ -300,16 +325,19 @@ class LaunchDispatcher:
                 if (item['status'] not in ('pending','uncertain','ready') or not dispatch
                         or dispatch['state'] not in ('claimed','created','uncertain')):
                     continue
-                ready = self._read_result(dispatch['ready_file'])
+                try:
+                    ready = self._read_result(dispatch['ready_file'])
+                except (OSError,ValueError,InvalidStateError) as error:
+                    # Possibly still being written: a neutral type only, never content.
+                    self._note_rejection(project,record,dispatch,kind='read',error=type(error).__name__)
+                    continue
                 expected = self._identity(record, agent, item['attempt_id'])
                 if isinstance(ready.get('project'),str):
                     ready['project'] = canonical_project(ready['project'])
-                if (not ready or type(ready.get('binding_revision')) is not int
-                        or any(ready.get(key) != value for key,value in expected.items())
-                        or ready.get('bootstrap_received') is not True
-                        or not self.manager._session(ready.get('session_id'))
-                        or (dispatch.get('session_id') is not None
-                            and dispatch['session_id'] != ready['session_id'])):
+                wrong = self._ready_mismatch(ready,expected,dispatch) if ready else []
+                if not ready or wrong:
+                    if wrong:
+                        self._note_rejection(project,record,dispatch,kind='envelope',keys=wrong)
                     self._lost_ready(project,record,item)
                     continue
                 bootstrap = self._read_result(dispatch['bootstrap_file']).get('text')
@@ -325,18 +353,47 @@ class LaunchDispatcher:
                     else:
                         proof = verify_claude_desktop_context(project, ready['session_id'],
                             claude_home=claude_home, **arguments)
-                except ValueError:
+                except ValueError as error:
                     # Native JSONL may still be writing. Retain the claim; never resend.
+                    self._note_rejection(project,record,dispatch,kind='verifier',message=str(error))
                     self._lost_ready(project,record,item)
                     continue
                 record = self.manager.ready(project, request_id, agent, ready['session_id'],
                     item['attempt_id'], work_id=record['work_id'],
                     binding_revision=record['binding_revision'], reconcile=True)
                 proof=self._proof_to_store(record,agent,proof)
-                if record['agents'][agent]['dispatch'].get('native_proof') != proof:
-                    record['agents'][agent]['dispatch']['native_proof'] = proof
+                current = record['agents'][agent]['dispatch']
+                if current.get('native_proof') != proof or 'verify' in current:
+                    current['native_proof'] = proof
+                    # A valid READY clears the shown reason; the per-attempt log stays.
+                    current.pop('verify', None)
                     self.manager._save(project, record)
             return record
+
+    def _ready_mismatch(self, ready, expected, dispatch):
+        """Names of READY keys that failed the envelope check; never their values."""
+        wrong = [key for key,value in expected.items() if ready.get(key) != value]
+        if type(ready.get('binding_revision')) is not int and 'binding_revision' not in wrong:
+            wrong.append('binding_revision')
+        if ready.get('bootstrap_received') is not True:
+            wrong.append('bootstrap_received')
+        if (not self.manager._session(ready.get('session_id'))
+                or (dispatch.get('session_id') is not None and dispatch['session_id'] != ready['session_id'])):
+            wrong.append('session_id')
+        return sorted(wrong)
+
+    _VERIFY_LOG_LIMIT = 20
+
+    def _note_rejection(self, project, record, dispatch, **reason):
+        """SPEC V6.5 I: keep the latest reason per attempt; save only when it changes."""
+        if 'message' in reason:
+            reason['message'] = ' '.join(reason['message'].split())[:300] or 'ValueError'
+        if {key:value for key,value in (dispatch.get('verify') or {}).items() if key != 'at'} == reason:
+            return
+        entry = {'at':time.time(), **reason}
+        dispatch['verify'] = entry
+        dispatch['verify_log'] = (list(dispatch.get('verify_log') or []) + [entry])[-self._VERIFY_LOG_LIMIT:]
+        self.manager._save(project, record)
 
 
 class DesktopLaunchWorkflow:
@@ -368,7 +425,7 @@ class DesktopLaunchWorkflow:
                 path=self.manager.request_file(req['project'],req['action_id'])
                 record=read_mapping(path)
                 active=bool(record and record.get('owner_action_hash')==req.get('fingerprint')
-                    and record.get('status') not in ('published','cancelled'))
+                    and record.get('status') not in ('published','cancelled','expired'))
                 journal=read_mapping(self.paths.home/'owner_actions'/(digest(req['action_id'])+'.json'))
                 retry=active and journal.get('state')=='rolled_back' and journal.get('fingerprint')==req.get('fingerprint')
             except (OSError,ValueError,KeyError,TypeError):
@@ -391,7 +448,7 @@ class DesktopLaunchWorkflow:
     def pending(self,project,*,source=None):
         record=self.manager.read(project)
         if (not record or record.get('purpose','new')!='new'
-                or record['status'] in ('cancelled','published')):
+                or record['status'] in ('cancelled','published','expired')):
             return None
         request=self.dispatch._request(record,check=False)
         if source is not None and request['payload'].get('launch_source','local') != source:
@@ -419,6 +476,9 @@ class DesktopLaunchWorkflow:
                 'failed':'lỗi, chưa gửi','uncertain':'chưa rõ, không gửi lại'}
         details='; '.join(agent+': '+labels[item['status']]+(
             ' — '+item['error'] if item.get('error') else '') for agent,item in record['agents'].items())
+        checking=verify_reasons(record,'Chưa xác minh được phiên')
+        if checking:
+            details+='; '+'; '.join(checking)+'; app đang kiểm lại'
         return self._answer(req,status,details+'; giữ bản nháp và việc/kết nối cũ.',
             agents={agent:item['status'] for agent,item in record['agents'].items()})
 
@@ -443,6 +503,12 @@ class DesktopLaunchWorkflow:
             record=self._validate(req,check=False)
             if record['status'] in ('publishing','published'):
                 return self._controls(req,self.owner.publish_launch(req,confirmation=req['confirmation']))
+            # SPEC V6.5 C/I: a request past its deadline ends as expired, with the last reason.
+            current=self.manager.expire_due(req['project'])
+            if current and current['request_id']==req['action_id'] and current['status']=='expired':
+                reasons=verify_reasons(current,'Hết hạn xác minh phiên')
+                return self._answer(req,'expired','; '.join(reasons) if reasons else
+                    'Hết hạn chuẩn bị phiên Desktop; giữ bản nháp và việc/kết nối cũ.')
             record=self.dispatch.collect(req['project'],req['action_id'],
                 codex_home=codex_home,claude_home=claude_home)
             if record['status']=='ready':

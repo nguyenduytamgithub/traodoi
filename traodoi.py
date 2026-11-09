@@ -2796,12 +2796,16 @@ def cmd_desktop_launch(args):
             print('TRAODOI_DESKTOP_FINISH_COMMAND='+command)
             from traodoi_launch_native import CLAUDE_CARD_BACKGROUND
             print('TRAODOI_DESKTOP_CARD_BACKGROUND='+CLAUDE_CARD_BACKGROUND)
+            if claim.get('card'):
+                # SPEC V6.5 I: one structured line, so the parent copies exact values only.
+                print('TRAODOI_DESKTOP_CARD_JSON='+json.dumps(claim['card'],ensure_ascii=False))
             print('Đọc JSON bootstrap, dùng nguyên trường text làm đầu vào DUY NHẤT của một '
                   'phiên Desktop mới, đúng thư mục project. Codex: dùng công cụ create_thread '
                   'native trong dự án hiện có, environment local, không fork. Claude: tạo thẻ '
                   'đề xuất native bằng start_session đúng một lần với initiation=own_initiative, '
-                  'context=fresh, use_worktree=false; prompt là nguyên trường text của bootstrap, '
-                  'background là nguyên văn giá trị TRAODOI_DESKTOP_CARD_BACKGROUND ở trên; '
+                  'context=fresh, use_worktree=false; title, prompt và background lấy nguyên văn '
+                  'từ các trường cùng tên của TRAODOI_DESKTOP_CARD_JSON ở trên (background chỉ '
+                  'là một dòng, trùng TRAODOI_DESKTOP_CARD_BACKGROUND, không gồm đoạn hướng dẫn này); '
                   'không tự soạn hay thêm chữ. Chỉ chủ bấm Start trên thẻ: không bấm thay, '
                   'không dùng user_asked hay đường khác để vượt chặn. Thẻ đã tạo mà chưa có '
                   'phiên con thì ghi uncertain, session_id=null. '
@@ -4103,8 +4107,12 @@ def cmd_view(args):
                 else 'Đã mở việc mới và nối các phiên đã chọn.')
             chat_msg.configure(fg=colors['user'])
         else:
+            if answer['status']=='expired':
+                # SPEC V6.5 C: terminal; release the composer without a manual cancel, keep the draft.
+                state_ref['desktop_request']=None
+                apply_item_controls(fold(_read_events(state_ref['current'])) if state_ref['current'] else None)
             chat_msg_var.set(answer['message'])
-            chat_msg.configure(fg=colors['warn'] if answer['status'] in ('failed','uncertain','rejected') else colors['user'])
+            chat_msg.configure(fg=colors['warn'] if answer['status'] in ('failed','uncertain','rejected','expired') else colors['user'])
         desktop_controls(answer)
 
     def begin_desktop_new(body,discussion):
