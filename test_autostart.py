@@ -264,6 +264,61 @@ class HelperScriptTests(unittest.TestCase):
                                   capture_output=True, text=True, timeout=60)
         self.assertEqual('0', done.stdout.strip(), done.stdout + done.stderr)
 
+    def restore_run(self, navigated, returns=True):
+        """Run the real Guard and restore block with harmless stubs (no Win32/UIA)."""
+        import subprocess
+        import tempfile
+        script = helper_script({})
+        guard = script[script.index('function Guard($label){'):script.index('function Fence($label){')]
+        restore = script[script.index('  # Give the screen back'):script.index('  Done $status $reason')]
+        harness = (
+            "$ErrorActionPreference='Stop'\n"
+            "$P=[pscustomobject]@{mode='start';min_idle=120}\n"
+            "Add-Type -TypeDefinition @'\nusing System;\npublic static class TDA {\n"
+            " public static double IdleValue=130; public static double Idle(){ return IdleValue; }\n"
+            " public static bool Desktop(){ return true; }\n"
+            " public static IntPtr GetForegroundWindow(){ return new IntPtr(2); }\n"
+            " public static bool SetForegroundWindow(IntPtr h){ return true; }\n}\n'@\n"
+            "$out=[ordered]@{navigated=$" + ('true' if navigated else 'false') + ";intent=$false}\n"
+            "$script:last=$null; $global:calls=@()\n"
+            "function Done($s,$r){ [Console]::Out.Write((@{status=$s;reason=$r;calls=@($global:calls)}|ConvertTo-Json -Compress)); exit 0 }\n"
+            + guard +
+            "$el=[pscustomobject]@{Name='el'}\n"
+            "$el|Add-Member -MemberType ScriptMethod -Name SetFocus -Value { $global:calls+='SetFocus' }\n"
+            + ("function All($r){ [TDA]::IdleValue=0; return @($el) }  # the owner returns during the read\n"
+               if returns else "function All($r){ return @($el) }\n") +
+            "function Rid($e){ 'rid' }\nfunction Entry($all,$title){ ,@($el) }\n"
+            "function Open($e,$label){ $global:calls+='Open' }\nfunction Views($all){ @('prev') }\n"
+            "function Draft($all){ 'd' }\n"
+            "$root=$null; $frid='rid'; $views0=@('prev'); $draft0='d'; $fg0=[IntPtr]::new(1); $status='invoked'; $reason=''\n"
+            + restore + "  Done $status $reason\n")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/'restore.ps1'
+            path.write_text(harness, encoding='utf-8-sig')
+            done = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+                                   '-File', str(path)], capture_output=True, text=True, timeout=60)
+        import json
+        return json.loads(done.stdout.strip() or '{}'), done
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell')
+    def test_input_during_the_restore_read_stops_before_focus_or_open(self):
+        # Codex review r3 P2: the check must sit right before the action, after slow reads.
+        for navigated in (False, True):
+            with self.subTest(navigated=navigated):
+                answer, done = self.restore_run(navigated)
+                self.assertTrue(answer, done.stdout + done.stderr)
+                self.assertEqual([], answer['calls'], 'acted after the owner returned')
+                self.assertIn('input:', answer['reason'])
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell')
+    def test_owner_still_away_gets_the_view_and_focus_back(self):
+        for navigated in (False, True):
+            with self.subTest(navigated=navigated):
+                answer, done = self.restore_run(navigated, returns=False)
+                self.assertEqual(['Open', 'SetFocus'] if navigated else ['SetFocus'], answer['calls'],
+                                 done.stdout + done.stderr)
+                self.assertEqual('invoked', answer['status'])
+
     def test_unreadable_answer_is_lost_not_success(self):
         def runner(command, **kw):
             class Done:

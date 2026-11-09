@@ -230,12 +230,14 @@ try{
     $status='invoked'; $reason=''
     Start-Sleep -Milliseconds 800 } }
   # Give the screen back only while the owner is still away; never fight an active user.
+  # Each check sits right before its action, after the (possibly slow) UIA reads.
   if($out.navigated){
-    Guard 'restore_view'; $all=All $root; $back=Entry $all $views0[0]
-    if($back.Count -eq 1){ Open $back[0] 'restore_view'; Start-Sleep -Milliseconds 1200; $all=All $root }
+    $all=All $root; $back=Entry $all $views0[0]
+    if($back.Count -eq 1){ Guard 'restore_view'; Open $back[0] 'restore_view'; Start-Sleep -Milliseconds 1200; $all=All $root }
     $out.view_restored=((Views $all) -contains $views0[0]); $out.draft_kept=($null -ne $draft0 -and (Draft $all) -eq $draft0) }
-  Guard 'restore_focus'; $all=All $root
-  $again=@($all|Where-Object { (Rid $_) -eq $frid }); if($again.Count -eq 1){ try{ $again[0].SetFocus(); $out.focus_restored=$true }catch{ $out.focus_restored=$false } } else { $out.focus_restored=$false }
+  $all=All $root
+  $again=@($all|Where-Object { (Rid $_) -eq $frid })
+  if($again.Count -eq 1){ Guard 'restore_focus'; try{ $again[0].SetFocus(); $out.focus_restored=$true }catch{ $out.focus_restored=$false } } else { $out.focus_restored=$false }
   if([TDA]::GetForegroundWindow() -ne $fg0){
     Guard 'restore_foreground'
     $out.foreground_restored=[TDA]::SetForegroundWindow($fg0) } else { $out.foreground_restored=$true }
