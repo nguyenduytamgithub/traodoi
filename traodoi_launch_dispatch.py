@@ -49,6 +49,14 @@ class LaunchAutoStartChoice:
     def set(self,on):
         self.auto.set(bool(on))
 
+    def lock(self,req):
+        """While a confirmed request is pending, show its own flag and keep the box unchangeable."""
+        if req is None:
+            self.box.configure(state='normal')
+            return
+        self.auto.set(bool(req.get('payload',{}).get('launch_auto_start')))  # Legacy: manual.
+        self.box.configure(state='disabled')
+
     def reset(self):
         self.auto.set(True)
 
@@ -477,8 +485,11 @@ class DesktopLaunchWorkflow:
                         or record.get('status') not in ('pending','uncertain')
                         or self.dispatch._request(record,check=False)!=req):
                     return None
+                # Codex review r1: the full owner check (replaced work, suffix, attachments,
+                # launch snapshot) runs once right before the helper, still under this lock.
                 return self.autostart.step(req['project'],record,
-                    launch_grant(req,_read_app(self.paths,req['project'])))
+                    launch_grant(req,_read_app(self.paths,req['project'])),
+                    guard=lambda:self.dispatch._request(record,check=True))
         except (InvalidStateError,OSError,ValueError,KeyError,TypeError):
             return None  # Unreadable or changed: never press; the ordinary poll reports it.
 
@@ -544,6 +555,17 @@ class DesktopLaunchWorkflow:
         if notify:
             self.notifier(req['project'])
 
+    @staticmethod
+    def _manual_start(record):
+        """SPEC 4.0.3 M2: the app could not press the Claude card safely; the owner presses Start."""
+        item=record['agents'].get('claude') or {}
+        dispatch=item.get('dispatch') or {}
+        start=dispatch.get('start') or {}
+        if (item.get('status') in ('pending','uncertain') and dispatch.get('state') in ('uncertain','created')
+                and not dispatch.get('session_id') and start.get('result')=='manual'):
+            return start.get('reason') or 'không rõ'
+        return None
+
     def _progress(self,req,record):
         status='preparing' if record['status']=='pending' else record['status']
         labels={'pending':'đang chờ Desktop','ready':'đã kiểm định danh',
@@ -553,8 +575,18 @@ class DesktopLaunchWorkflow:
         checking=verify_reasons(record,'Chưa xác minh được phiên')
         if checking:
             details+='; '+'; '.join(checking)+'; app đang kiểm lại'
+        manual=self._manual_start(record)
+        if manual:
+            details+='; Chưa tự Start được ('+manual+'); mở đúng chat Claude rồi bấm Start trên thẻ'
         return self._answer(req,status,details+'; giữ bản nháp và việc/kết nối cũ.',
-            agents={agent:item['status'] for agent,item in record['agents'].items()})
+            agents={agent:item['status'] for agent,item in record['agents'].items()},open_parent=bool(manual))
+
+    def open_parent(self,req):
+        """Owner button "Mở đúng chat Claude" for New Work: show the parent chat only; never Start or type."""
+        record=self._validate(req,check=False)
+        if record.get('purpose','new')!='new' or not self._manual_start(record):
+            raise ValueError('Không có thẻ phiên Claude mới đang chờ chủ bấm Start.')
+        return self.autostart.open_parent(record)
 
     def start(self,req,*,confirmation=None):
         answer=self.owner.execute(req,confirmation=confirmation)

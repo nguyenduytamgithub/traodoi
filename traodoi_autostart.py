@@ -19,6 +19,7 @@ import subprocess
 import sys
 import time
 
+from traodoi_bridge import InvalidStateError
 from traodoi_launch_native import CLAUDE_CARD_BACKGROUND
 
 MIN_IDLE = 120
@@ -395,7 +396,8 @@ class AutoStart:
         record['agents']['claude']['dispatch']['start'] = start
         self.dispatch.manager._save(project, record)
 
-    def step(self, project, record, grant_now):
+    def step(self, project, record, grant_now, *, guard=None):
+        """guard: the caller's full owner check, run only right before the helper (SPEC 4.0.3 M2b)."""
         if self.platform != 'win32' or not record or record.get('purpose', 'new') not in ('audit', 'new'):
             return None
         if record['status'] not in ('pending', 'uncertain'):
@@ -450,6 +452,15 @@ class AutoStart:
             return None  # Expiry or a changed binding is handled by the ordinary tick.
         if Path(dispatch['ready_file']).exists():
             return None
+        if guard is not None:
+            # SPEC 4.0.3 M2b: the confirmed owner preview must still hold (e.g. no CHỐT saved on the
+            # replaced work since); checked once here, under the caller's lock, not on every tick.
+            try:
+                guard()
+            except (ValueError, OSError, InvalidStateError) as error:
+                self._save(project, record, dict(result='manual', reason=str(error), at=self.clock(),
+                    next_at=float('inf')))
+                return 'manual'
         answer = self.runner(dict(mode='start', card_title=dispatch['card_title'], parent_title=title,
             parent_group=group, allow_nav=bool(title), intent_file=str(intent), min_idle=MIN_IDLE,
             request_id=record['request_id'], attempt_id=item['attempt_id'],

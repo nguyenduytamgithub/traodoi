@@ -206,6 +206,43 @@ class LaunchAutoStartTests(unittest.TestCase):
         self.assertIsNone(flow._autostart(req))
         self.assertEqual(1, len(runner.calls))
 
+    def test_an_owner_change_saved_after_the_card_presses_nothing(self):
+        # Codex review r1 (10:16:47) finding 1: a CHỐT saved on the old work after the card exists
+        # makes the confirmed preview stale (owner _check rejects it); the boundary must not press.
+        runner = Runner()
+        flow = self.flow(runner)
+        req = self.prepare(launch_mode='both')
+        self.card(flow, req)
+        decision = self.owner.prepare(str(self.project), 'old-work', 'decision', body='CHỐT mới trên việc cũ')
+        self.assertEqual('saved', self.owner.execute(decision, confirmation=decision['confirmation'])['status'])
+        with self.assertRaises(ValueError):
+            self.owner._check(req)
+        app = read_mapping(self.paths.app_file(self.project))
+        self.assertEqual(('old-work', 'old-claude', 'old-codex'), (app['channel'], app['claude_session'], app['codex_session']))
+        flow.poll(req)
+        self.assertEqual([], runner.calls)
+        start = self.start_of(req)
+        self.assertEqual('manual', start['result'])
+        self.assertIsNone(start.get('intent_at'))
+        self.assertFalse(Path(self.manager.read(self.project)['agents']['claude']['dispatch']['ready_file'])
+            .with_name('start-intent.json').exists())
+
+    def test_manual_fallback_shows_the_reason_and_offers_only_opening_the_parent_chat(self):
+        # Codex review r1 finding 3: the helper could not press safely; say why and offer the chat.
+        runner = Runner('manual')
+        flow = self.flow(runner)
+        req = self.prepare(launch_mode='both')
+        self.card(flow, req)
+        answer = flow.poll(req)
+        self.assertEqual(1, len(runner.calls))
+        self.assertIn('Chưa tự Start được', answer['message'])
+        self.assertIs(True, answer['open_parent'])
+        flow.open_parent(req)
+        self.assertEqual(2, len(runner.calls))
+        self.assertEqual('open', runner.calls[-1]['mode'])
+        self.assertEqual('', runner.calls[-1]['intent_file'])  # Opening the chat never presses Start.
+        self.assertIsNone(self.start_of(req).get('intent_at'))
+
     def test_the_boundary_never_publishes_or_takes_the_owner_journal(self):
         runner = Runner()
         flow = self.flow(runner)
@@ -215,6 +252,36 @@ class LaunchAutoStartTests(unittest.TestCase):
                 patch.object(flow.owner, 'publish_launch', side_effect=AssertionError('publish inside boundary')):
             self.assertEqual('invoked', flow._autostart(req))
         self.assertEqual(1, len(runner.calls))
+
+
+@unittest.skipUnless(sys.platform == 'win32', 'Auto-Start exists only on Windows')
+class LaunchAutoStartChoiceTests(unittest.TestCase):
+    def test_the_box_shows_and_locks_the_confirmed_value_while_a_request_is_pending(self):
+        # Codex review r1 finding 2: during a pending request the box shows the confirmed flag and
+        # cannot be changed; only a new draft can change it.
+        import tkinter as tk
+        from traodoi_launch_dispatch import LaunchAutoStartChoice
+        try:
+            root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(str(error))
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        mode = tk.StringVar(master=root, value='Phiên hiện tại')
+        choice = LaunchAutoStartChoice(root, mode)
+        self.assertIsNone(choice.value())
+        mode.set('Cả hai mới')
+        root.update_idletasks()
+        self.assertIs(True, choice.value())
+        choice.lock({'payload': {'launch_mode': 'both', 'launch_auto_start': True}})
+        choice.auto.set(False)  # A click on a disabled box does nothing; the shown value is restored.
+        choice.lock({'payload': {'launch_mode': 'both', 'launch_auto_start': True}})
+        self.assertEqual('disabled', str(choice.box.cget('state')))
+        self.assertIs(True, bool(choice.auto.get()))
+        choice.lock({'payload': {'launch_mode': 'both'}})  # Legacy request: manual.
+        self.assertIs(False, bool(choice.auto.get()))
+        choice.lock(None)
+        self.assertEqual('normal', str(choice.box.cget('state')))
 
 
 class LaunchAutoStartLineTests(unittest.TestCase):

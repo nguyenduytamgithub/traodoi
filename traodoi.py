@@ -4274,6 +4274,8 @@ def cmd_view(args):
             answer=state_ref.get('desktop_answer')
         busy=state_ref.get('desktop_request') is not None
         launch_selector.configure(state='disabled' if busy else 'readonly')
+        # SPEC 4.0.3 M2: a pending request shows its own confirmed Tự Start; only a new draft changes it.
+        launch_auto.lock(state_ref.get('desktop_request'))
         if busy:
             desktop_panel.pack(side='bottom',fill='x',before=composer)
             say.configure(state='disabled')
@@ -4289,6 +4291,7 @@ def cmd_view(args):
         for agent,button in desktop_retry.items():
             button.configure(state='normal' if busy and agents.get(agent)=='failed' else 'disabled')
         desktop_publish_retry.configure(state='normal' if busy and (answer or {}).get('can_retry_publication') else 'disabled')
+        desktop_open_parent.configure(state='normal' if busy and (answer or {}).get('open_parent') else 'disabled')
 
     def desktop_answer(req,answer):
         if answer['status']=='saved':
@@ -4365,6 +4368,20 @@ def cmd_view(args):
         button.pack(side='left',padx=(6,0))
     desktop_publish_retry=tk.Button(desktop_panel,text='Thử lưu việc lại',command=retry_desktop_publication)
     desktop_publish_retry.pack(side='left',padx=(6,0))
+
+    def open_desktop_parent():
+        # SPEC 4.0.3 M2 fallback: show the right Claude chat; never Start, type or send.
+        req=state_ref.get('desktop_request')
+        if not req:
+            return
+        try:
+            answer=desktop_launch.open_parent(req)
+            chat_msg_var.set('Đã mở chat Claude chính; bấm Start trên thẻ phiên mới.' if answer.get('status')=='opened'
+                else 'Chưa mở được chat Claude chính: '+str(answer.get('reason') or answer.get('status')))
+        except (ValueError,OSError) as error:chat_msg_var.set('LỖI: '+str(error))
+
+    desktop_open_parent=tk.Button(desktop_panel,text='Mở đúng chat Claude',command=open_desktop_parent)
+    desktop_open_parent.pack(side='left',padx=(6,0))
 
     def poll_desktop_new():
         req=state_ref.get('desktop_request')
