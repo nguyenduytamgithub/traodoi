@@ -224,7 +224,8 @@ class OwnerActions:
             req['expected'][thread] = control_revision(self._state(req['project'], thread)['events'])
         req['requires_confirmation'] = bool(ids)
 
-    def _check(self, req):
+    def _check(self, req, *, attachments=True):
+        """attachments=False skips only re-hashing attachments (SPEC 4.0.3 M2: a light display check)."""
         for thread, revision in req['expected'].items():
             state = self._state(req['project'], thread)
             if control_revision(state['events']) != revision:
@@ -242,8 +243,9 @@ class OwnerActions:
                 raise ValueError('Việc đã đóng; hãy mở lại trước khi thao tác.')
             if req['action'] == 'extend':
                 raise ValueError('Trao đổi không giới hạn lượt, không cần thêm lượt. Hãy mở lại Cấu hình.')
-        from traodoi_attachments import validate_attachments
-        validate_attachments(self.core.BUS, req['payload'].get('attachments', []))
+        if attachments:
+            from traodoi_attachments import validate_attachments
+            validate_attachments(self.core.BUS, req['payload'].get('attachments', []))
         if 'launch_snapshot' in req:
             from traodoi_bridge import RuntimePaths, _app_live, _read_app
             app = _read_app(RuntimePaths(Path(self.core.BUS)), req['project'])

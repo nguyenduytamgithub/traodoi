@@ -583,13 +583,29 @@ class DesktopLaunchWorkflow:
             details+='; '+'; '.join(checking)+'; app đang kiểm lại'
         manual=self._manual_start(record)
         blocked=self._start_note(record,'blocked')
+        offer=False
         if manual:
-            details+='; Chưa tự Start được ('+manual+'); mở đúng chat Claude rồi bấm Start trên thẻ'
+            # Codex review r3: a saved manual result alone never invites a press. Re-check what can
+            # change after it (READY/intent files, the owner preview without re-hashing attachments);
+            # pressing is advised only after "Mở đúng chat Claude" passed its full guard and opened.
+            dispatch=record['agents']['claude']['dispatch']
+            ready=Path(dispatch['ready_file'])
+            if ready.exists() or ready.with_name('start-intent.json').exists():
+                details+='; Đang đối chiếu phiên Claude; không bấm lại thẻ'
+            else:
+                try:
+                    self.owner._check(req,attachments=False)
+                except (ValueError,InvalidStateError,OSError) as error:
+                    details+='; Không tự Start: '+str(error)+'; bấm Hủy mở phiên rồi xem trước lại'
+                else:
+                    offer=True
+                    details+=('; Chưa tự Start được ('+manual+'); bấm "Mở đúng chat Claude" để app kiểm lại '
+                        'rồi mở chat')
         elif blocked:
             # Codex review r2: the confirmed preview no longer holds; never invite pressing the card.
             details+='; Không tự Start: '+blocked+'; bấm Hủy mở phiên rồi xem trước lại'
         return self._answer(req,status,details+'; giữ bản nháp và việc/kết nối cũ.',
-            agents={agent:item['status'] for agent,item in record['agents'].items()},open_parent=bool(manual))
+            agents={agent:item['status'] for agent,item in record['agents'].items()},open_parent=offer)
 
     def open_parent(self,req):
         """Owner button "Mở đúng chat Claude" for New Work: show the parent chat only; never Start or type.

@@ -276,6 +276,40 @@ class LaunchAutoStartTests(unittest.TestCase):
             flow.open_parent(req)
         self.assertEqual(['start'], [call['mode'] for call in runner.calls])
 
+    def manual_then(self, change):
+        """Codex review r3: a valid manual fallback first, then a change; the next poll must not invite a press."""
+        runner = Runner('manual')
+        flow = self.flow(runner)
+        req = self.prepare(launch_mode='both')
+        claim = self.card(flow, req)
+        first = flow.poll(req)
+        self.assertIs(True, first['open_parent'])
+        self.assertNotIn('bấm Start trên thẻ', first['message'])  # Pressing is advised only after opening.
+        change(req, claim)
+        second = flow.poll(req)  # The cooldown keeps the helper idle; only the shown state is checked.
+        self.assertEqual(1, len(runner.calls))
+        self.assertIs(False, second['open_parent'])
+        self.assertNotIn('Mở đúng chat Claude', second['message'])
+        self.assertNotIn('bấm Start', second['message'])
+        return second
+
+    def test_after_a_fallback_a_new_owner_change_points_to_cancel(self):
+        def chot(req, claim):
+            decision = self.owner.prepare(str(self.project), 'old-work', 'decision', body='CHỐT sau fallback')
+            self.assertEqual('saved', self.owner.execute(decision, confirmation=decision['confirmation'])['status'])
+        self.assertIn('Hủy mở phiên', self.manual_then(chot)['message'])
+
+    def test_after_a_fallback_an_intent_or_ready_shows_checking_only(self):
+        def intent(req, claim):
+            Path(claim['ready_file']).with_name('start-intent.json').write_text('{}', encoding='utf-8')
+        self.assertIn('Đang đối chiếu phiên Claude', self.manual_then(intent)['message'])
+
+    def test_after_a_fallback_an_unverified_ready_shows_checking_only(self):
+        def ready(req, claim):
+            write_mapping_atomic(claim['ready_file'], {**claim['identity'], 'session_id': 'fresh-claude',
+                'bootstrap_received': True})
+        self.assertIn('Đang đối chiếu phiên Claude', self.manual_then(ready)['message'])
+
     def test_the_boundary_never_publishes_or_takes_the_owner_journal(self):
         runner = Runner()
         flow = self.flow(runner)
