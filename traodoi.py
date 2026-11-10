@@ -2830,24 +2830,31 @@ def _desktop_launch_offer(args, project):
         command = _desktop_launch_command(args, 'desktop-claim', offer)
         if not command:
             raise ValueError('Không tạo được lệnh nhận yêu cầu Desktop.')
-        claude_guidance = (
-            'Stop hook hoặc wake chỉ báo lời mời đã được chủ xác nhận; có thể nhận đúng lời mời '
-            'còn hiệu lực trong lượt đó. Quyền mở phiên này riêng với quyền thực thi, review hay rework. '
-            'Sau claim, dùng nguyên TRAODOI_DESKTOP_CARD_JSON để tạo đúng một thẻ own_initiative. '
-            'Không dùng user_asked hay tự bấm Start; thực hiện theo hướng dẫn và cơ chế quyền hiện hành.\n'
-            if args.agent == 'claude' else '')
+        powershell_context = _desktop_launch_powershell_context(args, 'desktop-claim', offer)
+        owner_summary = ('Chủ đã chọn rà độc lập bằng phiên Desktop phụ. ' if dispatch.purpose=='audit' else
+                         'Chủ đã xác nhận Việc mới với phiên Desktop mới. ')
+        claude_limits = ''
+        if args.agent == 'claude':
+            claim_field = ('TRAODOI_DESKTOP_CLAIM_POWERSHELL_COMMAND' if powershell_context else
+                           'TRAODOI_DESKTOP_CLAIM_COMMAND')
+            # Keep the next step visible in the owner summary even in a filtered join preview.
+            owner_summary += (
+                'Claude có thể nhận lời mời còn hạn trong lượt wake. Đọc kết quả join đầy đủ. '
+                f'Xem {claim_field} và dùng nguyên launcher phù hợp một lần. '
+                'Sau claim, dùng nguyên TRAODOI_DESKTOP_CARD_JSON cho một thẻ own_initiative. '
+                'Nếu bộ duyệt từ chối, dừng. Không tự bấm Start.\n')
+            claude_limits = ('Stop hook chỉ báo có lời mời. Quyền mở phiên này riêng với quyền thực thi, '
+                             'review hay rework. Không dùng user_asked.\n')
         return ('TRAODOI_DESKTOP_LAUNCH_OFFER='+json.dumps(offer,ensure_ascii=False)+'\n'
             +('TRAODOI_DESKTOP_LAUNCH_PURPOSE=audit\n' if dispatch.purpose=='audit' else '')
             +
             'TRAODOI_DESKTOP_CLAIM_COMMAND='+command+'\n'
-            +_desktop_launch_powershell_context(args, 'desktop-claim', offer)
-            +('Chủ đã chọn rà độc lập bằng phiên Desktop phụ. ' if dispatch.purpose=='audit' else
-              'Chủ đã xác nhận Việc mới với phiên Desktop mới. ')+
+            +powershell_context+owner_summary+
             'Đây chỉ là quyền mở/kiểm định danh '
             'đúng yêu cầu, không cấp sửa sản phẩm/review/triển khai. Chạy lệnh nhận một lần trước '
             'mọi create/send; nếu đã nhận hoặc kết quả chưa rõ thì không gọi mở/gửi lại. '
             'Tiếp tục xử lý riêng các tin/quyền cũ còn hiệu lực.\n'
-            +claude_guidance)
+            +claude_limits)
     except (InvalidStateError,OSError,ValueError) as error:
         return 'TRAODOI_DESKTOP_LAUNCH_ERROR='+json.dumps({'operation':'offer','error':type(error).__name__})+'\n'
 

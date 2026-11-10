@@ -132,6 +132,20 @@ class LaunchDispatchTests(unittest.TestCase):
         self.assertEqual(before, request_file.read_bytes())
 
     @unittest.skipUnless(os.name == 'nt', 'native PowerShell transport is Windows-only')
+    def test_claude_join_summary_points_to_full_claim_and_wake_scope(self):
+        self.stage()
+        args = argparse.Namespace(agent='claude', session='old-claude',
+                                  command_prefix=[r'C:\Program Files\TraoDoi\TraoDoi.exe'])
+        offer = core._desktop_launch_offer(args, self.project)
+        # This is the retained owner line from the actual N1 parent's filtered join output.
+        owner_summary = next(line[:400] for line in offer.splitlines() if line.startswith('Chủ đã'))
+        self.assertIn('lượt wake', owner_summary)
+        self.assertIn('kết quả join đầy đủ', owner_summary)
+        self.assertIn('TRAODOI_DESKTOP_CLAIM_POWERSHELL_COMMAND', owner_summary)
+        self.assertIn('own_initiative', owner_summary)
+        self.assertIn('Nếu bộ duyệt từ chối, dừng', owner_summary)
+
+    @unittest.skipUnless(os.name == 'nt', 'native PowerShell transport is Windows-only')
     def test_claude_can_read_frozen_claim_and_finish_before_running_them(self):
         self.stage()
         prefix = [r"C:\Program Files\Owner's Tools\TraoDoi.exe"]

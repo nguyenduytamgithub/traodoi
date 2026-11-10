@@ -6,7 +6,7 @@
 - Việc mới có Tự Start cho thẻ Claude: chế độ "Claude mới"/"Cả hai mới" có ô "Tự Start" cạnh ô chọn phiên (Desktop) và nút bật/tắt trên bản xem trước (Telegram); cờ `launch_auto_start` riêng, mặc định bật, nằm trong dấu vân tay xác nhận. Quyền chỉ áp cho đúng yêu cầu đã xác nhận và cặp phiên chính lúc đó; không dùng chéo với Tự Start của phiên rà.
 - Một ranh giới bấm Start duy nhất dưới khóa project: đọc lại yêu cầu đang mở và bản xem trước đã xác nhận, kiểm yêu cầu/lượt/trạng thái/quyền, chạy helper UIA hiện có đúng một lần rồi nhả khóa trước bước công bố. Hủy hay thay yêu cầu đã lưu trước thì không ghi intent, không bấm; intent đã ghi thì không bấm lại.
 - Đường rà (Thảo luận/CHỐT 2/3/N) giữ nguyên khóa và nguồn quyền từ owner event.
-- Lời mời Việc mới và rà giải thích ngay cho phiên Claude cha cách nhận đúng yêu cầu và tạo một thẻ. Trên Windows, lệnh nhận và lưu kết quả có dạng PowerShell đọc được, dùng cùng tham số và quyền với launcher hiện có.
+- Lời mời Việc mới và rà giữ bước tiếp theo trong dòng tóm tắt để phiên Claude cha biết cần đọc kết quả `join` đầy đủ ngay cả khi chỉ xem bản lọc. Trên Windows, lệnh nhận và lưu kết quả có dạng PowerShell đọc được, dùng cùng tham số và quyền với launcher hiện có.
 - Listener Claude tiếp tục chờ nếu yêu cầu hết hạn trong lúc kiểm lời mời. Yêu cầu đã quá hạn không tạo thông báo mới hoặc đổi kết nối.
 
 ## 4.0.2 — 2026-11-09 (Windows)
