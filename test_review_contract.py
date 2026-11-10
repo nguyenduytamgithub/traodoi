@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 if importlib.util.find_spec('traodoi_review_contract') is None:
     contract = None
@@ -167,6 +168,14 @@ class ReviewContractTests(unittest.TestCase):
         result = subprocess.run(['git', '-C', str(self.root), *args], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout.strip()
+
+    def test_git_artifact_verification_suppresses_the_windows_console(self):
+        no_window = 0x08000000
+        with mock.patch.object(contract.subprocess, 'CREATE_NO_WINDOW', no_window, create=True):
+            with mock.patch.object(contract.subprocess, 'run') as run:
+                run.return_value = subprocess.CompletedProcess([], 0, stdout='HEAD\n')
+                self.assertEqual(contract._git(str(self.root), 'rev-parse', 'HEAD'), 'HEAD')
+        self.assertEqual(run.call_args.kwargs.get('creationflags'), no_window)
 
     def test_git_verification_checks_exact_head_and_all_untracked_content(self):
         self.git('init', '-q')

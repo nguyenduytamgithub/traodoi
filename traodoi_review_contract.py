@@ -78,7 +78,8 @@ def _git(path, *arguments):
     try:
         result = subprocess.run(['git', '--no-optional-locks', '-C', path, *arguments],
                                 capture_output=True, text=True, encoding='utf-8',
-                                errors='replace', timeout=30, check=False)
+                                errors='replace', timeout=30, check=False,
+                                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     except (OSError, subprocess.SubprocessError) as exc:
         raise ReviewContractError('Cannot inspect git artifact') from exc
     if result.returncode:

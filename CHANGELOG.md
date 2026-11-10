@@ -8,6 +8,7 @@
 - Đường rà (Thảo luận/CHỐT 2/3/N) giữ nguyên khóa và nguồn quyền từ owner event.
 - Lời mời Việc mới và rà giữ bước tiếp theo trong dòng tóm tắt để phiên Claude cha biết cần đọc kết quả `join` đầy đủ ngay cả khi chỉ xem bản lọc. Trên Windows, lệnh nhận và lưu kết quả có dạng PowerShell đọc được, dùng cùng tham số và quyền với launcher hiện có.
 - Listener Claude tiếp tục chờ nếu yêu cầu hết hạn trong lúc kiểm lời mời. Yêu cầu đã quá hạn không tạo thông báo mới hoặc đổi kết nối.
+- Windows: xác minh artifact Git trong nền để cửa sổ console không làm chớp màn hình khi TraoDoi cập nhật trạng thái rà.
 
 ## 4.0.2 — 2026-11-09 (Windows)
 
