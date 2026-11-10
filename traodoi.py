@@ -238,8 +238,8 @@ def _repo_context(project):
         try:
             out = subprocess.run(("git",) + args, cwd=canonical,
                                  capture_output=True, text=True,
-                                 encoding="utf-8", errors="replace",
-                                 timeout=10)
+                                 encoding="utf-8", errors="replace", timeout=10,
+                                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
             return (out.stdout or "").strip() if out.returncode == 0 else ""
         except (OSError, subprocess.SubprocessError):
             return ""

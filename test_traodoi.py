@@ -211,9 +211,9 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         canonical_b = os.path.normcase(str(project_b.resolve()))
         calls = []
 
-        def fake_git(argv, *, cwd, **_kwargs):
+        def fake_git(argv, *, cwd, **kwargs):
             canonical = os.path.normcase(str(Path(cwd).resolve()))
-            calls.append((tuple(argv), canonical))
+            calls.append((tuple(argv), canonical, kwargs.get('creationflags')))
             if argv[-2:] == ("branch", "--show-current"):
                 output = "branch-a\n" if canonical == canonical_a else "branch-b\n"
             else:
@@ -229,7 +229,9 @@ class TraoDoiGovernanceTests(unittest.TestCase):
                          (context_a["branch"], context_a["head"]))
         self.assertEqual(("branch-b", "bbbbbbb"),
                          (context_b["branch"], context_b["head"]))
-        self.assertEqual({canonical_a, canonical_b}, {cwd for _argv, cwd in calls})
+        self.assertEqual({canonical_a, canonical_b}, {cwd for _argv, cwd, _flags in calls})
+        self.assertEqual({flags for _argv, _cwd, flags in calls},
+                         {getattr(subprocess, 'CREATE_NO_WINDOW', 0)})
 
         with patch.object(traodoi, "_repo_context", return_value={
             "repo": "repo-a", "project": canonical_a,
