@@ -2790,10 +2790,24 @@ def _connection_notice(agent, project, session, channel, changed):
             "và không tự hủy công việc đang chạy ở phiên khác.\n")
 
 
-def _desktop_launch_command(args, operation, identity):
-    return _shell_command([*_reply_command_prefix(args), '--home', BUS, operation,
+def _desktop_launch_command(args, operation, identity, *, powershell=False):
+    render = _powershell_command if powershell else _shell_command
+    return render([*_reply_command_prefix(args), '--home', BUS, operation,
         '--as', identity['agent'], '--project', identity['project'], '--session', args.session,
         '--request-id', identity['request_id'], '--attempt-id', identity['attempt_id']])
+
+
+def _desktop_launch_powershell_context(args, operation, identity):
+    if identity['agent'] != 'claude':
+        return ''
+    command = _desktop_launch_command(args, operation, identity, powershell=True)
+    if not command:
+        return ''
+    marker = operation.upper().replace('-', '_')
+    return (f'TRAODOI_{marker}_POWERSHELL_COMMAND={command}\n'
+            'Trong tool PowerShell, dùng nguyên dòng *_POWERSHELL_COMMAND. '
+            'Shell khác dùng *_COMMAND. Chỉ dùng một lệnh cho thao tác này. '
+            'Nếu bộ duyệt từ chối, dừng và báo kết quả, không đổi quyền hay thử launcher còn lại.\n')
 
 
 def _desktop_dispatcher(paths,project,request_id=None):
@@ -2816,16 +2830,24 @@ def _desktop_launch_offer(args, project):
         command = _desktop_launch_command(args, 'desktop-claim', offer)
         if not command:
             raise ValueError('Không tạo được lệnh nhận yêu cầu Desktop.')
+        claude_guidance = (
+            'Stop hook hoặc wake chỉ báo lời mời đã được chủ xác nhận; có thể nhận đúng lời mời '
+            'còn hiệu lực trong lượt đó. Quyền mở phiên này riêng với quyền thực thi, review hay rework. '
+            'Sau claim, dùng nguyên TRAODOI_DESKTOP_CARD_JSON để tạo đúng một thẻ own_initiative. '
+            'Không dùng user_asked hay tự bấm Start; thực hiện theo hướng dẫn và cơ chế quyền hiện hành.\n'
+            if args.agent == 'claude' else '')
         return ('TRAODOI_DESKTOP_LAUNCH_OFFER='+json.dumps(offer,ensure_ascii=False)+'\n'
             +('TRAODOI_DESKTOP_LAUNCH_PURPOSE=audit\n' if dispatch.purpose=='audit' else '')
             +
             'TRAODOI_DESKTOP_CLAIM_COMMAND='+command+'\n'
+            +_desktop_launch_powershell_context(args, 'desktop-claim', offer)
             +('Chủ đã chọn rà độc lập bằng phiên Desktop phụ. ' if dispatch.purpose=='audit' else
               'Chủ đã xác nhận Việc mới với phiên Desktop mới. ')+
             'Đây chỉ là quyền mở/kiểm định danh '
             'đúng yêu cầu, không cấp sửa sản phẩm/review/triển khai. Chạy lệnh nhận một lần trước '
             'mọi create/send; nếu đã nhận hoặc kết quả chưa rõ thì không gọi mở/gửi lại. '
-            'Tiếp tục xử lý riêng các tin/quyền cũ còn hiệu lực.\n')
+            'Tiếp tục xử lý riêng các tin/quyền cũ còn hiệu lực.\n'
+            +claude_guidance)
     except (InvalidStateError,OSError,ValueError) as error:
         return 'TRAODOI_DESKTOP_LAUNCH_ERROR='+json.dumps({'operation':'offer','error':type(error).__name__})+'\n'
 
@@ -2847,6 +2869,9 @@ def cmd_desktop_launch(args):
             print('TRAODOI_DESKTOP_BOOTSTRAP_FILE='+claim['bootstrap_file'])
             print('TRAODOI_DESKTOP_RESULT_FILE='+claim['result_file'])
             print('TRAODOI_DESKTOP_FINISH_COMMAND='+command)
+            powershell_context = _desktop_launch_powershell_context(args, 'desktop-finish', claim['identity'])
+            if powershell_context:
+                print(powershell_context, end='')
             from traodoi_launch_native import CLAUDE_CARD_BACKGROUND
             print('TRAODOI_DESKTOP_CARD_BACKGROUND='+CLAUDE_CARD_BACKGROUND)
             if claim.get('card'):
@@ -2868,7 +2893,7 @@ def cmd_desktop_launch(args):
                   'phiên con thì ghi uncertain, session_id=null. '
                   'Không dùng terminal chat, không đổi quyền, không bấm Trust/confirmation bảo mật. '
                   'Không có khả năng hợp lệ thì không gọi create/send. Không gắn quyền CHỐT cũ '
-                  'vào bootstrap. Ghi JSON UTF-8 vào RESULT_FILE rồi chạy FINISH_COMMAND nguyên '
+                  'vào bootstrap. Ghi JSON UTF-8 vào RESULT_FILE rồi chạy lệnh FINISH đã sinh nguyên '
                   'vẹn một lần. JSON: status=created, session_id=định danh tool/native thật, '
                   'message=lý do; failed chỉ khi chắc CHƯA gọi create/send, session_id=null, '
                   'no_send=true; nếu đã gọi mà chưa rõ thì uncertain, session_id=ID thật nếu biết '

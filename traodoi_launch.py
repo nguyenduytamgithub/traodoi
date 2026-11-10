@@ -77,6 +77,10 @@ def _status(agents):
     return 'ready' if states == {'ready'} else 'pending'
 
 
+class LaunchExpired(ValueError):
+    """A preparation reached its deadline, distinct from invalid or corrupt state."""
+
+
 class LaunchManager:
     def __init__(self, paths):
         self.paths = paths
@@ -231,10 +235,15 @@ class LaunchManager:
             raise ValueError('Yêu cầu phiên đã hủy hoặc không còn hiện hành.')
         return record
 
-    def _check_snapshot(self, project, record, now=None):
+    @staticmethod
+    def _check_deadline(record, now=None):
         stamp = _clock(now)
         if stamp >= record['deadline']:
-            raise ValueError('Yêu cầu phiên đã hết hạn; giữ nguyên nháp và kết nối cũ.')
+            raise LaunchExpired('Yêu cầu phiên đã hết hạn; giữ nguyên nháp và kết nối cũ.')
+        return stamp
+
+    def _check_snapshot(self, project, record, now=None):
+        stamp = self._check_deadline(record, now)
         app = _read_app(self.paths, project)
         if (not _app_live(app, stamp)
                 or app.get('binding_revision', 0) != record['binding_revision']

@@ -1,20 +1,53 @@
 """Confirmed launch intent must survive native dispatch without duplicate sends."""
 import argparse
+import base64
 import copy
 from contextlib import redirect_stdout
 from datetime import datetime, timezone
 import io
 import json
+import os
 from pathlib import Path
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 from xml.sax.saxutils import escape
 
 import traodoi as core
 from traodoi_bridge import RuntimePaths, bind_session, read_mapping, touch_app, write_mapping_atomic
 from traodoi_launch import LaunchManager
 from traodoi_owner import OwnerActions
+
+
+
+def assert_no_notification_after_deadline(test, record, parent):
+    """Move only the launch clock across the deadline during real request validation."""
+    dispatch = test.dispatch
+    original_request = dispatch._request
+    project = test.project
+    request_file = dispatch.manager.request_file(project, record['request_id'])
+    before = request_file.read_bytes()
+    app_file = test.paths.app_file(project)
+    app_before = app_file.read_bytes()
+    for cross_after in (1, 2):
+        with test.subTest(validations_before_expiry=cross_after):
+            stamp = time.time()
+            validations = 0
+
+            def request(row, *, check=True):
+                nonlocal stamp, validations
+                confirmed = original_request(row, check=check)
+                validations += 1
+                if validations == cross_after:
+                    stamp = record['deadline']
+                return confirmed
+
+            with patch('traodoi_launch._clock', side_effect=lambda now=None: stamp if now is None else now), \
+                    patch.object(dispatch, '_request', side_effect=request):
+                test.assertFalse(dispatch.take_notification(project, 'claude', parent))
+            test.assertEqual(before, request_file.read_bytes())
+            test.assertEqual(app_before, app_file.read_bytes())
 
 
 class LaunchDispatchTests(unittest.TestCase):
@@ -75,6 +108,62 @@ class LaunchDispatchTests(unittest.TestCase):
         write_mapping_atomic(claim['result_file'], body)
         return self.dispatch.finish(self.project, self.req['action_id'],
             'codex', claim['identity']['attempt_id'], 'old-codex')
+
+    def test_expiry_while_validating_new_work_does_not_wake_or_stop_parent(self):
+        assert_no_notification_after_deadline(self, self.stage(), 'old-claude')
+
+    def test_binding_mismatch_at_second_validation_is_not_treated_as_expiry(self):
+        record = self.stage()
+        request_file = self.manager.request_file(self.project, record['request_id'])
+        before = request_file.read_bytes()
+        app_file = self.paths.app_file(self.project)
+        original_request = self.dispatch._request
+
+        def request(row, *, check=True):
+            confirmed = original_request(row, check=check)
+            app = read_mapping(app_file)
+            app['binding_revision'] += 1
+            write_mapping_atomic(app_file, app)
+            return confirmed
+
+        with patch.object(self.dispatch, '_request', side_effect=request):
+            with self.assertRaisesRegex(ValueError, 'kết nối đã thay đổi'):
+                self.dispatch.take_notification(self.project, 'claude', 'old-claude')
+        self.assertEqual(before, request_file.read_bytes())
+
+    @unittest.skipUnless(os.name == 'nt', 'native PowerShell transport is Windows-only')
+    def test_claude_can_read_frozen_claim_and_finish_before_running_them(self):
+        self.stage()
+        prefix = [r"C:\Program Files\Owner's Tools\TraoDoi.exe"]
+        args = argparse.Namespace(agent='claude', session='old-claude', command_prefix=prefix)
+        offer = core._desktop_launch_offer(args, self.project)
+        metadata = dict(line.split('=', 1) for line in offer.splitlines() if line.startswith('TRAODOI_'))
+        self.assertIn('TRAODOI_DESKTOP_CLAIM_POWERSHELL_COMMAND', metadata)
+        claim = metadata['TRAODOI_DESKTOP_CLAIM_POWERSHELL_COMMAND']
+        encoded = metadata['TRAODOI_DESKTOP_CLAIM_COMMAND'].split()[-1]
+        self.assertEqual(claim, base64.b64decode(encoded).decode('utf-16le'))
+        self.assertIn("'C:\\Program Files\\Owner''s Tools\\TraoDoi.exe'", claim)
+        identity = json.loads(metadata['TRAODOI_DESKTOP_LAUNCH_OFFER'])
+        self.assertIn('--request-id '+self.req['action_id'], claim)
+        self.assertIn('--attempt-id '+identity['attempt_id'], claim)
+        self.assertIn('--session old-claude', claim)
+        self.assertNotIn('Nháp có dấu', offer)
+        self.assertNotIn('TRAODOI_DESKTOP_CLAIM_POWERSHELL_COMMAND', core._desktop_launch_offer(
+            argparse.Namespace(agent='codex', session='old-codex', command_prefix=prefix), self.project))
+
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(0, core.cmd_desktop_launch(argparse.Namespace(cmd='desktop-claim',
+                project=identity['project'], request_id=identity['request_id'], attempt_id=identity['attempt_id'],
+                agent='claude', session='old-claude', command_prefix=prefix)))
+        fields = dict(line.split('=', 1) for line in output.getvalue().splitlines() if line.startswith('TRAODOI_'))
+        finish = fields['TRAODOI_DESKTOP_FINISH_POWERSHELL_COMMAND']
+        encoded = fields['TRAODOI_DESKTOP_FINISH_COMMAND'].split()[-1]
+        self.assertEqual(finish, base64.b64decode(encoded).decode('utf-16le'))
+        self.assertIn(' desktop-finish ', finish)
+        self.assertIn('--attempt-id '+identity['attempt_id'], finish)
+        self.assertEqual(identity, json.loads(fields['TRAODOI_DESKTOP_LAUNCH_CLAIMED']))
+        self.assertIn('TRAODOI_DESKTOP_CARD_JSON', fields)
+        self.assertEqual('', core._desktop_launch_offer(args, self.project))
 
     def test_only_confirmed_selected_primary_gets_a_single_claim(self):
         self.assertIsNone(self.dispatch.offer(self.project, 'codex', 'old-codex'))

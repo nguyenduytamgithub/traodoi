@@ -4,6 +4,7 @@ from datetime import datetime,timezone
 from pathlib import Path
 from unittest.mock import patch
 import test_audit_report as fixtures
+from test_launch_dispatch import assert_no_notification_after_deadline
 import traodoi as core
 import traodoi_bridge as bridge
 from traodoi_audit import audit_state
@@ -40,6 +41,9 @@ class AuditDispatchTests(unittest.TestCase):
         self.enterContext(patch.dict('os.environ',{'CLAUDE_CONFIG_DIR':str(self.native)}))
         self.dispatch.collect(self.project,record['request_id'],claude_home=self.native)
         return record
+
+    def test_expiry_while_validating_audit_does_not_wake_or_stop_parent(self):
+        assert_no_notification_after_deadline(self, self.stage(), 'primary-claude')
 
     def test_prepare_is_one_durable_original_scope_without_round_or_binding_change(self):
         record=self.stage()

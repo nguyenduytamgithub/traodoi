@@ -9,7 +9,7 @@ import time
 
 from traodoi_bridge import (InvalidStateError, _project_state_transaction, _read_app, canonical_project,
     read_mapping, write_mapping_atomic)
-from traodoi_launch import LaunchManager
+from traodoi_launch import LaunchManager, LaunchExpired
 from traodoi_launch_native import (CLAUDE_CARD_BACKGROUND, verify_claude_desktop_context,
     verify_codex_desktop_context)
 from traodoi_owner import digest
@@ -269,14 +269,19 @@ class LaunchDispatcher:
             offer=self.offer(project,agent,parent_session)
             if not offer:
                 return False
-            record=self._current(project,offer['request_id'])
-            item=record['agents'][agent]
-            notification=item.get('notification')
-            if notification is not None:
-                if not isinstance(notification,dict) or notification.get('attempt_id') != item['attempt_id']:
-                    raise InvalidStateError('Dấu đánh thức mở phiên không khớp lượt.')
+            try:
+                record=self._current(project,offer['request_id'])
+                item=record['agents'][agent]
+                notification=item.get('notification')
+                if notification is not None:
+                    if not isinstance(notification,dict) or notification.get('attempt_id') != item['attempt_id']:
+                        raise InvalidStateError('Dấu đánh thức mở phiên không khớp lượt.')
+                    return False
+                # Validation (including audit artifact reads) can cross the deadline.
+                stamp=self.manager._check_deadline(record)
+            except LaunchExpired:
                 return False
-            item['notification']=dict(attempt_id=item['attempt_id'],at=time.time())
+            item['notification']=dict(attempt_id=item['attempt_id'],at=stamp)
             self.manager._save(project,record)
             return True
 
