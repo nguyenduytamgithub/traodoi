@@ -556,15 +556,21 @@ class DesktopLaunchWorkflow:
             self.notifier(req['project'])
 
     @staticmethod
-    def _manual_start(record):
-        """SPEC 4.0.3 M2: the app could not press the Claude card safely; the owner presses Start."""
+    def _start_note(record,result):
+        """The reason of a New Work Claude card that waits for the owner with this start result."""
         item=record['agents'].get('claude') or {}
         dispatch=item.get('dispatch') or {}
         start=dispatch.get('start') or {}
-        if (item.get('status') in ('pending','uncertain') and dispatch.get('state') in ('uncertain','created')
-                and not dispatch.get('session_id') and start.get('result')=='manual'):
+        if (record.get('status') in ('pending','uncertain') and item.get('status') in ('pending','uncertain')
+                and dispatch.get('state') in ('uncertain','created') and not dispatch.get('session_id')
+                and start.get('intent_at') is None and start.get('result')==result):
             return start.get('reason') or 'không rõ'
         return None
+
+    @classmethod
+    def _manual_start(cls,record):
+        """SPEC 4.0.3 M2: the app could not press the Claude card safely; the owner presses Start."""
+        return cls._start_note(record,'manual')
 
     def _progress(self,req,record):
         status='preparing' if record['status']=='pending' else record['status']
@@ -576,17 +582,36 @@ class DesktopLaunchWorkflow:
         if checking:
             details+='; '+'; '.join(checking)+'; app đang kiểm lại'
         manual=self._manual_start(record)
+        blocked=self._start_note(record,'blocked')
         if manual:
             details+='; Chưa tự Start được ('+manual+'); mở đúng chat Claude rồi bấm Start trên thẻ'
+        elif blocked:
+            # Codex review r2: the confirmed preview no longer holds; never invite pressing the card.
+            details+='; Không tự Start: '+blocked+'; bấm Hủy mở phiên rồi xem trước lại'
         return self._answer(req,status,details+'; giữ bản nháp và việc/kết nối cũ.',
             agents={agent:item['status'] for agent,item in record['agents'].items()},open_parent=bool(manual))
 
     def open_parent(self,req):
-        """Owner button "Mở đúng chat Claude" for New Work: show the parent chat only; never Start or type."""
-        record=self._validate(req,check=False)
-        if record.get('purpose','new')!='new' or not self._manual_start(record):
-            raise ValueError('Không có thẻ phiên Claude mới đang chờ chủ bấm Start.')
-        return self.autostart.open_parent(record)
+        """Owner button "Mở đúng chat Claude" for New Work: show the parent chat only; never Start or type.
+
+        Codex review r2: under the project lock, only for the active request whose confirmed preview
+        still passes the owner check and whose Claude card waits after a manual fallback, with no
+        READY and no unclear intent. Cancelled, replaced, expired or stale requests open nothing.
+        """
+        refused='Không có thẻ phiên Claude mới đang chờ chủ bấm Start.'
+        with _project_state_transaction(self.paths,req['project']):
+            try:
+                record=self.manager._read(req['project'])
+                if (not record or record.get('request_id')!=req.get('action_id') or record.get('purpose','new')!='new'
+                        or time.time()>=record['deadline'] or not self._manual_start(record)
+                        or self.dispatch._request(record,check=True)!=req):
+                    raise ValueError(refused)
+            except InvalidStateError as error:
+                raise ValueError(refused+' '+str(error)) from error
+            dispatch=record['agents']['claude']['dispatch']
+            if Path(dispatch['ready_file']).exists() or Path(dispatch['ready_file']).with_name('start-intent.json').exists():
+                raise ValueError(refused)
+            return self.autostart.open_parent(record)
 
     def start(self,req,*,confirmation=None):
         answer=self.owner.execute(req,confirmation=confirmation)

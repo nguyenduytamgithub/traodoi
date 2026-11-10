@@ -222,7 +222,7 @@ class LaunchAutoStartTests(unittest.TestCase):
         flow.poll(req)
         self.assertEqual([], runner.calls)
         start = self.start_of(req)
-        self.assertEqual('manual', start['result'])
+        self.assertEqual('blocked', start['result'])  # Review r2: a refused guard is not a manual fallback.
         self.assertIsNone(start.get('intent_at'))
         self.assertFalse(Path(self.manager.read(self.project)['agents']['claude']['dispatch']['ready_file'])
             .with_name('start-intent.json').exists())
@@ -242,6 +242,39 @@ class LaunchAutoStartTests(unittest.TestCase):
         self.assertEqual('open', runner.calls[-1]['mode'])
         self.assertEqual('', runner.calls[-1]['intent_file'])  # Opening the chat never presses Start.
         self.assertIsNone(self.start_of(req).get('intent_at'))
+
+    def test_a_stale_preview_says_cancel_and_offers_no_chat_to_press(self):
+        # Codex review r2 (10:31:20) counterexample A: a guard refusal is not a manual fallback.
+        runner = Runner()
+        flow = self.flow(runner)
+        req = self.prepare(launch_mode='both')
+        self.card(flow, req)
+        decision = self.owner.prepare(str(self.project), 'old-work', 'decision', body='CHỐT khác trên việc cũ')
+        self.assertEqual('saved', self.owner.execute(decision, confirmation=decision['confirmation'])['status'])
+        answer = flow.poll(req)
+        self.assertEqual([], runner.calls)
+        self.assertIs(False, answer['open_parent'])
+        self.assertIn('Không tự Start', answer['message'])
+        self.assertIn('Hủy mở phiên', answer['message'])
+        self.assertNotIn('bấm Start trên thẻ', answer['message'])
+        self.assertEqual('blocked', self.start_of(req)['result'])
+        with self.assertRaises(ValueError):
+            flow.open_parent(req)
+        self.assertEqual([], runner.calls)
+        flow.poll(req)  # A blocked start stays blocked; the guard is not re-run on every tick.
+        self.assertEqual([], runner.calls)
+
+    def test_opening_the_chat_refuses_a_cancelled_request(self):
+        # Codex review r2 counterexample B: an old callback/snapshot after Hủy must not open anything.
+        runner = Runner('manual')
+        flow = self.flow(runner)
+        req = self.prepare(launch_mode='both')
+        self.card(flow, req)
+        self.assertIs(True, flow.poll(req)['open_parent'])
+        self.assertEqual('cancelled', flow.cancel(req)['status'])
+        with self.assertRaises(ValueError):
+            flow.open_parent(req)
+        self.assertEqual(['start'], [call['mode'] for call in runner.calls])
 
     def test_the_boundary_never_publishes_or_takes_the_owner_journal(self):
         runner = Runner()

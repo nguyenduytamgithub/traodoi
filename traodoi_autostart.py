@@ -409,7 +409,7 @@ class AutoStart:
         start = dispatch.get('start') or {}
         if (dispatch.get('state') not in ('uncertain', 'created') or dispatch.get('session_id')
                 or not dispatch.get('card_title') or dispatch.get('verify')
-                or start.get('intent_at') is not None or start.get('result') == 'invoked'):
+                or start.get('intent_at') is not None or start.get('result') in ('invoked', 'blocked')):
             return None
         if start.get('result') == 'manual' and self.clock() < start.get('next_at', 0):
             return None
@@ -458,9 +458,10 @@ class AutoStart:
             try:
                 guard()
             except (ValueError, OSError, InvalidStateError) as error:
-                self._save(project, record, dict(result='manual', reason=str(error), at=self.clock(),
-                    next_at=float('inf')))
-                return 'manual'
+                # Codex review r2: not a manual fallback. The confirmed preview no longer holds, so
+                # the owner cancels and previews again; nothing invites pressing this card.
+                self._save(project, record, dict(result='blocked', reason=str(error), at=self.clock()))
+                return 'blocked'
         answer = self.runner(dict(mode='start', card_title=dispatch['card_title'], parent_title=title,
             parent_group=group, allow_nav=bool(title), intent_file=str(intent), min_idle=MIN_IDLE,
             request_id=record['request_id'], attempt_id=item['attempt_id'],
