@@ -228,10 +228,17 @@ class TelegramController:
             if request.get('replacing'):
                 preview += '\n\nSẽ thay thế: ' + ', '.join(request['replacing'])
             if action=='new':
-                from traodoi_launch_dispatch import DESKTOP_LAUNCH_MODES
+                from traodoi_launch_dispatch import DESKTOP_LAUNCH_MODES, LAUNCH_AUTO_START_TEXT
                 preview += '\n\nPhiên: '+next(label for label,mode in DESKTOP_LAUNCH_MODES
                     if mode==request['payload'].get('launch_mode','current'))
+                if 'launch_auto_start' in request['payload']:
+                    # SPEC 4.0.3 M2: same wording and default as Desktop; the flag is in the fingerprint.
+                    preview += ('\nTự Start phiên Claude mới: '+('BẬT' if request['payload']['launch_auto_start']
+                        else 'TẮT')+' — '+LAUNCH_AUTO_START_TEXT)
             buttons=[(label,'confirm',request),('Hủy','cancel',None)]
+            if 'launch_auto_start' in request['payload']:
+                buttons.insert(1,('Tự Start phiên mới: '+('Tắt' if request['payload']['launch_auto_start'] else 'Bật'),
+                    'launch_autostart_toggle',request))
             if action in ('discussion','decision') or action=='new' and request['payload'].get('discussion'):
                 preview+='\n\nMức rà: '+str(request['payload'].get('audit_level',1))
                 buttons.insert(1,('Đổi mức rà','audit_levels',request))
@@ -487,7 +494,8 @@ class TelegramController:
             else:
                 self._prepare('new', body='\n'.join(d['parts']), discussion=payload, attachments=d.get('attachments') or None,
                     launch_mode=d.get('launch_mode','current'),audit_level=d.get('audit_level',1) if payload else 1,
-                    auto_start=d.get('auto_start') if payload else None)
+                    auto_start=d.get('auto_start') if payload else None,
+                    launch_auto_start=d.get('launch_auto_start') if d.get('launch_mode') in ('claude','both') else None)
         elif action in ('audit_levels','audit_level'):
             from traodoi_audit_ui import AUDIT_LEVELS
             request=payload if action=='audit_levels' else payload['request']
@@ -508,8 +516,26 @@ class TelegramController:
                 self._session(draft={**draft,'audit_level':level})
                 params=dict(audit_level=level,attachments=draft.get('attachments') or None,auto_start=draft.get('auto_start'))
                 if request['action']=='decision':params.update(plan=request['payload']['plan'],assignee=request['payload']['doer'])
-                if request['action']=='new':params.update(discussion=True,launch_mode=request['payload'].get('launch_mode','current'))
+                if request['action']=='new':params.update(discussion=True,launch_mode=request['payload'].get('launch_mode','current'),
+                    launch_auto_start=request['payload'].get('launch_auto_start'))
                 self._prepare(request['action'],body='\n'.join(draft.get('parts',[])),**params)
+        elif action=='launch_autostart_toggle':
+            # SPEC 4.0.3 M2: flip New Work auto-Start on the preview; a fresh preview and fingerprint.
+            request=payload
+            if (request.get('fingerprint')!=self.owner._fingerprint(request) or request.get('action')!='new'
+                    or 'launch_auto_start' not in request.get('payload',{})):
+                raise ValueError('Bản xem trước tự Start phiên mới không hợp lệ.')
+            self.owner._check(request)
+            draft=self.store.read('session').get('draft') or {}
+            if draft.get('context')!=self._context() or draft.get('pending_job'):
+                raise ValueError('Bản nháp đã đổi hoặc đã xếp hàng; xem trước lại.')
+            on=not request['payload']['launch_auto_start']
+            self._session(draft={**draft,'launch_auto_start':on})
+            discussion=bool(request['payload'].get('discussion'))
+            self._prepare('new',body='\n'.join(draft.get('parts',[])),discussion=discussion,
+                attachments=draft.get('attachments') or None,launch_mode=request['payload']['launch_mode'],
+                audit_level=request['payload'].get('audit_level',1) if discussion else 1,
+                auto_start=request['payload'].get('auto_start') if discussion else None,launch_auto_start=on)
         elif action=='audit_autostart_toggle':
             request=payload
             if (request.get('fingerprint')!=self.owner._fingerprint(request)
@@ -524,7 +550,8 @@ class TelegramController:
             self._session(draft={**draft,'auto_start':on})
             params=dict(audit_level=request['payload']['audit_level'],attachments=draft.get('attachments') or None,auto_start=on)
             if request['action']=='decision':params.update(plan=request['payload']['plan'],assignee=request['payload']['doer'])
-            if request['action']=='new':params.update(discussion=True,launch_mode=request['payload'].get('launch_mode','current'))
+            if request['action']=='new':params.update(discussion=True,launch_mode=request['payload'].get('launch_mode','current'),
+                launch_auto_start=request['payload'].get('launch_auto_start'))
             self._prepare(request['action'],body='\n'.join(draft.get('parts',[])),**params)
         elif action=='audit_autostart_off':
             context=self._context()
@@ -702,7 +729,7 @@ class TelegramController:
                 self._answer_callback(callback)
                 self._emit('Nút đã được dùng; kiểm tra trạng thái yêu cầu, không gửi lại.')
                 return
-            if (b['action'] in ('preview', 'plan', 'assignee', 'new_mode', 'new_sessions','new_session_mode','confirm', 'open_confirm','audit_levels','audit_level','audit_autostart_toggle','audit_result_draft',
+            if (b['action'] in ('preview', 'plan', 'assignee', 'new_mode', 'new_sessions','new_session_mode','confirm', 'open_confirm','audit_levels','audit_level','audit_autostart_toggle','launch_autostart_toggle','audit_result_draft',
                     'retarget_chat', 'resume_draft', 'cancel_draft_chat', 'cancel')
                     or b['action'].startswith('suffix_')):
                 if b.get('intent_revision') != self.store.read('session').get('intent_revision', 0):

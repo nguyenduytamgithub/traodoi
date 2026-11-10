@@ -1,6 +1,7 @@
 """SPEC V6.5 B: start an owner-granted Claude audit card on Windows, never blindly.
 
-Runs only from the existing audit tick (no service or watchdog). Before any UI step it
+SPEC 4.0.3 M2 adds the owner-granted New Work card through the same checks. Runs only from
+the existing audit tick or the New Work poll (no service or watchdog). Before any UI step it
 checks the owner grant (A), the request deadline and binding snapshot, the parent's
 native start_session call and result, the frozen bootstrap, that no child READY or
 earlier intent exists, and that the card is unique. It never presses Start all, Do it
@@ -376,7 +377,11 @@ def idle_seconds():
 
 
 class AutoStart:
-    """One careful Start per Claude attempt; called from AuditWorkflow.tick under the project lock."""
+    """One careful Start per Claude attempt, always under the project lock.
+
+    Called from AuditWorkflow.tick (audit, SPEC V6.5 B) and from the New Work Start boundary
+    DesktopLaunchWorkflow._autostart (SPEC 4.0.3 M2b). The grant of one never matches the other.
+    """
     RETRY_MANUAL = 60
 
     def __init__(self, dispatch, *, runner=run_helper, idle=idle_seconds, claude_home=None,
@@ -391,7 +396,7 @@ class AutoStart:
         self.dispatch.manager._save(project, record)
 
     def step(self, project, record, grant_now):
-        if self.platform != 'win32' or not record or record.get('purpose') != 'audit':
+        if self.platform != 'win32' or not record or record.get('purpose', 'new') not in ('audit', 'new'):
             return None
         if record['status'] not in ('pending', 'uncertain'):
             return None

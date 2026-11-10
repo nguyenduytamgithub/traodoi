@@ -2216,6 +2216,15 @@ def auto_start_line(req):
     return '\nTự Start: '+('BẬT' if req['payload']['auto_start'] else 'TẮT')+' — '+AUTO_START_TEXT
 
 
+def launch_auto_start_line(req):
+    """SPEC 4.0.3 M2: the New Work confirmation says plainly whether its auto-Start is on."""
+    if 'launch_auto_start' not in req['payload']:
+        return ''
+    from traodoi_launch_dispatch import LAUNCH_AUTO_START_TEXT
+    return ('\nTự Start phiên Claude mới: '+('BẬT' if req['payload']['launch_auto_start'] else 'TẮT')
+        +' — '+LAUNCH_AUTO_START_TEXT)
+
+
 def replacement_warning(states):
     """Build the confirmation text used before replacing active work."""
     states = list(states)
@@ -4291,6 +4300,7 @@ def cmd_view(args):
                 state_ref['switch_draft']((req['thread'],False))
             listbox.selection_clear(0,'end')
             desktop_mode.set('Phiên hiện tại')
+            launch_auto.reset()  # SPEC 4.0.3 M2: each new operation starts with Tự Start ON.
             discussion_audit.reset()
             chat_msg_var.set('Đã mở việc mới từ tin của bạn.' if req['payload'].get('launch_mode','current')=='current'
                 else 'Đã mở việc mới và nối các phiên đã chọn.')
@@ -4311,8 +4321,9 @@ def cmd_view(args):
         req=owner.prepare(state_ref['project'],None,'new',body=body,
             discussion=discussion,attachments=chat_attachments.records(),launch_mode=mode,
             audit_level=discussion_audit.level() if discussion else 1,
-            auto_start=discussion_audit.auto_start() if discussion else None)
-        warning='Phiên: '+desktop_mode.get()+'\n\n'+req['payload']['text'][:400]
+            auto_start=discussion_audit.auto_start() if discussion else None,
+            launch_auto_start=launch_auto.value() if mode in ('claude','both') else None)
+        warning='Phiên: '+desktop_mode.get()+launch_auto_start_line(req)+'\n\n'+req['payload']['text'][:400]
         if req['payload'].get('audit_level',1)!=1:warning+='\nMức rà Thảo luận: '+str(req['payload']['audit_level'])
         if 'auto_start' in req['payload']:warning+=auto_start_line(req)
         if req['replacing']:
@@ -4367,6 +4378,8 @@ def cmd_view(args):
                 say.insert('1.0',req['payload'].get('draft_text',req['payload']['text']))
                 chat_attachments.restore(req['payload'].get('attachments',[]))
                 desktop_mode.set(next(label for label,value in DESKTOP_LAUNCH_MODES if value==req['payload']['launch_mode']))
+                if 'launch_auto_start' in req['payload']:
+                    launch_auto.set(req['payload']['launch_auto_start'])
         if req:
             desktop_answer(req,desktop_launch.poll(req))
 
@@ -4504,6 +4517,9 @@ def cmd_view(args):
     launch_selector=ttk.Combobox(toolbar,textvariable=desktop_mode,state='readonly',
         values=[label for label,_ in DESKTOP_LAUNCH_MODES],width=16)
     launch_selector.pack(side='left')
+    # SPEC 4.0.3 M2: next to the session selector, only for modes that open Claude on Windows.
+    from traodoi_launch_dispatch import LaunchAutoStartChoice
+    launch_auto=LaunchAutoStartChoice(toolbar,desktop_mode,after=launch_selector)
     chat_msg = tk.Label(status_row, textvariable=chat_msg_var, anchor="w", justify="left",
                         fg=colors["user"], font=("Segoe UI", 11, "bold"))
     chat_msg.pack(side="left", fill="x", expand=True)

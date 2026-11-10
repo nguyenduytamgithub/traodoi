@@ -17,6 +17,41 @@ from traodoi_owner import digest
 DESKTOP_LAUNCH_MODES=(('Phiên hiện tại','current'),('Claude mới','claude'),
                       ('Codex mới','codex'),('Cả hai mới','both'))
 
+# SPEC 4.0.3 M2: same wording on Desktop and Telegram; shown only for modes that open Claude.
+LAUNCH_AUTO_START_TEXT=('Cho phép TraoDoi tự bấm Start thẻ phiên Claude mới của việc này '
+    '(khi máy rảnh có thể mở đúng chat Claude rồi trả lại màn hình như cũ)')
+
+
+class LaunchAutoStartChoice:
+    """SPEC 4.0.3 M2: the New Work "Tự Start" box, only on Windows and only for modes with Claude."""
+    def __init__(self,parent,mode_var,*,after=None):
+        import sys
+        import tkinter as tk
+        self.windows=sys.platform=='win32'
+        self.mode_var,self.after=mode_var,after
+        self.auto=tk.BooleanVar(value=True)
+        self.box=tk.Checkbutton(parent,text='Tự Start',variable=self.auto)
+        mode_var.trace_add('write',lambda *_:self._show())
+        self._show()
+
+    def _mode(self):
+        return dict(DESKTOP_LAUNCH_MODES).get(self.mode_var.get(),'current')
+
+    def _show(self):
+        if self.windows and self._mode() in ('claude','both'):
+            self.box.pack(side='left',padx=(4,0),**({'after':self.after} if self.after else {}))
+        else:
+            self.box.pack_forget()
+
+    def value(self):
+        return bool(self.auto.get()) if self.windows and self._mode() in ('claude','both') else None
+
+    def set(self,on):
+        self.auto.set(bool(on))
+
+    def reset(self):
+        self.auto.set(True)
+
 def verify_reason_text(verify):
     """SPEC V6.5 I: show why a READY was not accepted; key names/types only, no values."""
     if verify.get('kind')=='envelope':return 'READY sai khóa '+', '.join(verify.get('keys') or [])
@@ -58,6 +93,14 @@ class LaunchDispatcher:
         if check:
             self.owner._check(request)
         return request
+
+    @staticmethod
+    def request_grant(record):
+        """The auto-Start grant snapshot taken when this request was prepared, or None.
+
+        Audit (SPEC V6.5 A) and New Work (SPEC 4.0.3 M2) requests share it.
+        """
+        return record.get('grant') if record else None
 
     def _current(self, project, request_id, *, check=True):
         record = self.manager._current(project, request_id)
@@ -401,7 +444,7 @@ class LaunchDispatcher:
 
 class DesktopLaunchWorkflow:
     """Shared GUI/Telegram receiver. An intermediate status is never saved work."""
-    def __init__(self, core, *, notifier=None):
+    def __init__(self, core, *, notifier=None, autostart=None):
         from traodoi_bridge import RuntimePaths
         from traodoi_owner import OwnerActions
         self.core=core
@@ -410,6 +453,34 @@ class DesktopLaunchWorkflow:
         self.dispatch=LaunchDispatcher(self.paths,owner=self.owner)
         self.manager=self.dispatch.manager
         self.notifier=notifier or self._queue_codex
+        if autostart is None:
+            from traodoi_autostart import AutoStart
+            autostart=AutoStart(self.dispatch)
+        self.autostart=autostart
+
+    def _autostart(self,req):
+        """SPEC 4.0.3 M2b: the single Start boundary for New Work, held under the project lock.
+
+        Re-read the active request and the confirmed preview, check this request/attempt, its
+        state and the current grant, run the helper for exactly this attempt and save its
+        result. A cancel/replacement saved first means no intent and no Invoke; an intent
+        written first is only reconciled later, never pressed again. The lock is released
+        before publication, keeping the existing owner-action -> project lock order.
+        """
+        from traodoi_bridge import _project_state_transaction,_read_app
+        from traodoi_launch import launch_grant
+        try:
+            with _project_state_transaction(self.paths,req['project']):
+                record=self.manager._read(req['project'])
+                if (not record or record.get('request_id')!=req.get('action_id')
+                        or record.get('purpose','new')!='new'
+                        or record.get('status') not in ('pending','uncertain')
+                        or self.dispatch._request(record,check=False)!=req):
+                    return None
+                return self.autostart.step(req['project'],record,
+                    launch_grant(req,_read_app(self.paths,req['project'])))
+        except (InvalidStateError,OSError,ValueError,KeyError,TypeError):
+            return None  # Unreadable or changed: never press; the ordinary poll reports it.
 
     def _queue_codex(self,project):
         from types import SimpleNamespace
@@ -516,6 +587,8 @@ class DesktopLaunchWorkflow:
                 codex_home=codex_home,claude_home=claude_home)
             if record['status']=='ready':
                 return self._controls(req,self.owner.publish_launch(req,confirmation=req['confirmation']))
+            # SPEC 4.0.3 M2: press the owner-granted Claude card at most once, only when safe.
+            self._autostart(req)
             self._notify(req)
             return self._progress(req,self.manager.read(req['project'],req['action_id']))
         except (InvalidStateError,OSError,ValueError,KeyError,TypeError) as error:

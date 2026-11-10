@@ -53,6 +53,33 @@ class TelegramLaunchTests(unittest.TestCase):
         offer=self.dispatch.offer(self.project,'codex','old-codex')
         return self.dispatch.claim(self.project,offer['request_id'],'codex',offer['attempt_id'],'old-codex')
 
+    def last_text(self):
+        rows=sorted((record.get('order',0),record) for _,record in self.store.records('out-'))
+        return rows[-1][1].get('parameters',{}).get('text','')
+
+    @unittest.skipUnless(__import__('sys').platform=='win32','Auto-Start exists only on Windows')
+    def test_new_work_with_claude_shows_and_toggles_its_own_auto_start(self):
+        # SPEC 4.0.3 M2: same wording and default as Desktop; the flag is in the fingerprint.
+        self.button('Việc mới')
+        self.text('Mở phiên Claude mới')
+        self.button('Xem trước')
+        self.button('Chọn phiên')
+        self.button('Claude mới')
+        self.button('Gửi')
+        self.assertIn('Tự Start phiên Claude mới: BẬT',self.last_text())
+        self.button('Tự Start phiên mới: Tắt')
+        self.assertIn('Tự Start phiên Claude mới: TẮT',self.last_text())
+        self.button('Xác nhận')
+        request=self.jobs()[0]['payload']['request']
+        self.assertIs(False,request['payload']['launch_auto_start'])
+        self.assertEqual(request['fingerprint'],self.controller.owner._fingerprint(request))
+
+    def test_codex_only_new_work_has_no_auto_start(self):
+        self.prepare()
+        self.assertNotIn('Tự Start phiên Claude mới',self.last_text())
+        self.button('Xác nhận')
+        self.assertNotIn('launch_auto_start',self.jobs()[0]['payload']['request']['payload'])
+
     def test_mode_is_frozen_and_changing_draft_rejects_the_old_confirmation(self):
         self.prepare()
         before=len(self.jobs())

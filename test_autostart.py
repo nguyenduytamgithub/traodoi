@@ -220,6 +220,27 @@ class AutoStartTests(unittest.TestCase):
         self.assertIsNone(calls[-1][1])
         self.assertFalse(answer['auto_start'])
 
+    def test_a_saved_audit_stop_presses_nothing_on_the_next_tick(self):
+        # SPEC 4.0.3 V3: the audit path keeps its lock and owner events; a saved Stop ends pressing.
+        import traodoi as core
+        from traodoi_audit_ui import AuditWorkflow
+        calls = []
+        class Fake:
+            def step(self_, project, record, grant):
+                calls.append(grant)
+        flow = AuditWorkflow(core, parent_notifier=lambda _: False,
+            recipient_notifier=lambda project, session: False, autostart=Fake())
+        flow.tick(self.project)
+        self.assertEqual([self.grant()], calls)
+        stop = self.owner.prepare(str(self.project), 'test', 'audit_stop', audit_scope='discussion')
+        self.assertEqual('saved', self.owner.execute(stop, confirmation=stop['confirmation'])['status'])
+        flow.tick(self.project)
+        self.assertTrue(all(grant is None for grant in calls[1:]))
+        self.assertIsNone(self.grant())
+        runner = Runner()
+        self.assertIsNone(self.step(runner))
+        self.assertEqual([], runner.calls)
+
     def test_ready_child_or_other_platform_needs_no_start(self):
         runner = Runner()
         self.assertIsNone(AutoStart(self.dispatch, runner=runner, idle=lambda: 600.0, claude_home=self.home,

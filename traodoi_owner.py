@@ -86,7 +86,8 @@ class OwnerActions:
 
     def prepare(self, project, thread, action, *, body='', plan='Codex', assignee='Codex',
                 on=True, discussion=False, action_id=None, attachments=None, launch_mode='current',
-                launch_source='local',audit_level=1,audit_scope=None,auto_start=None):
+                launch_source='local',audit_level=1,audit_scope=None,auto_start=None,
+                launch_auto_start=None):
         if action not in ACTIONS:
             raise ValueError('Thao tác không được hỗ trợ.')
         if launch_mode not in ('current', 'claude', 'codex', 'both'):
@@ -196,6 +197,12 @@ class OwnerActions:
             req['payload']['launch_mode'] = launch_mode
             req['payload']['draft_text'] = body
             req['payload']['launch_source'] = launch_source
+            if launch_mode in ('claude', 'both') and sys.platform == 'win32':
+                # SPEC 4.0.3 M2: New Work's own auto-Start flag, apart from the audit
+                # auto_start. New operations default to ON; it is in the fingerprint.
+                if launch_auto_start is not None and type(launch_auto_start) is not bool:
+                    raise ValueError('Lựa chọn tự Start phiên mới không hợp lệ.')
+                req['payload']['launch_auto_start'] = True if launch_auto_start is None else launch_auto_start
             req['requires_confirmation'] = True
         req['confirmation'] = secrets.token_hex(16)
         req['fingerprint'] = self._fingerprint(req)
@@ -248,7 +255,7 @@ class OwnerActions:
     def _stage_launch(self, req):
         """Persist the confirmed preview; readiness alone cannot publish owner work."""
         from traodoi_bridge import RuntimePaths, _project_state_transaction
-        from traodoi_launch import LaunchManager
+        from traodoi_launch import LaunchManager, launch_grant
         paths = RuntimePaths(Path(self.core.BUS))
         action_file = paths.home / 'launch_actions' / (digest(req['action_id']) + '.json')
         with _project_state_transaction(paths, req['project']):
@@ -261,8 +268,9 @@ class OwnerActions:
             mode = req['payload']['launch_mode']
             agents = ['claude', 'codex'] if mode == 'both' else [mode]
             manager = LaunchManager(paths)
+            # SPEC 4.0.3 M2: the grant of exactly this confirmation, or none when OFF.
             record = manager.prepare(req['project'], req['action_id'],
-                req['thread'], agents, owner_action_hash=req['fingerprint'])
+                req['thread'], agents, owner_action_hash=req['fingerprint'], grant=launch_grant(req))
             if record['status'] != 'cancelled':
                 manager._check_snapshot(req['project'], record)
         status = 'preparing' if record['status'] == 'pending' else record['status']

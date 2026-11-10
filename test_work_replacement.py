@@ -84,6 +84,7 @@ class WorkReplacementTests(unittest.TestCase):
             discussion_audit=SimpleNamespace(level=lambda:1,reset=lambda:None,auto_start=lambda:None),
             desktop_launch=DesktopLaunchWorkflow(traodoi),DESKTOP_LAUNCH_MODES=DESKTOP_LAUNCH_MODES,
             desktop_mode=Widget('Phiên hiện tại'),desktop_controls=lambda *_:None,
+            launch_auto=SimpleNamespace(value=lambda:None,reset=lambda:None,set=lambda on:None),
             listbox=SimpleNamespace(selection_clear=lambda *_:None),
             state_ref=state, say=draft, chat_msg=Widget(),
             chat_attachments=SimpleNamespace(

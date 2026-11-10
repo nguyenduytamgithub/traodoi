@@ -337,6 +337,7 @@ class TrustedDecisionTests(unittest.TestCase):
                    review_audit=SimpleNamespace(level=lambda:1,reset=lambda:None,auto_start=lambda:None),
                    desktop_launch=DesktopLaunchWorkflow(traodoi),DESKTOP_LAUNCH_MODES=DESKTOP_LAUNCH_MODES,
                    desktop_mode=Mock(get=Mock(return_value='Phiên hiện tại')),desktop_controls=Mock(),listbox=Mock(),
+                   launch_auto=SimpleNamespace(value=lambda:None,reset=lambda:None,set=lambda on:None),
                    discussion_suffix=type('Control', (), controls)(),
                    decision_suffix=type('Control', (), controls)(),
                    chat_attachments=SimpleNamespace(

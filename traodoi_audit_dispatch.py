@@ -146,11 +146,6 @@ class AuditDispatcher(LaunchDispatcher):
                 grant=autostart_grant(events,kind,_read_app(self.paths,project)))
 
     @staticmethod
-    def request_grant(record):
-        """The auto-Start grant snapshot taken when this request was prepared, or None."""
-        return record.get('grant') if record else None
-
-    @staticmethod
     def _reopen_nonce(events,scope,nonce=None):
         """Latest owner-stamped reopen for exactly this round/cycle/input; else None."""
         for event in reversed(events):

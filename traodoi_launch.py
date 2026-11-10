@@ -38,6 +38,23 @@ def _audit_scope_valid(value):
         and isinstance(value['input_digest'],str) and re.fullmatch(r'[0-9a-f]{64}',value['input_digest']) is not None)
 
 
+def launch_grant(req, app=None):
+    """SPEC 4.0.3 M2: the owner's auto-Start grant for exactly one confirmed New Work request.
+
+    None unless the owner left "Tự Start" on for a mode that opens a Claude session. It names
+    this request and the primary pair at confirmation (or, with app, the pair now), so it can
+    never match an audit grant or another request.
+    """
+    req = req or {}
+    payload = req.get('payload', {})
+    if (req.get('action') != 'new' or payload.get('launch_auto_start') is not True
+            or payload.get('launch_mode') not in ('claude', 'both')):
+        return None
+    source = app if app is not None else req.get('launch_snapshot', {})
+    return {'kind': 'new', 'action_id': req['action_id'], 'owner_action_hash': req['fingerprint'],
+        'pair': {'claude_session': source.get('claude_session'), 'codex_session': source.get('codex_session')}}
+
+
 def _identifier(value):
     if not isinstance(value, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,180}', value):
         raise ValueError('Mã yêu cầu/việc không hợp lệ.')
