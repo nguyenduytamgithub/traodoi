@@ -1,5 +1,12 @@
 # Thay đổi phiên bản
 
+## 4.0.3 — 2026-11-10 (Windows)
+
+- Bản vá chỉ cho Windows (máy chính). Gói macOS vẫn là 4.0.0; máy phụ 1 vẫn 4.0.1. Theo CHỐT #18 (SPEC máy chính 4.0.3 V3, `04302dba…`).
+- Việc mới có Tự Start cho thẻ Claude: chế độ "Claude mới"/"Cả hai mới" có ô "Tự Start" cạnh ô chọn phiên (Desktop) và nút bật/tắt trên bản xem trước (Telegram); cờ `launch_auto_start` riêng, mặc định bật, nằm trong dấu vân tay xác nhận. Quyền chỉ áp cho đúng yêu cầu đã xác nhận và cặp phiên chính lúc đó; không dùng chéo với Tự Start của phiên rà.
+- Một ranh giới bấm Start duy nhất dưới khóa project: đọc lại yêu cầu đang mở và bản xem trước đã xác nhận, kiểm yêu cầu/lượt/trạng thái/quyền, chạy helper UIA hiện có đúng một lần rồi nhả khóa trước bước công bố. Hủy hay thay yêu cầu đã lưu trước thì không ghi intent, không bấm; intent đã ghi thì không bấm lại.
+- Đường rà (Thảo luận/CHỐT 2/3/N) giữ nguyên khóa và nguồn quyền từ owner event.
+
 ## 4.0.2 — 2026-11-09 (Windows)
 
 - Bản vá chỉ cho Windows (máy chính). Gói macOS vẫn là 4.0.0; máy phụ 1 vẫn 4.0.1. Theo CHỐT 471 (SPEC V6.5 rev 2).

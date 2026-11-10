@@ -6,9 +6,11 @@ import sys
 from traodoi_brand import DISPLAY_NAME
 
 # Windows and macOS share one release identity from the 3.2.8 union onward.
-VERSION = "4.0.2"
-RELEASE_DATE = "2026-11-09"
+VERSION = "4.0.3"
+RELEASE_DATE = "2026-11-10"
 RELEASE_NOTES = (
+    'Bản vá 4.0.3 chỉ cho Windows (máy chính); gói macOS vẫn là 4.0.0, máy phụ 1 vẫn 4.0.1.',
+    'Việc mới mở "Claude mới" hoặc "Cả hai mới" có ô "Tự Start" (Windows, mặc định bật): khi máy rảnh ≥120 giây, TraoDoi tự bấm Start trên đúng thẻ phiên Claude mới để phiên tự kết nối, rồi trả lại màn hình như cũ. Bỏ chọn thì thẻ chờ chủ bấm như trước; hủy hay thay yêu cầu trước lúc bấm thì không bấm.',
     'Bản vá 4.0.2 chỉ cho Windows (máy chính); gói macOS vẫn là 4.0.0, máy phụ 1 vẫn 4.0.1.',
     'Thảo luận mức 2/3/N mới: mỗi đợt rà là một cuộc trao đổi nhiều lượt đến khi hai bên chấp nhận cùng một bản; chỉ đợt đã thống nhất mới được đếm. Thảo luận cũ giữ luật 4.0.1.',
     'Yêu cầu mở phiên rà quá hạn tự kết thúc, không chặn việc mới; chủ bấm "Mở lại đợt này" để mở lại đúng đợt bằng phiên mới.',
