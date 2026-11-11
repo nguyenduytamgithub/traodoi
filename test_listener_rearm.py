@@ -7,6 +7,7 @@ Native Claude Desktop 4.16336.0 accepted 9 consecutive tool-less asyncRewake tur
 TraoDoi side: when to re-arm, the frozen baseline across the gap, and no fake state.
 """
 import argparse
+import hashlib
 from contextlib import redirect_stdout, redirect_stderr
 import io
 import json
@@ -68,6 +69,64 @@ class ListenerRearmTests(unittest.TestCase):
         files = [self.paths.bindings_file, *sorted((self.paths.home / 'cursors').glob('*.json')),
                  self.paths.claude_wake_file(self.project)]
         return {str(p): (p.read_bytes() if p.exists() else None) for p in files}
+
+    def test_passive_observation_tracks_real_listener_without_taking_lock(self):
+        identity = str(bridge.canonical_project(self.project)) + chr(0) + "owner"
+        key = hashlib.sha256(identity.encode()).hexdigest()
+        record_path = self.paths.home / "claude_listeners" / (key + ".json")
+        program = (
+            "import sys; from pathlib import Path; import traodoi_bridge as b; "
+            "b.wait_for_unread(b.RuntimePaths(Path(sys.argv[1])), sys.argv[2], "
+            "'owner', channel='first', after=1, timeout=20, interval=.02, exclusive=True)"
+        )
+        process = subprocess.Popen(
+            [sys.executable, "-B", "-c", program, str(self.paths.home), str(self.project)],
+            stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        try:
+            until = time.monotonic() + 4
+            while not record_path.exists() and process.poll() is None and time.monotonic() < until:
+                time.sleep(.02)
+            self.assertTrue(record_path.exists(), "live listener should publish passive metadata")
+            self.assertEqual("ĐANG NGHE", bridge.claude_listener_observation(self.paths, self.project))
+            self.assertIsNone(bridge.session_lock(self.paths, "owner"))
+        finally:
+            if process.poll() is None:
+                process.terminate()
+            process.wait(timeout=5)
+        self.assertEqual("LISTENER ĐÃ GHI KHÔNG CÒN",
+                         bridge.claude_listener_observation(self.paths, self.project))
+
+    def test_listener_observation_rejects_corrupt_or_unverifiable_state(self):
+        path = self.paths.claude_listener_file(self.project, "owner")
+        self.assertEqual("CHƯA XÁC MINH ĐANG NGHE",
+                         bridge.claude_listener_observation(self.paths, self.project))
+        path.parent.mkdir(parents=True)
+        path.write_text("{bad json", encoding="utf-8")
+        self.assertEqual("CHƯA XÁC MINH ĐANG NGHE",
+                         bridge.claude_listener_observation(self.paths, self.project))
+        old_birth = bridge._listener_record(self.project, "owner", "first")
+        old_birth["birth"] = "different-process-birth"
+        bridge.write_mapping_atomic(path, old_birth)
+        self.assertEqual("LISTENER ĐÃ GHI KHÔNG CÒN",
+                         bridge.claude_listener_observation(self.paths, self.project))
+        with patch.object(bridge, "_process_birth", return_value=None):
+            self.assertEqual("CHƯA XÁC MINH ĐANG NGHE",
+                             bridge.claude_listener_observation(self.paths, self.project))
+
+    def test_listener_exit_does_not_overwrite_a_different_token(self):
+        holder = bridge.session_lock(self.paths, "owner")
+        self.assertIsNotNone(holder)
+        with holder:
+            path = self.paths.claude_listener_file(self.project, "owner")
+            old = bridge._listener_record(self.project, "owner", "first")
+            current = bridge._listener_record(self.project, "owner", "first")
+            bridge.write_mapping_atomic(path, current)
+            bridge._save_listener_observation(path, old, exiting=True)
+            self.assertEqual(current, bridge.read_mapping(path))
+            bridge._save_listener_observation(path, current, exiting=True)
+        self.assertEqual("LISTENER ĐÃ GHI KHÔNG CÒN",
+                         bridge.claude_listener_observation(self.paths, self.project))
 
     # -- wait_for_unread -------------------------------------------------------
     def test_deadline_with_owner_and_running_gui_returns_one_rearm(self):

@@ -75,6 +75,11 @@ class RuntimePaths:
         key = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
         return self.home / "claude_wakes" / f"{key}.json"
 
+    def claude_listener_file(self, project, session) -> Path:
+        identity = canonical_project(project) + chr(0) + session
+        key = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+        return self.home / "claude_listeners" / f"{key}.json"
+
     def claude_reminder_file(self, project) -> Path:
         # SPEC V6.5 G: one-shot Stop reminder flag, separate from the strict wake v1 file.
         canonical = str(_project(project))
@@ -828,6 +833,103 @@ def process_alive(pid):
     return True
 
 
+_LISTENER_UNKNOWN = "CHƯA XÁC MINH ĐANG NGHE"
+_LISTENER_GONE = "LISTENER ĐÃ GHI KHÔNG CÒN"
+
+
+def _process_birth(pid):
+    """Read the birth identity. Empty means exited; None means unverified."""
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        kernel.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        kernel.GetExitCodeProcess.restype = wintypes.BOOL
+        kernel.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+        kernel.GetProcessTimes.restype = wintypes.BOOL
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel.CloseHandle.restype = wintypes.BOOL
+        handle = kernel.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return "" if ctypes.get_last_error() == 87 else None
+        try:
+            code = wintypes.DWORD()
+            if not kernel.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return None
+            if code.value != 259:
+                return ""
+            times = [wintypes.FILETIME() for _ in range(4)]
+            if kernel.GetProcessTimes(handle, *(ctypes.byref(value) for value in times)):
+                return str((times[0].dwHighDateTime << 32) | times[0].dwLowDateTime)
+            return None
+        finally:
+            kernel.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        result = subprocess.run(["ps", "-p", str(pid), "-o", "lstart="],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=0.4,
+            env={**os.environ, "LC_ALL": "C", "TZ": "UTC"})
+        if result.returncode == 0 and result.stdout.strip():
+            return result.stdout.strip()
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return ""
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return None
+
+
+def _listener_record(project, session, channel):
+    return dict(version=1, project=canonical_project(project), session=session, channel=channel,
+                pid=os.getpid(), birth=_process_birth(os.getpid()), token=uuid.uuid4().hex,
+                phase="waiting")
+
+
+def _save_listener_observation(path, record, *, exiting=False):
+    # The caller still owns the OS listener lock. Never touch a newer token.
+    try:
+        if exiting:
+            if read_mapping(path).get("token") != record["token"]:
+                return
+            record = {**record, "phase": "exit"}
+        write_mapping_atomic(path, record)
+    except (InvalidStateError, OSError, ValueError):
+        pass  # Diagnostics cannot interrupt delivery.
+
+
+def claude_listener_observation(paths, project):
+    """Read the current primary's listener evidence without taking its lock."""
+    try:
+        state = _read_app(paths, project)
+        session = state.get("claude_session")
+        if not _app_live(state) or not session:
+            return _LISTENER_UNKNOWN
+        record = read_mapping(paths.claude_listener_file(project, session))
+        pid = record.get("pid")
+        birth = record.get("birth")
+        if (type(record.get("version")) is not int or record["version"] != 1
+                or record.get("project") != canonical_project(project)
+                or record.get("session") != session or record.get("channel") != state["channel"]
+                or type(pid) is not int or not 0 < pid <= 0xffffffff
+                or not isinstance(birth, str) or not birth
+                or not isinstance(record.get("token"), str)
+                or not re.fullmatch(r"[a-f0-9]{32}", record["token"])):
+            return _LISTENER_UNKNOWN
+        if record.get("phase") == "exit":
+            return _LISTENER_GONE
+        if record.get("phase") != "waiting":
+            return _LISTENER_UNKNOWN
+        current_birth = _process_birth(pid)
+        if current_birth is None:
+            return _LISTENER_UNKNOWN
+        return "ĐANG NGHE" if current_birth == birth else _LISTENER_GONE
+    except (InvalidStateError, OSError, ValueError):
+        return _LISTENER_UNKNOWN
+
+
 def _rearm_scope(paths, project, session):
     """Channel to keep listening on, or None. A heartbeat that is only stale (the
     machine just resumed and Tk has not ticked yet) does not end the listener; a
@@ -979,9 +1081,14 @@ def wait_for_unread(paths, project, session, *, timeout=32390, interval=2,
         if signature != unavailable:
             _notify_hook_trace(trace, phase, **fields)
         unavailable = signature
+    observation = observation_path = None
     try:
         if holder:
             _notify_hook_trace(trace, "lock_acquired")
+            if timeout > 0:
+                observation_path = paths.claude_listener_file(project, session)
+                observation = _listener_record(project, session, channel)
+                _save_listener_observation(observation_path, observation)
         _notify_hook_trace(trace, "waiting", channel=channel, after=after, timeout=timeout)
         while True:
             try:
@@ -1006,6 +1113,9 @@ def wait_for_unread(paths, project, session, *, timeout=32390, interval=2,
                     retained = (current is not None
                         or owned_channel(paths, "claude", project, session) is not None
                         or launch_wait is not None and launch_wait())
+                if observation is not None and current is not None and current != observation["channel"]:
+                    observation["channel"] = current
+                    _save_listener_observation(observation_path, observation)
                 if current is None:
                     if not retained:
                         return False
@@ -1062,6 +1172,8 @@ def wait_for_unread(paths, project, session, *, timeout=32390, interval=2,
             time.sleep(interval)
     finally:
         if holder:
+            if observation is not None:
+                _save_listener_observation(observation_path, observation, exiting=True)
             holder.close()
             _notify_hook_trace(trace, "lock_released")
 QueueResult = namedtuple("QueueResult", "queued attempted status")

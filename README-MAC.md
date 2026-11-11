@@ -1,9 +1,10 @@
-# ClaudeGPT - MÃI LÀ ANH EM cho macOS (4.0.0)
+# ClaudeGPT - MÃI LÀ ANH EM cho macOS (4.0.4)
 
-Windows và macOS dùng chung phiên bản 4.0.0 và một commit release. Bản này thêm
-Việc mới mở đúng phiên Claude/Codex Desktop, giao diện đọc/copy/zoom/drop tệp,
-và Thảo luận/review sâu mức 1/2/3/N cùng tiến độ/dừng tương đương trên Telegram.
-CLI phục vụ nội bộ; phiên người dùng nằm trong ứng dụng Desktop.
+Windows và macOS dùng chung phiên bản 4.0.4 và một commit release. Khi mở phiên
+Claude mới, TraoDoi dùng đường mở native q-only nếu Desktop hỗ trợ và cho phép.
+Phiên nhận phải xác nhận đúng thư mục, nội dung bootstrap và READY trước khi
+TraoDoi chuyển kết nối. Nếu thiếu quyền hoặc chưa rõ kết quả, kiểm đúng chat và
+trạng thái hiện tại trước khi yêu cầu thao tác mới.
 
 Tải gói Mac từ Release private `nguyenduytamgithub/traodoi` bằng trình duyệt
 hoặc `gh` đã đăng nhập có quyền repo; không cần tạo token mới. Kiểm SHA256 theo
@@ -11,7 +12,7 @@ SHA256SUMS của cùng Release rồi giải nén và chạy INSTALL-MAC.command.
 không cập nhật runtime đã cài. Không reset/pull đè checkout hoặc dữ liệu cũ.
 
 Gói ứng viên được tạo bằng `python build_mac.py --repo <checkout-sạch>
---commit <SHA-đầy-đủ> --output <thư-mục-mới>`. Gói chứa build-manifest.json với
+--commit <SHA-đầy-đủ> --version 4.0.4 --output <thư-mục-mới>`. Gói chứa build-manifest.json với
 version/source_sha/platform/architecture/build_id và hash mọi tệp, gồm toàn bộ
 TkDND đã ghim. Bộ cài xác minh gói trước khi ghi cấu hình, giữ định danh này trong
 `~/Library/Application Support/TraoDoi/app/install-manifest.json`. Đối chiếu
@@ -37,7 +38,8 @@ toàn bộ vào nội dung hiển thị của Codex.
   `/Library/Frameworks/Python.framework/Versions/3.14/bin/python3`.
   Python 3.9 của hệ thống và Python Homebrew (thiếu `_tkinter`) không dùng được.
 - Claude.app (Claude Code) và ChatGPT.app (Codex) đã cài và đăng nhập. Codex CLI
-  được tìm thấy trong `ChatGPT.app/Contents/Resources/codex-cli/bin/codex`.
+  được tìm thấy trong `ChatGPT.app/Contents/Resources/codex-cli/bin/codex`. Khi CLI
+  không hỗ trợ `queue --resume`, mở đúng chat Codex để app nạp phiên trước khi nhận tin.
 
 ## Cài và cập nhật
 

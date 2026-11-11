@@ -3,7 +3,7 @@
 TraoDoi là kênh trao đổi cục bộ giữa Claude Code và Codex, cài vào tài khoản
 Windows hiện tại. Bản Setup không cần Python, Git, GitHub, `pip` hay mạng lúc cài.
 
-**Phiên bản mã nguồn: 4.0.1 cho Windows (bản vá tự đọc tin của Claude/Codex); macOS vẫn 4.0.0 — 4.0.0 có: Việc mới mở phiên Claude/Codex Desktop; giao diện đọc, copy, cỡ chữ và kéo thả tệp mới; Thảo luận và CHỐT có mức rà thường (1)/2/3/N.**
+**Phiên bản mã nguồn 4.0.4 dùng chung cho Windows x64 và macOS arm64.** Xem bản đang chạy, mã build và commit nguồn ở nút **GIỚI THIỆU**.
 Nhánh `codex/telegram-v2` thêm Telegram làm giao diện thứ hai; desktop và Telegram
 dùng chung lịch sử, CHỐT và review. Cấu hình tại nút **TELEGRAM**, nhập token cục bộ,
 ghép đúng tài khoản và chỉ bật các dự án bạn cho phép. Máy và cửa sổ dự án phải đang chạy.
@@ -69,13 +69,17 @@ nội dung giao thức của EXE nằm trên stderr. Không bỏ luồng này b�
 hoặc `2>$null`. Rỗng cũng có thể đúng khi hết nợ hoặc không có phiên phù hợp.
 Xem [bằng chứng và cách xử lý join rỗng](docs/diagnostics/2026-09-12-empty-join.md).
 
+Nếu Codex chưa nạp chat, mở đúng chat Desktop để nhận tin đang chờ. Lệnh xếp
+tin thành công chỉ xác nhận đã xếp tin. TraoDoi cập nhật trạng thái đã đọc khi
+phiên thực sự đọc tin.
+
 ## Lấy bản cài cho máy khác
 
-Từ 3.2.8, Windows và macOS dùng chung số phiên bản và source commit; riêng 4.0.1 là bản vá chỉ cho Windows, gói macOS lấy ở Release `v4.0.0`. Bộ cài phát
+Bộ cài 4.0.4 của Windows và macOS dùng chung commit nguồn. Bộ cài phát
 hành trong mục **Releases** của chính repository private `nguyenduytamgithub/traodoi`;
 mỗi bản có tag `vX.Y.Z` trỏ đúng commit trên `main`. Một Release gồm
 `TraoDoi-Setup.exe` (Windows 10/11 x64), gói `TraoDoi-<phiên bản>-macOS-arm64-<commit>.zip`,
-`SHA256SUMS.txt` và manifest của từng nền tảng (từ 4.0.0: phiên bản, commit nguồn,
+`SHA256SUMS` và manifest của từng nền tảng (phiên bản, commit nguồn,
 nền tảng, kiến trúc, mã build và hash từng tệp). Bản mới nhất:
 <https://github.com/nguyenduytamgithub/traodoi/releases/latest>.
 
@@ -83,7 +87,7 @@ Repository là private nên cần tài khoản GitHub đã được chủ dự �
 một trong hai cách:
 
 - **Trình duyệt:** đăng nhập GitHub bằng tài khoản có quyền, mở trang Releases ở
-  trên, tải tệp cài của máy mình cùng `SHA256SUMS.txt`. Chưa đăng nhập hoặc chưa có
+  trên, tải tệp cài của máy mình cùng `SHA256SUMS`. Chưa đăng nhập hoặc chưa có
   quyền thì GitHub báo 404: xin chủ dự án cấp quyền, không đổi repository sang public.
 - **GitHub CLI (`gh`):** nếu `gh auth status` đã báo đăng nhập tài khoản có quyền thì
   dùng luôn, không phải tạo thêm token. Nếu chưa, chạy `gh auth login`, chọn
@@ -91,8 +95,8 @@ một trong hai cách:
 
 ```powershell
 gh auth status
-$dir = Join-Path $env:USERPROFILE 'Downloads\TraoDoi-4.0.1'
-gh release download v4.0.1 -R nguyenduytamgithub/traodoi -p TraoDoi-Setup.exe -p SHA256SUMS.txt -D $dir
+$dir = Join-Path $env:USERPROFILE 'Downloads\TraoDoi-4.0.4'
+gh release download v4.0.4 -R nguyenduytamgithub/traodoi -p TraoDoi-Setup.exe -p SHA256SUMS -D $dir
 ```
 
 Không chép token, mật khẩu hay mã ghép Telegram vào tài liệu, lệnh chia sẻ hoặc tin nhắn.
@@ -100,7 +104,7 @@ Không chép token, mật khẩu hay mã ghép Telegram vào tài liệu, lệnh
 Kiểm SHA256 trước khi cài. Windows, PowerShell trong thư mục đã tải:
 
 ```powershell
-$want = (Select-String -Path SHA256SUMS.txt -Pattern 'TraoDoi-Setup\.exe$').Line.Split(' ')[0]
+$want = (Select-String -Path SHA256SUMS -Pattern 'TraoDoi-Setup\.exe$').Line.Split(' ')[0]
 $got = (Get-FileHash .\TraoDoi-Setup.exe -Algorithm SHA256).Hash
 if ($got -ieq $want) { 'SHA256 khớp' } else { throw "SHA256 KHÔNG khớp: $got" }
 ```
@@ -108,7 +112,7 @@ if ($got -ieq $want) { 'SHA256 khớp' } else { throw "SHA256 KHÔNG khớp: $go
 macOS, Terminal trong thư mục đã tải (phải in `OK`):
 
 ```sh
-grep 'macOS' SHA256SUMS.txt | shasum -a 256 -c -
+grep 'macOS.*\.zip$' SHA256SUMS | shasum -a 256 -c -
 ```
 
 Hash không khớp thì xóa tệp vừa tải và tải lại; không cài tệp đó. Khớp rồi mới

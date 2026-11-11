@@ -77,6 +77,21 @@ class LaunchDispatchTests(unittest.TestCase):
         self.assertEqual('preparing', self.owner.execute(self.req, confirmation=self.req['confirmation'])['status'])
         return self.manager.read(self.project)
 
+    def test_session_start_observes_launch_without_claim_or_notification(self):
+        record = self.stage()
+        write_mapping_atomic(self.paths.home / 'cursors' / 'claude.json', {'old-work': 1})
+        file = self.manager.request_file(self.project, record['request_id'])
+        before = file.read_bytes()
+        payload = dict(hook_event_name='SessionStart', cwd=str(self.project),
+                       session_id='old-claude', source='resume')
+        output = io.StringIO()
+        with patch.object(core.sys, 'stdin', io.StringIO(json.dumps(payload))), redirect_stdout(output):
+            result = core.cmd_hook(argparse.Namespace(timeout=60, listen=False))
+        self.assertEqual(0, result)
+        context = json.loads(output.getvalue())['hookSpecificOutput']['additionalContext']
+        self.assertIn('TRAODOI_JOIN_COMMAND=', context)
+        self.assertEqual(before, file.read_bytes())
+
     def claim(self, agent='codex'):
         offer = self.dispatch.offer(self.project, agent, 'old-'+agent)
         return self.dispatch.claim(self.project, offer['request_id'], agent,
@@ -178,6 +193,26 @@ class LaunchDispatchTests(unittest.TestCase):
         self.assertEqual(identity, json.loads(fields['TRAODOI_DESKTOP_LAUNCH_CLAIMED']))
         self.assertIn('TRAODOI_DESKTOP_CARD_JSON', fields)
         self.assertEqual('', core._desktop_launch_offer(args, self.project))
+
+    def test_mac_claude_claim_uses_q_only_without_windows_start_card(self):
+        self.stage()
+        args = argparse.Namespace(agent='claude', session='old-claude', project=self.project)
+        with patch.object(core, '_mac_claude_launch', return_value=True, create=True):
+            offer = core._desktop_launch_offer(args, self.project)
+            self.assertIn('q-only', offer)
+            self.assertNotIn('own_initiative', offer)
+            identity = json.loads(next(line.split('=', 1)[1] for line in offer.splitlines()
+                                       if line.startswith('TRAODOI_DESKTOP_LAUNCH_OFFER=')))
+            args.cmd = 'desktop-claim'
+            args.request_id, args.attempt_id = identity['request_id'], identity['attempt_id']
+            with redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(0, core.cmd_desktop_launch(args))
+        self.assertIn('claude://code/new?q=', out.getvalue())
+        self.assertIn('TRAODOI_DESKTOP_FINISH_COMMAND=', out.getvalue())
+        self.assertNotIn('TRAODOI_DESKTOP_CARD_JSON=', out.getvalue())
+        state = read_mapping(self.paths.app_file(self.project))
+        self.assertEqual('old-claude', state['claude_session'])
+        self.assertEqual('old-work', state['channel'])
 
     def test_only_confirmed_selected_primary_gets_a_single_claim(self):
         self.assertIsNone(self.dispatch.offer(self.project, 'codex', 'old-codex'))

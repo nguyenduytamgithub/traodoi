@@ -1,5 +1,10 @@
 # Thay đổi phiên bản
 
+## 4.0.4 — 2026-11-11 (Windows và macOS)
+
+- Claude kiểm tin chờ khi mở lại đúng phiên. Giao diện hiển thị trạng thái listener riêng với biên nhận đọc.
+- macOS dùng đường Claude Desktop q-only trong môi trường hỗ trợ. Gói Mac đối chiếu phiên bản mong đợi và giữ đủ tệp theo đúng commit nguồn.
+
 ## 4.0.3 — 2026-11-10 (Windows)
 
 - Bản vá chỉ cho Windows (máy chính). Gói macOS vẫn là 4.0.0; máy phụ 1 vẫn 4.0.1. Theo CHỐT #18 (SPEC máy chính 4.0.3 V3, `04302dba…`).

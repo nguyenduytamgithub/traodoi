@@ -146,25 +146,32 @@ class LaunchDispatcher:
             raise InvalidStateError('Biên nhận gửi Desktop không khớp lượt đang mở.')
         return value
 
-    def offer(self, project, agent, parent_session):
-        if agent not in ('claude','codex'):
+    def _offer(self, project, agent, parent_session, *, check_owner):
+        if agent not in ('claude', 'codex'):
             return None
+        record = self.manager._read(project)
+        if (not record or record.get('purpose', 'new') != self.purpose
+                or record['status'] not in ('pending', 'failed', 'uncertain')):
+            return None
+        try:
+            self.manager._check_snapshot(project, record)
+            self._request(record, check=check_owner)
+        except ValueError:
+            return None
+        item = record['agents'].get(agent)
+        if (not item or item['status'] != 'pending' or not parent_session
+                or record['previous'][agent + '_session'] != parent_session
+                or self._dispatch(record, agent, item) is not None):
+            return None
+        return self._identity(record, agent, item['attempt_id'])
+
+    def offer(self, project, agent, parent_session):
         with _project_state_transaction(self.paths, project):
-            record = self.manager._read(project)
-            if (not record or record.get('purpose','new')!=self.purpose
-                    or record['status'] not in ('pending','failed','uncertain')):
-                return None
-            try:
-                self.manager._check_snapshot(project, record)
-                self._request(record)
-            except ValueError:
-                return None
-            item = record['agents'].get(agent)
-            if (not item or item['status'] != 'pending' or not parent_session
-                    or record['previous'][agent+'_session'] != parent_session
-                    or self._dispatch(record, agent, item) is not None):
-                return None
-            return self._identity(record, agent, item['attempt_id'])
+            return self._offer(project, agent, parent_session, check_owner=True)
+
+    def peek_offer(self, project, agent, parent_session):
+        """Inspect pending scope without the project lock or attachment checks."""
+        return self._offer(project, agent, parent_session, check_owner=False)
 
     def claude_child_wait(self, project, session, *, token=None):
         """Read-only permission to retain Stop's listener, never to bind or act.

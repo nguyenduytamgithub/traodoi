@@ -6,6 +6,8 @@ Build before installed acceptance; publish the exact tested bytes only after acc
 import argparse,ast,hashlib,io,json,re,subprocess,zipfile
 from pathlib import Path,PurePosixPath
 
+from traodoi_version import version_tuple
+
 def _git(repo,*args):
     return subprocess.check_output(['git','-c','core.autocrlf=false',*args],cwd=repo,stderr=subprocess.PIPE)
 
@@ -14,14 +16,16 @@ def _value(source,name):
     return next(node.value for node in tree.body if isinstance(node,ast.Assign)
         and any(isinstance(target,ast.Name) and target.id==name for target in node.targets))
 
-def build_package(repo,commit,output):
+def build_package(repo,commit,output,*,expected_version):
     repo=Path(repo).resolve();output=Path(output).resolve()
     if not re.fullmatch(r'[0-9a-f]{40}',commit):raise ValueError('Full source SHA required')
     if _git(repo,'rev-parse','HEAD').decode().strip()!=commit or _git(repo,'status','--porcelain').strip():
         raise ValueError('Expected one clean checkout at the requested source SHA')
     def blob(name):return _git(repo,'show',commit+':'+name)
     version=ast.literal_eval(_value(blob('traodoi_version.py'),'VERSION'))
-    if version!='4.0.0':raise ValueError('This package requires VERSION4.0.0; never relabel3.2.8')
+    version_tuple(expected_version)
+    if version != expected_version:
+        raise ValueError(f'Source VERSION {version} does not match expected release {expected_version}')
     pins=ast.literal_eval(_value(blob('traodoi_drop.py'),'PINNED_SHA256'))
     runtime_node=_value(blob('install.py'),'RUNTIME_FILES');runtime=[]
     if not isinstance(runtime_node,ast.Tuple):raise ValueError('Unsupported runtime inventory')
@@ -44,10 +48,11 @@ def build_package(repo,commit,output):
     mode=_git(repo,'ls-tree',commit,'--','INSTALL-MAC.command').decode().split()[0]
     if mode!='100755' or b'\r\n' in data['INSTALL-MAC.command']:
         raise ValueError('Mac installer must retain executable mode and LF')
-    target=output/f'TraoDoi-4.0.0-macOS-arm64-{commit[:7]}.zip'
-    receipt_path=output/f'TraoDoi-4.0.0-macOS-arm64-{commit[:7]}.json'
+    package_name = f'TraoDoi-{version}-macOS-arm64'
+    target=output/f'{package_name}-{commit[:7]}.zip'
+    receipt_path=output/f'{package_name}-{commit[:7]}.json'
     if target.exists() or receipt_path.exists():raise FileExistsError('Preserve existing package/receipt')
-    prefix='TraoDoi-4.0.0-macOS-arm64/'
+    prefix=package_name+'/'
     archive=io.BytesIO(_git(repo,'archive','--format=zip','--prefix='+prefix,commit,'--',*paths))
     manifest=dict(schema=1,product='TraoDoi',version=version,source_sha=commit,platform='macos',
         architecture='arm64',build_id=commit[:12]+'-macos-arm64-source',package_type='source-installer',
@@ -83,4 +88,6 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--repo',type=Path,required=True);parser.add_argument('--commit',required=True)
     parser.add_argument('--output',type=Path,required=True)
-    args=parser.parse_args();print(json.dumps(build_package(args.repo,args.commit,args.output),ensure_ascii=False))
+    parser.add_argument('--version',required=True,help='Expected VERSION of the approved release')
+    args=parser.parse_args()
+    print(json.dumps(build_package(args.repo,args.commit,args.output,expected_version=args.version),ensure_ascii=False))
