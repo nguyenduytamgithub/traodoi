@@ -59,7 +59,8 @@ def _claude_card_input(row, content, bootstrap_text):
     The notes path is checked for shape only; it is never read or used as identity.
     """
     local = os.environ.get('LOCALAPPDATA', '')
-    if (row.get('promptSource') != 'sdk' or row.get('turnOrigin') != 'sdk' or not isinstance(content, str)
+    if (row.get('promptSource') != 'sdk' or row.get('turnOrigin') not in ('sdk', 'host_synthetic')
+            or not isinstance(content, str)
             or not local or not os.path.isabs(local) or local.startswith('\\\\')):
         return False
     # 4.16336 SDK adds this exact status roster when linked siblings exist.
@@ -73,6 +74,19 @@ def _claude_card_input(row, content, bootstrap_text):
     head = ('Background (from the session that started this one):\n' + CLAUDE_CARD_BACKGROUND
             + '\n\nTask:\n' + task + _CARD_NOTES + local.rstrip('\\') + '\\Claude-Data\\')
     return content.startswith(head) and _CARD_NOTES_DIR.fullmatch(content[len(head):]) is not None
+
+
+def _claude_skill_companion(row, content, pending_skill_uses):
+    """Match the host's text companion for one previously observed Skill call."""
+    tool_id = row.get('sourceToolUseID')
+    if (row.get('isMeta') is not True or not isinstance(tool_id, str)
+            or tool_id not in pending_skill_uses or not isinstance(content, list)
+            or len(content) != 1 or not isinstance(content[0], dict)):
+        return False
+    block = content[0]
+    text = block.get('text')
+    return (block.get('type') == 'text' and isinstance(text, str)
+            and text.startswith('Base directory for this skill: '))
 
 
 def _check_software_input(value):
@@ -116,6 +130,8 @@ def verify_claude_desktop_context(project, session, *, bootstrap_text,
         if not rows or any(not isinstance(row, dict) for row in rows):
             raise ValueError('Transcript native không hợp lệ.')
         born, tools, notified = None, set(), False
+        card_bootstrap = False
+        pending_skill_uses = set()
         for row in rows:
             if (row.get('isSidechain') or row.get('isCompactSummary')
                     or any(row.get(key) for key in ('forkedFromSessionId', 'forked_from_id', 'sourceSessionId'))
@@ -133,8 +149,9 @@ def verify_claude_desktop_context(project, session, *, bootstrap_text,
                     raise ValueError('Envelope user native không hợp lệ.')
                 content = message.get('content')
                 if born is None:
-                    if ((claude_desktop_input_text(content)!=bootstrap_text
-                                and not _claude_card_input(row, content, bootstrap_text))
+                    exact_input = claude_desktop_input_text(content) == bootstrap_text
+                    card_bootstrap = not exact_input and _claude_card_input(row, content, bootstrap_text)
+                    if (not (exact_input or card_bootstrap)
                             or row.get('sessionId') != session
                             or row.get('entrypoint') != 'claude-desktop'
                             or row.get('clientPlatform') != 'desktop_app'
@@ -148,6 +165,8 @@ def verify_claude_desktop_context(project, session, *, bootstrap_text,
                         raise ValueError('Bootstrap nằm ngoài thời hạn mở phiên.')
                 elif not notified and _claude_stop_input(row,content,software_input):
                     notified=True
+                elif card_bootstrap and _claude_skill_companion(row, content, pending_skill_uses):
+                    pending_skill_uses.remove(row['sourceToolUseID'])
                 elif (not isinstance(content, list) or not content
                         or any(not isinstance(item, dict) or item.get('type') != 'tool_result'
                                or item.get('tool_use_id') not in tools for item in content)):
@@ -162,7 +181,10 @@ def verify_claude_desktop_context(project, session, *, bootstrap_text,
                 if isinstance(content, list):
                     for item in content:
                         if isinstance(item, dict) and item.get('type') == 'tool_use' and isinstance(item.get('id'), str):
-                            tools.add(item['id'])
+                            tool_id = item['id']
+                            if card_bootstrap and item.get('name') == 'Skill' and tool_id not in tools:
+                                pending_skill_uses.add(tool_id)
+                            tools.add(tool_id)
             elif born is None:
                 attachment = row.get('attachment')
                 hook = (kind == 'attachment' and isinstance(attachment, dict)
