@@ -38,8 +38,8 @@ toàn bộ vào nội dung hiển thị của Codex.
   `/Library/Frameworks/Python.framework/Versions/3.14/bin/python3`.
   Python 3.9 của hệ thống và Python Homebrew (thiếu `_tkinter`) không dùng được.
 - Claude.app (Claude Code) và ChatGPT.app (Codex) đã cài và đăng nhập. Codex CLI
-  được tìm thấy trong `ChatGPT.app/Contents/Resources/codex-cli/bin/codex`. Khi CLI
-  không hỗ trợ `queue --resume`, mở đúng chat Codex để app nạp phiên trước khi nhận tin.
+  được tìm thấy trong `ChatGPT.app/Contents/Resources/codex-cli/bin/codex`. TraoDoi 4.0.4
+  không dùng `queue --resume`. Nếu chat Codex chưa được nạp, mở đúng chat trước khi nhận tin.
 
 ## Cài và cập nhật
 
