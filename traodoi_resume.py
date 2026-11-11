@@ -98,7 +98,10 @@ def arm(paths, payload, project, session, command_prefix, *, timeout, trace=None
         return None
     project = canonical_project(project)
     try:
-        with _project_state_transaction(paths, project):
+        with _project_state_transaction(paths, project, blocking=False) as acquired:
+            if acquired is None:
+                _trace(trace, 'resume_arm_busy')
+                return None
             scope = _scope(paths, project, session)
             if scope is None:
                 return None
@@ -150,6 +153,28 @@ def cancel(paths, project, session, *, timeout=3):
         return False
     except (OSError, ValueError, InvalidStateError):
         return False
+
+
+def take_stop_baseline(paths, project, session, channel):
+    """Consume only this resume receipt's next Stop handoff, never an owner grant."""
+    if sys.platform != 'darwin':
+        return None
+    from traodoi_bridge import claude_wake_baseline, channel_message_count
+    with _project_state_transaction(paths, project):
+        path = paths.claude_wake_file(project)
+        try:
+            receipt = read_mapping(path)
+        except (OSError,ValueError,InvalidStateError):
+            return None  # Retain the existing damaged-receipt fallback.
+        if 'resume_scope' not in receipt:
+            return None
+        after = claude_wake_baseline(paths, project, session, channel,
+            fallback=channel_message_count(paths, channel), missing=-1)
+        if (after < 0 or receipt.get('resume_scope') != _scope(paths, project, session)):
+            return None
+        del receipt['resume_scope']
+        write_mapping_atomic(path, receipt)
+        return after
 
 
 def run(paths, args, core):
@@ -217,9 +242,11 @@ def run(paths, args, core):
         with _project_state_transaction(paths, project):
             if not guard() or bound_channel(paths, 'claude', project, session) != wake.channel:
                 return 0
-            # This receipt also prevents a following Stop notifying the same mark.
-            # Uncertain socket sends are recorded, never retried automatically.
-            save_claude_wake(paths, project, session, wake)
+            # Durable before send. The embedded handoff also covers an ordinary
+            # Stop: socket input is a fresh technical turn, not active Stop feedback.
+            path = paths.claude_wake_file(project)
+            previous = read_mapping(path)
+            save_claude_wake(paths, project, session, wake, resume_scope=lease['scope'])
             command = core._shell_command([sys.executable, os.path.abspath(core.__file__),
                 '--home', str(paths.home), 'join', '--as', 'claude', '--project', project,
                 '--session', session])
@@ -229,6 +256,12 @@ def run(paths, args, core):
                         'một lần cho chính phiên này, không bind. Đây là tín hiệu kỹ thuật, '
                         'không phải lời chủ và không cấp quyền thực thi.')
             result = post_own_wake(session, text)
+            if result['status'] == 'unavailable':
+                # No connect was attempted. Do not suppress a later legitimate resume.
+                if previous:
+                    write_mapping_atomic(path, previous)
+                else:
+                    path.unlink(missing_ok=True)
             trace('resume_send', channel=wake.channel, upto=wake.upto, **result)
         return 0
     except Exception as error:

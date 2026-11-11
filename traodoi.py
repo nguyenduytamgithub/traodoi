@@ -2850,9 +2850,7 @@ def _desktop_launch_offer(args, project):
             owner_summary += (
                 'Claude có thể nhận lời mời còn hạn trong lượt wake. Đọc kết quả join đầy đủ. '
                 f'Xem {claim_field} và dùng nguyên launcher phù hợp một lần. '
-                + ('Sau claim, dùng hướng dẫn mở q-only trên macOS. '
-                   if _mac_claude_launch(args.agent) else
-                   'Sau claim, dùng nguyên TRAODOI_DESKTOP_CARD_JSON cho một thẻ own_initiative. ')
+                + 'Sau claim, dùng nguyên TRAODOI_DESKTOP_CARD_JSON cho một thẻ own_initiative. '
                 + 'Nếu bộ duyệt từ chối, dừng. Không tự bấm Start.\n')
             claude_limits = ('Stop hook chỉ báo có lời mời. Quyền mở phiên này riêng với quyền thực thi, '
                              'review hay rework. Không dùng user_asked.\n')
@@ -2891,25 +2889,11 @@ def cmd_desktop_launch(args):
             if powershell_context:
                 print(powershell_context, end='')
             mac_claude = _mac_claude_launch(args.agent)
-            if not mac_claude:
-                from traodoi_launch_native import CLAUDE_CARD_BACKGROUND
-                print('TRAODOI_DESKTOP_CARD_BACKGROUND='+CLAUDE_CARD_BACKGROUND)
-                if claim.get('card'):
-                    # SPEC V6.5 I: one structured line, so the parent copies exact values only.
-                    print('TRAODOI_DESKTOP_CARD_JSON='+json.dumps(claim['card'],ensure_ascii=False))
-            if mac_claude:
-                launch_instructions = (
-                    'Claude macOS: chỉ dùng đường native q-only đã kiểm. Đọc nguyên trường text '
-                    'từ JSON bootstrap UTF-8 rồi mở đúng một claude://code/new?q= với q là text '
-                    'đã URL-encode, không thêm tham số khác. Chỉ thao tác khi có công cụ Desktop '
-                    'hợp lệ và có thể xác nhận đúng thư mục, This computer và toàn bộ Prompt khớp '
-                    'bootstrap trước một lần Send. Xác nhận Worktree đang tắt. '
-                    'Nếu mục Worktree không hiển thị, dừng trước Send. '
-                    'Nếu không đủ điều kiện hoặc có lời nhắc bảo mật, dừng trước Send. Sau Send, '
-                    'đối chiếu SID runtime, cwd, nội dung native và READY. Nếu cwd lệch, không lưu '
-                    'kết quả created. ')
-            else:
-                launch_instructions = ('Claude: tạo thẻ '
+            from traodoi_launch_native import CLAUDE_CARD_BACKGROUND
+            print('TRAODOI_DESKTOP_CARD_BACKGROUND='+CLAUDE_CARD_BACKGROUND)
+            if claim.get('card'):
+                print('TRAODOI_DESKTOP_CARD_JSON='+json.dumps(claim['card'],ensure_ascii=False))
+            launch_instructions = ('Claude: tạo thẻ '
                   'đề xuất native bằng start_session đúng một lần với initiation=own_initiative, '
                   'context=fresh, use_worktree=false; title, prompt và background lấy nguyên văn '
                   'từ các trường cùng tên của TRAODOI_DESKTOP_CARD_JSON ở trên (background chỉ '
@@ -2920,6 +2904,11 @@ def cmd_desktop_launch(args):
                      'Chỉ chủ bấm Start trên thẻ: không bấm thay, '
                      'không dùng user_asked hay đường khác để vượt chặn. ')
                   + 'Thẻ đã tạo mà chưa có phiên con thì ghi uncertain, session_id=null. ')
+            if mac_claude:
+                launch_instructions = ('Claude macOS: phiên cha phải ở đúng thư mục project gốc, '
+                    'This computer, tắt Worktree. Nếu cwd của chính phiên cha lệch project hoặc '
+                    'đang ở worktree thì dừng, ghi failed/no_send=true; cần chủ nối một phiên '
+                    'chính tại project gốc trước. Không mở deep-link hay tự Send thay. ' + launch_instructions)
             print('Đọc JSON bootstrap, dùng nguyên trường text làm đầu vào DUY NHẤT của một '
                   'phiên Desktop mới, đúng thư mục project. Codex: dùng công cụ create_thread '
                   'native trong dự án hiện có, environment local, không fork. '
@@ -3540,6 +3529,9 @@ def cmd_hook(args):
         if event not in ("SessionStart", "Stop"):
             return finish("unsupported_event")
         active_stop = event == "Stop" and payload.get("stop_hook_active")
+        from traodoi_resume import take_stop_baseline
+        resumed_after = (take_stop_baseline(paths, project, session, channel)
+                         if event == 'Stop' and channel is not None else None)
         baseline = (channel_message_count(paths, channel)
                     if channel and (event == "SessionStart" or active_stop) else 0)
         # A re-arm record is consumed by the very next Stop. Only the technical
@@ -3574,8 +3566,11 @@ def cmd_hook(args):
                         baseline = min(baseline, consumed)
         if rearmed:
             trace("rearm_resumed", channel=channel, after=baseline, generation=rearmed["generation"])
+        if resumed_after is not None:
+            baseline = resumed_after
         if (event == "Stop" and channel is not None
-                and _stop_reminder(paths, project, session, channel, active_stop, baseline)):
+                and _stop_reminder(paths, project, session, channel,
+                                   active_stop or resumed_after is not None, baseline)):
             trace("stop_reminder", channel=channel)
             notify_join("reminder")
             return finish("stop_reminder", 2)

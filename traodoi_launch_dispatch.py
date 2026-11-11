@@ -27,7 +27,7 @@ class LaunchAutoStartChoice:
     def __init__(self,parent,mode_var,*,after=None):
         import sys
         import tkinter as tk
-        self.windows=sys.platform=='win32'
+        self.windows=sys.platform in ('win32', 'darwin')
         self.mode_var,self.after=mode_var,after
         self.auto=tk.BooleanVar(value=True)
         self.box=tk.Checkbutton(parent,text='Tự Start',variable=self.auto)

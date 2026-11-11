@@ -194,25 +194,23 @@ class LaunchDispatchTests(unittest.TestCase):
         self.assertIn('TRAODOI_DESKTOP_CARD_JSON', fields)
         self.assertEqual('', core._desktop_launch_offer(args, self.project))
 
-    def test_mac_claude_claim_uses_q_only_without_windows_start_card(self):
+    def test_mac_claude_claim_uses_exact_native_card_without_synthetic_send(self):
         self.stage()
         args = argparse.Namespace(agent='claude', session='old-claude', project=self.project)
         with patch.object(core, '_mac_claude_launch', return_value=True, create=True):
             offer = core._desktop_launch_offer(args, self.project)
-            self.assertIn('q-only', offer)
-            self.assertNotIn('own_initiative', offer)
+            self.assertIn('own_initiative', offer)
+            self.assertNotIn('q-only', offer)
             identity = json.loads(next(line.split('=', 1)[1] for line in offer.splitlines()
                                        if line.startswith('TRAODOI_DESKTOP_LAUNCH_OFFER=')))
             args.cmd = 'desktop-claim'
             args.request_id, args.attempt_id = identity['request_id'], identity['attempt_id']
             with redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(0, core.cmd_desktop_launch(args))
-        self.assertIn('claude://code/new?q=', out.getvalue())
-        self.assertIn('Worktree đang tắt', out.getvalue())
-        self.assertIn('Nếu mục Worktree không hiển thị, dừng trước Send.', out.getvalue())
-        self.assertIn('Nếu cwd lệch, không lưu kết quả', out.getvalue())
+        self.assertNotIn('claude://code/new?q=', out.getvalue())
+        self.assertIn('thư mục project gốc', out.getvalue())
         self.assertIn('TRAODOI_DESKTOP_FINISH_COMMAND=', out.getvalue())
-        self.assertNotIn('TRAODOI_DESKTOP_CARD_JSON=', out.getvalue())
+        self.assertIn('TRAODOI_DESKTOP_CARD_JSON=', out.getvalue())
         state = read_mapping(self.paths.app_file(self.project))
         self.assertEqual('old-claude', state['claude_session'])
         self.assertEqual('old-work', state['channel'])

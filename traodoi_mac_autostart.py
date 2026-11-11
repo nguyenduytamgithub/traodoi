@@ -1,0 +1,602 @@
+"""Owner-granted macOS card adapter. No keyboard, typing or permission bypass.
+
+The OS client is the Python.app process running TraoDoi. Claude's Computer use
+permission does not grant that client Accessibility access.
+"""
+import ctypes
+import base64
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+
+from traodoi_bridge import read_mapping
+
+
+_LOCAL_ID = re.compile(r'local_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
+
+
+def _folder(value):
+    if not isinstance(value, str) or not value or not Path(value).is_absolute():
+        return None
+    return str(Path(value).resolve())
+
+
+def parent_context(session, project, *, data_root=None):
+    """Identify one current normal-folder parent, without changing its metadata."""
+    project = _folder(str(project))
+    if not project or not isinstance(session, str) or not session:
+        return None
+    root = (Path(data_root) if data_root is not None else
+            Path.home() / 'Library/Application Support/Claude/claude-code-sessions')
+    try:
+        files = list(root.glob('*/*/local_*.json'))
+        if not files or len(files) > 4096:
+            return None
+        rows = []
+        for path in files:
+            if path.stat().st_size > 16*1024*1024:
+                return None
+            row = json.loads(path.read_text(encoding='utf-8'))
+            if not isinstance(row, dict):
+                return None
+            if row.get('isArchived') is not True:
+                rows.append(row)
+        parents = [row for row in rows if row.get('cliSessionId') == session]
+        if len(parents) != 1:
+            return None
+        parent = parents[0]
+        title, local_id = parent.get('title'), parent.get('sessionId')
+        if (parent.get('isArchived') is not False or not isinstance(title, str) or not title.strip()
+                or not isinstance(local_id, str) or not _LOCAL_ID.fullmatch(local_id)
+                or parent.get('worktreePath') or _folder(parent.get('cwd')) != project
+                or _folder(parent.get('originCwd', parent.get('cwd'))) != project
+                or sum(row.get('title') == title for row in rows) != 1):
+            return None
+        group = Path(project).name
+        for row in rows:
+            origin = _folder(row.get('originCwd') or row.get('cwd'))
+            if origin and Path(origin).name == group and origin != project:
+                group = None
+                break
+        return dict(title=title, local_id=local_id, group=group)
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def console_unlocked(data, uid):
+    """Require known-unlocked state; absence or ambiguity is never an idle grant.
+
+    IOConsoleLocked/IOConsoleUsers were observed on the installed macOS 26
+    IORegistry root. If the OS stops exposing this shape, fail closed.
+    """
+    if (not isinstance(data, dict) or data.get('IOConsoleLocked') is not False
+            or not isinstance(data.get('IOConsoleUsers'), list)):
+        return False
+    matches = [row for row in data['IOConsoleUsers'] if isinstance(row, dict)
+        and type(row.get('kCGSSessionUserIDKey')) is int and row['kCGSSessionUserIDKey'] == uid
+        and row.get('kCGSSessionOnConsoleKey') is True and row.get('kCGSessionLoginDoneKey') is True]
+    return len(matches) == 1
+
+
+_CG = None
+
+
+def idle_seconds():
+    """CoreGraphics combined-session input idle time; no input event is posted."""
+    global _CG
+    if sys.platform != 'darwin':
+        return None
+    try:
+        if _CG is None:
+            _CG = ctypes.CDLL('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics')
+            function = _CG.CGEventSourceSecondsSinceLastEventType
+            function.argtypes = [ctypes.c_int, ctypes.c_uint32]
+            function.restype = ctypes.c_double
+        # CGEventTypes.h: combined session=0; any input event=(uint32_t)~0.
+        value = float(_CG.CGEventSourceSecondsSinceLastEventType(0, 0xffffffff))
+        return value if math.isfinite(value) and value >= 0 else None
+    except (OSError, AttributeError, ValueError):
+        return None
+
+
+def _walk(node, parents=(), *, native_only=False):
+    yield node, parents
+    for child in node.get('children', []):
+        if native_only and child.get('role') == 'AXWebArea':
+            continue  # Embedded MCP/web content is never a native Start card.
+        yield from _walk(child, parents+(node,), native_only=native_only)
+
+
+def _view(root):
+    views = []
+    for node, _ in _walk(root):
+        if node.get('role') != 'AXWebArea':
+            continue
+        url = node.get('url') or ''
+        match = re.fullmatch(r'(?:https://)?claude\.ai/epitaxy/(local_[0-9a-f-]{36})', url)
+        if match and _LOCAL_ID.fullmatch(match[1]):
+            views.append((node, match[1], (node.get('name') or '').removesuffix(' - Claude Code')))
+    return views[0] if len(views) == 1 else None
+
+
+def _row(view, title):
+    found = []
+    pattern = re.compile(re.escape(title) + r'(?: (?:Running|Unread response|Done|Working))*'
+        r'(?: Started by (?:Claude|Codex) from .+)?')
+    for node, parents in _walk(view, native_only=True):
+        if not parents or node.get('role') != 'AXButton' or not pattern.fullmatch(node.get('name') or ''):
+            continue
+        siblings = parents[-1].get('children', [])
+        index = next((i for i, item in enumerate(siblings) if item is node), -1)
+        if 0 <= index < len(siblings)-1:
+            following = siblings[index+1]
+            controls = [item for item,_ in _walk(following,native_only=True)
+                        if item.get('role') in ('AXButton','AXPopUpButton')]
+            if len(controls) == 1 and controls[0].get('name') == 'More options for '+title:
+                found.append(node)
+    return found[0] if len(found) == 1 else None
+
+
+def _cards(view, title, api):
+    matches = []
+    roles = ('AXButton', 'AXPopUpButton')
+    for parent, _ in _walk(view, native_only=True):
+        if parent.get('role') != 'AXGroup':
+            continue
+        # One direct sibling envelope only. Never merge controls from separate
+        # nested panels, even when an unknown panel contains just one Start.
+        buttons = [item for item in parent.get('children', []) if item.get('role') in roles]
+        names = [item.get('name') for item in buttons]
+        if names == [title, 'Dismiss suggestion '+title, 'Options', 'Do it here', 'Start']:
+            if buttons[-1].get('enabled') is True:
+                matches.append(buttons[-1])
+    # The grouped Windows/desktop renderer can expose cards as flat siblings.
+    for group, _ in _walk(view, native_only=True):
+        if group.get('role') != 'AXGroup' or not re.fullmatch(r'\d+ suggested tasks', group.get('name') or ''):
+            continue
+        buttons = [item for item in group.get('children', []) if item.get('role') in roles]
+        for index, node in enumerate(buttons):
+            if node.get('name') != title:
+                continue
+            following = buttons[index+1:index+5]
+            names = [item.get('name') for item in following]
+            if names == ['Dismiss suggestion '+title, 'Options', 'Do it here', 'Start']:
+                start = following[names.index('Start')]
+                if start.get('enabled') is True:
+                    matches.append(start)
+    unique = []
+    for node in matches:
+        if not any(api.same(node['ref'], other['ref']) for other in unique):
+            unique.append(node)
+    return unique
+
+
+class _Abort(Exception):
+    def __init__(self, status, reason):
+        self.status, self.reason = status, reason
+
+
+def _console():
+    import plistlib
+    try:
+        result = subprocess.run(['/usr/sbin/ioreg', '-n', 'Root', '-d1', '-a'],
+            capture_output=True, timeout=3)
+        return result.returncode == 0 and console_unlocked(plistlib.loads(result.stdout), os.getuid())
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+
+def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time):
+    """One product-authorized native action; api is the external UI boundary.
+
+    The caller holds the project lock and validates the complete owner grant
+    and parent tool transcript. This child rechecks the frozen file fences and
+    the still-live controller before creating a durable intent.
+    """
+    out = dict(status='manual', reason='', navigated=False, group_expanded=False,
+        group_restored=None, view_restored=None, draft_kept=None, focus_restored=None,
+        foreground_restored=None, build=getattr(api, 'build', None))
+    mode = params.get('mode')
+    intent = Path(params['intent_file']) if params.get('intent_file') else None
+    written = False
+    last_idle = None
+    old_view = old_draft = old_focus = old_front = None
+    expanded_group = None
+
+    def guard():
+        nonlocal last_idle
+        if console() is not True or api.front_blocked() is not False:
+            raise _Abort('busy', 'console_or_modal_unavailable')
+        if mode == 'open':
+            return
+        value = idle()
+        if (type(value) not in (float, int) or not math.isfinite(value)
+                or value < params['min_idle'] or last_idle is not None and value+0.001 < last_idle):
+            raise _Abort('busy', 'user_input_or_idle_unknown')
+        last_idle = value
+
+    def fence():
+        if mode == 'open':
+            return
+        if intent.exists() and not written:
+            raise _Abort('uncertain', 'intent_already_exists')
+        if (type(params.get('deadline')) not in (int, float) or not math.isfinite(params['deadline'])
+                or clock() >= params['deadline']):
+            raise _Abort('manual', 'deadline')
+        if Path(params['ready_file']).exists():
+            raise _Abort('manual', 'ready_arrived')
+        app = read_mapping(params['app_file'])
+        controller = params.get('controller_pid')
+        if (type(controller) is not int or controller <= 0 or controller != os.getppid()
+                or app.get('pid') != controller):
+            raise _Abort('manual', 'controller_changed')
+        os.kill(controller, 0)
+        for key, value in params['app_expected'].items():
+            if app.get(key, 0 if key == 'binding_revision' else None) != value:
+                raise _Abort('manual', 'binding_changed')
+
+    def snapshot():
+        root = api.snapshot()
+        windows = [node for node, _ in _walk(root) if node.get('role') == 'AXWindow']
+        if len(windows) != 1 or windows[0].get('minimized') is not False:
+            raise _Abort('manual', 'window_unavailable')
+        for node, _ in _walk(root):
+            if (node.get('role') in ('AXSheet', 'AXDialog')
+                    or 'Dialog' in (node.get('subrole') or '')
+                    or node.get('modal') is True
+                    or node.get('role') in ('AXButton', 'AXPopUpButton') and node.get('name') in (
+                        'Trust workspace', 'Trust this workspace', 'Allow once', 'Allow', 'Grant access')):
+                raise _Abort('manual', 'security_or_modal_dialog')
+        view = _view(root)
+        if not view:
+            raise _Abort('manual', 'native_view_unknown')
+        return view
+
+    def draft(view):
+        fields = [node for node, _ in _walk(view, native_only=True)
+            if node.get('role') in ('AXTextArea', 'AXTextField') and node.get('name') == 'Prompt']
+        if len(fields) != 1:
+            return None
+        value = api.value(fields[0]['ref'])
+        return hashlib.sha256(value.rstrip('\r\n').encode()).hexdigest() if isinstance(value, str) else None
+
+    def press(node):
+        guard()
+        api.press(node['ref'])
+
+    def show_parent(view):
+        nonlocal expanded_group
+        parent = _row(view[0], params['parent_title'])
+        if parent is None and params.get('parent_group'):
+            group = params['parent_group']
+            buttons = [node for node, _ in _walk(view[0], native_only=True) if node.get('role') == 'AXButton']
+            headers = [node for node in buttons if node.get('name') == group and node.get('expanded') is False]
+            if len(headers) == 1 and sum(node.get('name') == 'New session in '+group for node in buttons) == 1:
+                fence()
+                expanded_group = group
+                press(headers[0])
+                out['group_expanded'] = True
+                view = snapshot()
+                parent = _row(view[0], params['parent_title'])
+        if parent is None:
+            raise _Abort('manual', 'parent_row_ambiguous')
+        fence()
+        out['navigated'] = True
+        press(parent)
+        until = time.monotonic()+2
+        while True:
+            view = snapshot()
+            if view[1] == params['parent_local_id']:
+                return view
+            guard()
+            if time.monotonic() >= until:
+                raise _Abort('manual', 'parent_not_shown')
+            time.sleep(0.1)
+
+    def restore():
+        if out['navigated'] and mode != 'open' and old_view:
+            view = snapshot()
+            back = _row(view[0], old_view[2])
+            if not back:
+                out['view_restored'] = out['draft_kept'] = False
+            else:
+                press(back)
+                view = snapshot()
+                out['view_restored'] = view[1] == old_view[1]
+                out['draft_kept'] = old_draft is not None and draft(view[0]) == old_draft
+        if expanded_group:
+            view = snapshot()
+            groups = [node for node, _ in _walk(view[0], native_only=True)
+                if node.get('role') == 'AXButton' and node.get('name') == expanded_group]
+            if len(groups) == 1 and groups[0].get('expanded') is True:
+                press(groups[0])
+                out['group_restored'] = any(node.get('name') == expanded_group and node.get('expanded') is False
+                    for node, _ in _walk(snapshot()[0], native_only=True))
+            else:
+                out['group_restored'] = False
+        if mode != 'open' and old_front is not None:
+            if old_focus is not None:
+                guard()
+                if not api.same(api.focus(), old_focus):
+                    api.restore_focus(old_focus)
+                out['focus_restored'] = api.same(api.focus(), old_focus)
+            guard()
+            if not api.same(api.front(), old_front):
+                api.restore_front(old_front)
+            out['foreground_restored'] = api.same(api.front(), old_front)
+
+    try:
+        if mode not in ('start', 'open') or not params.get('parent_title') or not _LOCAL_ID.fullmatch(params.get('parent_local_id') or ''):
+            raise _Abort('manual', 'parent_requires_normal_project_folder')
+        if mode == 'start':
+            ready = Path(params['ready_file'])
+            if (intent is None or not intent.is_absolute() or not ready.is_absolute()
+                    or intent.name != 'start-intent.json' or ready.name != 'ready.json'
+                    or intent.parent != ready.parent or params.get('min_idle') != 120):
+                raise _Abort('manual', 'invalid_request_paths')
+            fence()
+        if not api.trusted():
+            raise _Abort('manual', 'Cần cấp quyền Trợ năng cho Python đang chạy TraoDoi.')
+        guard()
+        old_front, old_focus = api.front(), api.focus()
+        view = snapshot()
+        old_view = view
+        if view[1] != params['parent_local_id']:
+            if mode != 'open' and (not params.get('allow_nav') or not _row(view[0], view[2])
+                    or old_front is None or old_focus is None):
+                raise _Abort('manual', 'safe_return_view_unknown')
+            old_draft = draft(view[0])
+            if mode != 'open' and old_draft is None:
+                raise _Abort('manual', 'draft_unreadable')
+            view = show_parent(view)
+        if mode == 'open':
+            guard()
+            api.activate()
+            out.update(status='opened', reason='')
+        else:
+            fence()
+            view = snapshot()
+            if view[1] != params['parent_local_id']:
+                raise _Abort('manual', 'parent_changed')
+            matches = _cards(view[0], params['card_title'], api)
+            if len(matches) != 1:
+                raise _Abort('manual', 'native_card_not_unique')
+            guard()
+            fence()
+            record = dict(at=clock(), card_title=params['card_title'], request_id=params['request_id'],
+                attempt_id=params['attempt_id'], build=out['build'], navigated=out['navigated'])
+            with intent.open('x', encoding='utf-8') as stream:
+                json.dump(record, stream, ensure_ascii=False)
+                stream.flush()
+                os.fsync(stream.fileno())
+            written = True
+            # Input, READY or binding may change even during the intent fsync.
+            guard()
+            fence()
+            press(matches[0])
+            out.update(status='invoked', reason='')
+    except _Abort as error:
+        out.update(status='uncertain' if written else error.status, reason=error.reason)
+    except Exception as error:
+        out.update(status='uncertain' if intent is not None and intent.exists() else 'manual',
+                   reason=type(error).__name__)
+    finally:
+        try:
+            if out['navigated'] or expanded_group or written:
+                restore()
+        except _Abort as error:
+            out.update(status='uncertain' if written else 'manual', reason=error.reason)
+        except Exception as error:
+            out.update(status='uncertain' if written else 'manual', reason=type(error).__name__)
+    return out
+
+
+class _Api:
+    """Small read/AXPress client. Never prompts for Accessibility permission."""
+    def __init__(self):
+        if sys.platform != 'darwin':
+            raise OSError('macOS required')
+        self.cf = ctypes.CDLL('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation')
+        self.ax = ctypes.CDLL('/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices')
+        p, i, l = ctypes.c_void_p, ctypes.c_int, ctypes.c_long
+        self.owned, self.strings = [], {}
+        def signature(lib, name, args, result):
+            fn = getattr(lib, name)
+            fn.argtypes, fn.restype = args, result
+        for name, args, result in (
+            ('CFStringCreateWithBytes', [p,p,l,ctypes.c_uint32,ctypes.c_bool],p),
+            ('CFStringGetLength',[p],l), ('CFStringGetCString',[p,p,l,ctypes.c_uint32],ctypes.c_bool),
+            ('CFGetTypeID',[p],ctypes.c_ulong), ('CFArrayGetCount',[p],l),
+            ('CFArrayGetValueAtIndex',[p,l],p), ('CFBooleanGetValue',[p],ctypes.c_bool),
+            ('CFURLGetString',[p],p), ('CFEqual',[p,p],ctypes.c_bool), ('CFRelease',[p],None)):
+            signature(self.cf,name,args,result)
+        for name in ('CFStringGetTypeID','CFArrayGetTypeID','CFBooleanGetTypeID','CFURLGetTypeID'):
+            signature(self.cf,name,[],ctypes.c_ulong)
+        for name,args,result in (
+            ('AXIsProcessTrusted',[],ctypes.c_bool), ('AXUIElementCreateApplication',[i],p),
+            ('AXUIElementCreateSystemWide',[],p), ('AXUIElementGetPid',[p,ctypes.POINTER(i)],i),
+            ('AXUIElementSetMessagingTimeout',[p,ctypes.c_float],i),
+            ('AXUIElementCopyAttributeValue',[p,p,ctypes.POINTER(p)],i),
+            ('AXUIElementCopyActionNames',[p,ctypes.POINTER(p)],i),
+            ('AXUIElementIsAttributeSettable',[p,p,ctypes.POINTER(ctypes.c_bool)],i),
+            ('AXUIElementSetAttributeValue',[p,p,p],i), ('AXUIElementPerformAction',[p,p],i)):
+            signature(self.ax,name,args,result)
+        self.system = self.keep(self.ax.AXUIElementCreateSystemWide())
+        self.ax.AXUIElementSetMessagingTimeout(self.system, ctypes.c_float(1))
+        self.app, self.build = None, None
+        import plistlib
+        try:
+            info = plistlib.loads(Path('/Applications/Claude.app/Contents/Info.plist').read_bytes())
+            self.build = str(info.get('CFBundleVersion') or info.get('CFBundleShortVersionString') or '')
+        except (OSError,ValueError):
+            pass
+
+    def __enter__(self): return self
+    def __exit__(self, *_): self.close()
+
+    def keep(self, ref):
+        if ref:
+            self.owned.append(ref)
+        return ref
+
+    def close(self):
+        for ref in reversed(self.owned):
+            self.cf.CFRelease(ref)
+        self.owned.clear()
+
+    def string(self, text):
+        if text not in self.strings:
+            raw = text.encode('utf-8')
+            self.strings[text] = self.keep(self.cf.CFStringCreateWithBytes(None,raw,len(raw),0x08000100,False))
+        return self.strings[text]
+
+    def text(self, ref, limit=1024):
+        if not ref or self.cf.CFGetTypeID(ref) != self.cf.CFStringGetTypeID():
+            return None
+        length = self.cf.CFStringGetLength(ref)
+        if length < 0 or length > limit:
+            return None
+        buffer = ctypes.create_string_buffer(length*4+1)
+        return buffer.value.decode('utf-8') if self.cf.CFStringGetCString(ref,buffer,len(buffer),0x08000100) else None
+
+    def attribute(self, ref, name):
+        value = ctypes.c_void_p()
+        if self.ax.AXUIElementCopyAttributeValue(ref,self.string(name),ctypes.byref(value)):
+            return None
+        return self.keep(value.value)
+
+    def boolean(self, ref, name):
+        value = self.attribute(ref,name)
+        if value and self.cf.CFGetTypeID(value) == self.cf.CFBooleanGetTypeID():
+            return bool(self.cf.CFBooleanGetValue(value))
+        return None
+
+    def array(self, ref):
+        if not ref or self.cf.CFGetTypeID(ref) != self.cf.CFArrayGetTypeID():
+            return []
+        size = self.cf.CFArrayGetCount(ref)
+        if not 0 <= size <= 8000:
+            raise ValueError('AX array limit')
+        return [self.cf.CFArrayGetValueAtIndex(ref,index) for index in range(size)]
+
+    def trusted(self): return bool(self.ax.AXIsProcessTrusted())
+    def same(self, left, right): return bool(left and right and self.cf.CFEqual(left,right))
+    def focus(self): return self.attribute(self.system,'AXFocusedUIElement')
+    def front(self): return self.attribute(self.system,'AXFocusedApplication')
+    def value(self, ref): return self.text(self.attribute(ref,'AXValue'),1024*1024)
+
+    def _pid(self, ref):
+        value = ctypes.c_int()
+        return value.value if ref and not self.ax.AXUIElementGetPid(ref,ctypes.byref(value)) else None
+
+    def _processes(self):
+        result = subprocess.run(['/bin/ps','-A','-o','uid=,pid=,comm='],capture_output=True,text=True,timeout=3)
+        if result.returncode:
+            raise OSError('process inventory unavailable')
+        rows = []
+        for line in result.stdout.splitlines():
+            parts = line.strip().split(None,2)
+            if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
+                rows.append((int(parts[0]),int(parts[1]),parts[2]))
+        return rows
+
+    def front_blocked(self):
+        front = self.front()
+        pid = self._pid(front)
+        rows = [row for row in self._processes() if row[1] == pid and row[0] == os.getuid()]
+        if len(rows) != 1 or Path(rows[0][2]).name in (
+                'SecurityAgent','loginwindow','CoreServicesUIAgent','authorizationhost','System Settings'):
+            return True
+        window = self.attribute(front,'AXFocusedWindow')
+        return window is None or self.boolean(window,'AXModal') is True
+
+    def _claude(self):
+        if self.app is None:
+            rows = [row for row in self._processes() if row[0] == os.getuid()
+                and row[2] == '/Applications/Claude.app/Contents/MacOS/Claude']
+            if len(rows) != 1:
+                raise ValueError('Claude main process is not unique')
+            self.app = self.keep(self.ax.AXUIElementCreateApplication(rows[0][1]))
+            self.ax.AXUIElementSetMessagingTimeout(self.app,ctypes.c_float(1))
+        return self.app
+
+    def snapshot(self):
+        count = 0
+        def walk(ref, depth=0):
+            nonlocal count
+            count += 1
+            if count > 8000 or depth > 80:
+                raise ValueError('AX tree limit')
+            role = self.text(self.attribute(ref,'AXRole'))
+            node = dict(ref=ref,role=role,children=[])
+            if role not in ('AXStaticText','AXTextArea','AXTextField'):
+                node['name'] = self.text(self.attribute(ref,'AXTitle')) or self.text(self.attribute(ref,'AXDescription')) or ''
+            elif role in ('AXTextArea','AXTextField'):
+                node['name'] = self.text(self.attribute(ref,'AXDescription')) or self.text(self.attribute(ref,'AXTitle')) or ''
+            for key,attr in (('enabled','AXEnabled'),('expanded','AXExpanded'),('minimized','AXMinimized'),('modal','AXModal')):
+                node[key] = self.boolean(ref,attr)
+            node['subrole'] = self.text(self.attribute(ref,'AXSubrole'))
+            if role == 'AXWebArea':
+                url = self.attribute(ref,'AXURL')
+                node['url'] = (self.text(self.cf.CFURLGetString(url),4096)
+                    if url and self.cf.CFGetTypeID(url) == self.cf.CFURLGetTypeID() else self.text(url,4096))
+            if role not in ('AXMenuBar','AXStaticText','AXTextArea','AXTextField'):
+                node['children'] = [walk(child,depth+1) for child in self.array(self.attribute(ref,'AXChildren'))]
+            return node
+        return walk(self._claude())
+
+    def press(self, ref):
+        actions = ctypes.c_void_p()
+        if self.ax.AXUIElementCopyActionNames(ref,ctypes.byref(actions)):
+            raise ValueError('AX actions unavailable')
+        if 'AXPress' not in [self.text(item) for item in self.array(self.keep(actions.value))]:
+            raise ValueError('AXPress unavailable')
+        if self.ax.AXUIElementPerformAction(ref,self.string('AXPress')):
+            raise OSError('AXPress failed')
+
+    def _set_true(self, ref, name):
+        allowed = ctypes.c_bool()
+        if (not ref or self.ax.AXUIElementIsAttributeSettable(ref,self.string(name),ctypes.byref(allowed))
+                or not allowed.value):
+            raise ValueError('AX attribute is not settable')
+        value = ctypes.c_void_p.in_dll(self.cf,'kCFBooleanTrue')
+        if self.ax.AXUIElementSetAttributeValue(ref,self.string(name),value):
+            raise OSError('AX attribute failed')
+
+    def restore_focus(self, ref): self._set_true(ref,'AXFocused')
+    def restore_front(self, ref): self._set_true(ref,'AXFrontmost')
+    def activate(self): self.restore_front(self._claude())
+
+
+def run_helper(params, *, runner=subprocess.run, timeout=90):
+    value = dict(params, controller_pid=os.getpid())
+    env = {key:value for key,value in os.environ.items() if key not in (
+        'CLAUDE_CODE_MESSAGING_TOKEN','CLAUDE_CODE_MESSAGING_SOCKET','CLAUDE_CODE_SESSION_ID','CLAUDE_PID','CODEX_THREAD_ID')}
+    env['TRAODOI_AUTOSTART_PARAMS'] = base64.b64encode(json.dumps(value,ensure_ascii=False).encode()).decode()
+    try:
+        result = runner([sys.executable,str(Path(__file__).resolve()),'--helper'],
+            stdin=subprocess.DEVNULL,capture_output=True,timeout=timeout,env=env)
+        answer = json.loads(result.stdout.decode('utf-8').strip()) if result.returncode == 0 else None
+        if isinstance(answer,dict) and isinstance(answer.get('status'),str):
+            return answer
+    except (OSError,ValueError,subprocess.SubprocessError) as error:
+        return dict(status='lost',reason=type(error).__name__)
+    return dict(status='lost',reason='no_answer')
+
+
+if __name__ == '__main__':
+    try:
+        if sys.argv[1:] != ['--helper']:
+            raise ValueError('helper only')
+        params = json.loads(base64.b64decode(os.environ.pop('TRAODOI_AUTOSTART_PARAMS',''),validate=True))
+        with _Api() as api:
+            result = run(params,api)
+    except Exception as error:
+        result = dict(status='manual',reason=type(error).__name__)
+    print(json.dumps(result,ensure_ascii=False))

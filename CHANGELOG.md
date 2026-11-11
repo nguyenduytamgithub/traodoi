@@ -1,5 +1,12 @@
 # Thay đổi phiên bản
 
+## 4.0.5 — 2026-11-11 (macOS)
+
+- Claude macOS dùng thẻ native `own_initiative`, `fresh`, `use_worktree=false`; bỏ đường q-only/Send tự động. Phiên chính phải ở đúng thư mục dự án gốc, không ở Worktree. Kiểm nguồn native khớp bootstrap và SID/cwd trước khi chấp nhận READY.
+- Tự Start cho Việc mới và rà độc lập trên Mac dùng cùng quyền theo yêu cầu và khóa dự án như Windows. Adapter AX chỉ bấm đúng một Start khi máy rảnh ≥120 giây, console mở khóa, thẻ duy nhất và yêu cầu còn nguyên. Ghi intent trước thao tác, không gửi lại kết quả chưa rõ. Không gõ, Send, Start all, Do it here hoặc vượt xác nhận bảo mật.
+- SessionStart trên Mac có thể tạo worker inbox riêng có thời hạn, giữ binding/cursor và dừng khi backend thoát, quyền thay đổi hoặc Stop nhận lại. Không chờ khóa bận trong SessionStart; không ghi nhận tín hiệu chắc chắn chưa gửi; Stop kế tiếp dùng đúng mốc của tín hiệu resume.
+- Bản cài trên Mac được kiểm riêng với bằng chứng native. Hết quota Claude vẫn chặn kiểm chứng READY và tự đọc/trả lời sau resume; unit test không thay thế bằng chứng đó. Không triển khai máy Windows trong bản nâng cấp này.
+
 ## 4.0.4 — 2026-11-11 (Windows và macOS)
 
 - Claude kiểm tin chờ khi mở lại đúng phiên. Giao diện hiển thị trạng thái listener riêng với biên nhận đọc.

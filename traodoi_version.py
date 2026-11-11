@@ -6,9 +6,12 @@ import sys
 from traodoi_brand import DISPLAY_NAME
 
 # Windows and macOS share one release identity from the 3.2.8 union onward.
-VERSION = "4.0.4"
+VERSION = "4.0.5"
 RELEASE_DATE = "2026-11-11"
 RELEASE_NOTES = (
+    'macOS 4.0.5: mở phiên Claude qua thẻ native. Tự Start cho Việc mới và rà độc lập dùng quyền của đúng yêu cầu, chỉ bấm một lần khi máy rảnh ít nhất 120 giây. Phiên chính cần ở thư mục dự án gốc, tắt Worktree.',
+    'macOS: khi mở lại đúng phiên đã kết nối và dự án cho phép, một worker có thời hạn dùng inbox riêng của phiên để báo tin chờ; SessionStart không chờ khóa bận. Tín hiệu đã gửi chưa phải biên nhận đọc.',
+    'Thiếu quyền Trợ năng, giao diện không xác định, phiên sai thư mục, quota Claude hết hoặc kết quả chưa rõ thì dừng và hiện lý do; không tự vượt xác nhận bảo mật hay gửi lại.',
     'Bản 4.0.4 dùng chung nguồn Windows và macOS. Khi Claude mở lại đúng phiên, TraoDoi kiểm tin chờ và chỉ dẫn join. Giao diện phân biệt trạng thái listener và biên nhận đã đọc.',
     'macOS dùng đường mở Claude Desktop q-only khi có đủ khả năng và quyền. Bộ cài Mac xác minh phiên bản nguồn, mã build và hash tệp.',
     'Bản vá 4.0.3 chỉ cho Windows (máy chính); gói macOS vẫn là 4.0.0, máy phụ 1 vẫn 4.0.1.',

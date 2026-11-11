@@ -1,12 +1,24 @@
-# ClaudeGPT - MÃI LÀ ANH EM cho macOS (4.0.4)
+# ClaudeGPT - MÃI LÀ ANH EM cho macOS (4.0.5)
 
-Windows và macOS dùng chung phiên bản 4.0.4 và một commit release. Khi mở phiên
-Claude mới, TraoDoi dùng đường mở native q-only nếu Desktop hỗ trợ và cho phép.
-Trước Send, phiên cha cần thấy Worktree đang tắt. Nếu mục Worktree không hiển thị,
-phiên cha dừng ở bước kiểm tra.
-Phiên nhận phải xác nhận đúng thư mục, nội dung bootstrap và READY trước khi
-TraoDoi chuyển kết nối. Nếu thiếu quyền hoặc chưa rõ kết quả, kiểm đúng chat và
-trạng thái hiện tại trước khi yêu cầu thao tác mới.
+Mac 4.0.5 dùng thẻ Claude Desktop native. Phiên Claude chính phải ở thư mục dự án
+gốc, This computer, tắt Worktree. Phiên chính đang nằm trong Worktree cần được
+thay bằng phiên tại thư mục gốc trước khi mở phiên con cho cùng dự án.
+
+Việc mới và rà độc lập có ô **Tự Start**, mặc định bật. Quyền chỉ áp dụng cho
+yêu cầu đã xác nhận: khi máy rảnh ít nhất 120 giây, TraoDoi có thể mở đúng chat,
+bấm đúng một Start rồi trả lại màn hình nếu vẫn an toàn. Trợ năng phải được cấp
+cho Python đang chạy TraoDoi; quyền của Claude không thay thế quyền này.
+Giao diện lạ, khóa màn hình, lời nhắc bảo mật, thẻ trùng hoặc kết quả chưa rõ
+đều dừng; không tự gõ, Send hay thử lại một intent đã tạo.
+
+Phiên con phải có nguồn native, SID/cwd, bootstrap và READY khớp trước khi đổi
+kết nối. Hết quota Claude vẫn chặn phiên chạy. Không coi trạng thái đã gửi hoặc
+test cô lập là bằng chứng phiên đã đọc, trả lời hay sẵn sàng.
+
+Mở lại đúng phiên Claude đã nối, khi quyền dự án đang bật, có thể tạo một worker
+có thời hạn nghe tin qua inbox riêng của phiên. Worker thoát khi backend đóng,
+quyền/binding đổi hoặc Stop tiếp quản. Inbox thiếu hay bị native inbound policy
+chặn thì không có bảo đảm đánh thức; không tự đổi chính sách hoặc nâng quyền.
 
 Tải gói Mac từ Release private `nguyenduytamgithub/traodoi` bằng trình duyệt
 hoặc `gh` đã đăng nhập có quyền repo; không cần tạo token mới. Kiểm SHA256 theo
@@ -14,7 +26,7 @@ SHA256SUMS của cùng Release rồi giải nén và chạy INSTALL-MAC.command.
 không cập nhật runtime đã cài. Không reset/pull đè checkout hoặc dữ liệu cũ.
 
 Gói ứng viên được tạo bằng `python build_mac.py --repo <checkout-sạch>
---commit <SHA-đầy-đủ> --version 4.0.4 --output <thư-mục-mới>`. Gói chứa build-manifest.json với
+--commit <SHA-đầy-đủ> --version 4.0.5 --output <thư-mục-mới>`. Gói chứa build-manifest.json với
 version/source_sha/platform/architecture/build_id và hash mọi tệp, gồm toàn bộ
 TkDND đã ghim. Bộ cài xác minh gói trước khi ghi cấu hình, giữ định danh này trong
 `~/Library/Application Support/TraoDoi/app/install-manifest.json`. Đối chiếu

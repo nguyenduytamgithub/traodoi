@@ -25,7 +25,7 @@ class AuditLevelChoice:
             values=[label for label,_ in AUDIT_LEVELS],state='readonly',width=18)
         self.combo.pack(side='left',padx=(2,6))
         # SPEC V6.5 A: next to the level selector, only for levels other than 1 and only on Windows.
-        self.windows=sys.platform=='win32'
+        self.windows=sys.platform in ('win32', 'darwin')
         self.auto=tk.BooleanVar(value=True)
         self.auto_box=tk.Checkbutton(self.frame,text='Tự Start',variable=self.auto)
         self._tip=AUTO_START_TEXT

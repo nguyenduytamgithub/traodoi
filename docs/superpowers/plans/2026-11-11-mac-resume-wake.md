@@ -60,6 +60,8 @@ frozen scope, nonce, PID, timestamps and handoff flag. They never contain creden
 
 ## Checks recorded before integration
 
+- Independent review added real-process regressions for a contended project transaction, definitely unavailable own inbox and the next ordinary Stop. Arming now uses nonblocking acquisition; definite pre-connect failure rolls back the receipt; a scoped receipt handoff keeps the existing one-reminder behavior without repeating the original wake. Damaged receipts retain their existing fallback. The 30-test resume/transport/reminder selection passed.
+
 - Transport and worker: 12 tests passed, including real private AF_UNIX traffic,
   detached CLI stdio closure, parent exit, policy/binding/revision revocation,
   duplicate suppression, strict malformed lease rejection and Stop handoff.
