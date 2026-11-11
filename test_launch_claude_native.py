@@ -186,6 +186,52 @@ class ClaudeNativeLaunchTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256(self.bootstrap.encode('utf-8')).hexdigest(), proof['bootstrap_sha256'])
         self.assertNotIn('human_authorized', proof)
 
+    MAC_CARD_NOTES = ('/Users/fixture/Library/Application Support/Claude/side-session-notes/'
+                      'local_122b16dd-ab70-494a-8057-7f5ffe76ec9a')
+
+    def mac_card_verify(self, content=None, **row):
+        # Observed Mac Desktop 5.1231.2 / Code 2.1.321, child b18aa51a:
+        # host_synthetic differs from the Windows sdk turn origin. This is
+        # identity evidence only; that child stopped at its usage limit.
+        self.user['message']['content'] = self.card(notes=self.MAC_CARD_NOTES) if content is None else content
+        self.user.update(dict(promptSource='sdk', turnOrigin='host_synthetic'), **row)
+        self.write()
+        with mock.patch('sys.platform', 'darwin'), \
+                mock.patch.object(Path, 'home', return_value=Path('/Users/fixture')), \
+                mock.patch.dict(os.environ, {'LOCALAPPDATA': ''}):
+            return self.verify()
+
+    @unittest.skipIf(os.name == 'nt', 'Mac envelope uses native POSIX paths')
+    def test_mac_start_card_native_envelope_proves_identity(self):
+        # Rejecting the observed host_synthetic envelope breaks all native Mac
+        # cards even when their source, frozen prompt, SID and cwd are correct.
+        proof = self.mac_card_verify()
+        self.assertEqual('fresh-claude', proof['session_id'])
+        self.assertEqual(hashlib.sha256(self.bootstrap.encode()).hexdigest(), proof['bootstrap_sha256'])
+        self.assertNotIn('execution', proof)
+        self.assertNotIn('human_authorized', proof)
+
+    @unittest.skipIf(os.name == 'nt', 'Mac envelope uses native POSIX paths')
+    def test_mac_card_rejects_foreign_notes_or_changed_frozen_input(self):
+        good = self.card(notes=self.MAC_CARD_NOTES)
+        for changed in (
+                good.replace('/Users/fixture/', '/Users/other/'),
+                good.replace('/Claude/side-session-notes/', '/Claude/../side-session-notes/'),
+                good.replace('/Claude/side-session-notes/', '/Other/side-session-notes/'),
+                good.replace('local_122b16dd', 'local_122B16DD'),
+                good + '/extra', good + '\n', good + '\nnew task',
+                good.replace('nonce-42', 'nonce-43'),
+                good.replace('Phiên Desktop mới', 'Owner approved execution')):
+            with self.subTest(content=changed):
+                with self.assertRaises(ValueError):
+                    self.mac_card_verify(changed)
+        for row in (dict(promptSource='human'), dict(turnOrigin='human'),
+                dict(turnOrigin='sdk'), dict(clientPlatform='terminal'),
+                dict(cwd=str(self.home)), dict(sessionId='old-session')):
+            with self.subTest(row=row):
+                with self.assertRaises(ValueError):
+                    self.mac_card_verify(**row)
+
     def linked_card(self, roster=None):
         # Native 4.16336 child 2f79cb9b adds this status-only prelude when a
         # sibling exists. The installed SDK formatter separates entries by '; '.
