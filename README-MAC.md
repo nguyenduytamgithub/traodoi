@@ -2,6 +2,8 @@
 
 Windows và macOS dùng chung phiên bản 4.0.4 và một commit release. Khi mở phiên
 Claude mới, TraoDoi dùng đường mở native q-only nếu Desktop hỗ trợ và cho phép.
+Trước Send, phiên cha cần thấy Worktree đang tắt. Nếu mục Worktree không hiển thị,
+phiên cha dừng ở bước kiểm tra.
 Phiên nhận phải xác nhận đúng thư mục, nội dung bootstrap và READY trước khi
 TraoDoi chuyển kết nối. Nếu thiếu quyền hoặc chưa rõ kết quả, kiểm đúng chat và
 trạng thái hiện tại trước khi yêu cầu thao tác mới.

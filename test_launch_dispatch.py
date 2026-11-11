@@ -209,8 +209,7 @@ class LaunchDispatchTests(unittest.TestCase):
                 self.assertEqual(0, core.cmd_desktop_launch(args))
         self.assertIn('claude://code/new?q=', out.getvalue())
         self.assertIn('Worktree đang tắt', out.getvalue())
-        self.assertIn('chủ đã duyệt kiểm cwd qua transcript cho đúng thư mục ngoài Git',
-                      out.getvalue())
+        self.assertIn('Nếu mục Worktree không hiển thị, dừng trước Send.', out.getvalue())
         self.assertIn('Nếu cwd lệch, không lưu kết quả', out.getvalue())
         self.assertIn('TRAODOI_DESKTOP_FINISH_COMMAND=', out.getvalue())
         self.assertNotIn('TRAODOI_DESKTOP_CARD_JSON=', out.getvalue())

@@ -2903,9 +2903,8 @@ def cmd_desktop_launch(args):
                     'từ JSON bootstrap UTF-8 rồi mở đúng một claude://code/new?q= với q là text '
                     'đã URL-encode, không thêm tham số khác. Chỉ thao tác khi có công cụ Desktop '
                     'hợp lệ và có thể xác nhận đúng thư mục, This computer và toàn bộ Prompt khớp '
-                    'bootstrap trước một lần Send. Xác nhận Worktree đang tắt nếu giao diện có mục '
-                    'này. Nếu mục Worktree không hiển thị, chỉ Send khi chủ đã duyệt kiểm cwd qua '
-                    'transcript cho đúng thư mục ngoài Git và đã xác nhận thư mục nằm ngoài Git. '
+                    'bootstrap trước một lần Send. Xác nhận Worktree đang tắt. '
+                    'Nếu mục Worktree không hiển thị, dừng trước Send. '
                     'Nếu không đủ điều kiện hoặc có lời nhắc bảo mật, dừng trước Send. Sau Send, '
                     'đối chiếu SID runtime, cwd, nội dung native và READY. Nếu cwd lệch, không lưu '
                     'kết quả created. ')
