@@ -3310,7 +3310,13 @@ def _session_start_join_hint(paths, project, session):
         return '\nTraoDoi chưa xác minh được tin đang chờ.\n'
 
 
+def cmd_resume_listen(args):
+    from traodoi_resume import run
+    return run(RuntimePaths(Path(BUS)), args, sys.modules[__name__])
+
+
 def cmd_hook(args):
+    hook_started = time.monotonic()
     identity = {}
     prompt_guard = ExitStack()
     wait_reason = "wait_ended"
@@ -3320,7 +3326,8 @@ def cmd_hook(args):
             wait_reason = phase
         _hook_log(BUS, phase, **identity, **fields)
     def finish(reason, code=0):
-        trace("exit", reason=reason, code=code)
+        trace("exit", reason=reason, code=code,
+              duration_ms=round((time.monotonic()-hook_started)*1000, 3))
         return code
     def notify_join(kind="wake"):
         # SPEC V6.5 G: "[TRAODOI_WAKE]" stays the first token (UserPromptSubmit keys on it).
@@ -3341,6 +3348,7 @@ def cmd_hook(args):
         trace("input", stop_hook_active=bool(payload.get("stop_hook_active")))
         paths = RuntimePaths(Path(BUS))
         if event == "SessionStart" and not args.listen:
+            context_started = time.monotonic()
             context_session = session
             if payload.get('agent_id'):
                 # Claude children can share session_id with their parent. Give the
@@ -3353,6 +3361,15 @@ def cmd_hook(args):
                 context += _session_start_join_hint(paths, resolved, session)
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
                 "additionalContext": context}}, ensure_ascii=False))
+            source = payload.get('source')
+            trace('session_start_context', source=source if source in ('startup', 'resume', 'compact', 'clear') else 'unknown',
+                context_length=len(context), context_sha256=hashlib.sha256(context.encode()).hexdigest(),
+                has_unread='CHƯA ĐỌC' in context,
+                duration_ms=round((time.monotonic()-context_started)*1000, 3))
+            if not payload.get('agent_id') and not _is_scheduled_session(paths, project, session):
+                from traodoi_resume import arm
+                arm(paths, payload, resolved, session, _reply_command_prefix(args),
+                    timeout=args.timeout, trace=trace)
             return finish("session_start_sync")
         if payload.get('agent_id'):
             return finish('subagent')
@@ -3485,6 +3502,11 @@ def cmd_hook(args):
             }, ensure_ascii=False))
             return finish("prompt_complete")
         prompt_guard.close()  # Never hold the prompt lock during an idle listener wait.
+        if event == 'Stop':
+            from traodoi_resume import cancel
+            if not cancel(paths, project, session):
+                notify_join('error')
+                return finish('resume_handoff_timeout', 2)
         # The short synchronous SessionStart hook must not block task startup.
         if event == "SessionStart" and not args.listen:
             return finish("session_start_sync")
@@ -5675,6 +5697,13 @@ def build_parser():
     h.add_argument("--listen", action="store_true")
     h.add_argument("--timeout", type=float, default=32390)
     h.set_defaults(func=cmd_hook)
+
+    resume = sub.add_parser('resume-listen', help=argparse.SUPPRESS)
+    for name in ('project', 'session', 'nonce'):
+        resume.add_argument('--'+name, required=True)
+    resume.add_argument('--parent-pid', type=int, required=True)
+    resume.add_argument('--timeout', type=float, default=32390)
+    resume.set_defaults(func=cmd_resume_listen)
 
     s = sub.add_parser("show", help="Xem toan bo mot thread")
     s.add_argument("thread")
