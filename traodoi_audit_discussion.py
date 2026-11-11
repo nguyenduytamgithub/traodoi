@@ -33,12 +33,16 @@ def emit(core,args,task,*,package=None):
             '--task-key',task['task_key'],'--operation',operation,'--choice',choice,
             '--file',body,'--submission-file',submission]
         if operation=='proposal':words+=['--candidate-file',candidate]
-        for check,label in ((False,'_POWERSHELL_COMMAND'),(True,'_CHECK_POWERSHELL_COMMAND')):
-            native=core._powershell_command([*words,*(['--check'] if check else [])])
-            if native:print(prefix+label+'='+native)
-        fallback.append(prefix+'_COMMAND='+core._shell_command(words))
-        fallback.append(prefix+'_CHECK_COMMAND='+core._shell_command([*words,'--check']))
-    # Long locked package after every file/PowerShell command (head+tail truncation keeps them).
+        for check,label in ((False,'_COMMAND'),(True,'_CHECK_COMMAND')):
+            argv = [*words, *(['--check'] if check else [])]
+            native = core._powershell_command(argv)
+            line = prefix+label+'='+core._shell_command(argv)
+            if native:
+                print(prefix+label.replace('_COMMAND','_POWERSHELL_COMMAND')+'='+native)
+                fallback.append(line)
+            else:
+                print(line)
+    # Keep file paths and the primary transport ahead of a potentially truncated package.
     if package:package()
     for line in fallback:print(line)
     print('Thảo luận chỉ đọc: ghi KẾT QUẢ, BẰNG CHỨNG, CÒN VƯỚNG có nội dung; '

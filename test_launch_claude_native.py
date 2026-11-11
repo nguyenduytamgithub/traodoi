@@ -2,7 +2,9 @@
 import copy
 import hashlib
 import json
+import ntpath
 import os
+from contextlib import contextmanager
 from pathlib import Path
 import tempfile
 import unittest
@@ -158,11 +160,22 @@ class ClaudeNativeLaunchTests(unittest.TestCase):
                   " notes there, leave hand-over notes or large findings there instead of pasting them"
                   " into messages): " + (self.CARD_NOTES if notes is None else notes))
 
+    @contextmanager
+    def windows_notes_root(self, local):
+        # Replay the Windows notes-root fixture on either test host. Other paths
+        # still use the host rules for locating the actual transcript.
+        host_isabs, windows_isabs = os.path.isabs, ntpath.isabs
+        def isabs(path):
+            return windows_isabs(path) if path == local else host_isabs(path)
+        with mock.patch.dict(os.environ, {'LOCALAPPDATA': local}), \
+                mock.patch.object(os.path, 'isabs', side_effect=isabs):
+            yield
+
     def card_verify(self, content, local=CARD_LOCAL, **row):
         self.user['message']['content'] = content
         self.user.update(dict(promptSource='sdk', turnOrigin='sdk'), **row)
         self.write()
-        with mock.patch.dict(os.environ, {'LOCALAPPDATA': local}):
+        with self.windows_notes_root(local):
             return self.verify()
 
     def test_claude_start_card_wrapper_proves_the_exact_bootstrap(self):
@@ -195,7 +208,7 @@ class ClaudeNativeLaunchTests(unittest.TestCase):
         for content in (self.card(notes=notes), self.linked_card().replace(self.CARD_NOTES, notes)):
             with self.subTest(linked=content.startswith('<system-reminder>')):
                 row = dict(self.user, promptSource='sdk', turnOrigin='sdk')
-                with mock.patch.dict(os.environ, {'LOCALAPPDATA': self.CARD_LOCAL}):
+                with self.windows_notes_root(self.CARD_LOCAL):
                     self.assertTrue(native._claude_card_input(row, content, self.bootstrap),
                                     'The observed AnthropicPBC.Claude MSIX notes path must match')
                 proof = self.card_verify(content)
@@ -299,7 +312,7 @@ class ClaudeNativeLaunchTests(unittest.TestCase):
         self.user.clear(); self.user.update(copy.deepcopy(original))
         self.card_verify(self.card())
         self.write([*self.rows, dict(self.user, message=dict(role='user', content=self.card()))])
-        with mock.patch.dict(os.environ, {'LOCALAPPDATA': self.CARD_LOCAL}):
+        with self.windows_notes_root(self.CARD_LOCAL):
             with self.assertRaises(ValueError): self.verify()
 
     def test_ambiguous_damaged_or_oversized_native_source_fails_closed(self):

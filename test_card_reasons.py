@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import time
+from unittest.mock import patch
 
 import traodoi as core
 from traodoi_bridge import read_mapping, write_mapping_atomic
@@ -24,9 +25,10 @@ class CardJsonAndReasonTests(_Base):
     def dispatch_of(self, agent):
         return read_mapping(self.manager.request_file(self.project, self.req['action_id']))['agents'][agent]['dispatch']
 
-    def test_claude_claim_prints_one_card_json_line_with_exact_values(self):
+    def test_windows_claude_claim_prints_one_card_json_line_with_exact_values(self):
         self.stage()
-        offer, output = self.cli_claim('claude')
+        with patch.object(core, '_mac_claude_launch', return_value=False):
+            offer, output = self.cli_claim('claude')
         lines = [line for line in output.splitlines() if line.startswith('TRAODOI_DESKTOP_CARD_JSON=')]
         self.assertEqual(1, len(lines))
         card = json.loads(lines[0].split('=', 1)[1])

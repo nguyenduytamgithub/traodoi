@@ -2513,8 +2513,12 @@ def _audit_review_output(args,task,artifacts,snapshot,*,package=None):
             if not command:raise SystemExit('Không tạo được lệnh audit đúng phiên; chưa giao gói.')
             native=_assigned_report_command(args,args.thread,task['origin']['owner_index'],status,
                 **options,evidence=True,artifact_snapshot=snapshot,check_only=check,powershell=True)
-            if native:print(prefix+label.replace('_COMMAND','_POWERSHELL_COMMAND')+'='+native)
-            fallback.append(prefix+label+'='+command)
+            line = prefix+label+'='+command
+            if native:
+                print(prefix+label.replace('_COMMAND','_POWERSHELL_COMMAND')+'='+native)
+                fallback.append(line)
+            else:
+                print(line)
     if package:package()
     for line in fallback:print(line)
     print('Ghi đủ KẾT QUẢ, BẰNG CHỨNG, CÒN VƯỚNG, TỰ KIỂM, PHẢN VÍ DỤ, CHƯA CHỨNG MINH. '
