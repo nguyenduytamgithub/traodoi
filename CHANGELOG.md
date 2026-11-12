@@ -1,10 +1,24 @@
 # Thay đổi phiên bản
 
+## 4.0.6 — 2026-11-13 (macOS; nguồn chung)
+
+- Hợp nhất nguồn Windows 4.0.5 `aa3b2f4` với ba commit macOS `b43e39a4`, `5ce8c1f7`, `d7c1bd40` (CHỐT #264). Bỏ trùng nhãn "4.0.5" giữa hai dòng.
+- Kiểm thẻ Claude tách theo nền tảng: Windows giữ `turnOrigin` sdk/host_synthetic, gốc ghi chú `LOCALAPPDATA` và kiểm companion Skill (8a4cb27); macOS dùng định danh host_synthetic với gốc `~/Library/Application Support/Claude/side-session-notes` (b43e39a4). Cả hai vẫn kiểm parent, cwd, bootstrap, SID và thời hạn.
+- Tự Start mặc định cho CHỐT/Việc mới trên cả win32 và darwin; Rà CHỐT 2/3 mới vẫn mang `audit_review_policy=pass_rounds_v1`.
+- Đợt này chỉ build và cài gói macOS arm64; máy Windows giữ 4.0.5.
+
 ## 4.0.5 — 2026-11-12 (Windows)
 
 - Bản vá cho Windows (máy chính, máy phụ 1) theo SPEC 4.0.5 V2 (`73cf6a78…`, Thảo luận #191). Gói macOS chờ CHỐT riêng.
 - Rà CHỐT mức 2/3 mới mang `audit_review_policy=pass_rounds_v1`: một đợt kéo dài qua các vòng sửa tới khi mọi reviewer PASS trên cùng input; changes_requested mở vòng sửa mà không tiêu hạn mức; complete khi đủ K đợt PASS, không còn `exhausted` vì hạn mức. Mức N (PASS liên tiếp 2/2) và CHỐT không có trường này giữ luật 4.0.4.
 - Tiến độ rà CHỐT 2/3 hiện "đã đạt X/K đợt · lần rà M · vòng sửa C" trên GUI và Telegram; tiêu đề báo cáo rà ghi "LẦN RÀ" cho audit_round; số tin của mỗi bên trong hội thoại và danh sách CLI ghi "lượt" thay cho "vòng/vong".
+
+## 4.0.5 — 2026-11-11 (macOS)
+
+- Claude macOS dùng thẻ native `own_initiative`, `fresh`, `use_worktree=false`; bỏ đường q-only/Send tự động. Phiên chính phải ở đúng thư mục dự án gốc, không ở Worktree. Kiểm nguồn native khớp bootstrap và SID/cwd trước khi chấp nhận READY.
+- Tự Start cho Việc mới và rà độc lập trên Mac dùng cùng quyền theo yêu cầu và khóa dự án như Windows. Adapter AX chỉ bấm đúng một Start khi máy rảnh ≥120 giây, console mở khóa, thẻ duy nhất và yêu cầu còn nguyên. Ghi intent trước thao tác, không gửi lại kết quả chưa rõ. Không gõ, Send, Start all, Do it here hoặc vượt xác nhận bảo mật.
+- SessionStart trên Mac có thể tạo worker inbox riêng có thời hạn, giữ binding/cursor và dừng khi backend thoát, quyền thay đổi hoặc Stop nhận lại. Không chờ khóa bận trong SessionStart; không ghi nhận tín hiệu chắc chắn chưa gửi; Stop kế tiếp dùng đúng mốc của tín hiệu resume.
+- Bản cài trên Mac được kiểm riêng với bằng chứng native. Hết quota Claude vẫn chặn kiểm chứng READY và tự đọc/trả lời sau resume; unit test không thay thế bằng chứng đó. Không triển khai máy Windows trong bản nâng cấp này.
 
 ## 4.0.4 — 2026-11-11 (Windows và macOS)
 

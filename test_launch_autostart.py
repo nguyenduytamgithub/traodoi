@@ -321,7 +321,7 @@ class LaunchAutoStartTests(unittest.TestCase):
         self.assertEqual(1, len(runner.calls))
 
 
-@unittest.skipUnless(sys.platform == 'win32', 'Auto-Start exists only on Windows')
+@unittest.skipUnless(sys.platform in ('win32', 'darwin'), 'Desktop Auto-Start')
 class LaunchAutoStartChoiceTests(unittest.TestCase):
     def test_the_box_shows_and_locks_the_confirmed_value_while_a_request_is_pending(self):
         # Codex review r1 finding 2: during a pending request the box shows the confirmed flag and
@@ -359,6 +359,34 @@ class LaunchAutoStartLineTests(unittest.TestCase):
         off = traodoi.launch_auto_start_line({'payload': {'launch_auto_start': False}})
         self.assertIn('Tự Start phiên Claude mới: BẬT', on)
         self.assertIn('Tự Start phiên Claude mới: TẮT', off)
+
+
+class MacLaunchAutoStartTests(LaunchAutoStartTests):
+    __unittest_skip__ = False
+
+    def flow(self, runner):
+        flow = super().flow(runner)
+        flow.autostart.platform = 'darwin'
+        data = flow.autostart.data_root
+        path = data/'account'/'org'/'local_parent.json'
+        path.parent.mkdir(parents=True,exist_ok=True)
+        write_mapping_atomic(path,dict(cliSessionId='old-claude',title='Mac parent',
+            sessionId='local_11111111-2222-3333-4444-555555555555',isArchived=False,
+            cwd=str(self.project),originCwd=str(self.project),worktreePath=None))
+        return flow
+
+    def test_worktree_parent_cannot_invoke_helper(self):
+        runner = Runner()
+        flow = self.flow(runner)
+        path = flow.autostart.data_root/'account'/'org'/'local_parent.json'
+        value = read_mapping(path)
+        value['worktreePath'] = str(self.project/'.claude/worktrees/other')
+        write_mapping_atomic(path,value)
+        req = self.prepare(launch_mode='both')
+        self.card(flow,req)
+        self.assertEqual('manual',flow._autostart(req))
+        self.assertEqual([],runner.calls)
+
 
 
 if __name__ == '__main__':

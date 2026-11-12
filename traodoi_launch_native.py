@@ -10,6 +10,7 @@ import math
 import os
 from pathlib import Path
 import re
+import sys
 from xml.sax.saxutils import unescape
 
 from traodoi_bridge import canonical_project
@@ -39,6 +40,8 @@ _CARD_NOTES = ("\n\nShared notes folder for this group of sessions (outside the 
 # Observed Windows MSIX families: Claude (4.16336) and AnthropicPBC.Claude (4.23118).
 _CARD_NOTES_DIR = re.compile(r'(?:anthropicpbc\.)?claude_[a-z0-9]{1,64}\\side-session-notes\\local_'
     r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
+_MAC_CARD_NOTES_DIR = re.compile(r'local_'
+    r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
 _CARD_LINKED_ENTRY = (
     r'[A-Za-z0-9_-]{1,128} = local_'
     r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
@@ -58,11 +61,23 @@ def _claude_card_input(row, content, bootstrap_text):
     The app adds a fixed header around the card prompt and escapes the two outer tags.
     The notes path is checked for shape only; it is never read or used as identity.
     """
-    local = os.environ.get('LOCALAPPDATA', '')
-    if (row.get('promptSource') != 'sdk' or row.get('turnOrigin') not in ('sdk', 'host_synthetic')
-            or not isinstance(content, str)
-            or not local or not os.path.isabs(local) or local.startswith('\\\\')):
+    if row.get('promptSource') != 'sdk' or not isinstance(content, str):
         return False
+    # Mac Desktop 5.1231.2 / Code 2.1.321 child b18aa51a uses this
+    # host-synthetic source and a non-MSIX notes root. Neither source is human
+    # authority; the caller still checks the frozen prompt, SID, cwd and time.
+    mac = sys.platform == 'darwin' and row.get('turnOrigin') == 'host_synthetic'
+    if mac:
+        notes_root = str(Path.home() / 'Library/Application Support/Claude/side-session-notes') + '/'
+        notes_dir = _MAC_CARD_NOTES_DIR
+    else:
+        # Windows keeps 8a4cb27: Claude Desktop 5 stamps cards host_synthetic.
+        local = os.environ.get('LOCALAPPDATA', '')
+        if (row.get('turnOrigin') not in ('sdk', 'host_synthetic') or not local
+                or not os.path.isabs(local) or local.startswith('\\\\')):
+            return False
+        notes_root = local.rstrip('\\') + '\\Claude-Data\\'
+        notes_dir = _CARD_NOTES_DIR
     # 4.16336 SDK adds this exact status roster when linked siblings exist.
     # It carries no authority or identity; the frozen card and every native
     # guard below must still match. Do not strip other reminders or repeat it.
@@ -72,8 +87,8 @@ def _claude_card_input(row, content, bootstrap_text):
     task = ('<\\~task-notification>\n' + bootstrap_text[len('<task-notification>\n'):-len('\n</task-notification>')]
             + '\n<\\~/task-notification>')
     head = ('Background (from the session that started this one):\n' + CLAUDE_CARD_BACKGROUND
-            + '\n\nTask:\n' + task + _CARD_NOTES + local.rstrip('\\') + '\\Claude-Data\\')
-    return content.startswith(head) and _CARD_NOTES_DIR.fullmatch(content[len(head):]) is not None
+            + '\n\nTask:\n' + task + _CARD_NOTES + notes_root)
+    return content.startswith(head) and notes_dir.fullmatch(content[len(head):]) is not None
 
 
 def _claude_skill_companion(row, content, pending_skill_uses):

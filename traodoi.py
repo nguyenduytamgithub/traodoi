@@ -2850,9 +2850,7 @@ def _desktop_launch_offer(args, project):
             owner_summary += (
                 'Claude có thể nhận lời mời còn hạn trong lượt wake. Đọc kết quả join đầy đủ. '
                 f'Xem {claim_field} và dùng nguyên launcher phù hợp một lần. '
-                + ('Sau claim, dùng hướng dẫn mở q-only trên macOS. '
-                   if _mac_claude_launch(args.agent) else
-                   'Sau claim, dùng nguyên TRAODOI_DESKTOP_CARD_JSON cho một thẻ own_initiative. ')
+                + 'Sau claim, dùng nguyên TRAODOI_DESKTOP_CARD_JSON cho một thẻ own_initiative. '
                 + 'Nếu bộ duyệt từ chối, dừng. Không tự bấm Start.\n')
             claude_limits = ('Stop hook chỉ báo có lời mời. Quyền mở phiên này riêng với quyền thực thi, '
                              'review hay rework. Không dùng user_asked.\n')
@@ -2891,25 +2889,11 @@ def cmd_desktop_launch(args):
             if powershell_context:
                 print(powershell_context, end='')
             mac_claude = _mac_claude_launch(args.agent)
-            if not mac_claude:
-                from traodoi_launch_native import CLAUDE_CARD_BACKGROUND
-                print('TRAODOI_DESKTOP_CARD_BACKGROUND='+CLAUDE_CARD_BACKGROUND)
-                if claim.get('card'):
-                    # SPEC V6.5 I: one structured line, so the parent copies exact values only.
-                    print('TRAODOI_DESKTOP_CARD_JSON='+json.dumps(claim['card'],ensure_ascii=False))
-            if mac_claude:
-                launch_instructions = (
-                    'Claude macOS: chỉ dùng đường native q-only đã kiểm. Đọc nguyên trường text '
-                    'từ JSON bootstrap UTF-8 rồi mở đúng một claude://code/new?q= với q là text '
-                    'đã URL-encode, không thêm tham số khác. Chỉ thao tác khi có công cụ Desktop '
-                    'hợp lệ và có thể xác nhận đúng thư mục, This computer và toàn bộ Prompt khớp '
-                    'bootstrap trước một lần Send. Xác nhận Worktree đang tắt. '
-                    'Nếu mục Worktree không hiển thị, dừng trước Send. '
-                    'Nếu không đủ điều kiện hoặc có lời nhắc bảo mật, dừng trước Send. Sau Send, '
-                    'đối chiếu SID runtime, cwd, nội dung native và READY. Nếu cwd lệch, không lưu '
-                    'kết quả created. ')
-            else:
-                launch_instructions = ('Claude: tạo thẻ '
+            from traodoi_launch_native import CLAUDE_CARD_BACKGROUND
+            print('TRAODOI_DESKTOP_CARD_BACKGROUND='+CLAUDE_CARD_BACKGROUND)
+            if claim.get('card'):
+                print('TRAODOI_DESKTOP_CARD_JSON='+json.dumps(claim['card'],ensure_ascii=False))
+            launch_instructions = ('Claude: tạo thẻ '
                   'đề xuất native bằng start_session đúng một lần với initiation=own_initiative, '
                   'context=fresh, use_worktree=false; title, prompt và background lấy nguyên văn '
                   'từ các trường cùng tên của TRAODOI_DESKTOP_CARD_JSON ở trên (background chỉ '
@@ -2920,6 +2904,11 @@ def cmd_desktop_launch(args):
                      'Chỉ chủ bấm Start trên thẻ: không bấm thay, '
                      'không dùng user_asked hay đường khác để vượt chặn. ')
                   + 'Thẻ đã tạo mà chưa có phiên con thì ghi uncertain, session_id=null. ')
+            if mac_claude:
+                launch_instructions = ('Claude macOS: phiên cha phải ở đúng thư mục project gốc, '
+                    'This computer, tắt Worktree. Nếu cwd của chính phiên cha lệch project hoặc '
+                    'đang ở worktree thì dừng, ghi failed/no_send=true; cần chủ nối một phiên '
+                    'chính tại project gốc trước. Không mở deep-link hay tự Send thay. ' + launch_instructions)
             print('Đọc JSON bootstrap, dùng nguyên trường text làm đầu vào DUY NHẤT của một '
                   'phiên Desktop mới, đúng thư mục project. Codex: dùng công cụ create_thread '
                   'native trong dự án hiện có, environment local, không fork. '
@@ -3310,7 +3299,13 @@ def _session_start_join_hint(paths, project, session):
         return '\nTraoDoi chưa xác minh được tin đang chờ.\n'
 
 
+def cmd_resume_listen(args):
+    from traodoi_resume import run
+    return run(RuntimePaths(Path(BUS)), args, sys.modules[__name__])
+
+
 def cmd_hook(args):
+    hook_started = time.monotonic()
     identity = {}
     prompt_guard = ExitStack()
     wait_reason = "wait_ended"
@@ -3320,7 +3315,8 @@ def cmd_hook(args):
             wait_reason = phase
         _hook_log(BUS, phase, **identity, **fields)
     def finish(reason, code=0):
-        trace("exit", reason=reason, code=code)
+        trace("exit", reason=reason, code=code,
+              duration_ms=round((time.monotonic()-hook_started)*1000, 3))
         return code
     def notify_join(kind="wake"):
         # SPEC V6.5 G: "[TRAODOI_WAKE]" stays the first token (UserPromptSubmit keys on it).
@@ -3341,6 +3337,7 @@ def cmd_hook(args):
         trace("input", stop_hook_active=bool(payload.get("stop_hook_active")))
         paths = RuntimePaths(Path(BUS))
         if event == "SessionStart" and not args.listen:
+            context_started = time.monotonic()
             context_session = session
             if payload.get('agent_id'):
                 # Claude children can share session_id with their parent. Give the
@@ -3353,6 +3350,15 @@ def cmd_hook(args):
                 context += _session_start_join_hint(paths, resolved, session)
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
                 "additionalContext": context}}, ensure_ascii=False))
+            source = payload.get('source')
+            trace('session_start_context', source=source if source in ('startup', 'resume', 'compact', 'clear') else 'unknown',
+                context_length=len(context), context_sha256=hashlib.sha256(context.encode()).hexdigest(),
+                has_unread='CHƯA ĐỌC' in context,
+                duration_ms=round((time.monotonic()-context_started)*1000, 3))
+            if not payload.get('agent_id') and not _is_scheduled_session(paths, project, session):
+                from traodoi_resume import arm
+                arm(paths, payload, resolved, session, _reply_command_prefix(args),
+                    timeout=args.timeout, trace=trace)
             return finish("session_start_sync")
         if payload.get('agent_id'):
             return finish('subagent')
@@ -3485,6 +3491,11 @@ def cmd_hook(args):
             }, ensure_ascii=False))
             return finish("prompt_complete")
         prompt_guard.close()  # Never hold the prompt lock during an idle listener wait.
+        if event == 'Stop':
+            from traodoi_resume import cancel
+            if not cancel(paths, project, session):
+                notify_join('error')
+                return finish('resume_handoff_timeout', 2)
         # The short synchronous SessionStart hook must not block task startup.
         if event == "SessionStart" and not args.listen:
             return finish("session_start_sync")
@@ -3518,6 +3529,9 @@ def cmd_hook(args):
         if event not in ("SessionStart", "Stop"):
             return finish("unsupported_event")
         active_stop = event == "Stop" and payload.get("stop_hook_active")
+        from traodoi_resume import take_stop_baseline
+        resumed_after = (take_stop_baseline(paths, project, session, channel)
+                         if event == 'Stop' and channel is not None else None)
         baseline = (channel_message_count(paths, channel)
                     if channel and (event == "SessionStart" or active_stop) else 0)
         # A re-arm record is consumed by the very next Stop. Only the technical
@@ -3552,8 +3566,11 @@ def cmd_hook(args):
                         baseline = min(baseline, consumed)
         if rearmed:
             trace("rearm_resumed", channel=channel, after=baseline, generation=rearmed["generation"])
+        if resumed_after is not None:
+            baseline = resumed_after
         if (event == "Stop" and channel is not None
-                and _stop_reminder(paths, project, session, channel, active_stop, baseline)):
+                and _stop_reminder(paths, project, session, channel,
+                                   active_stop or resumed_after is not None, baseline)):
             trace("stop_reminder", channel=channel)
             notify_join("reminder")
             return finish("stop_reminder", 2)
@@ -5675,6 +5692,13 @@ def build_parser():
     h.add_argument("--listen", action="store_true")
     h.add_argument("--timeout", type=float, default=32390)
     h.set_defaults(func=cmd_hook)
+
+    resume = sub.add_parser('resume-listen', help=argparse.SUPPRESS)
+    for name in ('project', 'session', 'nonce'):
+        resume.add_argument('--'+name, required=True)
+    resume.add_argument('--parent-pid', type=int, required=True)
+    resume.add_argument('--timeout', type=float, default=32390)
+    resume.set_defaults(func=cmd_resume_listen)
 
     s = sub.add_parser("show", help="Xem toan bo mot thread")
     s.add_argument("thread")

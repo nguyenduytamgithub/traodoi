@@ -301,35 +301,44 @@ def app_is_live(paths, project):
 
 
 @contextmanager
-def _state_transaction(paths, key):
+def _state_transaction(paths, key, *, blocking=True):
     with _STATE_THREAD_LOCKS_GUARD:
         thread_lock = _STATE_THREAD_LOCKS.setdefault(key, threading.RLock())
-    with thread_lock:
+    acquired = thread_lock.acquire(blocking=blocking)
+    if not acquired:
+        yield False
+        return
+    try:
         depths = getattr(_STATE_TRANSACTION_DEPTH, "keys", None)
         if depths is None:
             depths = _STATE_TRANSACTION_DEPTH.keys = set()
         depth_key = (str(paths.home.resolve()), key)
         if depth_key in depths:
-            yield
+            yield True
             return
         holder = None
         while holder is None:
             holder = session_lock(paths, key)
             if holder is None:
+                if not blocking:
+                    yield False
+                    return
                 time.sleep(0.01)
         depths.add(depth_key)
         try:
-            yield
+            yield True
         finally:
             depths.remove(depth_key)
             holder.close()
+    finally:
+        thread_lock.release()
 
 
 @contextmanager
-def _project_state_transaction(paths, project):
+def _project_state_transaction(paths, project, *, blocking=True):
     canonical = str(_project(project))
-    with _state_transaction(paths, 'app-state:' + canonical):
-        yield canonical
+    with _state_transaction(paths, 'app-state:' + canonical, blocking=blocking) as acquired:
+        yield canonical if acquired else None
 
 
 def touch_app(paths, project, channel, *, pid=None, now=None, select=False):
@@ -1007,7 +1016,8 @@ def claude_wake_baseline(paths, project, session, channel, *, fallback, missing=
     try:
         state = read_mapping(paths.claude_wake_file(project))
         upto = state.get("upto")
-        if (set(state) == {"version", "project", "session", "channel", "upto"}
+        if (set(state) in ({"version", "project", "session", "channel", "upto"},
+                         {"version", "project", "session", "channel", "upto", "resume_scope"})
                 and type(state.get("version")) is int and state["version"] == 1
                 and state.get("project") == str(_project(project))
                 and state.get("session") == session and state.get("channel") == channel
@@ -1031,10 +1041,11 @@ def claude_reminded(paths, project, session, channel):
     return 0 < _unread_upto(paths, "claude", channel) <= upto
 
 
-def save_claude_wake(paths, project, session, wake):
+def save_claude_wake(paths, project, session, wake, *, resume_scope=None):
     write_mapping_atomic(paths.claude_wake_file(project), {
         "version": 1, "project": str(_project(project)), "session": session,
         "channel": wake.channel, "upto": wake.upto,
+        **({"resume_scope": resume_scope} if resume_scope is not None else {}),
     })
 
 

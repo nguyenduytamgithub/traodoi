@@ -385,11 +385,14 @@ class AutoStart:
     """
     RETRY_MANUAL = 60
 
-    def __init__(self, dispatch, *, runner=run_helper, idle=idle_seconds, claude_home=None,
+    def __init__(self, dispatch, *, runner=None, idle=None, claude_home=None,
                  data_root=None, platform=None, clock=time.time):
-        self.dispatch, self.runner, self.idle, self.clock = dispatch, runner, idle, clock
-        self.claude_home, self.data_root = claude_home, data_root
         self.platform = platform or sys.platform
+        default_runner, default_idle = run_helper, idle_seconds
+        if self.platform == 'darwin':
+            from traodoi_mac_autostart import run_helper as default_runner, idle_seconds as default_idle
+        self.dispatch, self.runner, self.idle, self.clock = dispatch, runner or default_runner, idle or default_idle, clock
+        self.claude_home, self.data_root = claude_home, data_root
         self._scanned = {}  # attempt -> time of the last parent transcript scan without a match
 
     def _save(self, project, record, start):
@@ -398,7 +401,7 @@ class AutoStart:
 
     def step(self, project, record, grant_now, *, guard=None):
         """guard: the caller's full owner check, run only right before the helper (SPEC 4.0.3 M2b)."""
-        if self.platform != 'win32' or not record or record.get('purpose', 'new') not in ('audit', 'new'):
+        if self.platform not in ('win32', 'darwin') or not record or record.get('purpose', 'new') not in ('audit', 'new'):
             return None
         if record['status'] not in ('pending', 'uncertain'):
             return None
@@ -445,6 +448,16 @@ class AutoStart:
             return None  # The parent has not created exactly this card (yet).
         title = parent_title(parent, data_root=self.data_root)
         group = parent_group(parent, record.get('project'), data_root=self.data_root) if title else None
+        local_id = None
+        if self.platform == 'darwin':
+            from traodoi_mac_autostart import parent_context
+            context = parent_context(parent, project, data_root=self.data_root)
+            if context is None:
+                self._save(project, record, dict(result='manual',
+                    reason='Phiên Claude chính cần ở thư mục project gốc, tắt Worktree.',
+                    at=self.clock(), next_at=self.clock()+self.RETRY_MANUAL))
+                return 'manual'
+            title, group, local_id = context['title'], context['group'], context['local_id']
         # The scan/title steps can be slow: re-check the frozen snapshot and READY now.
         try:
             self.dispatch.manager._check_snapshot(project, record)
@@ -463,6 +476,7 @@ class AutoStart:
                 self._save(project, record, dict(result='blocked', reason=str(error), at=self.clock()))
                 return 'blocked'
         answer = self.runner(dict(mode='start', card_title=dispatch['card_title'], parent_title=title,
+            **({'parent_local_id':local_id} if self.platform == 'darwin' else {}),
             parent_group=group, allow_nav=bool(title), intent_file=str(intent), min_idle=MIN_IDLE,
             request_id=record['request_id'], attempt_id=item['attempt_id'],
             deadline=record['deadline'], ready_file=dispatch['ready_file'],
@@ -489,6 +503,13 @@ class AutoStart:
         """Owner button "Mở đúng chat Claude": show the parent chat; never Start or type."""
         parent = record['previous']['claude_session']
         title = parent_title(parent, data_root=self.data_root)
+        if self.platform == 'darwin':
+            from traodoi_mac_autostart import parent_context
+            context = parent_context(parent, record['project'], data_root=self.data_root)
+            if context is None:
+                return dict(status='manual',reason='Phiên Claude chính cần ở thư mục project gốc, tắt Worktree.')
+            return self.runner(dict(mode='open',parent_title=context['title'],
+                parent_local_id=context['local_id'],parent_group=context['group'],intent_file=''))
         return self.runner(dict(mode='open', card_title='', parent_title=title,
             parent_group=parent_group(parent, record.get('project'), data_root=self.data_root) if title else None,
             allow_nav=False, intent_file='', min_idle=MIN_IDLE, request_id=record['request_id'], attempt_id=''))

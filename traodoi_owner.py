@@ -182,7 +182,7 @@ class OwnerActions:
                 # SPEC 4.0.5 V2 C: new deep reviews 2/3 count only rounds that end in PASS.
                 from traodoi_audit import REVIEW_PASS_POLICY
                 req['payload']['audit_review_policy']=REVIEW_PASS_POLICY
-            if sys.platform=='win32':
+            if sys.platform in ('win32', 'darwin'):
                 # SPEC V6.5 A: new operations default to ON; the flag is in the fingerprint.
                 if auto_start is not None and type(auto_start) is not bool:
                     raise ValueError('Lựa chọn tự Start không hợp lệ.')
@@ -201,7 +201,7 @@ class OwnerActions:
             req['payload']['launch_mode'] = launch_mode
             req['payload']['draft_text'] = body
             req['payload']['launch_source'] = launch_source
-            if launch_mode in ('claude', 'both') and sys.platform == 'win32':
+            if launch_mode in ('claude', 'both') and sys.platform in ('win32', 'darwin'):
                 # SPEC 4.0.3 M2: New Work's own auto-Start flag, apart from the audit
                 # auto_start. New operations default to ON; it is in the fingerprint.
                 if launch_auto_start is not None and type(launch_auto_start) is not bool:

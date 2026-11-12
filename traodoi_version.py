@@ -6,12 +6,16 @@ import sys
 from traodoi_brand import DISPLAY_NAME
 
 # Windows and macOS share one release identity from the 3.2.8 union onward.
-VERSION = "4.0.5"
-RELEASE_DATE = "2026-11-12"
+VERSION = "4.0.6"
+RELEASE_DATE = "2026-11-13"
 RELEASE_NOTES = (
+    'Bản 4.0.6 hợp nhất nguồn Windows 4.0.5 (đếm đợt PASS cho Rà CHỐT 2/3, nhận thẻ Claude Desktop 5) với tự động hóa macOS (thẻ native, Tự Start bằng Trợ năng, worker sau resume). Đợt này chỉ cài cho MacBook; máy Windows giữ 4.0.5.',
     'Bản vá 4.0.5 cho Windows (máy chính, máy phụ 1); gói macOS chờ CHỐT riêng.',
     'Rà CHỐT mức 2/3 mới: mỗi đợt kéo dài qua các vòng sửa tới khi PASS; chỉ đợt kết thúc bằng PASS được đếm, đủ K đợt là xong, không còn hết đợt vì bị yêu cầu sửa. Mức N và CHỐT cũ giữ luật cũ.',
     'Nhãn rõ nghĩa: "đã đạt X/K đợt", "lần rà", "vòng sửa"; số tin của mỗi bên hiện là "lượt" thay cho "vòng".',
+    'macOS 4.0.5: mở phiên Claude qua thẻ native. Tự Start cho Việc mới và rà độc lập dùng quyền của đúng yêu cầu, chỉ bấm một lần khi máy rảnh ít nhất 120 giây. Phiên chính cần ở thư mục dự án gốc, tắt Worktree.',
+    'macOS: khi mở lại đúng phiên đã kết nối và dự án cho phép, một worker có thời hạn dùng inbox riêng của phiên để báo tin chờ; SessionStart không chờ khóa bận. Tín hiệu đã gửi chưa phải biên nhận đọc.',
+    'Thiếu quyền Trợ năng, giao diện không xác định, phiên sai thư mục, quota Claude hết hoặc kết quả chưa rõ thì dừng và hiện lý do; không tự vượt xác nhận bảo mật hay gửi lại.',
     'Bản 4.0.4 dùng chung nguồn Windows và macOS. Khi Claude mở lại đúng phiên, TraoDoi kiểm tin chờ và chỉ dẫn join. Giao diện phân biệt trạng thái listener và biên nhận đã đọc.',
     'macOS dùng đường mở Claude Desktop q-only khi có đủ khả năng và quyền. Bộ cài Mac xác minh phiên bản nguồn, mã build và hash tệp.',
     'Bản vá 4.0.3 chỉ cho Windows (máy chính); gói macOS vẫn là 4.0.0, máy phụ 1 vẫn 4.0.1.',

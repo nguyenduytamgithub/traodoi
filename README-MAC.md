@@ -1,12 +1,25 @@
-# ClaudeGPT - MÃI LÀ ANH EM cho macOS (4.0.4)
+# ClaudeGPT - MÃI LÀ ANH EM cho macOS (4.0.6)
 
-Windows và macOS dùng chung phiên bản 4.0.4 và một commit release. Khi mở phiên
-Claude mới, TraoDoi dùng đường mở native q-only nếu Desktop hỗ trợ và cho phép.
-Trước Send, phiên cha cần thấy Worktree đang tắt. Nếu mục Worktree không hiển thị,
-phiên cha dừng ở bước kiểm tra.
-Phiên nhận phải xác nhận đúng thư mục, nội dung bootstrap và READY trước khi
-TraoDoi chuyển kết nối. Nếu thiếu quyền hoặc chưa rõ kết quả, kiểm đúng chat và
-trạng thái hiện tại trước khi yêu cầu thao tác mới.
+Bản 4.0.6 hợp nhất nguồn Windows 4.0.5 với tự động hóa macOS; số phiên bản
+không còn trùng giữa hai dòng. Mac dùng thẻ Claude Desktop native. Phiên Claude chính phải ở thư mục dự án
+gốc, This computer, tắt Worktree. Phiên chính đang nằm trong Worktree cần được
+thay bằng phiên tại thư mục gốc trước khi mở phiên con cho cùng dự án.
+
+Việc mới và rà độc lập có ô **Tự Start**, mặc định bật. Quyền chỉ áp dụng cho
+yêu cầu đã xác nhận: khi máy rảnh ít nhất 120 giây, TraoDoi có thể mở đúng chat,
+bấm đúng một Start rồi trả lại màn hình nếu vẫn an toàn. Trợ năng phải được cấp
+cho Python đang chạy TraoDoi; quyền của Claude không thay thế quyền này.
+Giao diện lạ, khóa màn hình, lời nhắc bảo mật, thẻ trùng hoặc kết quả chưa rõ
+đều dừng; không tự gõ, Send hay thử lại một intent đã tạo.
+
+Phiên con phải có nguồn native, SID/cwd, bootstrap và READY khớp trước khi đổi
+kết nối. Hết quota Claude vẫn chặn phiên chạy. Không coi trạng thái đã gửi hoặc
+test cô lập là bằng chứng phiên đã đọc, trả lời hay sẵn sàng.
+
+Mở lại đúng phiên Claude đã nối, khi quyền dự án đang bật, có thể tạo một worker
+có thời hạn nghe tin qua inbox riêng của phiên. Worker thoát khi backend đóng,
+quyền/binding đổi hoặc Stop tiếp quản. Inbox thiếu hay bị native inbound policy
+chặn thì không có bảo đảm đánh thức; không tự đổi chính sách hoặc nâng quyền.
 
 Tải gói Mac từ Release private `nguyenduytamgithub/traodoi` bằng trình duyệt
 hoặc `gh` đã đăng nhập có quyền repo; không cần tạo token mới. Kiểm SHA256 theo
@@ -14,7 +27,7 @@ SHA256SUMS của cùng Release rồi giải nén và chạy INSTALL-MAC.command.
 không cập nhật runtime đã cài. Không reset/pull đè checkout hoặc dữ liệu cũ.
 
 Gói ứng viên được tạo bằng `python build_mac.py --repo <checkout-sạch>
---commit <SHA-đầy-đủ> --version 4.0.4 --output <thư-mục-mới>`. Gói chứa build-manifest.json với
+--commit <SHA-đầy-đủ> --version 4.0.6 --output <thư-mục-mới>`. Gói chứa build-manifest.json với
 version/source_sha/platform/architecture/build_id và hash mọi tệp, gồm toàn bộ
 TkDND đã ghim. Bộ cài xác minh gói trước khi ghi cấu hình, giữ định danh này trong
 `~/Library/Application Support/TraoDoi/app/install-manifest.json`. Đối chiếu
@@ -45,11 +58,31 @@ toàn bộ vào nội dung hiển thị của Codex.
 
 ## Cài và cập nhật
 
-Chạy trong thư mục dự án:
+Cài từ gói ZIP (Mac Apple Silicon), một lệnh sau khi kiểm SHA256:
 
 ```sh
-./INSTALL-MAC.command
+shasum -a 256 TraoDoi-4.0.6-macOS-arm64-<sha7>.zip   # phải khớp SHA256 được bàn giao
+ditto -x -k TraoDoi-4.0.6-macOS-arm64-<sha7>.zip ~/Downloads/TraoDoi-4.0.6 && ~/Downloads/TraoDoi-4.0.6/TraoDoi-4.0.6-macOS-arm64/INSTALL-MAC.command
 ```
+
+Hoặc chạy trong thư mục nguồn: `./INSTALL-MAC.command`.
+
+Lỗi điều kiện thường gặp (bộ cài dừng, không ghi gì và in cách sửa):
+
+- `Python ... thiếu Tk hoặc thấp hơn 3.11` hoặc không chạy được Python: cài Python 3.14 bản python.org.
+- `Không tìm thấy Codex CLI (ChatGPT.app)`: cài hoặc mở ChatGPT/Codex.
+- `Đã có ứng dụng khác tại ...`: đổi tên ứng dụng trùng tên trong `~/Applications`.
+- `Không có quyền ghi tại ...`: chạy bằng đúng tài khoản người dùng.
+- Gói sai hash hoặc thiếu tệp: tải lại gói và kiểm lại SHA256.
+
+Việc một lần sau khi cài: mở phiên Claude chính của dự án tại thư mục gốc
+(This computer, tắt Worktree) rồi gõ "kết nối"; nếu macOS hỏi Trợ năng cho
+Python đang chạy TraoDoi thì cho phép để Tự Start hoạt động.
+
+Quay lại bản trước: chạy `INSTALL-MAC.command` của gói (hoặc nguồn sạch) bản
+trước. Bộ cài thay toàn bộ runtime trong một bước và ghép lại hook/khối Codex
+với cùng đường dẫn; dữ liệu `~/.traodoi` không bị đổi. Bản sao cấu hình trước
+mỗi lần cài nằm trong `~/.traodoi/backups/`.
 
 Bộ cài làm các bước sau:
 

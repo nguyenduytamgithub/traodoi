@@ -101,8 +101,15 @@ class GrantOwnerTests(unittest.TestCase):
             body='Thường', audit_level=1)['payload'])
         import traodoi_owner
         from types import SimpleNamespace
-        with patch.object(traodoi_owner, 'sys', SimpleNamespace(platform='darwin')):
+        with patch.object(traodoi_owner, 'sys', SimpleNamespace(platform='linux')):
             self.assertNotIn('auto_start', self.discussion(auto_start=True)['payload'])
+
+    def test_mac_supports_the_same_explicit_choice(self):
+        import traodoi_owner
+        from types import SimpleNamespace
+        with patch.object(traodoi_owner,'sys',SimpleNamespace(platform='darwin')):
+            self.assertIs(True,self.discussion(auto_start=True)['payload']['auto_start'])
+            self.assertIs(False,self.discussion(auto_start=False)['payload']['auto_start'])
 
     @unittest.skipUnless(sys.platform == 'win32', 'Auto-Start exists only on Windows')
     def test_owner_can_turn_the_grant_off_for_the_running_scope(self):
