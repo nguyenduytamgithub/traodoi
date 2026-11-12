@@ -242,9 +242,11 @@ class AutoStartTests(unittest.TestCase):
         self.assertEqual([], runner.calls)
 
     def test_ready_child_or_other_platform_needs_no_start(self):
+        # darwin gained its own AX Start in 4.0.6 (test_mac_autostart); an
+        # unsupported platform must still never start anything.
         runner = Runner()
         self.assertIsNone(AutoStart(self.dispatch, runner=runner, idle=lambda: 600.0, claude_home=self.home,
-            platform='darwin').step(self.project, self.record(), self.grant()))
+            platform='linux').step(self.project, self.record(), self.grant()))
         bridge.write_mapping_atomic(self.claim['ready_file'], {**self.claim['identity'],
             'session_id': 'child', 'bootstrap_received': True})
         self.assertIsNone(self.step(runner))
