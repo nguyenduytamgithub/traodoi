@@ -96,9 +96,11 @@ def _new(event,index,kind,closed):
             return None
         assignees=_AGENTS if assignee=='both' else (assignee,)
         participants=_AGENTS if assignee=='both' else ('claude' if assignee=='codex' else 'codex',)
-        policy=event.get('audit_review_policy')
-        if policy is not None and (policy!=REVIEW_PASS_POLICY or level not in (2,3)):
-            return None  # Only levels 2/3 carry it; anything else is refused, never guessed.
+        # Only an absent key is legacy; a present key must be exactly the policy on level 2/3.
+        # null, other values or the key on level N are refused, never guessed.
+        policy=event['audit_review_policy'] if 'audit_review_policy' in event else None
+        if 'audit_review_policy' in event and (policy!=REVIEW_PASS_POLICY or level not in (2,3)):
+            return None
     else:
         assignees,participants=(),_AGENTS
         policy=event.get('discussion_policy')

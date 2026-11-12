@@ -113,6 +113,13 @@ class PassRoundsFoldTests(unittest.TestCase):
     def test_policy_on_level_N_is_refused(self):
         self.assertIsNone(audit_state(fresh('N'), 'review'))
 
+    def test_present_null_policy_is_refused_not_read_as_legacy(self):
+        for level in (2, 3, 'N'):
+            with self.subTest(level=level):
+                events = [dict(review_owner(level, policy=None), audit_review_policy=None)]
+                execution(events, 1, assignee='codex')
+                self.assertIsNone(audit_state(events, 'review'))
+
     def test_level_N_without_the_field_is_unchanged(self):
         state = drive(fresh('N', policy=None), ['pass', 'pass'])
         self.assertEqual(('complete', 2), (state['phase'], state['pass_streak']))
