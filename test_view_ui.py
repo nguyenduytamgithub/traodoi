@@ -43,7 +43,7 @@ class HeaderTests(unittest.TestCase):
 
     def test_role_label_and_same_day_time(self):
         event = {'from': 'claude', 'at': '2026-11-06T00:22:09+07:00', 'kind': 'message', 'round': 15}
-        self.assertEqual(('claude', 'CLAUDE', '00:22:09', 'vòng 15'), view.header_parts(event, now=self.now))
+        self.assertEqual(('claude', 'CLAUDE', '00:22:09', 'lượt 15'), view.header_parts(event, now=self.now))
 
     def test_owner_label_other_day_and_decision(self):
         event = {'from': 'user', 'at': '2026-11-05T22:54:42+07:00', 'kind': 'decision'}

@@ -103,4 +103,4 @@ class AuditTelegramTests(fixtures.ControllerFixture):
     def test_review_heading_distinguishes_independent_round_from_repair_cycle(self):
         label=self.controller._event_heading('test',4,dict(kind='audit_report',**{'from':'claude'},
             report_type='review',cycle=1,audit_round=2,verdict='pass'))
-        self.assertIn('Đợt rà 2',label);self.assertIn('Vòng sửa 1',label)
+        self.assertIn('Lần rà 2',label);self.assertIn('Vòng sửa 1',label)

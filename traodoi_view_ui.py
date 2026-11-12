@@ -88,7 +88,7 @@ def header_parts(event, *, now=None, report_label=None):
     elif event.get('agree'):
         kind = 'ĐỒNG Ý'
     else:
-        kind = f"vòng {event.get('round')}"
+        kind = f"lượt {event.get('round')}"
     return role, label, _time_label(event.get('at'), now), kind
 
 

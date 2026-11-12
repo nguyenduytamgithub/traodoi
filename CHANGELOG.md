@@ -1,5 +1,11 @@
 # Thay đổi phiên bản
 
+## 4.0.5 — 2026-11-12 (Windows)
+
+- Bản vá cho Windows (máy chính, máy phụ 1) theo SPEC 4.0.5 V2 (`73cf6a78…`, Thảo luận #191). Gói macOS chờ CHỐT riêng.
+- Rà CHỐT mức 2/3 mới mang `audit_review_policy=pass_rounds_v1`: một đợt kéo dài qua các vòng sửa tới khi mọi reviewer PASS trên cùng input; changes_requested mở vòng sửa mà không tiêu hạn mức; complete khi đủ K đợt PASS, không còn `exhausted` vì hạn mức. Mức N (PASS liên tiếp 2/2) và CHỐT không có trường này giữ luật 4.0.4.
+- Tiến độ rà CHỐT 2/3 hiện "đã đạt X/K đợt · lần rà M · vòng sửa C" trên GUI và Telegram; tiêu đề báo cáo rà ghi "LẦN RÀ" cho audit_round; số tin của mỗi bên trong hội thoại và danh sách CLI ghi "lượt" thay cho "vòng/vong".
+
 ## 4.0.4 — 2026-11-11 (Windows và macOS)
 
 - Claude kiểm tin chờ khi mở lại đúng phiên. Giao diện hiển thị trạng thái listener riêng với biên nhận đọc.

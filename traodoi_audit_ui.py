@@ -1,7 +1,7 @@
 """Deep-audit progress on the existing GUI tick; never an authority source."""
 import time
 from types import SimpleNamespace
-from traodoi_audit import audit_state,audit_task,autostart_grant,package_digest,_digest
+from traodoi_audit import REVIEW_PASS_POLICY,audit_state,audit_task,autostart_grant,package_digest,passed_rounds,_digest
 from traodoi_audit_dispatch import AuditDispatcher
 from traodoi_launch_dispatch import verify_reason_text as _reason_text
 from traodoi_bridge import _app_live,_read_app,_project_state_transaction,canonical_project
@@ -152,12 +152,21 @@ def audit_progress(state,status=None,message='',waits=None):
             can_stop=not state['audit_stopped'] and state['phase'] not in
                 ('complete','cancelled','stopped','needs_user','exhausted','artifact_changed'),
             can_reopen=_can_reopen(state,status))
-    text=f"Rà {label} · mức {state['level']} · đã giao {state['audit_round']} đợt · "+_PHASES.get(status,status)
-    short=f"Rà {label} {state['audit_round']}/{state['level']} · "+_PHASES.get(status,status)
+    count=state['audit_round']
+    if state['kind']=='review' and state.get('policy')==REVIEW_PASS_POLICY:
+        # SPEC 4.0.5 V2 C.3: rounds reached, apart from review attempts and repair cycles.
+        count=passed_rounds(state)
+        detail=(f" · lần rà {state['audit_round']}" if state['audit_round'] else '')+(
+            f" · vòng sửa {state['cycle']}" if state['cycle']>1 else '')
+        text=f"Rà {label} · mức {state['level']} · đã đạt {count}/{state['level']} đợt{detail} · "+_PHASES.get(status,status)
+        short=f"Rà {label} {count}/{state['level']} đạt · "+_PHASES.get(status,status)
+    else:
+        text=f"Rà {label} · mức {state['level']} · đã giao {state['audit_round']} đợt · "+_PHASES.get(status,status)
+        short=f"Rà {label} {state['audit_round']}/{state['level']} · "+_PHASES.get(status,status)
     if state['kind']=='review' and state['level']=='N':
         text+=f" · đạt liên tiếp {state['pass_streak']}/2"
         short+=f" · PASS {state['pass_streak']}/2"
-    return dict(scope=state['kind'],origin=state['origin'],level=state['level'],count=state['audit_round'],
+    return dict(scope=state['kind'],origin=state['origin'],level=state['level'],count=count,
         status=status,summary=text,short_text=short,message=message,text=text+(f' · {message}' if message else ''),
         can_stop=not state['audit_stopped'] and state['phase'] not in
             ('complete','cancelled','stopped','needs_user','exhausted','artifact_changed'),

@@ -14,6 +14,9 @@ _AGENTS=('claude','codex')
 # SPEC V6.5 H: owner Discussion scopes stamped with this policy keep one round open as an
 # exchange until both auditors accept one digest. Scopes without the field are 4.0.1 legacy.
 EXCHANGE_POLICY='exchange_v1'
+# SPEC 4.0.5 V2 C: deep CHỐT review levels 2/3 stamped with this policy count only rounds that
+# end in PASS; changes_requested repairs inside the round. Scopes without the field keep 4.0.4.
+REVIEW_PASS_POLICY='pass_rounds_v1'
 _SHA=re.compile(r'[0-9a-f]{64}\Z')
 _ID=re.compile(r'[A-Za-z0-9_-]{1,128}\Z')
 
@@ -93,7 +96,9 @@ def _new(event,index,kind,closed):
             return None
         assignees=_AGENTS if assignee=='both' else (assignee,)
         participants=_AGENTS if assignee=='both' else ('claude' if assignee=='codex' else 'codex',)
-        policy=None
+        policy=event.get('audit_review_policy')
+        if policy is not None and (policy!=REVIEW_PASS_POLICY or level not in (2,3)):
+            return None  # Only levels 2/3 carry it; anything else is refused, never guessed.
     else:
         assignees,participants=(),_AGENTS
         policy=event.get('discussion_policy')
@@ -113,11 +118,18 @@ def _exchange(state):
     return state.get('policy')==EXCHANGE_POLICY
 
 
+def passed_rounds(state):
+    """Rounds ended by a PASS of every reviewer; a changes_requested attempt never ends a round."""
+    return sum(1 for item in state['history'] if item['result']=='pass')
+
+
 def _room(state):
     if state['level']=='N':return True
     if _exchange(state):
         # Only rounds both auditors agreed on count against levels 2/3.
         return sum(1 for item in state['history'] if item['result']=='accepted')<state['level']
+    if state.get('policy')==REVIEW_PASS_POLICY:
+        return passed_rounds(state)<state['level']
     return state['audit_round']<state['level']
 
 

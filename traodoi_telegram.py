@@ -858,7 +858,7 @@ class TelegramController:
             extras.append(label)
         if event.get('cycle') is not None:
             extras.append(('Vòng sửa ' if 'audit_round' in event else 'Vòng ') + str(event['cycle']))
-        if 'audit_round' in event:extras.append('Đợt rà '+str(event['audit_round']))
+        if 'audit_round' in event:extras.append('Lần rà '+str(event['audit_round']))
         if event.get('verdict'):
             extras.append('Đánh giá: ' + {'pass': 'đạt', 'changes_requested': 'cần sửa',
                 'needs_user': 'cần chủ dự án'}.get(event['verdict'], str(event['verdict'])))

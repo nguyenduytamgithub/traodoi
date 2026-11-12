@@ -99,13 +99,13 @@ class AuditReportLabels(unittest.TestCase):
             report_type='review',status='done',verdict='pass',decision_index=4,text='Fixture report')
         out=io.StringIO()
         with contextlib.redirect_stdout(out):core._print_report(event)
-        self.assertIn('đợt rà 2',out.getvalue())
+        self.assertIn('lần rà 2',out.getvalue())
         tree=ast.parse(Path(core.__file__).read_text(encoding='utf-8'))
         view=next(node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name=='cmd_view')
         handler=next(node for node in view.body if isinstance(node,ast.FunctionDef) and node.name=='event_kind_label')
         env=dict(vars(core));exec(compile(ast.Module(body=[handler],type_ignores=[]),'<GUI report heading>','exec'),env)
         label=env['event_kind_label'](event)
-        self.assertIn('ĐỢT RÀ 2',label);self.assertIn('VÒNG SỬA 1',label)
+        self.assertIn('LẦN RÀ 2',label);self.assertIn('VÒNG SỬA 1',label)
 
 
 if __name__=='__main__':unittest.main()

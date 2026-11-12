@@ -178,6 +178,10 @@ class OwnerActions:
                 # SPEC V6.5 H: new deep Discussions run each round as an exchange until agreement.
                 from traodoi_audit import EXCHANGE_POLICY
                 req['payload']['discussion_policy']=EXCHANGE_POLICY
+            elif kind=='decision' and audit_level in (2,3):
+                # SPEC 4.0.5 V2 C: new deep reviews 2/3 count only rounds that end in PASS.
+                from traodoi_audit import REVIEW_PASS_POLICY
+                req['payload']['audit_review_policy']=REVIEW_PASS_POLICY
             if sys.platform=='win32':
                 # SPEC V6.5 A: new operations default to ON; the flag is in the fingerprint.
                 if auto_start is not None and type(auto_start) is not bool:
@@ -407,6 +411,8 @@ class OwnerActions:
                 stamp['audit_level']=req['payload']['audit_level']
             if req['payload'].get('discussion_policy'):
                 stamp['discussion_policy']=req['payload']['discussion_policy']
+            if req['payload'].get('audit_review_policy'):
+                stamp['audit_review_policy']=req['payload']['audit_review_policy']
             if 'auto_start' in req['payload']:
                 # SPEC V6.5 A: the grant binds to the primary pair at the owner's confirmation.
                 stamp['auto_start']=req['payload']['auto_start']

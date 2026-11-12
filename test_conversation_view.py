@@ -34,7 +34,7 @@ class ConversationViewTests(unittest.TestCase):
         self.assertIn('Tiêu đề', body)
         self.assertIn('CLAUDE', body)
         self.assertIn('BẠN', body)
-        self.assertIn('vòng 2', body)
+        self.assertIn('lượt 2', body)
         self.assertIn('Chào chủ', body)
         self.assertTrue(body.rstrip().endswith('>>> chân <<<'))
         self.assertEqual('disabled', str(self.text.cget('state')))

@@ -270,7 +270,7 @@ def audit_discussion_label(event):
 
 def _print_message(message):
     tag = audit_discussion_label(message) or ("CHOT" if message.get("kind") == "decision" else (
-        "DONG Y" if message.get("agree") else f"vong {_display_line(message.get('round'))}")
+        "DONG Y" if message.get("agree") else f"lượt {_display_line(message.get('round'))}")
     )
     print(f"\n--- {_display_line(message.get('from'))} | "
           f"{_display_line(message.get('at'))} | {tag} ---")
@@ -303,7 +303,7 @@ def _print_report(report):
     label = report_label(report)
     role = "REVIEW" if report.get("report_type") == "review" else "BÁO CÁO"
     cycle = f", vòng {_display_line(report['cycle'])}" if "cycle" in report else ""
-    scan = f", đợt rà {_display_line(report['audit_round'])}" if 'audit_round' in report else ''
+    scan = f", lần rà {_display_line(report['audit_round'])}" if 'audit_round' in report else ''
     print(f"\n--- {_display_line(report.get('from'))} | "
           f"{_display_line(report.get('at'))} | {role}: {label} "
           f"(CHỐT #{_display_line(report.get('decision_index'))}{cycle}{scan}) ---")
@@ -3644,7 +3644,7 @@ def cmd_list(args):
     if not ids:
         print(legacy_notice() or "Chua co thread nao.")
         return 0
-    print(f"{'THREAD':46} {'TRANG THAI':18} VONG (claude/codex)")
+    print(f"{'THREAD':46} {'TRANG THAI':18} LƯỢT (claude/codex)")
     for thread_id in ids:
         state = fold(_read_events(thread_id))
         if args.open_only and state["status"] != "open":
@@ -4278,10 +4278,10 @@ def cmd_view(args):
             tag = review_result_label(event) or f"{role} {label} · CHỐT #{event.get('decision_index')}"
             if "cycle" in event:
                 tag += f" · VÒNG {'SỬA ' if 'audit_round' in event else ''}{event['cycle']}"
-            if 'audit_round' in event:tag+=f" · ĐỢT RÀ {_display_line(event['audit_round'])}"
+            if 'audit_round' in event:tag+=f" · LẦN RÀ {_display_line(event['audit_round'])}"
             return tag
         return "CHỐT" if event.get("kind") == "decision" else (
-            "ĐỒNG Ý" if event.get("agree") else f"vòng {event.get('round')}")
+            "ĐỒNG Ý" if event.get("agree") else f"lượt {event.get('round')}")
 
     def event_attachment_lines(event):
         from traodoi_attachments import attachment_lines
