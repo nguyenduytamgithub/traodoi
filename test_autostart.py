@@ -715,6 +715,34 @@ class HelperScriptTests(unittest.TestCase):
                 self.assertTrue((answer.get('blocked') or '').startswith('security_or_modal_dialog'),
                                 done.stdout + done.stderr)
 
+    def lock_run(self, body):
+        """Compile the helper's real TDA class and run a snippet against it."""
+        script = helper_script({})
+        start = script.index("Add-Type -TypeDefinition @'")
+        types = script[start:script.index("'@\n", start) + 3]
+        return self.ps_run("$ErrorActionPreference='Stop'\n" + types + body)
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell')
+    def test_a_locked_or_inactive_session_is_never_an_available_desktop(self):
+        # Runtime r7k on 128cd7b (15/11 01:25): Windows 10 locked with LockApp in front, OpenInputDesktop still
+        # succeeded, so the helper opened the parent chat and on the 60 s retry pressed Start while locked.
+        # The session state (WTSSessionInfoEx) said LOCK. Unlock = active session AND flags UNLOCK; else not free.
+        answer, done = self.lock_run(
+            "$r=@{unlocked=[TDA]::Free(1,0,1);locked=[TDA]::Free(1,0,0);unknown=[TDA]::Free(1,0,-1);"
+            "disconnected=[TDA]::Free(1,4,1);connected=[TDA]::Free(1,1,1);badlevel=[TDA]::Free(0,0,1)}\n"
+            "[Console]::Out.Write(($r|ConvertTo-Json -Compress))\n")
+        self.assertEqual(dict(unlocked=True, locked=False, unknown=False, disconnected=False, connected=False,
+                              badlevel=False), answer, done.stdout + done.stderr)
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell')
+    def test_the_session_state_is_read_for_this_very_session(self):
+        # The first probe read the WTSINFOEXW union at offset 4 and got session 0; the union is 8-byte aligned.
+        answer, done = self.lock_run(
+            "$s=[TDA]::Session(); [Console]::Out.Write((@{level=$s[0];session=$s[1];mine="
+            "[Diagnostics.Process]::GetCurrentProcess().SessionId}|ConvertTo-Json -Compress))\n")
+        self.assertEqual(1, answer.get('level'), done.stdout + done.stderr)
+        self.assertEqual(answer['mine'], answer['session'], answer)
+
     @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell and Tk')
     def test_counting_claude_windows_never_waits_on_the_blocked_traodoi_window(self):
         # Runtime r5b1/r5b1b on 0eed1be (14/11 23:21, 23:37): the GUI runs the helper on its Tk thread, so the

@@ -163,7 +163,16 @@ public static class TDA {
   public static double Idle(){ var l=new LII(); l.cbSize=(uint)Marshal.SizeOf(l); if(!GetLastInputInfo(ref l)) return -1; return (uint)(GetTickCount()-l.dwTime)/1000.0; }
   [DllImport("user32.dll")] static extern IntPtr OpenInputDesktop(uint f, bool inherit, uint access);
   [DllImport("user32.dll")] static extern bool CloseDesktop(IntPtr h);
-  public static bool Desktop(){ IntPtr h=OpenInputDesktop(0,false,0x0100); if(h==IntPtr.Zero) return false; CloseDesktop(h); return true; }
+  // CHỐT #327 runtime r7k: on Windows 10 the lock screen (LockApp) leaves OpenInputDesktop working, so the session's
+  // own state decides too: WTSSessionInfoEx -> WTSINFOEXW { DWORD Level; union at offset 8 (8-byte aligned)
+  // { ULONG SessionId; WTS_CONNECTSTATE_CLASS State; LONG SessionFlags; ... } }. Free only for an active session
+  // whose flags say UNLOCK (1); LOCK (0), UNKNOWN (-1), any other state or a failed read is not free.
+  [DllImport("wtsapi32.dll")] static extern bool WTSQuerySessionInformationW(IntPtr s, int id, int c, out IntPtr b, out int n);
+  [DllImport("wtsapi32.dll")] static extern void WTSFreeMemory(IntPtr p);
+  public static int[] Session(){ IntPtr b; int n; if(!WTSQuerySessionInformationW(IntPtr.Zero,-1,25,out b,out n) || b==IntPtr.Zero) return new int[]{-1,-1,-1,-1};
+    try{ return new int[]{Marshal.ReadInt32(b,0),Marshal.ReadInt32(b,8),Marshal.ReadInt32(b,12),Marshal.ReadInt32(b,16)}; }finally{ WTSFreeMemory(b); } }
+  public static bool Free(int level, int state, int flags){ return level==1 && state==0 && flags==1; }
+  public static bool Desktop(){ IntPtr h=OpenInputDesktop(0,false,0x0100); if(h==IntPtr.Zero) return false; CloseDesktop(h); int[] s=Session(); return Free(s[0],s[2],s[3]); }
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
