@@ -610,10 +610,11 @@ class HelperScriptTests(unittest.TestCase):
         away, done = self.force_restore_run(idle=10.0, acted_ago=5.0)
         self.assertEqual(['Open', 'SetFocus'], away['calls'], done.stdout + done.stderr)
 
-    def invoke_run(self, ready_at_idle_call, budget_in=1.0, same=True, same_after=True):
+    def invoke_run(self, ready_at_idle_call, budget_in=1.0, same=True, same_after=True, ready_in_same=0):
         """Run the real invoke block (Guard, Fence, intent, Invoke) with a stub card and a temp READY file.
 
-        TDA.Idle creates ready.json on its N-th call (0 = never), so READY can arrive inside the wait.
+        TDA.Idle creates ready.json on its N-th call (0 = never), so READY can arrive inside the wait;
+        the N-th Same (the slow UIA card read) can create it too (ready_in_same).
         """
         import tempfile
         script = helper_script({})
@@ -637,7 +638,8 @@ class HelperScriptTests(unittest.TestCase):
             "$global:pressed=0; $global:sameCalls=0\n"
             "function Done($s,$r){ [Console]::Out.Write((@{status=$s;reason=$r;pressed=$global:pressed;intent=$out.intent}|ConvertTo-Json -Compress)); exit 0 }\n"
             + guard +
-            "function Same($e){ $global:sameCalls++; if($global:sameCalls -eq 1){ return $" + ('true' if same else 'false')
+            "function Same($e){ $global:sameCalls++; if($global:sameCalls -eq " + str(ready_in_same) + "){ "
+            "[IO.File]::WriteAllText('" + str(ready) + "','{}') }; if($global:sameCalls -eq 1){ return $" + ('true' if same else 'false')
             + " }; return $" + ('true' if same_after else 'false') + " }\n"
             "function Focused(){ 'f' }\nfunction Left(){ }\n"
             "$pat=[pscustomobject]@{}; $pat|Add-Member -MemberType ScriptMethod -Name Invoke -Value { $global:pressed++ }\n"
@@ -669,6 +671,102 @@ class HelperScriptTests(unittest.TestCase):
                          done.stdout + done.stderr)
         answer, done = self.invoke_run(ready_at_idle_call=0)
         self.assertEqual((1, 'invoked'), (answer.get('pressed'), answer.get('status')), done.stdout + done.stderr)
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell')
+    def test_ready_arriving_in_the_slow_card_read_is_never_pressed(self):
+        # Codex 18:11 #1: Same (a full UIA read) ran after the last Fence; READY created during it was pressed.
+        answer, done = self.invoke_run(ready_at_idle_call=0, ready_in_same=2)
+        self.assertEqual(0, answer.get('pressed'), done.stdout + done.stderr)
+        self.assertEqual(('uncertain', True), (answer['status'], answer['intent']))
+        self.assertIn('fence_ready:invoke_after_intent', answer['reason'])
+        answer, done = self.invoke_run(ready_at_idle_call=0, ready_in_same=1)
+        self.assertEqual((0, 'manual', False), (answer.get('pressed'), answer.get('status'), answer.get('intent')),
+                         done.stdout + done.stderr)
+        self.assertIn('fence_ready:invoke', answer['reason'])
+
+    def findcard_run(self, ready_at_idle_call=0, ready_on_later=False):
+        """Run the real Scrollers/Bottom/FindCard with stub panes, a stub "Load later" and a stub scroller."""
+        import tempfile
+        script = helper_script({})
+        guard = script[script.index('function Now('):script.index('function All($r){')]
+        block = script[script.index('function Scrollers('):script.index('function Focused(')]
+        folder = tempfile.mkdtemp()
+        ready = Path(folder)/'ready.json'
+        harness = (
+            "$ErrorActionPreference='Stop'\n"
+            "$P=[pscustomobject]@{mode='start';min_idle=120;force=$true;quiet=1.5;budget_until=0;deadline=$null;"
+            "app_file='';ready_file='" + str(ready) + "'}\n"
+            "Add-Type -TypeDefinition @'\nusing System;\npublic static class TDA {\n"
+            " public static int Calls=0; public static int ReadyAt=" + str(ready_at_idle_call) + ";\n"
+            " public static double Idle(){ Calls++; if(ReadyAt>0 && Calls==ReadyAt){ System.IO.File.WriteAllText(@\""
+            + str(ready) + "\",\"{}\"); } return 0.2; }\n"
+            " public static bool Desktop(){ return true; }\n}\n'@\n"
+            "$out=[ordered]@{intent=$false;navigated=$false;input_seen=$false;waited=$null;restore_skipped=$null;scrolled=$false}\n"
+            "$script:last=$null; $script:acted=$null; $script:t0=0\n"
+            "$global:scrolls=0; $global:laters=0\n"
+            "function Done($s,$r){ [Console]::Out.Write((@{status=$s;reason=$r}|ConvertTo-Json -Compress)); exit 0 }\n"
+            + guard +
+            "$root=$null; function All($r){ ,@() }; function PaneOf($all,$title){ 'pane' }; function Card($all){ ,@() }\n"
+            "$scroller=[pscustomobject]@{}; $scroller|Add-Member -MemberType ScriptMethod -Name SetScrollPercent -Value { param($h,$v) $global:scrolls++ }\n"
+            "$pat=[pscustomobject]@{}; $pat|Add-Member -MemberType ScriptMethod -Name Invoke -Value { $global:laters++"
+            + ("; [IO.File]::WriteAllText('" + str(ready) + "','{}')" if ready_on_later else "") + " }\n"
+            "$later=[pscustomobject]@{}; $later|Add-Member -MemberType ScriptMethod -Name GetCurrentPattern -Value { param($p) $pat }\n"
+            "$IV=$null\n"
+            + block +
+            "function Scrollers($pane){ ,@($scroller) }\nfunction Later($pane){ ,@($later) }\n"
+            "$P.budget_until=(Now)\n"
+            "$m=FindCard 'p'\n"
+            "[Console]::Out.Write((@{status='done';scrolls=$global:scrolls;laters=$global:laters;fence=$script:findFence}|ConvertTo-Json -Compress))\n")
+        return self.ps_run(harness)
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell')
+    def test_ready_before_a_scroll_or_after_load_later_stops_every_further_scroll(self):
+        # Codex 18:11 #1: Bottom scrolled after a Guard without any Fence, and again after Load later.
+        answer, done = self.findcard_run(ready_at_idle_call=1)
+        self.assertEqual('done', answer.get('status'), done.stdout + done.stderr)
+        self.assertEqual((0, 0), (answer['scrolls'], answer['laters']))
+        self.assertIn('fence_ready:scroll_pane', answer['fence'])
+        answer, done = self.findcard_run(ready_on_later=True)
+        self.assertEqual('done', answer.get('status'), done.stdout + done.stderr)
+        self.assertEqual((1, 1), (answer['scrolls'], answer['laters']))
+        self.assertIn('fence_ready:scroll_pane', answer['fence'])
+        answer, done = self.findcard_run()
+        self.assertEqual((4, 3, None), (answer.get('scrolls'), answer.get('laters'), answer.get('fence')),
+                         done.stdout + done.stderr)
+
+    def left_run(self, fg, focus):
+        """Run the real Left + Mine with stub foreground/focus: Claude is window 5, process 50."""
+        script = helper_script({})
+        block = script[script.index('function Left('):script.index('try{\n  $procs')]
+        harness = (
+            "$ErrorActionPreference='Stop'\n"
+            "Add-Type -TypeDefinition @'\nusing System;\npublic static class TDA {\n"
+            " public static IntPtr Fg=new IntPtr(" + str(fg) + "); public static IntPtr GetForegroundWindow(){ return Fg; }\n}\n'@\n"
+            "$out=[ordered]@{restore_skipped=$null}; $script:endStatus='invoked'; $script:endReason=''\n"
+            "$script:leftFg=$null; $script:leftFocus=$null; $script:foreign=$null\n"
+            "$hwnd=[IntPtr]::new(5); $claudePid=50; $fg0=[IntPtr]::new(1); $frid='rid-owner'\n"
+            "$global:focus=@(" + ",".join(repr(x) if isinstance(x, str) else str(x) for x in focus) + ")\n"
+            "function Done($s,$r){ [Console]::Out.Write((@{status=$s;skipped=$out.restore_skipped}|ConvertTo-Json -Compress)); exit 0 }\n"
+            "function FocusNow(){ ,@($global:focus) }\nfunction Focused(){ $global:focus[0] }\n"
+            + block +
+            "Left; Mine 'restore_focus'\n"
+            "[Console]::Out.Write((@{status='restoring';skipped=$out.restore_skipped}|ConvertTo-Json -Compress))\n")
+        return self.ps_run(harness)
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell')
+    def test_restore_trusts_only_states_the_helper_can_create(self):
+        # Codex 18:11 #2: a third app taking front/focus during the helper's own action (no input) was
+        # recorded as the helper's and later "restored" over.
+        for case, fg, focus, skipped in (
+                ('claude front, focus in claude', 5, ('rid-c', 50), None),
+                ('front and focus unchanged', 1, ('rid-owner', 77), None),
+                ('third app front', 9, ('rid-x', 90), 'changed:foreground'),
+                ('third app focus in claude front', 5, ('rid-x', 90), 'changed:focus')):
+            with self.subTest(case=case):
+                answer, done = self.left_run(fg, focus)
+                self.assertTrue(answer, done.stdout + done.stderr)
+                self.assertEqual(skipped, answer['skipped'])
+                self.assertEqual('invoked' if skipped else 'restoring', answer['status'])
 
     def test_every_action_waits_first_and_checks_the_fences_after_the_wait(self):
         # Codex 16:37 #1: Guard (which may wait) must come before the Fence of the same action.

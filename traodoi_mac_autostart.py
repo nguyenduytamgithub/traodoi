@@ -266,7 +266,7 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sl
     intent = Path(params['intent_file']) if params.get('intent_file') else None
     written = False
     last_idle = acted = None
-    left = dict(front=None, focus=None)
+    left = dict(front=None, focus=None, foreign=None)
     started = clock()
     old_view = old_draft = old_focus = old_front = None
     expanded_group = None
@@ -352,23 +352,58 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sl
         value = api.value(fields[0]['ref'])
         return hashlib.sha256(value.rstrip('\r\n').encode()).hexdigest() if isinstance(value, str) else None
 
-    def leave():
+    def leave(target=None):
         # What the helper itself left after its own action; restore gives back only what still matches.
-        left.update(front=api.front(), focus=api.focus())
+        # CHỐT #327 (Codex 18:11 #2): accept only a state the helper's own action can create (Claude in front,
+        # focus inside Claude, the state the helper just gave back) or the state before it, unchanged.
+        # Anything else came from elsewhere, or cannot be verified: give nothing back afterwards.
+        front, focus = api.front(), api.focus()
+        before_front = left['front'] if left['front'] is not None else old_front
+        before_focus = left['focus'] if left['focus'] is not None else old_focus
+        def ours(now, before):
+            return now is not None and (api.claude_owned(now) or api.same(now, before)
+                                        or target is not None and api.same(now, target))
+        if old_front is not None and not ours(front, before_front):
+            left['foreign'] = left['foreign'] or 'foreground'
+        if old_focus is not None and not ours(focus, before_focus):
+            left['foreign'] = left['foreign'] or 'focus'
+        left.update(front=front, focus=focus)
 
-    def press(node, label):
-        # CHỐT #327 (Codex 16:37): the possibly waiting guard first, then READY/deadline/binding right
-        # before the action. Restore steps run after Start on purpose, when READY is expected.
+    def final(label):
+        # Right before an action, after every wait and every UI read: the hard stops again, never a wait.
+        if force:
+            readable()
+        else:
+            guard(label)
+
+    def act(label, find, commit=None):
+        # CHỐT #327 (Codex 16:37 and 18:11 #1): the possibly waiting guard first; then read the target again;
+        # then the non-waiting checks and READY/deadline/binding, with nothing slow left before the press.
         nonlocal acted
         guard(label)
-        if not label.startswith('restore'):
-            fence()
+        view = snapshot()
+        node = find(view)
+        if node is None:
+            raise _Abort('manual', 'target_changed:' + label)
+        final(label)
+        fence()
+        if commit:
+            commit()
         if acted is None and label in ('expand_group', 'open_parent'):
             acted = clock()
         api.press(node['ref'])
         leave()
+        return view
+
+    def press(node, label):
+        # Restore steps only: they never wait (guard returns or stops) and run after Start, when READY is expected.
+        guard(label)
+        api.press(node['ref'])
+        leave()
 
     def mine(label):
+        if left['foreign']:
+            raise _Skip('changed:' + left['foreign'])
         if left['front'] is not None and not api.same(api.front(), left['front']):
             raise _Skip('changed:foreground')
         if left['focus'] is not None and not api.same(api.focus(), left['focus']):
@@ -407,26 +442,32 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sl
         steps = 0
         while not matches and steps < 4:
             if steps:
-                later = _later(pane)
-                if later is None:
+                if _later(pane) is None:
                     break
-                fence()
-                press(later, 'load_later')
+                act('load_later', lambda seen: _later(pane_of(seen)) if pane_of(seen) is not None else None)
                 sleep(0.9)
                 view = snapshot()
                 pane = pane_of(view)
                 if pane is None:
                     return view, None
-            target = _bottom(pane)
-            if target is not None:
+            if _bottom(pane) is not None:
+                # CHỐT #327 (Codex 18:11 #1): a scroll is an action too: wait, read, check, fence, then scroll.
                 guard('scroll_pane')
-                api.scroll_to_visible(target['ref'])
-                out['scrolled'] = True
-                sleep(0.6)
                 view = snapshot()
                 pane = pane_of(view)
                 if pane is None:
                     return view, None
+                target = _bottom(pane)
+                if target is not None:
+                    final('scroll_pane')
+                    fence()
+                    api.scroll_to_visible(target['ref'])
+                    out['scrolled'] = True
+                    sleep(0.6)
+                    view = snapshot()
+                    pane = pane_of(view)
+                    if pane is None:
+                        return view, None
             matches = _cards(pane, params['card_title'], api)
             steps += 1
         return view, matches
@@ -436,20 +477,23 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sl
         parent = _row(view[0], params['parent_title'])
         if parent is None and params.get('parent_group'):
             group = params['parent_group']
-            buttons = [node for node, _ in _walk(view[0], native_only=True) if node.get('role') == 'AXButton']
-            headers = [node for node in buttons if node.get('name') == group and node.get('expanded') is False]
-            if len(headers) == 1 and sum(node.get('name') == 'New session in '+group for node in buttons) == 1:
-                fence()
-                expanded_group = group
-                press(headers[0], 'expand_group')
+            def header(seen):
+                buttons = [node for node, _ in _walk(seen[0], native_only=True) if node.get('role') == 'AXButton']
+                headers = [node for node in buttons if node.get('name') == group and node.get('expanded') is False]
+                return (headers[0] if len(headers) == 1
+                        and sum(node.get('name') == 'New session in '+group for node in buttons) == 1 else None)
+            if header(view) is not None:
+                def expanding():
+                    nonlocal expanded_group
+                    expanded_group = group
+                act('expand_group', header, expanding)
                 out['group_expanded'] = True
                 view = snapshot()
                 parent = _row(view[0], params['parent_title'])
         if parent is None:
             raise _Abort('manual', 'parent_row_ambiguous')
-        fence()
-        out['navigated'] = True
-        press(parent, 'open_parent')
+        act('open_parent', lambda seen: _row(seen[0], params['parent_title']),
+            lambda: out.update(navigated=True))
         until = clock()+2
         while True:
             view = snapshot()
@@ -497,7 +541,7 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sl
                 if not api.same(api.focus(), old_focus):
                     api.restore_focus(old_focus)
                 out['focus_restored'] = api.same(api.focus(), old_focus)
-                leave()
+                leave(old_focus)
             mine('restore_foreground')
             guard('restore_foreground')
             if not api.same(api.front(), old_front):
@@ -517,29 +561,39 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sl
         if not api.trusted():
             raise _Abort('manual', 'Cần cấp quyền Trợ năng cho Python đang chạy TraoDoi.')
         guard('start')
+        old_front, old_focus = api.front(), api.focus()
         # CHỐT #327 M3 (measured 14/11 15:04, Claude 5.11492.5, fixture chat): with Electron's web AX opt-in off
         # the view is readable but no web button offers AXPress. Look first; opt in only when the flag is
         # known to be False and AXPress is really missing, for this one action, and put it back afterwards.
         # A flag already on (another assistive client) is kept; an unreadable flag is never written.
+        # Codex 18:11 #3: only the measured case (an unreadable view is not it), only for a run that can act
+        # (checked before any write), and only right after the hard stops and READY/deadline/binding.
         flag = api.web_accessibility()
-        first = None
-        try:
-            first = snapshot()
-            ready = api.pressable(first[0])
-        except _Abort as error:
-            if error.reason != 'native_view_unknown':
-                raise
-            ready = False
-        if ready:
+        first = snapshot()
+        if mode == 'open':
+            acts = first[1] != params['parent_local_id']
+        else:
+            acts = True
+            if pane_of(first) is None:
+                if first[1] == params['parent_local_id']:
+                    raise _Abort('manual', 'parent_pane_unknown')
+                if (not params.get('allow_nav') or not _row(first[0], first[2])
+                        or old_front is None or old_focus is None):
+                    raise _Abort('manual', 'safe_return_view_unknown')
+        ready = not acts or api.pressable(first[0])
+        if not acts:
+            pass
+        elif ready:
             out['web_ax'] = 'not_needed'
         elif flag is True:
             out['web_ax'] = 'kept'
         elif flag is False:
+            final('web_ax')
+            fence()
             out['web_ax'] = 'enabled' if api.set_web_accessibility(True) is True else 'unavailable'
         else:
             out['web_ax'] = 'unknown'
             raise _Abort('manual', 'web_ax_unknown')
-        old_front, old_focus = api.front(), api.focus()
         view = first if ready else ready_view()
         old_view = view
         if mode == 'open':
@@ -567,15 +621,16 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sl
                 raise _Abort('manual', 'card_not_visible')
             if len(matches) != 1:
                 raise _Abort('manual', 'native_card_not_unique')
-            # CHỐT #327 (Codex 16:37): the possibly waiting guard first; then READY/deadline/binding and the
-            # exact card again, right before the intent.
+            # CHỐT #327 (Codex 16:37, 18:11 #1): the possibly waiting guard first; then the slow read of the
+            # exact card; then the hard stops and READY/deadline/binding, right before the intent.
             guard('invoke')
-            fence()
             card = same_card(snapshot(), matches[0]['ref'])
             if card is None:
                 raise _Abort('manual', 'card_changed:invoke')
             if not api.pressable(card):
                 raise _Abort('manual', 'press_unavailable')  # never write an intent that cannot be pressed
+            final('invoke')
+            fence()
             record = dict(at=clock(), card_title=params['card_title'], request_id=params['request_id'],
                 attempt_id=params['attempt_id'], build=out['build'], navigated=out['navigated'])
             with intent.open('x', encoding='utf-8') as stream:
@@ -583,16 +638,13 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sl
                 stream.flush()
                 os.fsync(stream.fileno())
             written = True
-            # After the fsync: never wait again, check everything once more. A change keeps the intent
-            # (uncertain): nothing is pressed and nothing is ever retried.
-            if force:
-                readable()
-            else:
-                guard('invoke_after_intent')
-            fence()
+            # After the fsync: never wait again; read the card, then every check once more, then press.
+            # A change keeps the intent (uncertain): nothing is pressed and nothing is ever retried.
             card = same_card(snapshot(), matches[0]['ref'])
             if card is None:
                 raise _Abort('uncertain', 'card_changed:invoke_after_intent')
+            final('invoke_after_intent')
+            fence()
             if acted is None:
                 acted = clock()
             api.press(card['ref'])
@@ -792,6 +844,7 @@ class _Api:
                 and row[2] == '/Applications/Claude.app/Contents/MacOS/Claude']
             if len(rows) != 1:
                 raise ValueError('Claude main process is not unique')
+            self.claude_pid = rows[0][1]
             self.app = self.keep(self.ax.AXUIElementCreateApplication(rows[0][1]))
             self.ax.AXUIElementSetMessagingTimeout(self.app,ctypes.c_float(1))
         return self.app
@@ -840,6 +893,19 @@ class _Api:
             raise OSError('AX attribute failed')
 
     def restore_focus(self, ref): self._set_true(ref,'AXFocused')
+
+    def claude_owned(self, token):
+        """CHỐT #327 (Codex 18:11 #2): True only for Claude's own front-app token or an AX element of Claude."""
+        try:
+            self._claude()
+        except (OSError, ValueError):
+            return False
+        pid = getattr(self, 'claude_pid', None)
+        if not pid:
+            return False
+        if isinstance(token, tuple):
+            return token == ('app', pid)
+        return bool(token) and self._pid(token) == pid
 
     # CHỐT #327 M3: Electron's documented assistive-client opt-in; it changes no macOS permission.
     def web_accessibility(self): return self.boolean(self._claude(),'AXManualAccessibility')

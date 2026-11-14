@@ -174,6 +174,7 @@ class CardUI:
         self.manual, self.manual_settable, self.press_delay = True, True, 0
         self.manual_writes = []
         self.presses_without_flag = False  # another assistive client already gave the web buttons AXPress
+        self.unreadable_without_flag = False  # a build whose web view is not in the AX tree until the opt-in
         self.log = []
 
     def web_accessibility(self): return self.manual
@@ -200,6 +201,7 @@ class CardUI:
     def focus(self): return self.focused
     def front(self): return self.foreground
     def same(self, a, b): return a == b
+    def claude_owned(self, token): return token in ('claude-app', 'claude-field')  # Claude's own front app / focus
     def restore_focus(self, ref): self.focused = ref
     def restore_front(self, ref): self.foreground = ref
     def activate(self): self.foreground = 'claude-app'
@@ -244,6 +246,8 @@ class CardUI:
         view = dict(role='AXWebArea', name=name+' - Claude Code',
             url='https://claude.ai/epitaxy/'+self.view, ref='view', children=[
                 dict(role='AXGroup', name='Sidebar', children=rows), *content])
+        if self.unreadable_without_flag and self.manual is not True:
+            view = dict(role='AXGroup', name='', ref='web-hidden', children=[])
         if self.modal:
             view['children'].append(dict(role='AXSheet', name='Trust workspace', ref='security', children=[]))
         return dict(role='AXApplication', children=[dict(role='AXWindow', subrole='AXStandardWindow',
@@ -565,6 +569,116 @@ class MacReviewFixTests(_MacStartBase):
         self.assertEqual('changed:view', result['restore_skipped'])
 
 
+class MacReview1811Tests(_MacStartBase):
+    """CHỐT #327, Codex pre-install review 18:11: the slow UI read before the last fence, scrolls fenced like
+    every other action, restore trusts only states the helper can create, and M3 writes only for a run that
+    can act."""
+
+    def setUp(self):
+        _MacStartBase.setUp(self)
+        self.params.update(force=True, quiet=1.5, budget_until=150)
+        self.idle, self.on_sleep = 30, None
+
+    run_logged = MacReviewFixTests.run_logged
+
+    def ready_on_snapshot_after(self, condition):
+        real = self.ui.snapshot
+        def snapshot():
+            if condition():
+                self.ready.write_text('{}')
+            return real()
+        self.ui.snapshot = snapshot
+
+    def test_ready_arriving_in_the_last_card_read_after_the_intent_is_never_pressed(self):
+        self.ready_on_snapshot_after(self.intent.exists)
+        result = self.run_logged()
+        self.assertEqual(0, self.ui.started)
+        self.assertEqual(('uncertain', 'ready_arrived'), (result['status'], result['reason']))
+        self.assertTrue(self.intent.exists())
+
+    def test_ready_arriving_in_the_card_read_before_the_intent_writes_no_intent(self):
+        reads = []
+        self.ready_on_snapshot_after(lambda: reads.append(1) or len(reads) == 2)  # the read right before the intent
+        result = self.run_logged()
+        self.assertEqual(0, self.ui.started)
+        self.assertEqual(('manual', 'ready_arrived'), (result['status'], result['reason']))
+        self.assertFalse(self.intent.exists())
+
+    def test_ready_or_deadline_before_a_scroll_stops_every_further_scroll(self):
+        for case in ('ready', 'deadline'):
+            self.ui, self.now = CardUI(), 100
+            self.ready.unlink(missing_ok=True)
+            self.ui.panes, self.ui.hidden = True, 1
+            self.ui.on_snapshot = (lambda: self.ready.write_text('{}')) if case == 'ready' else (
+                lambda: setattr(self, 'now', 201))
+            with self.subTest(case=case):
+                result = self.run_logged()
+                self.assertEqual([], self.ui.scrolled)
+                self.assertEqual(('manual', 0), (result['status'], self.ui.started))
+
+    def test_ready_between_load_later_and_its_scroll_stops_the_scroll(self):
+        self.ui.split, self.ui.view, self.ui.hidden = True, CardUI.other_id, 3
+        real = self.ui.press
+        def press(ref):
+            real(ref)
+            if ref.startswith('later'):
+                self.on_sleep = lambda: self.ready.write_text('{}')
+        self.ui.press = press
+        result = self.run_logged()
+        self.assertEqual(1, self.ui.later_presses)
+        self.assertEqual(1, len(self.ui.scrolled), self.ui.scrolled)  # only the scroll before Load later
+        self.assertEqual(('manual', 'ready_arrived', 0), (result['status'], result['reason'], self.ui.started))
+
+    def test_a_third_app_taking_front_and_focus_in_the_start_callback_is_left_alone(self):
+        for view in (CardUI.parent_id, CardUI.other_id):
+            self.ui = CardUI()
+            self.intent.unlink(missing_ok=True)
+            self.ui.view = view
+            self.ui.on_start = lambda: (setattr(self.ui, 'foreground', 'third-app'),
+                                        setattr(self.ui, 'focused', 'third-field'))
+            with self.subTest(navigated=view != CardUI.parent_id):
+                result = self.run_logged()
+                self.assertEqual('invoked', result['status'])
+                self.assertEqual('changed:foreground', result['restore_skipped'])
+                self.assertEqual(('third-app', 'third-field'), (self.ui.foreground, self.ui.focused))
+
+    def test_a_third_app_focus_inside_an_unchanged_front_is_left_alone(self):
+        self.ui.on_start = lambda: setattr(self.ui, 'focused', 'third-field')
+        result = self.run_logged()
+        self.assertEqual(('invoked', 'changed:focus'), (result['status'], result['restore_skipped']))
+        self.assertEqual('third-field', self.ui.focused)
+
+    def test_own_navigation_and_restore_still_give_everything_back(self):
+        self.ui.view = CardUI.other_id
+        result = self.run_logged()
+        self.assertEqual('invoked', result['status'])
+        self.assertIsNone(result['restore_skipped'])
+        self.assertEqual(('owner-app', 'owner-field'), (self.ui.foreground, self.ui.focused))
+        self.assertEqual(CardUI.other_id, self.ui.view)
+
+    def test_web_ax_is_not_written_for_a_run_that_cannot_act(self):
+        self.ui.manual, self.ui.view = False, CardUI.other_id
+        self.params['allow_nav'] = False
+        result = self.run_logged()
+        self.assertEqual(('manual', 'safe_return_view_unknown'), (result['status'], result['reason']))
+        self.assertEqual([], self.ui.manual_writes)
+        self.assertEqual(0, self.ui.started)
+
+    def test_web_ax_is_not_written_when_the_view_is_unreadable_without_it(self):
+        # Measured case only (5.11492.5): view readable, AXPress missing. An unreadable view is not that case.
+        self.ui.manual, self.ui.unreadable_without_flag = False, True
+        result = self.run_logged()
+        self.assertEqual(('manual', 'native_view_unknown'), (result['status'], result['reason']))
+        self.assertEqual([], self.ui.manual_writes)
+
+    def test_ready_before_the_web_ax_write_stops_without_writing(self):
+        self.ui.manual = False
+        self.ui.on_snapshot = lambda: self.ready.write_text('{}')
+        result = self.run_logged()
+        self.assertEqual(('manual', 'ready_arrived'), (result['status'], result['reason']))
+        self.assertEqual([], self.ui.manual_writes)
+
+
 class MacForceStartTests(_MacStartBase):
     """CHỐT #327 path B on Mac ("Bấm ngay"): quiet gap within one budget, no 120 s idle gate."""
 
@@ -683,6 +797,23 @@ class MacForegroundTests(unittest.TestCase):
         for name, api in cases.items():
             with self.subTest(case=name):
                 self.assertIs(True, api.front_blocked())
+
+    def test_only_claudes_own_front_token_and_elements_count_as_the_helpers(self):
+        # Codex 18:11 #2: the restore trusts only states the helper can create.
+        uid = os.getuid()
+        api = self.api([4485], {}, rows=[(uid, 871, '/Applications/Claude.app/Contents/MacOS/Claude'),
+                                         (uid, 4485, '/x/TextEdit')])
+        api.ax = type('AX', (), dict(AXUIElementCreateApplication=lambda self, pid: 'claude-ax',
+                                     AXUIElementSetMessagingTimeout=lambda self, ref, t: 0))()
+        api.keep = lambda ref: ref
+        api._pid = lambda ref: dict(claude_field=871, textedit_field=4485).get(ref)
+        self.assertTrue(api.claude_owned(('app', 871)))
+        self.assertTrue(api.claude_owned('claude_field'))
+        for token in (('app', 4485), 'textedit_field', None, ('app', None)):
+            with self.subTest(token=token):
+                self.assertFalse(api.claude_owned(token))
+        lost = self.api([4485], {}, rows=[(uid, 4485, '/x/TextEdit')])
+        self.assertFalse(lost.claude_owned(('app', 871)))
 
     def test_focus_is_unknown_when_the_front_changes_while_reading(self):
         self.assertIsNone(self.api([4485, 25511], {'app-4485': 'win'}).focus())
