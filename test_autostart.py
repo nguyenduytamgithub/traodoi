@@ -12,14 +12,14 @@ from traodoi_launch_native import CLAUDE_CARD_BACKGROUND
 
 
 class Runner:
-    def __init__(self, status='invoked', write_intent=True):
-        self.calls, self.status, self.write_intent = [], status, write_intent
+    def __init__(self, status='invoked', write_intent=True, **extra):
+        self.calls, self.status, self.write_intent, self.extra = [], status, write_intent, extra
 
     def __call__(self, params):
         self.calls.append(params)
         if self.write_intent and params.get('intent_file') and self.status in ('invoked', 'lost', 'invoke_error'):
             Path(params['intent_file']).write_text('{}', encoding='utf-8')
-        return {'status': self.status, 'reason': '', 'view_restored': None, 'navigated': False}
+        return {'status': self.status, 'reason': '', 'view_restored': None, 'navigated': False, **self.extra}
 
 
 @unittest.skipUnless(sys.platform == 'win32', 'Auto-Start exists only on Windows')
@@ -301,6 +301,12 @@ class ForceStartTests(AutoStartTests):
         self.assertEqual('manual', self.step(runner, idle=0.2))
         self.assertEqual(2, len(runner.calls))
         self.assertEqual(first, runner.calls[1]['budget_until'])
+
+    def test_the_mac_web_accessibility_opt_in_is_kept_as_start_evidence(self):
+        # CHỐT #327 M3: the macOS helper reports whether it opted in and whether the flag went back.
+        self.assertEqual('invoked', self.step(Runner(web_ax='enabled', web_ax_restored=True), idle=0.2))
+        start = self.record()['agents']['claude']['dispatch']['start']
+        self.assertEqual(('enabled', True), (start['web_ax'], start['web_ax_restored']))
 
     def test_without_force_the_idle_gate_stays(self):
         record = self.record()

@@ -1,8 +1,9 @@
 # ClaudeGPT - MÃI LÀ ANH EM cho macOS (4.0.8)
 
 Bản 4.0.8 dùng chung nguồn với máy chính Windows (CHỐT #327). Tự Start trên Mac
-xác định app đang ở trước bằng LaunchServices cộng Trợ năng của chính app đó, nên
-bấm được trên macOS 26; launcher chạy view arm64 trên Apple Silicon để kéo thả hoạt
+xác định app đang ở trước bằng LaunchServices cộng Trợ năng của chính app đó và tạm bật
+chế độ Trợ năng web của Claude (AXManualAccessibility) cho đúng một lần bấm rồi trả
+lại, nên bấm được trên macOS 26; launcher chạy view arm64 trên Apple Silicon để kéo thả hoạt
 động. Ô **Bấm ngay** (mặc định bật) cho phép bấm Start lời mời rà độc lập cả khi bạn
 đang dùng máy, với cùng rủi ro phím gõ như mô tả trong docs/HUONG-DAN.md. Mac dùng thẻ Claude Desktop native. Phiên Claude chính phải ở thư mục dự án
 gốc, This computer, tắt Worktree. Phiên chính đang nằm trong Worktree cần được

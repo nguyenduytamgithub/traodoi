@@ -156,6 +156,27 @@ class CardUI:
         self.panes = self.split = False
         self.hidden, self.scrolled, self.later_presses = 0, [], 0
         self.blocked = False
+        # Electron's web AX opt-in (AXManualAccessibility). Measured 14/11 15:04 on 5.11492.5: with the flag
+        # False the view is readable but no web button offers AXPress; ~2.5 s after True all of them do.
+        self.manual, self.manual_settable, self.press_delay = True, True, 0
+        self.manual_writes = []
+
+    def web_accessibility(self): return self.manual
+
+    def set_web_accessibility(self, value):
+        self.manual_writes.append(value)
+        if not self.manual_settable:
+            return False
+        self.manual = value
+        return True
+
+    def pressable(self, root):
+        if not self.manual:
+            return False
+        if self.press_delay:
+            self.press_delay -= 1
+            return False
+        return True
 
     def trusted(self): return self.trusted_value
     def front_blocked(self): return self.blocked
@@ -164,6 +185,7 @@ class CardUI:
     def same(self, a, b): return a == b
     def restore_focus(self, ref): self.focused = ref
     def restore_front(self, ref): self.foreground = ref
+    def activate(self): self.foreground = 'claude-app'
     def value(self, ref): return self.drafts[self.view] if ref == 'prompt' else None
 
     def parent_pane(self):
@@ -219,6 +241,8 @@ class CardUI:
             self.hidden -= 1
 
     def press(self, ref):
+        if not self.manual:
+            raise ValueError('AXPress unavailable')  # as the real _Api.press without the opt-in
         if ref.startswith('start'):
             if self.fail_press:
                 raise OSError('PRIVATE_UI_CONTENT')
@@ -382,6 +406,54 @@ class MacPaneTests(_MacStartBase):
         self.assertEqual('invoked', result['status'])
         self.assertIs(True, result['navigated'])
         self.assertEqual(CardUI.other_id, self.ui.view)
+
+
+class MacWebAccessibilityTests(_MacStartBase):
+    """CHỐT #327 M3: opt in only when AXPress is missing, for one action, then put the flag back."""
+
+    def test_missing_press_actions_are_opted_in_for_one_action_then_restored(self):
+        self.ui.manual, self.ui.press_delay = False, 2
+        self.ui.view = CardUI.other_id  # navigation needs AXPress too
+        result = self.run_start()
+        self.assertEqual('invoked', result['status'])
+        self.assertEqual(1, self.ui.started)
+        self.assertEqual(('enabled', True), (result['web_ax'], result['web_ax_restored']))
+        self.assertEqual([True, False], self.ui.manual_writes)
+        self.assertIs(False, self.ui.manual)
+        self.assertEqual(CardUI.other_id, self.ui.view)
+
+    def test_an_existing_opt_in_is_kept_and_never_turned_off(self):
+        result = self.run_start()
+        self.assertEqual('invoked', result['status'])
+        self.assertEqual(('kept', None), (result['web_ax'], result['web_ax_restored']))
+        self.assertEqual([], self.ui.manual_writes)
+        self.assertIs(True, self.ui.manual)
+
+    def test_press_actions_that_never_appear_leave_no_intent_and_restore_the_flag(self):
+        for case in ('refused', 'never_ready'):
+            self.ui = CardUI()
+            self.intent.unlink(missing_ok=True)
+            self.ui.manual = False
+            if case == 'refused':
+                self.ui.manual_settable = False
+            else:
+                self.ui.press_delay = 10**6
+            with self.subTest(case=case):
+                result = self.run_start()
+                self.assertEqual(('manual', 'press_unavailable'), (result['status'], result['reason']))
+                self.assertEqual(0, self.ui.started)
+                self.assertFalse(self.intent.exists())
+                self.assertIs(False, self.ui.manual)
+
+    def test_open_mode_also_opts_in_and_restores(self):
+        self.ui.manual, self.ui.view = False, CardUI.other_id
+        params = dict(mode='open', parent_title='Phiên chính', parent_local_id=CardUI.parent_id,
+                      parent_group='project', intent_file='')
+        result = mac.run(params, self.ui, idle=lambda: 0, console=lambda: True, clock=lambda: self.now,
+                         sleep=lambda seconds: None)
+        self.assertEqual('opened', result['status'])
+        self.assertEqual(('enabled', True), (result['web_ax'], result['web_ax_restored']))
+        self.assertIs(False, self.ui.manual)
 
 
 class MacForceStartTests(_MacStartBase):

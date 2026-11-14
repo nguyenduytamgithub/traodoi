@@ -568,7 +568,7 @@ class AutoStart:
             return None
         fields = {key: answer.get(key) for key in ('view_restored', 'draft_kept', 'focus_restored',
             'foreground_restored', 'navigated', 'group_expanded', 'group_restored', 'build',
-            'path', 'waited', 'input_seen', 'restore_skipped')}
+            'path', 'waited', 'input_seen', 'restore_skipped', 'web_ax', 'web_ax_restored')}
         if force:
             fields['budget_started_at'] = budget and started
         if status == 'invoked':

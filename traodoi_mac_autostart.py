@@ -260,7 +260,7 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sl
     out = dict(status='manual', reason='', navigated=False, group_expanded=False,
         group_restored=None, view_restored=None, draft_kept=None, focus_restored=None,
         foreground_restored=None, build=getattr(api, 'build', None), path='B' if force else 'idle',
-        waited=None, input_seen=False, restore_skipped=None, scrolled=False)
+        waited=None, input_seen=False, restore_skipped=None, scrolled=False, web_ax=None, web_ax_restored=None)
     mode = params.get('mode')
     intent = Path(params['intent_file']) if params.get('intent_file') else None
     written = False
@@ -356,6 +356,20 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sl
         if acted is None and label in ('expand_group', 'open_parent', 'invoke'):
             acted = clock()
         api.press(node['ref'])
+
+    def ready_view():
+        # After the opt-in Electron builds AXPress asynchronously (~2.5 s measured): wait a bounded time.
+        for _ in range(25):
+            try:
+                view = snapshot()
+                if out['web_ax'] == 'kept' or api.pressable(view[0]):
+                    return view
+            except _Abort as error:
+                if error.reason != 'native_view_unknown' or out['web_ax'] != 'enabled':
+                    raise
+            guard('watch')
+            sleep(0.25)
+        raise _Abort('manual', 'press_unavailable')
 
     def pane_of(view):
         return _pane(view, params['parent_title'], params['parent_local_id'])
@@ -469,8 +483,15 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sl
         if not api.trusted():
             raise _Abort('manual', 'Cần cấp quyền Trợ năng cho Python đang chạy TraoDoi.')
         guard('start')
+        # CHỐT #327 M3 (measured 14/11 15:04, Claude 5.11492.5, fixture chat): with Electron's web AX opt-in off
+        # the view is readable but no web button offers AXPress. Opt in for this one action only and put the
+        # flag back afterwards; an opt-in made by another assistive client is kept as it is.
+        if api.web_accessibility() is True:
+            out['web_ax'] = 'kept'
+        else:
+            out['web_ax'] = 'enabled' if api.set_web_accessibility(True) is True else 'unavailable'
         old_front, old_focus = api.front(), api.focus()
-        view = snapshot()
+        view = ready_view()
         old_view = view
         if mode == 'open':
             if view[1] != params['parent_local_id']:
@@ -497,6 +518,8 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sl
                 raise _Abort('manual', 'card_not_visible')
             if len(matches) != 1:
                 raise _Abort('manual', 'native_card_not_unique')
+            if not api.pressable(matches[0]):
+                raise _Abort('manual', 'press_unavailable')  # never write an intent that cannot be pressed
             guard('intent')
             fence()
             record = dict(at=clock(), card_title=params['card_title'], request_id=params['request_id'],
@@ -526,6 +549,12 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sl
             out.update(status='uncertain' if written else 'manual', reason=error.reason)
         except Exception as error:
             out.update(status='uncertain' if written else 'manual', reason=type(error).__name__)
+        if out['web_ax'] == 'enabled':
+            try:
+                out['web_ax_restored'] = (api.set_web_accessibility(False) is True
+                                          and api.web_accessibility() is False)
+            except Exception:
+                out['web_ax_restored'] = False
     return out
 
 
@@ -743,6 +772,24 @@ class _Api:
             raise OSError('AX attribute failed')
 
     def restore_focus(self, ref): self._set_true(ref,'AXFocused')
+
+    # CHỐT #327 M3: Electron's documented assistive-client opt-in; it changes no macOS permission.
+    def web_accessibility(self): return self.boolean(self._claude(),'AXManualAccessibility')
+
+    def set_web_accessibility(self, value):
+        flag = ctypes.c_void_p.in_dll(self.cf,'kCFBooleanTrue' if value else 'kCFBooleanFalse')
+        return not self.ax.AXUIElementSetAttributeValue(self._claude(),self.string('AXManualAccessibility'),flag)
+
+    def actions(self, ref):
+        names = ctypes.c_void_p()
+        if self.ax.AXUIElementCopyActionNames(ref,ctypes.byref(names)):
+            return []
+        return [self.text(item) for item in self.array(self.keep(names.value))]
+
+    def pressable(self, node):
+        """True when a button in this subtree (or the node itself) offers AXPress."""
+        return any(item.get('role') in ('AXButton','AXPopUpButton') and 'AXPress' in self.actions(item['ref'])
+                   for item, _ in _walk(node, native_only=True))
 
     def restore_front(self, token):
         if not (isinstance(token,tuple) and len(token) == 2 and token[0] == 'app'
