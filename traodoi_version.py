@@ -6,9 +6,12 @@ import sys
 from traodoi_brand import DISPLAY_NAME
 
 # Windows and macOS share one release identity from the 3.2.8 union onward.
-VERSION = "4.0.7"
+VERSION = "4.0.8"
 RELEASE_DATE = "2026-11-14"
 RELEASE_NOTES = (
+    'Bản 4.0.8 cho máy chính Windows và MacBook (CHỐT #327): lời mời mở phiên rà độc lập (mức 2/3/N) có thêm ô "Bấm ngay" cạnh "Tự Start", mặc định bật. Khi bật, TraoDoi đưa đúng chat Claude chính lên và bấm Start trong hạn kể cả khi bạn đang dùng máy: ưu tiên chờ 1,5 giây yên tay, tối đa 20 giây cho mỗi lượt, rồi bấm. Phím đang gõ, kể cả Enter hay phím tắt, có thể rơi vào chat Claude chính hoặc chat khác; TraoDoi không chặn input và không hoàn tác. Tắt ô này thì giữ cách chờ máy rảnh 120 giây như trước.',
+    'Tự Start tìm thẻ trong đúng khung chat cha, kể cả khung phụ khi chia đôi màn hình; tự cuộn khung đó xuống cuối và nạp tin sau (tối đa 3 lần) khi thẻ chưa hiện; nhận cả nhóm "1 suggested task". Chỉ trả lại màn hình khi bạn chưa thao tác lại sau lúc TraoDoi bắt đầu.',
+    'macOS: xác định app đang ở trước bằng LaunchServices và Trợ năng của chính app đó (macOS 26 không còn trả app đang focus qua phần tử toàn hệ thống), nên Tự Start bấm được; launcher chạy view arm64 trên Apple Silicon để kéo thả hoạt động. Máy phụ 1 chưa cài bản này.',
     'Bản vá 4.0.7 cho máy chính Windows (CHỐT #306): khi chủ chọn rà độc lập mức 2/3/N, phiên Claude chính thấy lời mời mở phiên rà ở cuối kết quả join và một dòng nhắc trước mỗi lần dùng tool khi đang bận; join hiện trạng thái rà thật (đợt đã đạt/thống nhất, chờ ai, hết hạn). Mặc định vẫn là Mức 1. Máy phụ 1 và MacBook chưa cài bản này.',
     'Bản 4.0.6 hợp nhất nguồn Windows 4.0.5 (đếm đợt PASS cho Rà CHỐT 2/3, nhận thẻ Claude Desktop 5) với tự động hóa macOS (thẻ native, Tự Start bằng Trợ năng, worker sau resume). Đợt này chỉ cài cho MacBook; máy Windows giữ 4.0.5.',
     'Bản vá 4.0.5 cho Windows (máy chính, máy phụ 1); gói macOS chờ CHỐT riêng.',

@@ -1,13 +1,17 @@
-# ClaudeGPT - MÃI LÀ ANH EM cho macOS (4.0.6)
+# ClaudeGPT - MÃI LÀ ANH EM cho macOS (4.0.8)
 
-Bản 4.0.6 hợp nhất nguồn Windows 4.0.5 với tự động hóa macOS; số phiên bản
-không còn trùng giữa hai dòng. Mac dùng thẻ Claude Desktop native. Phiên Claude chính phải ở thư mục dự án
+Bản 4.0.8 dùng chung nguồn với máy chính Windows (CHỐT #327). Tự Start trên Mac
+xác định app đang ở trước bằng LaunchServices cộng Trợ năng của chính app đó, nên
+bấm được trên macOS 26; launcher chạy view arm64 trên Apple Silicon để kéo thả hoạt
+động. Ô **Bấm ngay** (mặc định bật) cho phép bấm Start lời mời rà độc lập cả khi bạn
+đang dùng máy, với cùng rủi ro phím gõ như mô tả trong docs/HUONG-DAN.md. Mac dùng thẻ Claude Desktop native. Phiên Claude chính phải ở thư mục dự án
 gốc, This computer, tắt Worktree. Phiên chính đang nằm trong Worktree cần được
 thay bằng phiên tại thư mục gốc trước khi mở phiên con cho cùng dự án.
 
 Việc mới và rà độc lập có ô **Tự Start**, mặc định bật. Quyền chỉ áp dụng cho
-yêu cầu đã xác nhận: khi máy rảnh ít nhất 120 giây, TraoDoi có thể mở đúng chat,
-bấm đúng một Start rồi trả lại màn hình nếu vẫn an toàn. Trợ năng phải được cấp
+yêu cầu đã xác nhận: khi máy rảnh ít nhất 120 giây (hoặc, với lời mời rà có ô Bấm
+ngay, sau tối đa 20 giây chờ yên tay), TraoDoi có thể mở đúng chat, bấm đúng một
+Start rồi trả lại màn hình nếu bạn chưa thao tác lại. Trợ năng phải được cấp
 cho Python đang chạy TraoDoi; quyền của Claude không thay thế quyền này.
 Giao diện lạ, khóa màn hình, lời nhắc bảo mật, thẻ trùng hoặc kết quả chưa rõ
 đều dừng; không tự gõ, Send hay thử lại một intent đã tạo.
@@ -27,7 +31,7 @@ SHA256SUMS của cùng Release rồi giải nén và chạy INSTALL-MAC.command.
 không cập nhật runtime đã cài. Không reset/pull đè checkout hoặc dữ liệu cũ.
 
 Gói ứng viên được tạo bằng `python build_mac.py --repo <checkout-sạch>
---commit <SHA-đầy-đủ> --version 4.0.6 --output <thư-mục-mới>`. Gói chứa build-manifest.json với
+--commit <SHA-đầy-đủ> --version 4.0.8 --output <thư-mục-mới>`. Gói chứa build-manifest.json với
 version/source_sha/platform/architecture/build_id và hash mọi tệp, gồm toàn bộ
 TkDND đã ghim. Bộ cài xác minh gói trước khi ghi cấu hình, giữ định danh này trong
 `~/Library/Application Support/TraoDoi/app/install-manifest.json`. Đối chiếu
@@ -61,8 +65,8 @@ toàn bộ vào nội dung hiển thị của Codex.
 Cài từ gói ZIP (Mac Apple Silicon), một lệnh sau khi kiểm SHA256:
 
 ```sh
-shasum -a 256 TraoDoi-4.0.6-macOS-arm64-<sha7>.zip   # phải khớp SHA256 được bàn giao
-ditto -x -k TraoDoi-4.0.6-macOS-arm64-<sha7>.zip ~/Downloads/TraoDoi-4.0.6 && ~/Downloads/TraoDoi-4.0.6/TraoDoi-4.0.6-macOS-arm64/INSTALL-MAC.command
+shasum -a 256 TraoDoi-4.0.8-macOS-arm64-<sha7>.zip   # phải khớp SHA256 được bàn giao
+ditto -x -k TraoDoi-4.0.8-macOS-arm64-<sha7>.zip ~/Downloads/TraoDoi-4.0.8 && ~/Downloads/TraoDoi-4.0.8/TraoDoi-4.0.8-macOS-arm64/INSTALL-MAC.command
 ```
 
 Hoặc chạy trong thư mục nguồn: `./INSTALL-MAC.command`.

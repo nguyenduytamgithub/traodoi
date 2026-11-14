@@ -176,6 +176,16 @@ cũng hiện trạng thái rà thật (đợt đã thống nhất hoặc PASS, c
 thuận giữa hai phiên chính chưa phải kết quả rà. Lời mời hết hạn thì bấm "Mở lại
 đợt này" để mở lại đúng đợt bằng phiên mới.
 
+Từ 4.0.8, khi bật Tự Start cho mức 2/3/N còn có ô **Bấm ngay** (mặc định bật). Khi bật,
+TraoDoi được tự đưa đúng chat Claude chính lên màn hình, lấy tiêu điểm và bấm Start
+trong hạn, kể cả khi bạn đang dùng chuột hay bàn phím: ưu tiên chờ 1,5 giây yên tay,
+tối đa 20 giây cho mỗi lượt, rồi bấm. Rủi ro: phím đang gõ, kể cả Enter hoặc phím tắt,
+có thể rơi vào chat Claude chính hoặc một chat khác và gửi đi một tin hay chạy một lệnh
+ngoài ý muốn. TraoDoi không chặn input và không hoàn tác. Bỏ chọn ô này thì giữ cách cũ:
+chỉ bấm khi máy rảnh 120 giây. Telegram và yêu cầu tạo trước 4.0.8 luôn dùng cách cũ.
+TraoDoi chỉ trả lại màn hình khi bạn chưa thao tác lại; khung chia đôi và chat chưa cuộn
+tới cuối vẫn được tìm đúng thẻ.
+
 ## Tùy chỉnh hậu tố
 
 Thảo luận và Chốt có ô tick “Thêm yêu cầu” và nút “Sửa…” riêng.

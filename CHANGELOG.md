@@ -1,5 +1,15 @@
 # Thay đổi phiên bản
 
+## 4.0.8 — 2026-11-14 (Windows máy chính và macOS; nguồn chung)
+
+- Theo CHỐT #327 (Windows) và #125 (bus Mac), nền 4.0.7 `5569294`. Máy phụ 1 chưa cài; gói Windows giữ sẵn.
+- Ô "Bấm ngay" (mặc định bật) cạnh "Tự Start" chỉ ở lời mời mở phiên rà độc lập (Thảo luận/CHỐT mức 2/3/N). Cờ `force_start` đi qua payload và dấu vân tay xác nhận → sự kiện chủ → `autostart_grant` → bản ghi → helper; kế thừa theo origin (đợt sau, Mở lại). Yêu cầu cũ, cờ thiếu/sai, Telegram và Việc mới dùng đường chờ an toàn (máy rảnh 120 giây). Bản xem trước ghi rõ trạng thái ô và rủi ro.
+- Đường B khi có cờ: ưu tiên khoảng im 1,5 giây trước mỗi thao tác đổi view/focus và trước Invoke/AXPress; một ngân sách chờ 20 giây cho mỗi attempt, lưu `budget_started_at` và không đặt lại khi retry manual 60 giây; mốc 60 giây trước hạn chỉ kết thúc phần chờ. Mọi guard (đúng thẻ/pane/chat, deadline/READY/binding, desktop/console khóa, modal/Trust, intent độc quyền, không bấm lại) giữ nguyên. Đường A không có thật ở Claude Desktop 5.11492.2 (Invoke chuyển foreground trong 300 ms), nên mọi lần bấm đi đường B.
+- Hoàn nguyên có điều kiện: chỉ trả view/nhóm/focus/foreground khi người dùng chưa thao tác lại sau lúc helper bắt đầu; nếu đã thao tác thì ghi `restore_skipped`. Kết quả ghi `path`, `waited`, `input_seen`, `restore_skipped`; không ghi ký tự người dùng gõ.
+- Tìm thẻ trong đúng pane của chat cha (pane phụ "Secondary pane" theo tiêu đề `<title>, rename session`, hoặc pane chính khi view là chat cha); cuộn đúng pane xuống cuối rồi đọc lại, tối đa 3 lần "Load later messages" trong pane đó; nhận nhóm số ít "1 suggested task".
+- Windows: thân helper đi qua biến môi trường với bootstrap cố định, tránh giới hạn 32767 ký tự của dòng lệnh.
+- macOS: `front()/focus()/front_blocked()` lấy app trước từ LaunchServices (`lsappinfo`) cộng AX của chính app; thiếu cửa sổ, modal chưa rõ hoặc app trước đổi giữa hai lần đọc thì từ chối; lưu và khôi phục dùng cùng đường. Cuộn pane bằng AXScrollToVisible (web scroller không lộ thanh cuộn AX). Launcher chạy `/usr/bin/arch -arm64` trên Apple Silicon sau khi kiểm Python ghim chạy arm64. Không thêm nhánh AXManualAccessibility: đo ngày 14/11 13:32 thấy đúng view với cờ đang False.
+
 ## 4.0.7 — 2026-11-14 (Windows máy chính; nguồn chung)
 
 - Theo CHỐT #306 (vá cơ chế rà độc lập; Thảo luận #286 và #250 hết hạn với 0 đợt vì phiên Claude chính bỏ lỡ lời mời mở phiên rà).
