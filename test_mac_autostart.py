@@ -173,6 +173,8 @@ class CardUI:
         # False the view is readable but no web button offers AXPress; ~2.5 s after True all of them do.
         self.manual, self.manual_settable, self.press_delay = True, True, 0
         self.manual_writes = []
+        self.presses_without_flag = False  # another assistive client already gave the web buttons AXPress
+        self.log = []
 
     def web_accessibility(self): return self.manual
 
@@ -184,7 +186,9 @@ class CardUI:
         return True
 
     def pressable(self, root):
-        if not self.manual:
+        if self.presses_without_flag:
+            return True
+        if self.manual is not True:
             return False
         if self.press_delay:
             self.press_delay -= 1
@@ -254,7 +258,8 @@ class CardUI:
             self.hidden -= 1
 
     def press(self, ref):
-        if not self.manual:
+        self.log.append('press:' + str(ref))
+        if self.manual is not True and not self.presses_without_flag:
             raise ValueError('AXPress unavailable')  # as the real _Api.press without the opt-in
         if ref.startswith('start'):
             if self.fail_press:
@@ -438,7 +443,8 @@ class MacWebAccessibilityTests(_MacStartBase):
     def test_an_existing_opt_in_is_kept_and_never_turned_off(self):
         result = self.run_start()
         self.assertEqual('invoked', result['status'])
-        self.assertEqual(('kept', None), (result['web_ax'], result['web_ax_restored']))
+        # Codex 16:37 #2: the flag is already on and AXPress is there, so nothing is needed or written.
+        self.assertEqual(('not_needed', None), (result['web_ax'], result['web_ax_restored']))
         self.assertEqual([], self.ui.manual_writes)
         self.assertIs(True, self.ui.manual)
 
@@ -467,6 +473,96 @@ class MacWebAccessibilityTests(_MacStartBase):
         self.assertEqual('opened', result['status'])
         self.assertEqual(('enabled', True), (result['web_ax'], result['web_ax_restored']))
         self.assertIs(False, self.ui.manual)
+
+
+class MacReviewFixTests(_MacStartBase):
+    """CHỐT #327, Codex pre-install review 16:37: waits first, fences and the exact card right before acting;
+    the web AX opt-in only when needed and known; restore only what the helper itself left."""
+
+    def setUp(self):
+        super().setUp()
+        self.params.update(force=True, quiet=1.5, budget_until=150)
+        self.idle, self.on_sleep = 30, None
+
+    def run_logged(self):
+        real = mac.read_mapping
+        def idle():
+            self.ui.log.append('idle'); return self.idle
+        def console():
+            self.ui.log.append('console'); return True
+        def sleep(seconds):
+            self.ui.log.append('sleep'); self.now += seconds
+            if self.on_sleep:
+                self.on_sleep()
+        def read(path):
+            self.ui.log.append('fence'); return real(path)
+        with patch.object(mac, 'read_mapping', read):
+            return mac.run(self.params, self.ui, idle=idle, console=console, clock=lambda: self.now, sleep=sleep)
+
+    def test_nothing_waits_or_rechecks_input_between_the_last_fence_and_the_start_press(self):
+        result = self.run_logged()
+        self.assertEqual('invoked', result['status'])
+        log = self.ui.log
+        press = next(i for i, item in enumerate(log) if item.startswith('press:start'))
+        last_fence = max(i for i, item in enumerate(log[:press]) if item == 'fence')
+        self.assertEqual([], [item for item in log[last_fence:press] if item in ('sleep', 'idle', 'console')], log)
+
+    def test_a_card_changed_inside_the_last_wait_is_never_pressed(self):
+        self.ui.on_snapshot = lambda: setattr(self, 'idle', 0.2)  # the owner starts typing after the first read
+        self.on_sleep = lambda: setattr(self.ui, 'duplicate', True)
+        result = self.run_logged()
+        self.assertEqual('manual', result['status'])
+        self.assertTrue(result['reason'].startswith('card_changed'), result['reason'])
+        self.assertEqual(0, self.ui.started)
+        self.assertFalse(self.intent.exists())
+
+    def test_ready_arriving_inside_the_last_wait_is_never_pressed(self):
+        self.ui.on_snapshot = lambda: setattr(self, 'idle', 0.2)
+        self.on_sleep = lambda: self.ready.write_text('{}')
+        result = self.run_logged()
+        self.assertEqual(('manual', 'ready_arrived'), (result['status'], result['reason']))
+        self.assertEqual(0, self.ui.started)
+        self.assertFalse(self.intent.exists())
+
+    def test_web_ax_is_not_written_when_presses_already_exist(self):
+        self.ui.manual, self.ui.presses_without_flag = False, True
+        result = self.run_logged()
+        self.assertEqual(('invoked', 'not_needed'), (result['status'], result['web_ax']))
+        self.assertEqual([], self.ui.manual_writes)
+
+    def test_web_ax_is_not_written_when_its_state_is_unknown(self):
+        self.ui.manual = None
+        result = self.run_logged()
+        self.assertEqual(('manual', 'web_ax_unknown'), (result['status'], result['reason']))
+        self.assertEqual([], self.ui.manual_writes)
+        self.assertEqual(0, self.ui.started)
+
+    def test_a_web_ax_flag_changed_by_another_client_is_left_alone(self):
+        self.ui.manual = False
+        self.ui.on_start = lambda: setattr(self.ui, 'manual', 'other')
+        result = self.run_logged()
+        self.assertEqual('invoked', result['status'])
+        self.assertEqual([True], self.ui.manual_writes)
+        self.assertEqual(('enabled', 'changed'), (result['web_ax'], result['web_ax_restored']))
+
+    def test_restore_leaves_a_foreground_another_program_took(self):
+        # The owner did not type (idle unchanged); another program brought itself to the front after Start.
+        self.ui.view = CardUI.other_id
+        self.ui.on_start = lambda: setattr(self.ui, 'on_snapshot', lambda: setattr(self.ui, 'foreground', 'third-app'))
+        result = self.run_logged()
+        self.assertEqual('invoked', result['status'])
+        self.assertEqual('changed:foreground', result['restore_skipped'])
+        self.assertEqual('third-app', self.ui.foreground)
+        self.assertEqual(CardUI.parent_id, self.ui.view)
+
+    def test_restore_leaves_a_view_another_program_changed(self):
+        self.ui.view = CardUI.other_id
+        def away():
+            self.ui.view = 'local_99999999-2222-3333-4444-555555555555'
+        self.ui.on_start = away
+        result = self.run_logged()
+        self.assertEqual('invoked', result['status'])
+        self.assertEqual('changed:view', result['restore_skipped'])
 
 
 class MacForceStartTests(_MacStartBase):

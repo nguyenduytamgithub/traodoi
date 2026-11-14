@@ -266,6 +266,7 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sl
     intent = Path(params['intent_file']) if params.get('intent_file') else None
     written = False
     last_idle = acted = None
+    left = dict(front=None, focus=None)
     started = clock()
     old_view = old_draft = old_focus = old_front = None
     expanded_group = None
@@ -351,19 +352,39 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sl
         value = api.value(fields[0]['ref'])
         return hashlib.sha256(value.rstrip('\r\n').encode()).hexdigest() if isinstance(value, str) else None
 
+    def leave():
+        # What the helper itself left after its own action; restore gives back only what still matches.
+        left.update(front=api.front(), focus=api.focus())
+
     def press(node, label):
+        # CHỐT #327 (Codex 16:37): the possibly waiting guard first, then READY/deadline/binding right
+        # before the action. Restore steps run after Start on purpose, when READY is expected.
         nonlocal acted
         guard(label)
-        if acted is None and label in ('expand_group', 'open_parent', 'invoke'):
+        if not label.startswith('restore'):
+            fence()
+        if acted is None and label in ('expand_group', 'open_parent'):
             acted = clock()
         api.press(node['ref'])
+        leave()
+
+    def mine(label):
+        if left['front'] is not None and not api.same(api.front(), left['front']):
+            raise _Skip('changed:foreground')
+        if left['focus'] is not None and not api.same(api.focus(), left['focus']):
+            raise _Skip('changed:focus')
+
+    def same_card(view, ref):
+        pane = pane_of(view)
+        again = _cards(pane, params['card_title'], api) if pane is not None else []
+        return again[0] if len(again) == 1 and api.same(again[0]['ref'], ref) else None
 
     def ready_view():
         # After the opt-in Electron builds AXPress asynchronously (~2.5 s measured): wait a bounded time.
         for _ in range(25):
             try:
                 view = snapshot()
-                if out['web_ax'] == 'kept' or api.pressable(view[0]):
+                if out['web_ax'] in ('kept', 'not_needed') or api.pressable(view[0]):
                     return view
             except _Abort as error:
                 if error.reason != 'native_view_unknown' or out['web_ax'] != 'enabled':
@@ -440,12 +461,20 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sl
             sleep(0.1)
 
     def restore():
+        # CHỐT #327 (Codex 16:37): nothing to give back when the helper changed nothing; otherwise give back
+        # only the states that still match what the helper itself left (another program may have moved
+        # the view, the focus or the front app without any input), and record why when it stops.
+        if acted is None:
+            return
         if out['navigated'] and mode != 'open' and old_view:
             view = snapshot()
+            if view[1] != params['parent_local_id']:
+                raise _Skip('changed:view')
             back = _row(view[0], old_view[2])
             if not back:
                 out['view_restored'] = out['draft_kept'] = False
             else:
+                mine('restore_view')
                 press(back, 'restore_view')
                 view = snapshot()
                 out['view_restored'] = view[1] == old_view[1]
@@ -455,6 +484,7 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sl
             groups = [node for node, _ in _walk(view[0], native_only=True)
                 if node.get('role') == 'AXButton' and node.get('name') == expanded_group]
             if len(groups) == 1 and groups[0].get('expanded') is True:
+                mine('restore_group')
                 press(groups[0], 'restore_group')
                 out['group_restored'] = any(node.get('name') == expanded_group and node.get('expanded') is False
                     for node, _ in _walk(snapshot()[0], native_only=True))
@@ -462,10 +492,13 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sl
                 out['group_restored'] = False
         if mode != 'open' and old_front is not None:
             if old_focus is not None:
+                mine('restore_focus')
                 guard('restore_focus')
                 if not api.same(api.focus(), old_focus):
                     api.restore_focus(old_focus)
                 out['focus_restored'] = api.same(api.focus(), old_focus)
+                leave()
+            mine('restore_foreground')
             guard('restore_foreground')
             if not api.same(api.front(), old_front):
                 api.restore_front(old_front)
@@ -485,14 +518,29 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sl
             raise _Abort('manual', 'Cần cấp quyền Trợ năng cho Python đang chạy TraoDoi.')
         guard('start')
         # CHỐT #327 M3 (measured 14/11 15:04, Claude 5.11492.5, fixture chat): with Electron's web AX opt-in off
-        # the view is readable but no web button offers AXPress. Opt in for this one action only and put the
-        # flag back afterwards; an opt-in made by another assistive client is kept as it is.
-        if api.web_accessibility() is True:
+        # the view is readable but no web button offers AXPress. Look first; opt in only when the flag is
+        # known to be False and AXPress is really missing, for this one action, and put it back afterwards.
+        # A flag already on (another assistive client) is kept; an unreadable flag is never written.
+        flag = api.web_accessibility()
+        first = None
+        try:
+            first = snapshot()
+            ready = api.pressable(first[0])
+        except _Abort as error:
+            if error.reason != 'native_view_unknown':
+                raise
+            ready = False
+        if ready:
+            out['web_ax'] = 'not_needed'
+        elif flag is True:
             out['web_ax'] = 'kept'
-        else:
+        elif flag is False:
             out['web_ax'] = 'enabled' if api.set_web_accessibility(True) is True else 'unavailable'
+        else:
+            out['web_ax'] = 'unknown'
+            raise _Abort('manual', 'web_ax_unknown')
         old_front, old_focus = api.front(), api.focus()
-        view = ready_view()
+        view = first if ready else ready_view()
         old_view = view
         if mode == 'open':
             if view[1] != params['parent_local_id']:
@@ -519,10 +567,15 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sl
                 raise _Abort('manual', 'card_not_visible')
             if len(matches) != 1:
                 raise _Abort('manual', 'native_card_not_unique')
-            if not api.pressable(matches[0]):
-                raise _Abort('manual', 'press_unavailable')  # never write an intent that cannot be pressed
-            guard('intent')
+            # CHỐT #327 (Codex 16:37): the possibly waiting guard first; then READY/deadline/binding and the
+            # exact card again, right before the intent.
+            guard('invoke')
             fence()
+            card = same_card(snapshot(), matches[0]['ref'])
+            if card is None:
+                raise _Abort('manual', 'card_changed:invoke')
+            if not api.pressable(card):
+                raise _Abort('manual', 'press_unavailable')  # never write an intent that cannot be pressed
             record = dict(at=clock(), card_title=params['card_title'], request_id=params['request_id'],
                 attempt_id=params['attempt_id'], build=out['build'], navigated=out['navigated'])
             with intent.open('x', encoding='utf-8') as stream:
@@ -530,10 +583,20 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sl
                 stream.flush()
                 os.fsync(stream.fileno())
             written = True
-            # Input, READY or binding may change even during the intent fsync.
-            guard('invoke')
+            # After the fsync: never wait again, check everything once more. A change keeps the intent
+            # (uncertain): nothing is pressed and nothing is ever retried.
+            if force:
+                readable()
+            else:
+                guard('invoke_after_intent')
             fence()
-            press(matches[0], 'invoke')
+            card = same_card(snapshot(), matches[0]['ref'])
+            if card is None:
+                raise _Abort('uncertain', 'card_changed:invoke_after_intent')
+            if acted is None:
+                acted = clock()
+            api.press(card['ref'])
+            leave()
             out.update(status='invoked', reason='')
     except _Abort as error:
         out.update(status='uncertain' if written else error.status, reason=error.reason)
@@ -551,9 +614,13 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sl
         except Exception as error:
             out.update(status='uncertain' if written else 'manual', reason=type(error).__name__)
         if out['web_ax'] == 'enabled':
+            # Put back only the flag this action set, and only while it still reads True.
             try:
-                out['web_ax_restored'] = (api.set_web_accessibility(False) is True
-                                          and api.web_accessibility() is False)
+                if api.web_accessibility() is True:
+                    out['web_ax_restored'] = (api.set_web_accessibility(False) is True
+                                              and api.web_accessibility() is False)
+                else:
+                    out['web_ax_restored'] = 'changed'
             except Exception:
                 out['web_ax_restored'] = False
     return out

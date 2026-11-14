@@ -172,7 +172,7 @@ public static class TDA {
 $T=[System.Windows.Automation.ControlType]; $W=[System.Windows.Automation.TreeWalker]::ControlViewWalker
 $EC=[System.Windows.Automation.ExpandCollapsePattern]::Pattern; $IV=[System.Windows.Automation.InvokePattern]::Pattern
 $out=[ordered]@{status='error';reason='';navigated=$false;intent=$false;view_restored=$null;draft_kept=$null;focus_restored=$null;foreground_restored=$null;group_expanded=$false;group_restored=$null;path=$(if($P.force){'B'}else{'idle'});waited=$null;input_seen=$false;restore_skipped=$null;scrolled=$false}
-$script:last=$null; $script:acted=$null; $script:endStatus='manual'; $script:endReason=''
+$script:last=$null; $script:acted=$null; $script:endStatus='manual'; $script:endReason=''; $script:leftFg=$null; $script:leftFocus=$null
 function Done($status,$reason){ $out.status=$status; $out.reason=$reason; [Console]::Out.Write(($out|ConvertTo-Json -Compress)); exit 0 }
 function Now(){ [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()/1000.0 }
 $script:t0=Now
@@ -202,6 +202,12 @@ function Guard($label){
   if($i -lt $P.min_idle -or ($null -ne $script:last -and $i -lt $script:last)){
     Done ($(if($out.intent){'user_active_after_intent'}elseif($out.navigated){'user_active'}else{'busy'})) "input:$label" }
   $script:last=$i }
+function Final($label){
+  # Right after the intent's fsync. Without "Bấm ngay" the ordinary Guard applies (it never waits);
+  # with it, never wait again: only the hard stops (locked desktop, unreadable idle).
+  if(-not $P.force){ Guard $label; return }
+  if(-not [TDA]::Desktop()){ Done 'user_active_after_intent' "desktop_unavailable:$label" }
+  if([TDA]::Idle() -lt 0){ Done 'user_active_after_intent' "idle_unreadable:$label" } }
 function Fence($label){
   # Frozen request fences right before navigation and the intent/Invoke: deadline, READY, binding.
   if($null -ne $P.deadline -and ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()/1000.0) -ge [double]$P.deadline){ return "fence_deadline:$label" }
@@ -264,7 +270,7 @@ function Finish($st,$why){
   $script:endStatus=$st; $script:endReason=$why
   if($out.group_expanded -and $null -eq $out.group_restored){
     $g=GroupButtons (All $root) $P.parent_group
-    if($g.Count -eq 1 -and -not (Collapsed $g[0])){ Guard 'restore_group'; $g[0].GetCurrentPattern($EC).Collapse(); $out.group_restored=$true } else { $out.group_restored=$false } }
+    if($g.Count -eq 1 -and -not (Collapsed $g[0])){ Mine 'restore_group'; Guard 'restore_group'; $g[0].GetCurrentPattern($EC).Collapse(); $out.group_restored=$true } else { $out.group_restored=$false } }
   Done $st $why }
 function Open($e,$label){ try{ $e.GetCurrentPattern($IV).Invoke() }catch{ Guard ($label+'_select'); $e.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select() } }
 function PaneOf($all,$title){
@@ -295,11 +301,29 @@ function FindCard($title){
   $m=Card (All $pane)
   for($k=0;$k -lt 3 -and $m.Count -eq 0;$k++){
     $later=@(All $pane|Where-Object {$_.Current.ControlType -eq $T::Button -and $_.Current.Name -ceq 'Load later messages'})
-    if($later.Count -ne 1 -or (Fence 'load_later')){ break }
-    Guard 'load_later'; $later[0].GetCurrentPattern($IV).Invoke(); Start-Sleep -Milliseconds 900
+    if($later.Count -ne 1){ break }
+    Guard 'load_later'; if(Fence 'load_later'){ break }
+    $later[0].GetCurrentPattern($IV).Invoke(); Start-Sleep -Milliseconds 900
     $pane=PaneOf (All $root) $title; if(-not $pane){ break }
     Bottom $pane; $m=Card (All $pane) }
   return ,$m }
+function Focused(){ try{ return (Rid ([System.Windows.Automation.AutomationElement]::FocusedElement)) }catch{ return $null } }
+function Same($e){
+  # CHỐT #327 (Codex 16:37): after any wait, the Start chosen before it must still be the one card of the
+  # parent's own pane.
+  $pane=PaneOf (All $root) $P.parent_title; if(-not $pane){ return $false }
+  $m=Card (All $pane); return ($m.Count -eq 1 -and (Rid $m[0]) -eq (Rid $e)) }
+function Left(){
+  # What the helper itself leaves on screen after each of its own actions; the restore gives back only
+  # states that still match this (another program may have moved focus without any input).
+  $script:leftFg=[TDA]::GetForegroundWindow(); $script:leftFocus=Focused }
+function Mine($label){
+  # Before each restore step: once the foreground or focus differs from what the helper left, leave
+  # everything as it now is and record why.
+  if($null -ne $script:leftFg -and [TDA]::GetForegroundWindow() -ne $script:leftFg){
+    $out.restore_skipped='changed:foreground'; Done $script:endStatus $script:endReason }
+  if($null -ne $script:leftFocus -and (Focused) -ne $script:leftFocus){
+    $out.restore_skipped='changed:focus'; Done $script:endStatus $script:endReason } }
 try{
   $procs=@(Get-Process -Name claude -ErrorAction SilentlyContinue|Where-Object {$_.MainWindowHandle -ne 0})
   if($procs.Count -ne 1){ Done 'manual' "claude_windows:$($procs.Count)" }
@@ -331,56 +355,75 @@ try{
       # The parent row is hidden inside its collapsed project group: open that one group only.
       $grp=GroupButtons $all $P.parent_group
       if($grp.Count -eq 1 -and (Collapsed $grp[0])){
-        $fence=Fence 'expand_group'; if($fence){ Done 'manual' $fence }
-        Guard 'expand_group'; if($null -eq $script:acted){ $script:acted=Now }; $grp[0].GetCurrentPattern($EC).Expand(); $out.group_expanded=$true
+        Guard 'expand_group'; $fence=Fence 'expand_group'; if($fence){ Done 'manual' $fence }
+        if($null -eq $script:acted){ $script:acted=Now }; $grp[0].GetCurrentPattern($EC).Expand(); $out.group_expanded=$true
         Start-Sleep -Milliseconds 900; $all=All $root; $back=Entry $all $views0[0]; $go=Entry $all $P.parent_title } }
     if($back.Count -ne 1 -or $go.Count -ne 1){ Finish 'manual' "sidebar_back:$($back.Count),parent:$($go.Count)" }
     $draft0=Draft $all
-    $fence=Fence 'open_parent'; if($fence){ Finish 'manual' $fence }
-    Guard 'open_parent'; $out.navigated=$true; if($null -eq $script:acted){ $script:acted=Now }; Open $go[0] 'open_parent'; Start-Sleep -Milliseconds 1200
+    Guard 'open_parent'; $fence=Fence 'open_parent'; if($fence){ Finish 'manual' $fence }
+    $out.navigated=$true; if($null -eq $script:acted){ $script:acted=Now }; Open $go[0] 'open_parent'; Start-Sleep -Milliseconds 1200; Left
     $all=All $root; if(-not (PaneOf $all $P.parent_title)){ Finish 'user_active' 'parent_not_shown' }
     $match=FindCard $P.parent_title
     if($match.Count -eq 0){
       $pane=PaneOf (All $root) $P.parent_title
       if($pane){
         foreach($more in @(All $pane|Where-Object {$_.Current.ControlType -eq $T::Button -and $_.Current.Name -match '^Show \d+ more$'})){
-          Guard 'expand'; $more.GetCurrentPattern($EC).Expand() }
+          Guard 'expand'; if(Fence 'expand'){ break }; $more.GetCurrentPattern($EC).Expand() }
         Start-Sleep -Milliseconds 700; $pane=PaneOf (All $root) $P.parent_title
         if($pane){ $match=Card (All $pane) } } }
   }
   $fence=$null
   if($match.Count -ne 1){ $status='manual'; $reason="card_after_open:$($match.Count)" }
-  elseif($fence=Fence 'scroll'){ $status='manual'; $reason=$fence }
   else{
     $start=$match[0]
-    if($start.Current.IsOffscreen){ Guard 'scroll'; $start.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern).ScrollIntoView(); Start-Sleep -Milliseconds 500 }
-    $fence=Fence 'invoke'
+    # CHỐT #327 (Codex 16:37): every possibly waiting Guard comes first; READY, deadline, binding and the
+    # exact card are checked after it, right before the action.
+    if($start.Current.IsOffscreen){
+      Guard 'scroll'; $fence=Fence 'scroll'
+      if(-not $fence){ $start.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern).ScrollIntoView(); Start-Sleep -Milliseconds 500 } }
     if($fence){ $status='manual'; $reason=$fence }
     else{
     Guard 'invoke'
+    $fence=Fence 'invoke'
+    if(-not $fence -and -not (Same $start)){ $fence='card_changed:invoke' }
+    if($fence){ $status='manual'; $reason=$fence }
+    else{
     $rec=[ordered]@{at=(Get-Date).ToString('o');card_title=$P.card_title;request_id=$P.request_id;attempt_id=$P.attempt_id;build=$out.build;navigated=$out.navigated}
     $f=[IO.File]::Open($P.intent_file,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write)
     try{ $b=[Text.Encoding]::UTF8.GetBytes(($rec|ConvertTo-Json -Compress)); $f.Write($b,0,$b.Length); $f.Flush($true) }finally{ $f.Dispose() }
     $out.intent=$true
+    # After the fsync: no more waiting, every check again. A change now keeps the intent (uncertain):
+    # nothing is pressed and nothing is ever retried.
+    Final 'invoke'
+    $fence=Fence 'invoke_after_intent'
+    if(-not $fence -and -not (Same $start)){ $fence='card_changed:invoke_after_intent' }
+    if($fence){ $status='uncertain'; $reason=$fence }
+    else{
     if($null -eq $script:acted){ $script:acted=Now }
     $start.GetCurrentPattern($IV).Invoke()
     $status='invoked'; $reason=''
-    Start-Sleep -Milliseconds 800 } }
+    Start-Sleep -Milliseconds 800; Left } } } }
   # Give the screen back only while the owner is still away; never fight an active user.
   # Each check sits right before its action, after the (possibly slow) UIA reads.
   $script:endStatus=$status; $script:endReason=$reason
+  # Nothing to give back when the helper changed nothing.
+  if($null -eq $script:acted){ Done $status $reason }
+  # CHỐT #327 (Codex 16:37): give back only states that still match what the helper itself left; when
+  # another program (or the owner) moved the view, focus or foreground, leave it and record why.
   if($out.navigated){
-    $all=All $root; $back=Entry $all $views0[0]
-    if($back.Count -eq 1){ Guard 'restore_view'; Open $back[0] 'restore_view'; Start-Sleep -Milliseconds 1200; $all=All $root }
+    $all=All $root
+    if(-not ((Views $all) -contains $P.parent_title)){ $out.restore_skipped='changed:view'; Done $status $reason }
+    $back=Entry $all $views0[0]
+    if($back.Count -eq 1){ Mine 'restore_view'; Guard 'restore_view'; Open $back[0] 'restore_view'; Start-Sleep -Milliseconds 1200; $all=All $root; Left }
     $out.view_restored=((Views $all) -contains $views0[0]); $out.draft_kept=($null -ne $draft0 -and (Draft $all) -eq $draft0) }
   if($out.group_expanded){
     $g=GroupButtons (All $root) $P.parent_group
-    if($g.Count -eq 1 -and -not (Collapsed $g[0])){ Guard 'restore_group'; $g[0].GetCurrentPattern($EC).Collapse(); $out.group_restored=$true } else { $out.group_restored=$false } }
+    if($g.Count -eq 1 -and -not (Collapsed $g[0])){ Mine 'restore_group'; Guard 'restore_group'; $g[0].GetCurrentPattern($EC).Collapse(); $out.group_restored=$true; Left } else { $out.group_restored=$false } }
   $all=All $root
   $again=@($all|Where-Object { (Rid $_) -eq $frid })
-  if($again.Count -eq 1){ Guard 'restore_focus'; try{ $again[0].SetFocus(); $out.focus_restored=$true }catch{ $out.focus_restored=$false } } else { $out.focus_restored=$false }
+  if($again.Count -eq 1){ Mine 'restore_focus'; Guard 'restore_focus'; try{ $again[0].SetFocus(); $out.focus_restored=$true }catch{ $out.focus_restored=$false }; Left } else { $out.focus_restored=$false }
   if([TDA]::GetForegroundWindow() -ne $fg0){
-    Guard 'restore_foreground'
+    Mine 'restore_foreground'; Guard 'restore_foreground'
     $out.foreground_restored=[TDA]::SetForegroundWindow($fg0) } else { $out.foreground_restored=$true }
   Done $status $reason
 }catch{ Done ($(if($out.intent){'invoke_error'}else{'error'})) ($_.Exception.GetType().Name) }

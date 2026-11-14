@@ -399,7 +399,8 @@ class HelperScriptTests(unittest.TestCase):
                     # The Start Invoke follows only the durable intent write (no UI step between).
                     reach = 6 if action == '.Invoke()' else 2
                     window = '\n'.join(lines[max(0, number-reach):number+1])
-                    self.assertRegex(window, r"Guard '|Guard \(", f'no fresh input check before {action}')
+                    # CHỐT #327: after the intent, Final is the fresh check that never waits.
+                    self.assertRegex(window, r"Guard '|Guard \(|Final '", f'no fresh input check before {action}')
         intent = body.index('[IO.FileMode]::CreateNew')
         self.assertIn("Fence 'invoke'", body[:intent])
         self.assertIn("Fence 'open_parent'", body)
@@ -451,7 +452,7 @@ class HelperScriptTests(unittest.TestCase):
                                   capture_output=True, text=True, timeout=60)
         self.assertEqual('0', done.stdout.strip(), done.stdout + done.stderr)
 
-    def restore_run(self, navigated, returns=True):
+    def restore_run(self, navigated, returns=True, shown='parent', focused='rid-left', left_fg=2):
         """Run the real Guard and restore block with harmless stubs (no Win32/UIA)."""
         import subprocess
         import tempfile
@@ -460,22 +461,25 @@ class HelperScriptTests(unittest.TestCase):
         restore = script[script.index('  # Give the screen back'):script.index('  Done $status $reason')]
         harness = (
             "$ErrorActionPreference='Stop'\n"
-            "$P=[pscustomobject]@{mode='start';min_idle=120}\n"
+            "$P=[pscustomobject]@{mode='start';min_idle=120;parent_title='parent'}\n"
             "Add-Type -TypeDefinition @'\nusing System;\npublic static class TDA {\n"
             " public static double IdleValue=130; public static double Idle(){ return IdleValue; }\n"
             " public static bool Desktop(){ return true; }\n"
             " public static IntPtr GetForegroundWindow(){ return new IntPtr(2); }\n"
             " public static bool SetForegroundWindow(IntPtr h){ return true; }\n}\n'@\n"
             "$out=[ordered]@{navigated=$" + ('true' if navigated else 'false') + ";intent=$false}\n"
-            "$script:last=$null; $global:calls=@()\n"
-            "function Done($s,$r){ [Console]::Out.Write((@{status=$s;reason=$r;calls=@($global:calls)}|ConvertTo-Json -Compress)); exit 0 }\n"
+            "$script:last=$null; $global:calls=@(); $script:acted=1; $global:opened=$false\n"
+            "$script:leftFocus='rid-left'; $script:leftFg=[IntPtr]::new(" + str(left_fg) + "); $global:focused='" + focused + "'\n"
+            "function Done($s,$r){ [Console]::Out.Write((@{status=$s;reason=$r;calls=@($global:calls);skipped=$out.restore_skipped}|ConvertTo-Json -Compress)); exit 0 }\n"
             + guard +
             "$el=[pscustomobject]@{Name='el'}\n"
             "$el|Add-Member -MemberType ScriptMethod -Name SetFocus -Value { $global:calls+='SetFocus' }\n"
             + ("function All($r){ [TDA]::IdleValue=0; return @($el) }  # the owner returns during the read\n"
                if returns else "function All($r){ return @($el) }\n") +
-            "function Rid($e){ 'rid' }\nfunction Entry($all,$title){ ,@($el) }\n"
-            "function Open($e,$label){ $global:calls+='Open' }\nfunction Views($all){ @('prev') }\n"
+            "function Rid($e){ 'rid' }\nfunction Entry($all,$title){ ,@($el) }\nfunction Focused(){ $global:focused }\nfunction Left(){ }\n"
+            + script[script.index('function Mine('):script.index('try{\n  $procs')] +
+            "function Open($e,$label){ $global:calls+='Open'; $global:opened=$true }\n"
+            "function Views($all){ if($global:opened){ @('prev') } else { @('" + shown + "') } }\n"
             "function Draft($all){ 'd' }\n"
             "$root=$null; $frid='rid'; $views0=@('prev'); $draft0='d'; $fg0=[IntPtr]::new(1); $status='invoked'; $reason=''\n"
             + restore + "  Done $status $reason\n")
@@ -496,6 +500,18 @@ class HelperScriptTests(unittest.TestCase):
                 self.assertTrue(answer, done.stdout + done.stderr)
                 self.assertEqual([], answer['calls'], 'acted after the owner returned')
                 self.assertIn('input:', answer['reason'])
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell')
+    def test_restore_gives_back_only_what_the_helper_itself_left(self):
+        # Codex 16:37 #3: another program changed the view, focus or foreground (idle unchanged): leave it.
+        for case, kwargs, calls in (('view', dict(shown='third'), []),
+                                    ('focus', dict(focused='rid-other'), []),
+                                    ('foreground', dict(left_fg=3), [])):
+            with self.subTest(case=case):
+                answer, done = self.restore_run(True, returns=False, **kwargs)
+                self.assertEqual('invoked', answer.get('status'), done.stdout + done.stderr)
+                self.assertEqual(calls, answer['calls'])
+                self.assertEqual('changed:' + case, answer['skipped'])
 
     @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell')
     def test_owner_still_away_gets_the_view_and_focus_back(self):
@@ -561,21 +577,25 @@ class HelperScriptTests(unittest.TestCase):
         restore = script[script.index('  # Give the screen back'):script.index('  Done $status $reason')]
         harness = (
             "$ErrorActionPreference='Stop'\n"
-            "$P=[pscustomobject]@{mode='start';min_idle=120;force=$true;quiet=1.5;budget_until=0}\n"
+            "$P=[pscustomobject]@{mode='start';min_idle=120;force=$true;quiet=1.5;budget_until=0;parent_title='parent'}\n"
             "Add-Type -TypeDefinition @'\nusing System;\npublic static class TDA {\n"
             " public static double Idle(){ return " + str(idle) + "; }\n"
             " public static bool Desktop(){ return true; }\n"
             " public static IntPtr GetForegroundWindow(){ return new IntPtr(2); }\n"
             " public static bool SetForegroundWindow(IntPtr h){ return true; }\n}\n'@\n"
             "$out=[ordered]@{navigated=$true;intent=$true;input_seen=$false;restore_skipped=$null}\n"
-            "$script:last=$null; $script:t0=0; $global:calls=@()\n"
+            "$script:last=$null; $script:t0=0; $global:calls=@(); $global:opened=$false\n"
+            "$script:leftFocus='rid-left'; $script:leftFg=[IntPtr]::new(2); $global:focused='rid-left'\n"
             "$script:acted=([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()/1000.0)-" + str(acted_ago) + "\n"
             "function Done($s,$r){ [Console]::Out.Write((@{status=$s;reason=$r;calls=@($global:calls);skipped=$out.restore_skipped}|ConvertTo-Json -Compress)); exit 0 }\n"
             + guard +
             "$el=[pscustomobject]@{Name='el'}\n"
             "$el|Add-Member -MemberType ScriptMethod -Name SetFocus -Value { $global:calls+='SetFocus' }\n"
             "function All($r){ return @($el) }\nfunction Rid($e){ 'rid' }\nfunction Entry($all,$title){ ,@($el) }\n"
-            "function Open($e,$label){ $global:calls+='Open' }\nfunction Views($all){ @('prev') }\n"
+            "function Focused(){ $global:focused }\nfunction Left(){ }\n"
+            + script[script.index('function Mine('):script.index('try{\n  $procs')] +
+            "function Open($e,$label){ $global:calls+='Open'; $global:opened=$true }\n"
+            "function Views($all){ if($global:opened){ @('prev') } else { @('parent') } }\n"
             "function Draft($all){ 'd' }\n"
             "$root=$null; $frid='rid'; $views0=@('prev'); $draft0='d'; $fg0=[IntPtr]::new(1); $status='invoked'; $reason=''\n"
             + restore + "  Done $status $reason\n")
@@ -589,6 +609,78 @@ class HelperScriptTests(unittest.TestCase):
         self.assertIn('user_active:restore', answer['skipped'])
         away, done = self.force_restore_run(idle=10.0, acted_ago=5.0)
         self.assertEqual(['Open', 'SetFocus'], away['calls'], done.stdout + done.stderr)
+
+    def invoke_run(self, ready_at_idle_call, budget_in=1.0, same=True, same_after=True):
+        """Run the real invoke block (Guard, Fence, intent, Invoke) with a stub card and a temp READY file.
+
+        TDA.Idle creates ready.json on its N-th call (0 = never), so READY can arrive inside the wait.
+        """
+        import tempfile
+        script = helper_script({})
+        guard = script[script.index('function Now('):script.index('function All($r){')]
+        block = script[script.index('  $fence=$null\n'):script.index('  # Give the screen back')]
+        folder = tempfile.mkdtemp()
+        ready, intent = Path(folder)/'ready.json', Path(folder)/'start-intent.json'
+        harness = (
+            "$ErrorActionPreference='Stop'\n"
+            "$P=[pscustomobject]@{mode='start';min_idle=120;force=$true;quiet=1.5;budget_until=0;deadline=$null;"
+            "app_file='';ready_file='" + str(ready) + "';intent_file='" + str(intent) + "';card_title='c';"
+            "request_id='r';attempt_id='a';parent_title='p'}\n"
+            "Add-Type -TypeDefinition @'\nusing System;\npublic static class TDA {\n"
+            " public static int Calls=0; public static int ReadyAt=" + str(ready_at_idle_call) + ";\n"
+            " public static double Idle(){ Calls++; if(ReadyAt>0 && Calls==ReadyAt){ System.IO.File.WriteAllText(@\""
+            + str(ready) + "\",\"{}\"); } return 0.2; }\n"
+            " public static bool Desktop(){ return true; }\n"
+            " public static IntPtr GetForegroundWindow(){ return new IntPtr(2); }\n}\n'@\n"
+            "$out=[ordered]@{intent=$false;navigated=$false;input_seen=$false;waited=$null;restore_skipped=$null;build='b'}\n"
+            "$script:last=$null; $script:acted=$null; $script:t0=([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()/1000.0)\n"
+            "$global:pressed=0; $global:sameCalls=0\n"
+            "function Done($s,$r){ [Console]::Out.Write((@{status=$s;reason=$r;pressed=$global:pressed;intent=$out.intent}|ConvertTo-Json -Compress)); exit 0 }\n"
+            + guard +
+            "function Same($e){ $global:sameCalls++; if($global:sameCalls -eq 1){ return $" + ('true' if same else 'false')
+            + " }; return $" + ('true' if same_after else 'false') + " }\n"
+            "function Focused(){ 'f' }\nfunction Left(){ }\n"
+            "$pat=[pscustomobject]@{}; $pat|Add-Member -MemberType ScriptMethod -Name Invoke -Value { $global:pressed++ }\n"
+            "$start=[pscustomobject]@{Current=[pscustomobject]@{IsOffscreen=$false}}\n"
+            "$start|Add-Member -MemberType ScriptMethod -Name GetCurrentPattern -Value { param($p) $pat }\n"
+            "$IV=$null; $match=@($start)\n"
+            "$P.budget_until=(Now)+" + str(budget_in) + "\n"
+            + block + "Done $status $reason\n")
+        return self.ps_run(harness)
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell')
+    def test_ready_arriving_inside_the_last_wait_is_never_pressed(self):
+        # Codex 16:37 #1: the fences ran before the Guard wait; READY created during that wait was still pressed.
+        answer, done = self.invoke_run(ready_at_idle_call=3)
+        self.assertEqual(0, answer.get('pressed'), done.stdout + done.stderr)
+        self.assertEqual('manual', answer['status'])
+        self.assertIn('fence_ready:invoke', answer['reason'])
+        self.assertIs(False, answer['intent'])
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell')
+    def test_a_changed_card_after_the_intent_is_kept_uncertain_and_never_pressed(self):
+        answer, done = self.invoke_run(ready_at_idle_call=0, same=True, same_after=False)
+        self.assertEqual(0, answer.get('pressed'), done.stdout + done.stderr)
+        self.assertEqual('uncertain', answer['status'])
+        self.assertIn('card_changed', answer['reason'])
+        self.assertIs(True, answer['intent'])
+        answer, done = self.invoke_run(ready_at_idle_call=0, same=False)
+        self.assertEqual((0, 'manual', False), (answer.get('pressed'), answer.get('status'), answer.get('intent')),
+                         done.stdout + done.stderr)
+        answer, done = self.invoke_run(ready_at_idle_call=0)
+        self.assertEqual((1, 'invoked'), (answer.get('pressed'), answer.get('status')), done.stdout + done.stderr)
+
+    def test_every_action_waits_first_and_checks_the_fences_after_the_wait(self):
+        # Codex 16:37 #1: Guard (which may wait) must come before the Fence of the same action.
+        script = helper_script({})
+        for label in ('expand_group', 'open_parent', 'load_later', 'scroll', 'invoke'):
+            with self.subTest(label=label):
+                guard, fence = script.index("Guard '" + label + "'"), script.index("Fence '" + label + "'")
+                self.assertLess(guard, fence)
+        intent, press = script.index('CreateNew'), script.index('$start.GetCurrentPattern($IV).Invoke()')
+        after = script.index("Fence 'invoke_after_intent'")
+        self.assertLess(intent, after)
+        self.assertLess(after, press)
 
     def tree_run(self, tree, title, card):
         """Run the real PaneOf + Card on a fake UIA tree (nested dicts: name, type, kids)."""
@@ -793,6 +885,8 @@ class HelperScriptTests(unittest.TestCase):
             "$g=[pscustomobject]@{Name='grp'}\n"
             "$g|Add-Member -MemberType ScriptMethod -Name GetCurrentPattern -Value { param($x) $pat }\n"
             "function All($r){ @() }\nfunction GroupButtons($all,$leaf){ ,@($g) }\n$root=$null\n"
+            "function Focused(){ $null }\n$script:leftFg=$null; $script:leftFocus=$null\n"
+            + script[script.index('function Mine('):script.index('try{\n  $procs')]
             + finish + "Finish 'manual' 'card_after_open:0'\n")
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder)/'finish.ps1'
@@ -822,7 +916,8 @@ class HelperScriptTests(unittest.TestCase):
         script = helper_script({})
         body = script[script.index("Guard 'start'"):]
         expand = body.index("Guard 'expand_group'")
-        self.assertIn("Fence 'expand_group'", body[:expand])
+        # CHỐT #327 (Codex 16:37): the fence is checked after the (possibly waiting) Guard, before Expand.
+        self.assertIn("Fence 'expand_group'", body[expand:body.index('Expand()', expand)])
         self.assertIn("Guard 'restore_group'", body)
         self.assertIn('Collapse()', body[body.index("Guard 'restore_group'"):])
         self.assertIn('group_restored', script)
