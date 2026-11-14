@@ -158,7 +158,8 @@ def _cards(view, title, api):
                 matches.append(buttons[-1])
     # The grouped Windows/desktop renderer can expose cards as flat siblings.
     for group, _ in _walk(view, native_only=True):
-        if group.get('role') != 'AXGroup' or not re.fullmatch(r'\d+ suggested tasks', group.get('name') or ''):
+        # CHỐT #327 W3: one card shows as "1 suggested task" (singular); both forms are card groups.
+        if group.get('role') != 'AXGroup' or not re.fullmatch(r'\d+ suggested tasks?', group.get('name') or ''):
             continue
         buttons = [item for item in group.get('children', []) if item.get('role') in roles]
         for index, node in enumerate(buttons):
@@ -177,9 +178,61 @@ def _cards(view, title, api):
     return unique
 
 
+def _pane(view, title, local_id):
+    """CHỐT #327 W2: the parent chat's own pane, or None.
+
+    Claude 5.11492 wraps each chat in a "Primary pane"/"Secondary pane" group whose header button
+    is "<title>, rename session". The Primary pane is the parent only while the view URL is the
+    parent's local ID too; a split's Secondary pane is proven by its header (titles are unique,
+    parent_context). Without pane groups the whole view is the parent only by URL.
+    """
+    root, shown = view[0], view[1]
+    panes = [node for node, _ in _walk(root, native_only=True)
+             if node.get('role') == 'AXGroup' and node.get('name') in ('Primary pane', 'Secondary pane')]
+    if not panes:
+        return root if shown == local_id else None
+    header = title + ', rename session'
+    found = [pane for pane in panes if any(node.get('role') == 'AXButton' and node.get('name') == header
+             for node, _ in _walk(pane, native_only=True))]
+    if len(found) != 1 or found[0].get('name') == 'Primary pane' and shown != local_id:
+        return None
+    return found[0]
+
+
+def _later(pane):
+    buttons = [node for node, _ in _walk(pane, native_only=True)
+               if node.get('role') == 'AXButton' and node.get('name') == 'Load later messages']
+    return buttons[0] if len(buttons) == 1 else None
+
+
+def _bottom(pane):
+    """The element to scroll into view to reach the end of the pane's loaded messages.
+
+    Claude's web scroller exposes no AX scroll bar on macOS (measured 14/11, 5.11492.5), only
+    AXScrollToVisible on elements: the "Load later messages" button when present, else the last
+    element before the pane's Prompt field.
+    """
+    later = _later(pane)
+    if later is not None:
+        return later
+    last = None
+    for node, _ in _walk(pane, native_only=True):
+        if node.get('role') in ('AXTextArea', 'AXTextField') and node.get('name') == 'Prompt':
+            break
+        if node is not pane and node.get('ref') is not None:
+            last = node
+    return last
+
+
 class _Abort(Exception):
     def __init__(self, status, reason):
         self.status, self.reason = status, reason
+
+
+class _Skip(Exception):
+    """Path B: the owner acted after the helper did, so the screen stays as the owner has it."""
+    def __init__(self, reason):
+        self.reason = reason
 
 
 def _console():
@@ -192,32 +245,63 @@ def _console():
         return False
 
 
-def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time):
+def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sleep=time.sleep):
     """One product-authorized native action; api is the external UI boundary.
 
     The caller holds the project lock and validates the complete owner grant
     and parent tool transcript. This child rechecks the frozen file fences and
     the still-live controller before creating a durable intent.
     """
+    # CHỐT #327 path B ("Bấm ngay", the owner's per-request choice): no 120 s idle gate. A preferred
+    # quiet gap before each view/focus change and the press, inside one budget per attempt
+    # (budget_until, fixed by the controller); then go on. Without valid numbers: the idle path.
+    force = (params.get('force') is True and all(type(params.get(key)) in (int, float)
+             and math.isfinite(params[key]) for key in ('quiet', 'budget_until')))
     out = dict(status='manual', reason='', navigated=False, group_expanded=False,
         group_restored=None, view_restored=None, draft_kept=None, focus_restored=None,
-        foreground_restored=None, build=getattr(api, 'build', None))
+        foreground_restored=None, build=getattr(api, 'build', None), path='B' if force else 'idle',
+        waited=None, input_seen=False, restore_skipped=None, scrolled=False)
     mode = params.get('mode')
     intent = Path(params['intent_file']) if params.get('intent_file') else None
     written = False
-    last_idle = None
+    last_idle = acted = None
+    started = clock()
     old_view = old_draft = old_focus = old_front = None
     expanded_group = None
 
-    def guard():
-        nonlocal last_idle
+    def readable():
         if console() is not True or api.front_blocked() is not False:
             raise _Abort('busy', 'console_or_modal_unavailable')
-        if mode == 'open':
-            return
         value = idle()
-        if (type(value) not in (float, int) or not math.isfinite(value)
-                or value < params['min_idle'] or last_idle is not None and value+0.001 < last_idle):
+        if type(value) not in (float, int) or not math.isfinite(value):
+            raise _Abort('busy', 'user_input_or_idle_unknown')
+        return value
+
+    def guard(label=''):
+        nonlocal last_idle
+        if mode == 'open':
+            if console() is not True or api.front_blocked() is not False:
+                raise _Abort('busy', 'console_or_modal_unavailable')
+            return
+        value = readable()
+        if force:
+            if label.startswith('restore'):
+                # Give the screen back only while the owner stayed away since the helper first acted.
+                if acted is not None and value < clock() - acted:
+                    out['input_seen'] = True
+                    raise _Skip('user_active:' + label)
+                return
+            if label == 'watch':
+                return
+            while value < params['quiet'] and clock() < params['budget_until']:
+                out['input_seen'] = True
+                sleep(0.1)
+                value = readable()
+            if value < params['quiet']:
+                out['input_seen'] = True
+            out['waited'] = round(clock() - started, 1)
+            return
+        if value < params['min_idle'] or last_idle is not None and value+0.001 < last_idle:
             raise _Abort('busy', 'user_input_or_idle_unknown')
         last_idle = value
 
@@ -266,9 +350,50 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time):
         value = api.value(fields[0]['ref'])
         return hashlib.sha256(value.rstrip('\r\n').encode()).hexdigest() if isinstance(value, str) else None
 
-    def press(node):
-        guard()
+    def press(node, label):
+        nonlocal acted
+        guard(label)
+        if acted is None and label in ('expand_group', 'open_parent', 'invoke'):
+            acted = clock()
         api.press(node['ref'])
+
+    def pane_of(view):
+        return _pane(view, params['parent_title'], params['parent_local_id'])
+
+    def find_cards(view):
+        """The card is looked for only inside the parent's own pane: read; if absent, scroll that
+        pane to its end and read again; then at most three "Load later messages" of that same
+        pane, each followed by a scroll and a fresh read. None: the parent pane is not shown."""
+        pane = pane_of(view)
+        if pane is None:
+            return view, None
+        matches = _cards(pane, params['card_title'], api)
+        steps = 0
+        while not matches and steps < 4:
+            if steps:
+                later = _later(pane)
+                if later is None:
+                    break
+                fence()
+                press(later, 'load_later')
+                sleep(0.9)
+                view = snapshot()
+                pane = pane_of(view)
+                if pane is None:
+                    return view, None
+            target = _bottom(pane)
+            if target is not None:
+                guard('scroll_pane')
+                api.scroll_to_visible(target['ref'])
+                out['scrolled'] = True
+                sleep(0.6)
+                view = snapshot()
+                pane = pane_of(view)
+                if pane is None:
+                    return view, None
+            matches = _cards(pane, params['card_title'], api)
+            steps += 1
+        return view, matches
 
     def show_parent(view):
         nonlocal expanded_group
@@ -280,7 +405,7 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time):
             if len(headers) == 1 and sum(node.get('name') == 'New session in '+group for node in buttons) == 1:
                 fence()
                 expanded_group = group
-                press(headers[0])
+                press(headers[0], 'expand_group')
                 out['group_expanded'] = True
                 view = snapshot()
                 parent = _row(view[0], params['parent_title'])
@@ -288,16 +413,16 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time):
             raise _Abort('manual', 'parent_row_ambiguous')
         fence()
         out['navigated'] = True
-        press(parent)
-        until = time.monotonic()+2
+        press(parent, 'open_parent')
+        until = clock()+2
         while True:
             view = snapshot()
             if view[1] == params['parent_local_id']:
                 return view
-            guard()
-            if time.monotonic() >= until:
+            guard('watch')
+            if clock() >= until:
                 raise _Abort('manual', 'parent_not_shown')
-            time.sleep(0.1)
+            sleep(0.1)
 
     def restore():
         if out['navigated'] and mode != 'open' and old_view:
@@ -306,7 +431,7 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time):
             if not back:
                 out['view_restored'] = out['draft_kept'] = False
             else:
-                press(back)
+                press(back, 'restore_view')
                 view = snapshot()
                 out['view_restored'] = view[1] == old_view[1]
                 out['draft_kept'] = old_draft is not None and draft(view[0]) == old_draft
@@ -315,18 +440,18 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time):
             groups = [node for node, _ in _walk(view[0], native_only=True)
                 if node.get('role') == 'AXButton' and node.get('name') == expanded_group]
             if len(groups) == 1 and groups[0].get('expanded') is True:
-                press(groups[0])
+                press(groups[0], 'restore_group')
                 out['group_restored'] = any(node.get('name') == expanded_group and node.get('expanded') is False
                     for node, _ in _walk(snapshot()[0], native_only=True))
             else:
                 out['group_restored'] = False
         if mode != 'open' and old_front is not None:
             if old_focus is not None:
-                guard()
+                guard('restore_focus')
                 if not api.same(api.focus(), old_focus):
                     api.restore_focus(old_focus)
                 out['focus_restored'] = api.same(api.focus(), old_focus)
-            guard()
+            guard('restore_foreground')
             if not api.same(api.front(), old_front):
                 api.restore_front(old_front)
             out['foreground_restored'] = api.same(api.front(), old_front)
@@ -343,31 +468,36 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time):
             fence()
         if not api.trusted():
             raise _Abort('manual', 'Cần cấp quyền Trợ năng cho Python đang chạy TraoDoi.')
-        guard()
+        guard('start')
         old_front, old_focus = api.front(), api.focus()
         view = snapshot()
         old_view = view
-        if view[1] != params['parent_local_id']:
-            if mode != 'open' and (not params.get('allow_nav') or not _row(view[0], view[2])
-                    or old_front is None or old_focus is None):
-                raise _Abort('manual', 'safe_return_view_unknown')
-            old_draft = draft(view[0])
-            if mode != 'open' and old_draft is None:
-                raise _Abort('manual', 'draft_unreadable')
-            view = show_parent(view)
         if mode == 'open':
+            if view[1] != params['parent_local_id']:
+                view = show_parent(view)
             guard()
             api.activate()
             out.update(status='opened', reason='')
         else:
-            fence()
-            view = snapshot()
-            if view[1] != params['parent_local_id']:
-                raise _Abort('manual', 'parent_changed')
-            matches = _cards(view[0], params['card_title'], api)
+            view, matches = find_cards(view)
+            if matches is None and view[1] != params['parent_local_id']:
+                # The parent chat is not shown in any pane: open it from the sidebar, then look again.
+                if (not params.get('allow_nav') or not _row(view[0], view[2])
+                        or old_front is None or old_focus is None):
+                    raise _Abort('manual', 'safe_return_view_unknown')
+                old_draft = draft(view[0])
+                if old_draft is None:
+                    raise _Abort('manual', 'draft_unreadable')
+                view = show_parent(view)
+                fence()
+                view, matches = find_cards(view)
+            if matches is None:
+                raise _Abort('manual', 'parent_changed' if out['navigated'] else 'parent_pane_unknown')
+            if not matches:
+                raise _Abort('manual', 'card_not_visible')
             if len(matches) != 1:
                 raise _Abort('manual', 'native_card_not_unique')
-            guard()
+            guard('intent')
             fence()
             record = dict(at=clock(), card_title=params['card_title'], request_id=params['request_id'],
                 attempt_id=params['attempt_id'], build=out['build'], navigated=out['navigated'])
@@ -377,9 +507,9 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time):
                 os.fsync(stream.fileno())
             written = True
             # Input, READY or binding may change even during the intent fsync.
-            guard()
+            guard('invoke')
             fence()
-            press(matches[0])
+            press(matches[0], 'invoke')
             out.update(status='invoked', reason='')
     except _Abort as error:
         out.update(status='uncertain' if written else error.status, reason=error.reason)
@@ -390,6 +520,8 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time):
         try:
             if out['navigated'] or expanded_group or written:
                 restore()
+        except _Skip as skip:
+            out['restore_skipped'] = skip.reason
         except _Abort as error:
             out.update(status='uncertain' if written else 'manual', reason=error.reason)
         except Exception as error:
@@ -486,9 +618,45 @@ class _Api:
         return [self.cf.CFArrayGetValueAtIndex(ref,index) for index in range(size)]
 
     def trusted(self): return bool(self.ax.AXIsProcessTrusted())
-    def same(self, left, right): return bool(left and right and self.cf.CFEqual(left,right))
-    def focus(self): return self.attribute(self.system,'AXFocusedUIElement')
-    def front(self): return self.attribute(self.system,'AXFocusedApplication')
+
+    def same(self, left, right):
+        if isinstance(left, tuple) or isinstance(right, tuple):
+            return left is not None and left == right
+        return bool(left and right and self.cf.CFEqual(left,right))
+
+    # CHỐT #327 M1: macOS 26 answers -25204 for the system-wide AXFocusedApplication/
+    # AXFocusedUIElement (measured 13-14/11). LaunchServices names the front app; that app's own
+    # AX element gives its focused window and element. Save and restore use this same path.
+    def _front_pid(self):
+        """The LaunchServices front application's PID, or None when unknown."""
+        try:
+            asn = subprocess.run(['/usr/bin/lsappinfo','front'],capture_output=True,text=True,timeout=3)
+            name = (asn.stdout or '').strip()
+            if asn.returncode or not re.fullmatch(r'ASN:0x[0-9a-fA-F]+-0x[0-9a-fA-F]+:',name):
+                return None
+            info = subprocess.run(['/usr/bin/lsappinfo','info','-only','pid',name],
+                capture_output=True,text=True,timeout=3)
+            match = re.fullmatch(r'"pid"=([1-9][0-9]*)',(info.stdout or '').strip())
+            return int(match[1]) if not info.returncode and match else None
+        except (OSError,ValueError,subprocess.SubprocessError):
+            return None
+
+    def _app_of(self, pid):
+        ref = self.keep(self.ax.AXUIElementCreateApplication(pid))
+        self.ax.AXUIElementSetMessagingTimeout(ref,ctypes.c_float(1))
+        return ref
+
+    def front(self):
+        pid = self._front_pid()
+        return ('app',pid) if pid else None
+
+    def focus(self):
+        pid = self._front_pid()
+        if not pid:
+            return None
+        ref = self.attribute(self._app_of(pid),'AXFocusedUIElement')
+        return ref if self._front_pid() == pid else None
+
     def value(self, ref): return self.text(self.attribute(ref,'AXValue'),1024*1024)
 
     def _pid(self, ref):
@@ -507,14 +675,19 @@ class _Api:
         return rows
 
     def front_blocked(self):
-        front = self.front()
-        pid = self._pid(front)
+        """True unless one same-user front app has a valid focused window known not to be modal,
+        and LaunchServices still names the same app after reading it."""
+        pid = self._front_pid()
+        if not pid:
+            return True
         rows = [row for row in self._processes() if row[1] == pid and row[0] == os.getuid()]
         if len(rows) != 1 or Path(rows[0][2]).name in (
                 'SecurityAgent','loginwindow','CoreServicesUIAgent','authorizationhost','System Settings'):
             return True
-        window = self.attribute(front,'AXFocusedWindow')
-        return window is None or self.boolean(window,'AXModal') is True
+        window = self.attribute(self._app_of(pid),'AXFocusedWindow')
+        if window is None or self.boolean(window,'AXModal') is not False:
+            return True
+        return self._front_pid() != pid
 
     def _claude(self):
         if self.app is None:
@@ -570,8 +743,24 @@ class _Api:
             raise OSError('AX attribute failed')
 
     def restore_focus(self, ref): self._set_true(ref,'AXFocused')
-    def restore_front(self, ref): self._set_true(ref,'AXFrontmost')
-    def activate(self): self.restore_front(self._claude())
+
+    def restore_front(self, token):
+        if not (isinstance(token,tuple) and len(token) == 2 and token[0] == 'app'
+                and type(token[1]) is int and token[1] > 0):
+            raise ValueError('front token unknown')
+        self._set_true(self._app_of(token[1]),'AXFrontmost')
+
+    def activate(self): self._set_true(self._claude(),'AXFrontmost')
+
+    def scroll_to_visible(self, ref):
+        """Scroll one element into view (no focus, no input)."""
+        actions = ctypes.c_void_p()
+        if self.ax.AXUIElementCopyActionNames(ref,ctypes.byref(actions)):
+            raise ValueError('AX actions unavailable')
+        if 'AXScrollToVisible' not in [self.text(item) for item in self.array(self.keep(actions.value))]:
+            raise ValueError('AXScrollToVisible unavailable')
+        if self.ax.AXUIElementPerformAction(ref,self.string('AXScrollToVisible')):
+            raise OSError('AXScrollToVisible failed')
 
 
 def run_helper(params, *, runner=subprocess.run, timeout=90):

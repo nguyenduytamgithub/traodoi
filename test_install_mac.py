@@ -30,11 +30,13 @@ class MacInstallerTests(unittest.TestCase):
         self.paths = mac.layout(self.source, env={"HOME": str(self.user)})
         self.messages = []
         self.verified = []
+        self.arm64 = False
 
     def install(self):
         return mac.install(self.paths, python=PYTHON, printer=self.messages.append,
                            probes={"python_probe": lambda python: "9.0.3",
-                                   "codex_probe": lambda: "/Applications/ChatGPT.app/codex"},
+                                   "codex_probe": lambda: "/Applications/ChatGPT.app/codex",
+                                   "arm64_probe": lambda python: self.arm64},
                            verify=lambda paths, python: self.verified.append(python))
 
     def settings(self):
@@ -95,6 +97,17 @@ class MacInstallerTests(unittest.TestCase):
         self.assertEqual(launcher, Path(os.readlink(self.paths["desktop"])))
         self.assertEqual([PYTHON], self.verified)
         self.assertTrue((Path(result["backup"]) / "claude-settings.json").is_file())
+
+    def test_apple_silicon_launcher_runs_the_view_as_arm64(self):
+        # CHỐT #327 M2: a script launcher opened by LaunchServices ran under Rosetta (x86_64),
+        # which turned drag and drop off in the production view.
+        self.arm64 = True
+        self.install()
+        executable = self.paths["launcher"] / "Contents/MacOS/TraoDoi"
+        command = shlex.split(executable.read_text(encoding="utf-8").splitlines()[-1])
+        self.assertEqual(["exec", "/usr/bin/arch", "-arm64", str(PYTHON), "-B",
+                          str(self.paths["app"] / "traodoi.py"), "--home", str(self.paths["home"]),
+                          "view"], command)
 
     def test_rerun_is_idempotent_and_keeps_foreign_config(self):
         self.install()
@@ -161,6 +174,39 @@ class MacInstallerTests(unittest.TestCase):
                     {**hook, "type": "prompt"}, FOREIGN_HOOK):
             with self.subTest(bad=bad):
                 self.assertFalse(mac.owned_mac_hook(bad))
+
+
+class LauncherArchTests(unittest.TestCase):
+    """Pure launcher text and probe logic; runs on every platform."""
+
+    def test_launcher_is_arm64_only_when_asked(self):
+        home, script = Path("/Users/a/.traodoi"), Path("/Users/a/app/traodoi.py")
+        plain = mac.launcher_script(PYTHON, script, home)
+        arm = mac.launcher_script(PYTHON, script, home, arm64=True)
+        self.assertEqual(["exec", str(PYTHON), "-B", str(script), "--home", str(home), "view"],
+                         shlex.split(plain.splitlines()[-1]))
+        self.assertEqual(["exec", "/usr/bin/arch", "-arm64", str(PYTHON), "-B", str(script),
+                          "--home", str(home), "view"], shlex.split(arm.splitlines()[-1]))
+
+    def test_arm64_probe_needs_apple_silicon_and_a_native_pinned_python(self):
+        def runner(*answers):
+            items = list(answers)
+            seen = []
+            def run(command, **kwargs):
+                seen.append(command)
+                code, text = items.pop(0)
+                return type("Done", (), dict(returncode=code, stdout=text))()
+            return run, seen
+        run, seen = runner((0, "1\n"), (0, "arm64\n"))
+        self.assertIs(True, mac.probe_arm64(PYTHON, runner=run))
+        self.assertEqual(["/usr/bin/arch", "-arm64", str(PYTHON)], seen[1][:3])
+        for answers in (((0, "0\n"),), ((1, ""),)):  # Intel Mac: keep the plain launcher.
+            run, _ = runner(*answers)
+            with self.subTest(answers=answers):
+                self.assertIs(False, mac.probe_arm64(PYTHON, runner=run))
+        run, _ = runner((0, "1\n"), (0, "x86_64\n"))
+        with self.assertRaises(mac.InstallError):
+            mac.probe_arm64(PYTHON, runner=run)
 
 
 if __name__ == "__main__":

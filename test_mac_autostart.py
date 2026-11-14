@@ -150,9 +150,15 @@ class CardUI:
         self.duplicate = self.modal = self.fail_press = False
         self.trusted_value = True
         self.on_snapshot = self.on_start = None
+        # Claude 5.11492 layout: content inside "Primary pane"/"Secondary pane" groups whose header
+        # is "<title>, rename session". split: the parent chat sits in the Secondary pane while the
+        # Primary pane shows another chat. hidden: steps (scroll or Load later) before the card renders.
+        self.panes = self.split = False
+        self.hidden, self.scrolled, self.later_presses = 0, [], 0
+        self.blocked = False
 
     def trusted(self): return self.trusted_value
-    def front_blocked(self): return False
+    def front_blocked(self): return self.blocked
     def focus(self): return self.focused
     def front(self): return self.foreground
     def same(self, a, b): return a == b
@@ -160,29 +166,57 @@ class CardUI:
     def restore_front(self, ref): self.foreground = ref
     def value(self, ref): return self.drafts[self.view] if ref == 'prompt' else None
 
+    def parent_pane(self):
+        if self.split:
+            return 's'
+        return ('p' if self.panes else '') if self.view == self.parent_id else None
+
+    def cards(self, pane):
+        if self.hidden:
+            return [button('Older message', 'msg'+pane), button('Load later messages', 'later'+pane)]
+        cards = []
+        for index in range(2 if self.duplicate else 1):
+            key = pane+str(index)
+            cards.append(dict(role='AXGroup', name='1 suggested tasks', ref='card'+key, children=[
+                button(self.title, 'title'+key),
+                button('Dismiss suggestion '+self.title, 'dismiss'+key),
+                button('Options', 'options'+key), button('Do it here', 'here'+key),
+                button('Started' if self.started else 'Start', 'start'+key)]))
+        return cards
+
     def snapshot(self):
         if self.on_snapshot:
             callback, self.on_snapshot = self.on_snapshot, None
             callback()
         rows = [button('Phiên chính', 'row-parent'), button('More options for Phiên chính', 'menu-parent'),
                 button('Other', 'row-other'), button('More options for Other', 'menu-other')]
-        cards = []
-        if self.view == self.parent_id:
-            for index in range(2 if self.duplicate else 1):
-                cards.append(dict(role='AXGroup', name='1 suggested tasks', ref='card'+str(index), children=[
-                    button(self.title, 'title'+str(index)),
-                    button('Dismiss suggestion '+self.title, 'dismiss'+str(index)),
-                    button('Options', 'options'+str(index)), button('Do it here', 'here'+str(index)),
-                    button('Started' if self.started else 'Start', 'start'+str(index))]))
         name = 'Phiên chính' if self.view == self.parent_id else 'Other'
+        prompt = dict(role='AXTextArea', name='Prompt', ref='prompt', children=[])
+        if not (self.panes or self.split):
+            content = [*(self.cards('') if self.view == self.parent_id else []), prompt]
+        else:
+            shown = self.cards('p') if self.view == self.parent_id else [button('Other message', 'msgp')]
+            content = [dict(role='AXGroup', name='Primary pane', ref='pane-p', children=[
+                button(name+', rename session', 'header-p'), *shown, prompt])]
+            if self.split:
+                content.append(dict(role='AXGroup', name='Secondary pane', ref='pane-s', children=[
+                    button('Phiên chính, rename session', 'header-s'), *self.cards('s'),
+                    dict(role='AXTextArea', name='Prompt', ref='prompt-s', children=[])]))
         view = dict(role='AXWebArea', name=name+' - Claude Code',
             url='https://claude.ai/epitaxy/'+self.view, ref='view', children=[
-                dict(role='AXGroup', name='Sidebar', children=rows), *cards,
-                dict(role='AXTextArea', name='Prompt', ref='prompt', children=[])])
+                dict(role='AXGroup', name='Sidebar', children=rows), *content])
         if self.modal:
             view['children'].append(dict(role='AXSheet', name='Trust workspace', ref='security', children=[]))
         return dict(role='AXApplication', children=[dict(role='AXWindow', subrole='AXStandardWindow',
             minimized=False, ref='window', children=[view])])
+
+    def scroll_to_visible(self, ref):
+        self.scrolled.append(ref)
+        pane = self.parent_pane()
+        if pane is None or ref not in ('msg'+pane, 'later'+pane):
+            raise AssertionError('Scrolled outside the parent pane: '+str(ref))
+        if self.hidden:
+            self.hidden -= 1
 
     def press(self, ref):
         if ref.startswith('start'):
@@ -196,11 +230,15 @@ class CardUI:
             self.foreground, self.focused = 'claude-app', 'claude-field'
         elif ref == 'row-other':
             self.view = self.other_id
+        elif ref.startswith('later') and ref == 'later'+str(self.parent_pane()):
+            self.later_presses += 1
+            if self.hidden:
+                self.hidden -= 1
         else:
             raise AssertionError('Unexpected UI operation: '+str(ref))
 
 
-class MacStartActionTests(unittest.TestCase):
+class _MacStartBase(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -218,8 +256,11 @@ class MacStartActionTests(unittest.TestCase):
         self.ui, self.now, self.idle = CardUI(), 100, 500
 
     def run_start(self):
-        return mac.run(self.params, self.ui, idle=lambda:self.idle, console=lambda:True, clock=lambda:self.now)
+        return mac.run(self.params, self.ui, idle=lambda:self.idle, console=lambda:True, clock=lambda:self.now,
+                       sleep=lambda seconds: None)
 
+
+class MacStartActionTests(_MacStartBase):
     def test_one_guarded_card_press_writes_an_exclusive_durable_intent(self):
         result = self.run_start()
         self.assertEqual('invoked', result['status'])
@@ -285,6 +326,210 @@ class MacStartActionTests(unittest.TestCase):
         self.ui.fail_press = False
         self.assertEqual('uncertain', self.run_start()['status'])
         self.assertEqual(0, self.ui.started)
+
+
+class MacPaneTests(_MacStartBase):
+    """CHỐT #327 W2/W3 on Mac: the card is read only inside the parent chat's own pane."""
+
+    def test_singular_suggested_task_group_is_a_card_group(self):
+        # W3: one card shows as "1 suggested task". The flat-sibling reader must accept it too.
+        title = 'Requested card'
+        group = dict(role='AXGroup', name='1 suggested task', children=[
+            dict(role='AXStaticText', name='New session', children=[]), button(title, 'title'),
+            button('Dismiss suggestion '+title, 'dismiss'), button('Options', 'options'),
+            button('Do it here', 'here'), button('Start', 'start'), button('Hide', 'hide')])
+        view = dict(role='AXWebArea', children=[group])
+        self.assertEqual(['start'], [node['ref'] for node in mac._cards(view, title, CardUI())])
+        group['name'] = '1 suggested tasks'
+        self.assertEqual(['start'], [node['ref'] for node in mac._cards(view, title, CardUI())])
+        group['name'] = 'suggested task'
+        self.assertEqual([], mac._cards(view, title, CardUI()))
+
+    def test_card_in_the_split_secondary_pane_is_pressed_without_navigation(self):
+        self.ui.split, self.ui.view = True, CardUI.other_id
+        result = self.run_start()
+        self.assertEqual('invoked', result['status'])
+        self.assertEqual(1, self.ui.started)
+        self.assertEqual(CardUI.other_id, self.ui.view)
+        self.assertIs(False, result['navigated'])
+
+    def test_card_below_the_loaded_messages_is_found_by_scrolling_the_parent_pane_only(self):
+        self.ui.panes, self.ui.hidden = True, 1
+        result = self.run_start()
+        self.assertEqual('invoked', result['status'])
+        self.assertEqual(['laterp'], self.ui.scrolled)
+        self.assertEqual(0, self.ui.later_presses)
+        self.assertIs(True, result['scrolled'])
+
+    def test_load_later_is_pressed_at_most_three_times_in_the_parent_pane(self):
+        self.ui.split, self.ui.view, self.ui.hidden = True, CardUI.other_id, 3
+        self.assertEqual('invoked', self.run_start()['status'])
+        self.assertEqual(1, self.ui.later_presses)
+        self.ui = CardUI()
+        self.intent.unlink()
+        self.ui.split, self.ui.view, self.ui.hidden = True, CardUI.other_id, 50
+        result = self.run_start()
+        self.assertEqual(('manual', 'card_not_visible'), (result['status'], result['reason']))
+        self.assertEqual(3, self.ui.later_presses)
+        self.assertEqual(0, self.ui.started)
+        self.assertIs(False, result['navigated'])  # the parent is shown: never take the owner's pane
+        self.assertFalse(self.intent.exists())
+
+    def test_a_pane_header_alone_never_proves_the_main_view_parent(self):
+        # Pane layout without a URL match: the Primary pane is the parent only when the view is.
+        self.ui.panes, self.ui.view = True, CardUI.other_id
+        result = self.run_start()
+        self.assertEqual('invoked', result['status'])
+        self.assertIs(True, result['navigated'])
+        self.assertEqual(CardUI.other_id, self.ui.view)
+
+
+class MacForceStartTests(_MacStartBase):
+    """CHỐT #327 path B on Mac ("Bấm ngay"): quiet gap within one budget, no 120 s idle gate."""
+
+    def setUp(self):
+        super().setUp()
+        self.params.update(force=True, quiet=1.5, budget_until=120)
+        self.idle, self.grow, self.sleeps = 0.2, True, 0
+
+    def sleep(self, seconds):
+        self.sleeps += 1
+        self.now += seconds
+        if self.grow:
+            self.idle += seconds
+
+    def run_start(self):
+        return mac.run(self.params, self.ui, idle=lambda:self.idle, console=lambda:self.console,
+                       clock=lambda:self.now, sleep=self.sleep)
+
+    console = True
+
+    def test_force_waits_for_a_short_quiet_gap_then_presses_without_the_idle_gate(self):
+        result = self.run_start()
+        self.assertEqual('invoked', result['status'])
+        self.assertEqual(1, self.ui.started)
+        self.assertEqual('B', result['path'])
+        self.assertIs(True, result['input_seen'])
+        self.assertLess(self.now, 102)  # 1.3 s of quiet, far below 120 s of idle
+
+    def test_force_presses_after_the_one_budget_while_input_continues(self):
+        self.grow = False  # The owner keeps typing: idle stays near zero while time passes.
+        self.ui.view = CardUI.other_id
+        self.ui.on_start = lambda: setattr(self, 'now', self.now+0.5)
+        result = self.run_start()
+        self.assertEqual('invoked', result['status'])
+        self.assertEqual(1, self.ui.started)
+        self.assertGreaterEqual(self.now, 120)
+        self.assertLess(self.now, 121)  # one shared budget, never reset between steps
+        self.assertEqual('user_active:restore_view', result['restore_skipped'])
+        self.assertEqual(CardUI.parent_id, self.ui.view)  # left as the owner now has it
+
+    def test_force_keeps_console_modal_and_unknown_idle_refusals(self):
+        for case in ('console', 'front', 'idle', 'modal'):
+            self.ui, self.console, self.idle = CardUI(), True, 5
+            if case == 'console': self.console = False
+            if case == 'front': self.ui.blocked = True
+            if case == 'idle': self.idle = None
+            if case == 'modal': self.ui.modal = True
+            with self.subTest(case=case):
+                self.assertIn(self.run_start()['status'], ('busy', 'manual'))
+                self.assertEqual(0, self.ui.started)
+                self.assertFalse(self.intent.exists())
+        self.console = True
+
+    def test_force_restores_when_the_owner_stayed_away(self):
+        self.ui.view, self.idle = CardUI.other_id, 30
+        result = self.run_start()
+        self.assertEqual('invoked', result['status'])
+        self.assertEqual(CardUI.other_id, self.ui.view)
+        self.assertIsNone(result['restore_skipped'])
+        for field in ('view_restored', 'draft_kept', 'focus_restored', 'foreground_restored'):
+            self.assertIs(True, result[field], field)
+
+    def test_a_force_flag_without_valid_budget_numbers_keeps_the_idle_gate(self):
+        for bad in (dict(quiet=None), dict(budget_until='soon'), dict(force='yes')):
+            self.ui, self.idle = CardUI(), 5
+            with self.subTest(bad=bad):
+                params = dict(self.params, **bad)
+                result = mac.run(params, self.ui, idle=lambda:self.idle, console=lambda:True,
+                                 clock=lambda:self.now, sleep=self.sleep)
+                self.assertEqual('busy', result['status'])
+                self.assertEqual('idle', result['path'])
+                self.assertEqual(0, self.ui.started)
+
+
+class MacForegroundTests(unittest.TestCase):
+    """CHỐT #327 M1: LaunchServices names the front app; that app's own AX gives window/modal."""
+
+    def api(self, fronts, windows, modal=False, rows=None):
+        api = mac._Api.__new__(mac._Api)
+        api.app, api.build, api.owned, api.strings = None, None, [], {}
+        sequence = list(fronts)
+        api._front_pid = lambda: sequence.pop(0) if len(sequence) > 1 else sequence[0]
+        api._processes = lambda: rows if rows is not None else [(os.getuid() if hasattr(os, 'getuid') else 0, 4485, '/x/Python')]
+        api._app_of = lambda pid: 'app-%s' % pid
+        api.attribute = lambda ref, name: (windows.get(ref) if name == 'AXFocusedWindow' else
+            ('focus-of-'+ref if name == 'AXFocusedUIElement' else None))
+        api.boolean = lambda ref, name: modal if name == 'AXModal' else None
+        return api
+
+    def setUp(self):
+        if not hasattr(os, 'getuid'):
+            patcher = patch.object(mac.os, 'getuid', create=True, return_value=0)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_front_comes_from_launch_services_not_the_system_wide_element(self):
+        api = self.api([4485], {'app-4485': 'win'})
+        api.system = 'system'
+        self.assertEqual(('app', 4485), api.front())
+        self.assertTrue(api.same(('app', 4485), api.front()))
+        self.assertFalse(api.same(('app', 4485), ('app', 25511)))
+        self.assertFalse(api.same(None, None))
+        self.assertEqual('focus-of-app-4485', api.focus())
+
+    def test_front_blocked_refuses_missing_window_unknown_modal_and_a_changed_front(self):
+        uid = os.getuid()
+        self.assertIs(False, self.api([4485], {'app-4485': 'win'}).front_blocked())
+        cases = dict(
+            no_front=self.api([None], {}),
+            no_window=self.api([4485], {}),
+            unknown_modal=self.api([4485], {'app-4485': 'win'}, modal=None),
+            modal=self.api([4485], {'app-4485': 'win'}, modal=True),
+            changed=self.api([4485, 25511], {'app-4485': 'win', 'app-25511': 'win2'}),
+            other_user=self.api([4485], {'app-4485': 'win'}, rows=[(uid+1, 4485, '/x/Python')]),
+            security=self.api([4485], {'app-4485': 'win'}, rows=[(uid, 4485, '/System/SecurityAgent')]))
+        for name, api in cases.items():
+            with self.subTest(case=name):
+                self.assertIs(True, api.front_blocked())
+
+    def test_focus_is_unknown_when_the_front_changes_while_reading(self):
+        self.assertIsNone(self.api([4485, 25511], {'app-4485': 'win'}).focus())
+
+    def test_lsappinfo_front_pid_is_parsed_strictly(self):
+        api = mac._Api.__new__(mac._Api)
+        def answers(*outputs):
+            items = list(outputs)
+            def run(command, **kwargs):
+                code, text = items.pop(0)
+                return type('Done', (), dict(returncode=code, stdout=text))()
+            return run
+        with patch.object(mac.subprocess, 'run', answers((0, 'ASN:0x0-0x67067:\n'), (0, '"pid"=4485\n'))):
+            self.assertEqual(4485, api._front_pid())
+        for outputs in (((0, 'garbage\n'),), ((1, 'ASN:0x0-0x67067:\n'),),
+                        ((0, 'ASN:0x0-0x67067:\n'), (0, '"pid"=abc\n')),
+                        ((0, 'ASN:0x0-0x67067:\n'), (1, '"pid"=4485\n'))):
+            with self.subTest(outputs=outputs), patch.object(mac.subprocess, 'run', answers(*outputs)):
+                self.assertIsNone(api._front_pid())
+
+    def test_restore_front_uses_the_same_launch_services_token(self):
+        api = self.api([4485], {})
+        writes = []
+        api._set_true = lambda ref, name: writes.append((ref, name))
+        api.restore_front(('app', 25511))
+        self.assertEqual([('app-25511', 'AXFrontmost')], writes)
+        with self.assertRaises(ValueError):
+            api.restore_front('app-25511')
 
 
 if __name__ == '__main__':

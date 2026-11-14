@@ -96,11 +96,39 @@ def probe_python(python):
     return result.stdout.strip()
 
 
-def launcher_script(python, script, home):
+def probe_arm64(python, *, runner=subprocess.run):
+    """CHỐT #327 M2: True on Apple Silicon once the pinned Python runs natively as arm64.
+
+    LaunchServices starts a shell-script launcher under Rosetta (x86_64), which turns drag and
+    drop off in the view. Intel Macs keep the plain launcher. hw.optional.arm64 stays 1 even
+    when this installer itself runs under Rosetta.
+    """
+    try:
+        machine = runner(["/usr/sbin/sysctl", "-n", "hw.optional.arm64"], stdin=subprocess.DEVNULL,
+                         capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if machine.returncode != 0 or machine.stdout.strip() != "1":
+        return False
+    try:
+        result = runner(["/usr/bin/arch", "-arm64", str(python), "-I", "-c",
+                         "import platform, tkinter; print(platform.machine())"],
+                        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as exc:
+        _fail(f"Không chạy được Python {python} dạng arm64 ({exc})",
+              "cài Python 3.14 bản python.org universal2 rồi chạy lại")
+    if result.returncode != 0 or result.stdout.strip() != "arm64":
+        _fail(f"Python {python} không chạy được dạng arm64 trên máy Apple Silicon",
+              "cài Python 3.14 bản python.org universal2 rồi chạy lại")
+    return True
+
+
+def launcher_script(python, script, home, *, arm64=False):
     q = shlex.quote
+    prefix = "/usr/bin/arch -arm64 " if arm64 else ""
     return ("#!/bin/sh\n"
             "# TraoDoi launcher written by install_mac.py; the runtime is pinned, no PATH lookup.\n"
-            f"exec {q(str(python))} -B {q(str(script))} --home {q(str(home))} view\n")
+            f"exec {prefix}{q(str(python))} -B {q(str(script))} --home {q(str(home))} view\n")
 
 
 def launcher_plist():
@@ -125,7 +153,7 @@ def _owned_launcher(path):
         return False
 
 
-def write_launcher(path, python, script, home):
+def write_launcher(path, python, script, home, *, arm64=False):
     path = Path(path)
     if path.exists() and not _owned_launcher(path):
         _fail(f"Đã có ứng dụng khác tại {path}", "đổi tên ứng dụng đó rồi chạy lại")
@@ -135,7 +163,7 @@ def write_launcher(path, python, script, home):
     executable.parent.mkdir(parents=True)
     with (staging / "Contents" / "Info.plist").open("wb") as stream:
         plistlib.dump(launcher_plist(), stream)
-    executable.write_text(launcher_script(python, script, home), encoding="utf-8")
+    executable.write_text(launcher_script(python, script, home, arm64=arm64), encoding="utf-8")
     executable.chmod(0o755)
     previous = path.with_name(path.name + ".previous")
     shutil.rmtree(previous, ignore_errors=True)
@@ -168,7 +196,7 @@ def verify_installed(paths, python):
 
 
 def preflight(paths, *, python=PYTHON, python_probe=probe_python, codex_probe=None,
-              writable_probe=core._writable):
+              writable_probe=core._writable, arm64_probe=probe_arm64):
     if sys.platform != "darwin" and python_probe is probe_python:
         _fail("install_mac.py chỉ dành cho macOS", "dùng INSTALL.cmd trên Windows")
     core._runtime_locations(paths)
@@ -181,6 +209,7 @@ def preflight(paths, *, python=PYTHON, python_probe=probe_python, codex_probe=No
         if not (paths["source"] / name).is_file():
             _fail(f"Thiếu tệp nguồn {name}", "lấy lại trọn bộ mã nguồn TraoDoi")
     tk = python_probe(python)
+    arm64 = arm64_probe(python) is True
     if codex_probe is None:
         from traodoi_bridge import resolve_codex_executable
         codex_probe = resolve_codex_executable
@@ -193,7 +222,7 @@ def preflight(paths, *, python=PYTHON, python_probe=probe_python, codex_probe=No
                  paths["codex"].parent, paths["launcher"].parent):
         if not writable_probe(path):
             _fail(f"Không có quyền ghi tại {path}", "chạy bằng tài khoản người dùng này")
-    return {"raw": raw, "codex": codex, "tk": tk}
+    return {"raw": raw, "codex": codex, "tk": tk, "arm64": arm64}
 
 
 def install(paths, *, python=PYTHON, probes=None, printer=print, verify=verify_installed):
@@ -212,7 +241,7 @@ def install(paths, *, python=PYTHON, probes=None, printer=print, verify=verify_i
         for step in ("claude", "codex"):
             core._write_if_unchanged(paths[step], checks["raw"][step], payloads[step])
         step = "launcher"
-        write_launcher(paths["launcher"], python, script, paths["home"])
+        write_launcher(paths["launcher"], python, script, paths["home"], arm64=checks["arm64"])
         link_desktop(paths["desktop"], paths["launcher"], printer)
         step = "kiểm tra runtime"
         verify(paths, python)
