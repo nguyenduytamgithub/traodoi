@@ -453,6 +453,19 @@ class LaunchDispatchTests(unittest.TestCase):
         self.assertEqual(1, read.call_count)
         self.assertEqual(record['deadline'], due['deadline'])
 
+    def test_reminder_rechecks_the_offer_after_scope_resolution(self):
+        # Codex 09:03 #2: a cancel while session_project resolves must not still remind.
+        record = self.stage()
+        resolve = core.session_project
+        def cancelling(*args, **kwargs):
+            path = self.manager.request_file(self.project, record['request_id'])
+            value = read_mapping(path)
+            value['status'] = 'cancelled'
+            write_mapping_atomic(path, value)
+            return resolve(*args, **kwargs)
+        with patch.object(core, 'session_project', side_effect=cancelling):
+            self.assertEqual('', self.pretool('old-claude'))
+
     def test_reminder_needs_the_hook_project_itself(self):
         # Codex 08:46 #1: a different open project must not borrow the old project's offer.
         self.stage()

@@ -78,6 +78,11 @@ class AuditDispatcher(LaunchDispatcher):
             self._check_artifacts(request,owner)
         return request
 
+    def _light_check(self,record,request):
+        # Codex 09:03 #1: a replaced or stopped scope is not offered on the unlocked read path.
+        # Current scope by fold/origin/cycle only; artifacts and attachments are not re-hashed.
+        self._scope(record,request)
+
     def _check_artifacts(self,request,owner):
         for artifact in request['package']['artifacts'].values():verify_artifact(artifact)
         if owner.get('attachments'):

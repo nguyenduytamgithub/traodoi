@@ -156,7 +156,9 @@ class LaunchDispatcher:
             return None
         try:
             self.manager._check_snapshot(project, record)
-            self._request(record, check=check_owner)
+            request = self._request(record, check=check_owner)
+            if not check_owner:
+                self._light_check(record, request)
         except ValueError:
             return None
         item = record['agents'].get(agent)
@@ -165,6 +167,10 @@ class LaunchDispatcher:
                 or self._dispatch(record, agent, item) is not None):
             return None
         return self._identity(record, agent, item['attempt_id']), record
+
+    def _light_check(self, record, request):
+        """Unlocked read path (Codex 09:03 #1): the owner request is still current; no attachment re-hash."""
+        self.owner._check(request, attachments=False)
 
     def _offer(self, project, agent, parent_session, *, check_owner):
         snapshot = self._offer_snapshot(project, agent, parent_session, check_owner=check_owner)

@@ -2931,6 +2931,9 @@ def _launch_due_line(paths, session, args, hook_project, *, join=True):
         # another open project never borrows this offer. Resolved only when an offer exists.
         if canonical_project(session_project(paths, 'claude', hook_project, session)) != canonical_project(project):
             return ''
+        # Codex 09:03 #2: a final read after resolution must still give the same offer and deadline.
+        if dispatch.peek_due(project, 'claude', session) != due:
+            return ''
         when = datetime.fromtimestamp(due['deadline']).astimezone()
         kind = 'rà độc lập' if dispatch.purpose == 'audit' else 'Việc mới'
         line = (f'TRAODOI_DESKTOP_LAUNCH_DUE: phiên này có lời mời mở phiên {kind} còn khoảng '

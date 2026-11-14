@@ -195,6 +195,21 @@ class AuditDispatchTests(unittest.TestCase):
         self.assertIn('Hết hạn chuẩn bị; chưa rà',lines[0])
         self.assertEqual(0,audit_state(self.events(),'review')['audit_round'])
 
+    def test_a_replaced_decision_stops_peek_and_reminder_before_tick_cleans_it(self):
+        # Codex 09:03 #1: offer() refused the superseded scope but peek_due still answered.
+        self.stage()
+        req=self.owner.prepare(str(self.project),'test','decision',body='Thay phạm vi',assignee='Codex',audit_level=2)
+        self.assertEqual('saved',self.owner.execute(req,confirmation=req['confirmation'])['status'])
+        self.assertIsNone(self.dispatch.offer(self.project,'claude','primary-claude'))
+        self.assertIsNone(self.dispatch.peek_due(self.project,'claude','primary-claude'))
+        self.assertIsNone(self.dispatch.peek_offer(self.project,'claude','primary-claude'))
+        payload=dict(hook_event_name='PreToolUse',cwd=str(self.project),session_id='primary-claude',
+                     tool_name='Bash',tool_input={'command':'echo busy'})
+        out=io.StringIO()
+        with patch.object(core.sys,'stdin',io.StringIO(json.dumps(payload))),patch('sys.stdout',out):
+            self.assertEqual(0,core.cmd_hook(argparse.Namespace(timeout=60,listen=False)))
+        self.assertEqual('',out.getvalue())
+
     def test_preparing_status_names_which_agent_is_still_awaited(self):
         # Codex 08:46 #3: #286 showed one label while only Claude was missing.
         req=self.owner.prepare(str(self.project),'test','discussion',body='Rà phạm vi vá',audit_level=2)
