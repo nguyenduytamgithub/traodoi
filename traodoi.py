@@ -2851,12 +2851,29 @@ def _launch_due_block(agent, deadline, field, purpose):
             'Vẫn giữ nghĩa vụ trả lời chủ và việc đang chạy.\n')
 
 
+def _launch_due_valid(args, project, entry):
+    """Recheck after rendering: the same identity and deadline must still be offered now."""
+    try:
+        current = _desktop_dispatcher(RuntimePaths(Path(BUS)), project, read_only=True).peek_due(
+            project, args.agent, args.session)
+    except (InvalidStateError, OSError, ValueError, TypeError, KeyError):
+        return False
+    return bool(current and current == dict(entry['identity'], deadline=entry['deadline'])
+                and time.time() < entry['deadline'])
+
+
+def _launch_due_tail(args, project, due):
+    return ''.join(entry['text'] for entry in due if _launch_due_valid(args, project, entry))
+
+
 def _desktop_launch_offer(args, project, due=None):
     try:
         dispatch=_desktop_dispatcher(RuntimePaths(Path(BUS)),project)
-        offer = dispatch.offer(project, args.agent, args.session)
-        if not offer:
+        checked = dispatch.offer_due(project, args.agent, args.session)
+        if not checked:
             return ''
+        # One locked snapshot gives both the offer and its own deadline (Codex 08:46 #2).
+        offer = {key: value for key, value in checked.items() if key != 'deadline'}
         command = _desktop_launch_command(args, 'desktop-claim', offer)
         if not command:
             raise ValueError('Không tạo được lệnh nhận yêu cầu Desktop.')
@@ -2867,12 +2884,8 @@ def _desktop_launch_offer(args, project, due=None):
         claim_field = ('TRAODOI_DESKTOP_CLAIM_POWERSHELL_COMMAND' if powershell_context else
                        'TRAODOI_DESKTOP_CLAIM_COMMAND')
         if due is not None:
-            # The deadline comes from this exact request/attempt, never from another one.
-            record = dispatch.manager.read(project)
-            item = ((record or {}).get('agents') or {}).get(args.agent) or {}
-            if (record and record.get('request_id') == offer['request_id']
-                    and item.get('attempt_id') == offer['attempt_id']):
-                due.append(_launch_due_block(args.agent, record['deadline'], claim_field, dispatch.purpose))
+            due.append(dict(identity=offer, deadline=checked['deadline'],
+                            text=_launch_due_block(args.agent, checked['deadline'], claim_field, dispatch.purpose)))
         if args.agent == 'claude':
             # Keep the next step visible in the owner summary even in a filtered join preview.
             owner_summary += (
@@ -2896,7 +2909,7 @@ def _desktop_launch_offer(args, project, due=None):
         return 'TRAODOI_DESKTOP_LAUNCH_ERROR='+json.dumps({'operation':'offer','error':type(error).__name__})+'\n'
 
 
-def _launch_due_line(paths, session, args, *, join=True):
+def _launch_due_line(paths, session, args, hook_project, *, join=True):
     """4.0.7 P2: one short read-only reminder for the bound Claude parent of a pending offer.
 
     No lock, claim, notification, bind or cursor change, and no claim command:
@@ -2913,6 +2926,10 @@ def _launch_due_line(paths, session, args, *, join=True):
         due = dispatch.peek_due(project, 'claude', session)
         remaining = (due or {}).get('deadline', 0) - time.time()
         if not due or remaining <= 0:
+            return ''
+        # Codex 08:46 #1: the hook's own scope, by the existing resolver, must be that project;
+        # another open project never borrows this offer. Resolved only when an offer exists.
+        if canonical_project(session_project(paths, 'claude', hook_project, session)) != canonical_project(project):
             return ''
         when = datetime.fromtimestamp(due['deadline']).astimezone()
         kind = 'rà độc lập' if dispatch.purpose == 'audit' else 'Việc mới'
@@ -3111,7 +3128,7 @@ def cmd_join(args):
     due = []
     connection += _desktop_launch_offer(args,project,due=due)
     if not thread_id:
-        writer(connection + ''.join(due))
+        writer(connection + _launch_due_tail(args, project, due))
         return 0
     read_args = argparse.Namespace(
         agent=args.agent, project=project, peek=False, quiet=True,
@@ -3142,7 +3159,7 @@ def cmd_join(args):
                     heading = True
         payload += summary.getvalue()
     payload += _audit_status_block(project, thread_id)
-    writer(connection + payload + ''.join(due))
+    writer(connection + payload + _launch_due_tail(args, project, due))
     _save_cursor(agent, delivered)
     if actionable_thread:
         set_presence(agent, "thinking", actionable_thread, project=project)
@@ -3484,7 +3501,7 @@ def cmd_hook(args):
             direct_prompt = True
         if event == 'PreToolUse' and not deferred:
             # 4.0.7 P2: a busy parent sees a pending, unclaimed offer before each tool.
-            reminder = _launch_due_line(paths, session, args)
+            reminder = _launch_due_line(paths, session, args, project)
             if reminder:
                 print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
                     "additionalContext": reminder}}, ensure_ascii=False))
@@ -3566,7 +3583,7 @@ def cmd_hook(args):
             join_command = _shell_command([*_reply_command_prefix(args), "--home", BUS,
                 "join", "--as", "claude", "--project", project, "--session", session])
             advisory = _connection_notice("claude", project, session, channel, changed)
-            advisory += _launch_due_line(paths, session, args, join=False)
+            advisory += _launch_due_line(paths, session, args, project, join=False)
             if join_command:
                 advisory += ("Chạy TRAODOI_JOIN_COMMAND ngay trong lượt này để đọc tin; "
                              "không thêm --bind, không hỏi lại chủ và không đợi lời nhắc thứ hai.\n"

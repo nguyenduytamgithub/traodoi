@@ -146,7 +146,8 @@ class LaunchDispatcher:
             raise InvalidStateError('Biên nhận gửi Desktop không khớp lượt đang mở.')
         return value
 
-    def _offer(self, project, agent, parent_session, *, check_owner):
+    def _offer_snapshot(self, project, agent, parent_session, *, check_owner):
+        """The identity plus the one record that passed every offer check."""
         if agent not in ('claude', 'codex'):
             return None
         record = self.manager._read(project)
@@ -163,7 +164,11 @@ class LaunchDispatcher:
                 or record['previous'][agent + '_session'] != parent_session
                 or self._dispatch(record, agent, item) is not None):
             return None
-        return self._identity(record, agent, item['attempt_id'])
+        return self._identity(record, agent, item['attempt_id']), record
+
+    def _offer(self, project, agent, parent_session, *, check_owner):
+        snapshot = self._offer_snapshot(project, agent, parent_session, check_owner=check_owner)
+        return snapshot[0] if snapshot else None
 
     def offer(self, project, agent, parent_session):
         with _project_state_transaction(self.paths, project):
@@ -173,17 +178,16 @@ class LaunchDispatcher:
         """Inspect pending scope without the project lock or attachment checks."""
         return self._offer(project, agent, parent_session, check_owner=False)
 
+    def offer_due(self, project, agent, parent_session):
+        """4.0.7 P1: the checked offer and the deadline of that same record, under the project lock."""
+        with _project_state_transaction(self.paths, project):
+            snapshot = self._offer_snapshot(project, agent, parent_session, check_owner=True)
+        return dict(snapshot[0], deadline=snapshot[1]['deadline']) if snapshot else None
+
     def peek_due(self, project, agent, parent_session):
-        """4.0.7 P2: the same read-only offer plus its own request deadline; never claims or notifies."""
-        offer = self._offer(project, agent, parent_session, check_owner=False)
-        if not offer:
-            return None
-        record = self.manager._read(project)
-        item = ((record or {}).get('agents') or {}).get(agent) or {}
-        if (not record or record.get('request_id') != offer['request_id']
-                or item.get('attempt_id') != offer['attempt_id']):
-            return None
-        return dict(offer, deadline=record['deadline'])
+        """4.0.7 P2: one unlocked snapshot (offer checks and deadline together); never claims or notifies."""
+        snapshot = self._offer_snapshot(project, agent, parent_session, check_owner=False)
+        return dict(snapshot[0], deadline=snapshot[1]['deadline']) if snapshot else None
 
     def claude_child_wait(self, project, session, *, token=None):
         """Read-only permission to retain Stop's listener, never to bind or act.

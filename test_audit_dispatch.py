@@ -195,6 +195,24 @@ class AuditDispatchTests(unittest.TestCase):
         self.assertIn('Hết hạn chuẩn bị; chưa rà',lines[0])
         self.assertEqual(0,audit_state(self.events(),'review')['audit_round'])
 
+    def test_preparing_status_names_which_agent_is_still_awaited(self):
+        # Codex 08:46 #3: #286 showed one label while only Claude was missing.
+        req=self.owner.prepare(str(self.project),'test','discussion',body='Rà phạm vi vá',audit_level=2)
+        self.assertEqual('saved',self.owner.execute(req,confirmation=req['confirmation'])['status'])
+        record=self.dispatch.prepare(self.project,'test','discussion')
+        self.assertEqual({'claude','codex'},set(record['agents']))
+        path=self.dispatch.manager.request_file(self.project,record['request_id'])
+        for ready,waiting in (('codex','claude'),('claude','codex')):
+            with self.subTest(ready=ready):
+                value=bridge.read_mapping(path)
+                value['agents'][ready].update(status='ready',session='audit-'+ready+'-1')
+                value['agents'][waiting].update(status='pending',session=None)
+                value['status']='pending'
+                bridge.write_mapping_atomic(path,value)
+                line=next(text for text in self.status_lines(self.join_text()) if 'Thảo luận' in text)
+                self.assertIn(waiting.title()+': Chờ phiên chính nhận yêu cầu mở phiên',line)
+                self.assertIn(ready.title()+': đã READY',line)
+
     def test_consensus_before_any_audit_round_warns_after_the_saved_receipt(self):
         # 4.0.7 P3: #286 consensus looked final while its level-2 audit had 0 rounds.
         req=self.owner.prepare(str(self.project),'test','discussion',body='Rà phạm vi vá',audit_level=2)

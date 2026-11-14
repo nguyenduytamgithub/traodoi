@@ -258,8 +258,15 @@ def audit_status_lines(core,project,events,thread=None):
         try:
             if state['phase']=='preparing':
                 if record is None:record=LaunchManager(RuntimePaths(Path(core.BUS)))._read(project) or {}
-                if record.get('purpose')=='audit' and record['audit_scope']['origin']==state['origin']:
+                if (record.get('purpose')=='audit' and (thread is None or record.get('work_id')==thread)
+                        and record['audit_scope']['origin']==state['origin']):
                     status,message=launch_view(record)
+                    if status not in ('expired','verify_expired','cancelled'):
+                        # Codex 08:46 #3: name each side, so a missing Claude (#286) is visible.
+                        sides='; '.join(agent.title()+': '+('đã READY' if stage=='ready' else _PHASES.get(stage,stage))
+                            for agent,item in sorted(record['agents'].items())
+                            for stage,_ in [_agent_stage(agent,item)])
+                        message='; '.join(part for part in (sides,message) if part)
         except (OSError,ValueError,TypeError,KeyError,InvalidStateError) as error:
             status,message='blocked',type(error).__name__
         try:waits=wake_stages(core,thread,state) if status is None and thread else None

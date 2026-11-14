@@ -90,10 +90,11 @@ class JoinEmptyChannelOfferTests(unittest.TestCase):
     def test_due_block_closes_join_in_a_project_without_work(self):
         # 4.0.7 P1: the closing launch summary also exists when join has no messages.
         def offer(args, project, due=None):
-            due.append('TRAODOI_DESKTOP_LAUNCH_DUE=YES\n')
+            due.append(dict(identity={'agent': 'claude'}, deadline=0, text='TRAODOI_DESKTOP_LAUNCH_DUE=YES\n'))
             return 'TRAODOI_DESKTOP_LAUNCH_OFFER={"agent": "claude"}\n'
         out = io.StringIO()
-        with patch.object(traodoi, '_desktop_launch_offer', side_effect=offer), redirect_stdout(out):
+        with patch.object(traodoi, '_desktop_launch_offer', side_effect=offer), \
+                patch.object(traodoi, '_launch_due_valid', return_value=True), redirect_stdout(out):
             self.assertEqual(0, traodoi.cmd_join(argparse.Namespace(agent='claude', project=str(self.project),
                                                                     session='claude-parent', bind=False)))
         self.assertTrue(out.getvalue().rstrip().endswith('TRAODOI_DESKTOP_LAUNCH_DUE=YES'), out.getvalue()[-300:])

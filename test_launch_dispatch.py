@@ -429,8 +429,41 @@ class LaunchDispatchTests(unittest.TestCase):
         self.claim('claude')
         self.assertNotIn('TRAODOI_DESKTOP_LAUNCH_DUE', self.join_text('claude', 'old-claude'))
 
-    def pretool(self, session):
-        payload = dict(hook_event_name='PreToolUse', cwd=str(self.project), session_id=session,
+    def test_due_block_is_dropped_when_the_offer_ends_during_render(self):
+        # Codex 08:46 #2: the closing block must still be valid after the messages render.
+        record = self.stage()
+        original = core._render_read
+        def render(args):
+            result = original(args)
+            path = self.manager.request_file(self.project, record['request_id'])
+            value = read_mapping(path)
+            value['status'] = 'cancelled'
+            write_mapping_atomic(path, value)
+            return result
+        with patch.object(core, '_render_read', side_effect=render):
+            text = self.join_text('claude', 'old-claude')
+        self.assertIn('TRAODOI_DESKTOP_LAUNCH_OFFER=', text)
+        self.assertNotIn('TRAODOI_DESKTOP_LAUNCH_DUE', text)
+
+    def test_peek_due_reads_one_snapshot_and_keeps_its_deadline(self):
+        # Codex 08:46 #2: deadline and pending state come from the single record that passed the offer checks.
+        record = self.stage()
+        with patch.object(self.dispatch.manager, '_read', wraps=self.dispatch.manager._read) as read:
+            due = self.dispatch.peek_due(self.project, 'claude', 'old-claude')
+        self.assertEqual(1, read.call_count)
+        self.assertEqual(record['deadline'], due['deadline'])
+
+    def test_reminder_needs_the_hook_project_itself(self):
+        # Codex 08:46 #1: a different open project must not borrow the old project's offer.
+        self.stage()
+        other = Path(self.temp.name)/'Dự án khác đang mở'
+        other.mkdir()
+        touch_app(self.paths, other, 'other-work')
+        self.assertEqual('', self.pretool('old-claude', cwd=other))
+        self.assertIn('TRAODOI_DESKTOP_LAUNCH_DUE:', self.pretool('old-claude'))
+
+    def pretool(self, session, cwd=None):
+        payload = dict(hook_event_name='PreToolUse', cwd=str(cwd or self.project), session_id=session,
                        tool_name='Bash', tool_input={'command': 'echo busy'})
         output = io.StringIO()
         with patch.object(core.sys, 'stdin', io.StringIO(json.dumps(payload))), redirect_stdout(output):
