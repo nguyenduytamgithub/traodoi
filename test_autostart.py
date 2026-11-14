@@ -715,6 +715,71 @@ class HelperScriptTests(unittest.TestCase):
                 self.assertTrue((answer.get('blocked') or '').startswith('security_or_modal_dialog'),
                                 done.stdout + done.stderr)
 
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell and Tk')
+    def test_counting_claude_windows_never_waits_on_the_blocked_traodoi_window(self):
+        # Runtime r5b1/r5b1b on 0eed1be (14/11 23:21, 23:37): the GUI runs the helper on its Tk thread, so the
+        # TraoDoi window stops answering; Tops() enumerated every top-level window through UIA and waited
+        # 15 s on that window in each Gate, and the helper hit its 90 s timeout ("lost"). Measured: 0.14 s vs
+        # 15.07 s with a blocked Tk window. The count must not touch other windows at all.
+        import subprocess
+        import time
+        tk = subprocess.Popen([sys.executable, '-c', (
+            "import os, tkinter as tk, time, sys\n"
+            "root = tk.Tk(); root.title('blocked-traodoi-like'); root.geometry('160x60+40+40')\n"
+            "second = tk.Toplevel(root); second.title('second'); second.geometry('160x60+60+120')\n"
+            "root.update(); print('ready', os.getpid(), flush=True); time.sleep(40)\n")], stdout=subprocess.PIPE)
+        try:
+            ready, owner = tk.stdout.readline().split()  # a venv python.exe is a launcher: use the Tk process id
+            self.assertEqual(b'ready', ready)
+            time.sleep(1.0)  # the Tk thread is now blocked, exactly like the GUI while it waits on the helper
+            script = helper_script({})
+            types = script[script.index("Add-Type -TypeDefinition @'"):script.index("'@\n", script.index("Add-Type -TypeDefinition @'")) + 3]
+            tops = script[script.index('function Tops('):script.index('function Blocked(')]
+            harness = (
+                "$ErrorActionPreference='Stop'\nAdd-Type -AssemblyName UIAutomationClient,UIAutomationTypes\n" + types +
+                "$claudePid=" + owner.decode() + "\n" + tops +
+                "$sw=[Diagnostics.Stopwatch]::StartNew(); $n=Tops\n"
+                "[Console]::Out.Write((@{tops=$n;seconds=$sw.Elapsed.TotalSeconds}|ConvertTo-Json -Compress))\n")
+            answer, done = self.ps_run(harness)
+        finally:
+            tk.kill()
+            tk.wait()
+        self.assertEqual(2, answer.get('tops'), done.stdout + done.stderr)  # both visible windows of that process
+        self.assertLess(answer['seconds'], 3.0, answer)
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell and Tk')
+    def test_reading_focus_never_waits_on_a_foreground_window_that_does_not_answer(self):
+        # Same cause as above (measured 14/11 23:47): when the owner's foreground window is TraoDoi's own Tk
+        # window, blocked while it waits on the helper, UIA FocusedElement waited 30.14 s. The helper reads
+        # focus at the start, after each action (Left) and before each restore (Mine): unknown, not a wait.
+        import subprocess
+        import time
+        tk = subprocess.Popen([sys.executable, '-c', (
+            "import tkinter as tk, time\n"
+            "root = tk.Tk(); root.title('focused-blocked'); root.geometry('200x70+70+70')\n"
+            "entry = tk.Entry(root); entry.pack()\n"
+            "root.attributes('-topmost', True); root.focus_force(); entry.focus_set(); root.update()\n"
+            "print('ready', flush=True); time.sleep(40)\n")], stdout=subprocess.PIPE)
+        try:
+            self.assertEqual(b'ready', tk.stdout.readline().strip())
+            time.sleep(1.0)
+            script = helper_script({})
+            start = script.index("Add-Type -TypeDefinition @'")
+            types = script[start:script.index("'@\n", start) + 3]
+            focus = (script[script.index('function Rid('):script.index('function Sha(')]
+                     + script[script.index('function Focused('):script.index('function Same(')]
+                     + script[script.index('function FocusNow('):script.index('function Left(')])
+            harness = (
+                "$ErrorActionPreference='Stop'\nAdd-Type -AssemblyName UIAutomationClient,UIAutomationTypes\n" + types + focus +
+                "$sw=[Diagnostics.Stopwatch]::StartNew(); $a=Focused; $b=FocusNow\n"
+                "[Console]::Out.Write((@{focused=$a;now=$b;seconds=$sw.Elapsed.TotalSeconds}|ConvertTo-Json -Compress))\n")
+            answer, done = self.ps_run(harness)
+        finally:
+            tk.kill()
+            tk.wait()
+        self.assertLess(answer.get('seconds', 99), 3.0, done.stdout + done.stderr)
+        self.assertEqual((None, None), (answer.get('focused'), answer.get('now')), answer)
+
     @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell')
     def test_a_dialog_before_or_after_the_intent_is_never_pressed(self):
         answer, done = self.invoke_run(ready_at_idle_call=0, blocked_at=1)

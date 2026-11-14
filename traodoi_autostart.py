@@ -167,6 +167,17 @@ public static class TDA {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+  // Visible top-level windows of one process, read without sending any window a message: a window that
+  // does not answer (TraoDoi's own Tk window while it waits on this helper) can never stall the count.
+  delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr l);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);
+  public static int Tops(int pid){ int n=0; EnumWindows((h,l)=>{ uint p; GetWindowThreadProcessId(h,out p); if(p==(uint)pid && IsWindowVisible(h)) n++; return true; },IntPtr.Zero); return n; }
+  // Whether the foreground window answers a no-op message (WM_NULL) within 300 ms; UIA focus reads wait
+  // 30 s on a window that does not (measured), so focus is then unknown instead.
+  [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr h, uint m, IntPtr w, IntPtr l, uint f, uint t, out IntPtr r);
+  public static bool Answers(){ IntPtr h=GetForegroundWindow(), r; return h!=IntPtr.Zero && SendMessageTimeout(h,0,IntPtr.Zero,IntPtr.Zero,0x0002,300,out r)!=IntPtr.Zero; }
 }
 '@
 $T=[System.Windows.Automation.ControlType]; $W=[System.Windows.Automation.TreeWalker]::ControlViewWalker
@@ -218,7 +229,7 @@ function Fence($label){
       $v=$a.($k.Name); if($null -eq $v -and $k.Name -eq 'binding_revision'){ $v=0 }
       if([string]$v -cne [string]$k.Value){ return "fence_binding:$label" } } }
   return $null }
-function Tops(){ @([System.Windows.Automation.AutomationElement]::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children,(New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty,[int]$claudePid)))).Count }
+function Tops(){ [TDA]::Tops([int]$claudePid) }
 function Blocked($all){
   # CHỐT #327 path B ("không có modal hay Trust", Codex 20:09): a dialog in Claude's window, a security or
   # permission prompt, or a second top-level Claude window (dialog, menu) stops every UI action. Measured
@@ -348,13 +359,13 @@ function FindCard($title){
     $m=Card (All $pane) }
   if($script:findFence){ return ,@() }
   return ,$m }
-function Focused(){ try{ return (Rid ([System.Windows.Automation.AutomationElement]::FocusedElement)) }catch{ return $null } }
+function Focused(){ try{ if(-not [TDA]::Answers()){ return $null }; return (Rid ([System.Windows.Automation.AutomationElement]::FocusedElement)) }catch{ return $null } }
 function Same($e){
   # CHỐT #327 (Codex 16:37): after any wait, the Start chosen before it must still be the one card of the
   # parent's own pane.
   $pane=PaneOf (All $root) $P.parent_title; if(-not $pane){ return $false }
   $m=Card (All $pane); return ($m.Count -eq 1 -and (Rid $m[0]) -eq (Rid $e)) }
-function FocusNow(){ try{ $e=[System.Windows.Automation.AutomationElement]::FocusedElement; return ,@((Rid $e),[int]$e.Current.ProcessId) }catch{ return $null } }
+function FocusNow(){ try{ if(-not [TDA]::Answers()){ return $null }; $e=[System.Windows.Automation.AutomationElement]::FocusedElement; return ,@((Rid $e),[int]$e.Current.ProcessId) }catch{ return $null } }
 function Left(){
   # What the helper itself leaves on screen after each of its own actions; the restore gives back only
   # states that still match this (another program may have moved focus without any input).
@@ -402,7 +413,7 @@ try{
     if((Views (All $root)) -contains $P.parent_title){ Done 'opened' '' }
     Done 'failed' 'parent_not_shown' }
   Guard 'start'
-  $fg0=[TDA]::GetForegroundWindow(); $focus0=[System.Windows.Automation.AutomationElement]::FocusedElement; $frid=Rid $focus0
+  $fg0=[TDA]::GetForegroundWindow(); $frid=Focused
   $all=All $root; $views0=Views $all; $match=FindCard $P.parent_title
   if($script:findFence){ Done 'manual' $script:findFence }
   if($match.Count -gt 1){ Done 'manual' 'card_not_unique' }
