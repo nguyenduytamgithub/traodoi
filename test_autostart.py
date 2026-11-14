@@ -643,6 +643,46 @@ class HelperScriptTests(unittest.TestCase):
         opener = script[script.index('function Opener('):script.index('function PaneOf(')]
         self.assertNotIn('Guard', opener)
 
+    def open_mode_run(self, blocked_at):
+        """Run the real mode=open block (owner's "Mở đúng chat Claude") with stubs; Blocked answers a dialog
+        on its N-th call (0 = never). The parent row sits in a collapsed project group."""
+        script = helper_script({})
+        block = script[script.index("  if($P.mode -eq 'open'){\n    # Owner pressed"):script.index("  Guard 'start'")]
+        harness = (
+            "$ErrorActionPreference='Stop'\n"
+            "$P=[pscustomobject]@{mode='open';parent_title='p';parent_group='g'}\n"
+            "Add-Type -TypeDefinition @'\nusing System;\npublic static class TDA {\n"
+            " public static int Fronts=0; public static bool SetForegroundWindow(IntPtr h){ Fronts++; return true; }\n}\n'@\n"
+            "$global:expanded=0; $global:opened=0; $global:blockedCalls=0; $hwnd=[IntPtr]::new(5); $root=$null; $EC='ec'\n"
+            "function Done($s,$r){ [Console]::Out.Write((@{status=$s;reason=$r;expanded=$global:expanded;opened=$global:opened;"
+            "fronts=[TDA]::Fronts}|ConvertTo-Json -Compress)); exit 0 }\n"
+            "function All($r){ ,@() }\n"
+            "function Entry($all,$title){ if($global:expanded){ ,@('row') } else { ,@() } }\n"
+            "$pat=[pscustomobject]@{}; $pat|Add-Member -MemberType ScriptMethod -Name Expand -Value { $global:expanded++ }\n"
+            "$grp=[pscustomobject]@{}; $grp|Add-Member -MemberType ScriptMethod -Name GetCurrentPattern -Value { param($x) $pat }\n"
+            "function GroupButtons($all,$leaf){ ,@($grp) }\nfunction Collapsed($g){ $global:expanded -eq 0 }\n"
+            "function Blocked($all){ $global:blockedCalls++; if($global:blockedCalls -eq " + str(blocked_at) + "){ "
+            "return 'security_or_modal_dialog:dialog' }; return $null }\n"
+            "function Opener($e){ ,@('invoke',$e) }\nfunction Open($o){ $global:opened++ }\n"
+            "function Views($all){ if($global:opened){ @('p') } else { @('x') } }\n"
+            "function Start-Sleep { }\n"
+            + block + "Done 'none' ''\n")
+        return self.ps_run(harness)
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell')
+    def test_open_mode_checks_for_dialogs_before_expand_open_and_foreground(self):
+        # Codex 21:16: mode=open expanded the project group before its only Blocked check and foregrounded
+        # Claude after a wait without checking again.
+        for blocked_at, expected in ((1, (0, 0, 0)), (2, (1, 0, 0)), (3, (1, 1, 0))):
+            with self.subTest(blocked_at=blocked_at):
+                answer, done = self.open_mode_run(blocked_at)
+                self.assertEqual('manual', answer.get('status'), done.stdout + done.stderr)
+                self.assertIn('security_or_modal_dialog', answer['reason'])
+                self.assertEqual(expected, (answer['expanded'], answer['opened'], answer['fronts']))
+        answer, done = self.open_mode_run(0)
+        self.assertEqual(('opened', 1, 1, 1), (answer.get('status'), answer.get('expanded'), answer.get('opened'),
+                                               answer.get('fronts')), done.stdout + done.stderr)
+
     def blocked_run(self, items, tops=1):
         """Run the real Blocked on fake UIA elements (name, control type, localized type) and a Tops count."""
         script = helper_script({})

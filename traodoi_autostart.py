@@ -389,11 +389,15 @@ try{
     $go=Entry (All $root) $P.parent_title
     if($go.Count -eq 0 -and $P.parent_group){
       $grp=GroupButtons (All $root) $P.parent_group
-      if($grp.Count -eq 1 -and (Collapsed $grp[0])){ $grp[0].GetCurrentPattern($EC).Expand(); Start-Sleep -Milliseconds 900; $go=Entry (All $root) $P.parent_title } }
+      # CHỐT #327 (Codex 21:16): no dialog or Trust prompt right before each of the three UI changes.
+      if($grp.Count -eq 1 -and (Collapsed $grp[0])){
+        $b=Blocked (All $root); if($b){ Done 'manual' $b }
+        $grp[0].GetCurrentPattern($EC).Expand(); Start-Sleep -Milliseconds 900; $go=Entry (All $root) $P.parent_title } }
     if($go.Count -ne 1){ Done 'manual' "parent_entries:$($go.Count)" }
     $b=Blocked (All $root); if($b){ Done 'manual' $b }
     $o=Opener $go[0]; if(-not $o){ Done 'manual' 'open_unavailable' }
     Open $o; Start-Sleep -Milliseconds 1200
+    $b=Blocked (All $root); if($b){ Done 'manual' $b }
     [void][TDA]::SetForegroundWindow($hwnd)
     if((Views (All $root)) -contains $P.parent_title){ Done 'opened' '' }
     Done 'failed' 'parent_not_shown' }
