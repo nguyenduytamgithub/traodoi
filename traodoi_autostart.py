@@ -244,10 +244,11 @@ function Card($all){
   return ,$m }
 function Next($e){ $W.GetNextSibling($e) }
 function Row([string]$n,[string]$title){
-  # Sidebar rows carry status words after the title (build 4.16336.0): "<title> Running",
+  # Sidebar rows carry status words after the title (build 4.16336.0; "Awaiting input" after a next-step box,
+  # 5.11492.5): "<title> Running",
   # "<title> Started by Claude from <parent>". Accept only these exact suffixes.
   if(-not $title){ return $false }
-  return $n -cmatch ('^'+[regex]::Escape($title)+'(?: (?:Running|Unread response|Done|Working))*(?: Started by (?:Claude|Codex) from .+)?$') }
+  return $n -cmatch ('^'+[regex]::Escape($title)+'(?: (?:Running|Unread response|Done|Working|Awaiting input))*(?: Started by (?:Claude|Codex) from .+)?$') }
 function Entry($all,$title){
   # The row is identified by its own menu button, the next sibling "More options for <title>",
   # which carries the bare title: a session really named "<title> Running" has a different menu.

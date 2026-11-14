@@ -88,6 +88,19 @@ class MacConsoleGuardTests(unittest.TestCase):
         root = dict(role='AXWebArea',children=[dict(role='AXGroup',children=[row,menu])])
         self.assertIs(row, mac._row(root,'Probe parent'))
 
+    def test_a_parent_row_awaiting_input_is_still_the_parent(self):
+        # CHỐT #327 Mac runtime 14/11 15:27 (Claude 5.11492.5): a parent whose turn ended with a next-step box
+        # shows "<title> Awaiting input" in the sidebar; that is a status word, its menu names the bare title.
+        row = button('Probe parent Awaiting input', 'parent')
+        menu = dict(role='AXGroup', children=[dict(role='AXPopUpButton',
+            name='More options for Probe parent', ref='menu', children=[])])
+        root = dict(role='AXWebArea', children=[dict(role='AXGroup', children=[row, menu])])
+        self.assertIs(row, mac._row(root, 'Probe parent'))
+        other = dict(role='AXGroup', children=[button('Probe parent Awaiting input', 'other'),
+            dict(role='AXPopUpButton', name='More options for Probe parent Awaiting input', ref='m2', children=[])])
+        root = dict(role='AXWebArea', children=[other])
+        self.assertIsNone(mac._row(root, 'Probe parent'))
+
     @unittest.skipUnless(sys.platform == 'darwin', 'macOS native frameworks')
     def test_native_backend_can_query_trust_without_requesting_permission(self):
         self.assertTrue(hasattr(mac, '_Api'), 'Native AX backend is required')

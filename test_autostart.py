@@ -718,6 +718,10 @@ class HelperScriptTests(unittest.TestCase):
                 rows = [dict(name=real, type='Button'), dict(name='More options for ' + real, type='Button')]
                 hit, done = self.name_match_run('Entry', 'Base', rows)
                 self.assertEqual([], hit, done.stderr.decode('utf-8', 'replace'))
+        # CHỐT #327: a parent whose turn ended with a next-step box shows "<title> Awaiting input".
+        rows = [dict(name='Base Awaiting input', type='Button'), dict(name='More options for Base', type='Button')]
+        hit, done = self.name_match_run('Entry', 'Base', rows)
+        self.assertEqual(['Base Awaiting input'], hit, done.stderr.decode('utf-8', 'replace'))
         # Two rows that both look like "Base": both are returned, so the caller's "exactly one" fails.
         rows = [dict(name='Base Running', type='Button'), dict(name='More options for Base', type='Button'),
                 dict(name='Base', type='Button'), dict(name='More options for Base', type='Button')]

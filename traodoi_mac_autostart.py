@@ -127,7 +127,8 @@ def _view(root):
 
 def _row(view, title):
     found = []
-    pattern = re.compile(re.escape(title) + r'(?: (?:Running|Unread response|Done|Working))*'
+    # "Awaiting input": the parent's turn ended with a next-step box (Claude 5.11492.5, CHỐT #327 Mac runtime).
+    pattern = re.compile(re.escape(title) + r'(?: (?:Running|Unread response|Done|Working|Awaiting input))*'
         r'(?: Started by (?:Claude|Codex) from .+)?')
     for node, parents in _walk(view, native_only=True):
         if not parents or node.get('role') != 'AXButton' or not pattern.fullmatch(node.get('name') or ''):
