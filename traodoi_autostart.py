@@ -171,15 +171,34 @@ public static class TDA {
 '@
 $T=[System.Windows.Automation.ControlType]; $W=[System.Windows.Automation.TreeWalker]::ControlViewWalker
 $EC=[System.Windows.Automation.ExpandCollapsePattern]::Pattern; $IV=[System.Windows.Automation.InvokePattern]::Pattern
-$out=[ordered]@{status='error';reason='';navigated=$false;intent=$false;view_restored=$null;draft_kept=$null;focus_restored=$null;foreground_restored=$null;group_expanded=$false;group_restored=$null}
-$script:last=$null
+$out=[ordered]@{status='error';reason='';navigated=$false;intent=$false;view_restored=$null;draft_kept=$null;focus_restored=$null;foreground_restored=$null;group_expanded=$false;group_restored=$null;path=$(if($P.force){'B'}else{'idle'});waited=$null;input_seen=$false;restore_skipped=$null;scrolled=$false}
+$script:last=$null; $script:acted=$null; $script:endStatus='manual'; $script:endReason=''
 function Done($status,$reason){ $out.status=$status; $out.reason=$reason; [Console]::Out.Write(($out|ConvertTo-Json -Compress)); exit 0 }
+function Now(){ [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()/1000.0 }
+$script:t0=Now
+function Quiet($label,$i){
+  # CHỐT #327 path B ("Bấm ngay", owner's choice): no 120 s idle gate and no stop on input.
+  # Restore steps run only while the owner stayed away since the helper first acted; otherwise leave
+  # the screen as the owner now has it and record why.
+  if($label.StartsWith('restore')){
+    if($null -ne $script:acted -and $i -lt ((Now)-$script:acted)){
+      $out.input_seen=$true; $out.restore_skipped="user_active:$label"; Done $script:endStatus $script:endReason }
+    return }
+  # Before acting: prefer a short quiet gap, only inside the attempt's one budget; then go on.
+  while($i -lt [double]$P.quiet -and (Now) -lt [double]$P.budget_until){
+    $out.input_seen=$true; Start-Sleep -Milliseconds 100
+    if(-not [TDA]::Desktop()){ Done ($(if($out.intent){'user_active_after_intent'}else{'busy'})) "desktop_unavailable:$label" }
+    $i=[TDA]::Idle()
+    if($i -lt 0){ Done ($(if($out.intent){'user_active_after_intent'}else{'busy'})) "idle_unreadable:$label" } }
+  if($i -lt [double]$P.quiet){ $out.input_seen=$true }
+  $out.waited=[math]::Round((Now)-$script:t0,1) }
 function Guard($label){
   # Checked before EVERY UI operation: stop at once on any input, a locked desktop or an unreadable idle time.
   if($P.mode -eq 'open'){ return }
   if(-not [TDA]::Desktop()){ Done ($(if($out.intent){'user_active_after_intent'}else{'busy'})) "desktop_unavailable:$label" }
   $i=[TDA]::Idle()
   if($i -lt 0){ Done ($(if($out.intent){'user_active_after_intent'}else{'busy'})) "idle_unreadable:$label" }
+  if($P.force){ Quiet $label $i; return }
   if($i -lt $P.min_idle -or ($null -ne $script:last -and $i -lt $script:last)){
     Done ($(if($out.intent){'user_active_after_intent'}elseif($out.navigated){'user_active'}else{'busy'})) "input:$label" }
   $script:last=$i }
@@ -205,7 +224,8 @@ function Draft($all){
 function Card($all){
   # Grouped cards: [Button <title>] [Dismiss suggestion <title>] [Options] [Do it here] [Start]. Never "Start all".
   $m=@()
-  foreach($g in @($all|Where-Object {$_.Current.ControlType -eq $T::Group -and $_.Current.Name -match '^\d+ suggested tasks'})){
+  # CHỐT #327 W3: one card shows as "1 suggested task" (singular); both forms are card groups.
+  foreach($g in @($all|Where-Object {$_.Current.ControlType -eq $T::Group -and $_.Current.Name -match '^\d+ suggested tasks?$'})){
     $c=$W.GetFirstChild($g); $found=$false; $steps=0
     while($c){ $n=$c.Current.Name
       if(-not $found){ if($c.Current.ControlType -eq $T::Button -and $n -ceq $P.card_title){ $found=$true; $steps=0 } }
@@ -219,7 +239,7 @@ function Card($all){
       for($i=0;$i -lt 4 -and $parent;$i++){
         $sub=@(All $parent)
         if(@($sub|Where-Object {$_.Current.Name -ceq $P.card_title}).Count -ge 1){
-          if(@($sub|Where-Object {$_.Current.Name -ceq 'Start'}).Count -eq 1 -and @($sub|Where-Object {$_.Current.Name -match '^\d+ suggested tasks'}).Count -eq 0){ $m+=,$s }; break }
+          if(@($sub|Where-Object {$_.Current.Name -ceq 'Start'}).Count -eq 1 -and @($sub|Where-Object {$_.Current.Name -match '^\d+ suggested tasks?$'}).Count -eq 0){ $m+=,$s }; break }
         $parent=$W.GetParent($parent) } } }
   return ,$m }
 function Next($e){ $W.GetNextSibling($e) }
@@ -240,11 +260,45 @@ function Collapsed($g){ try{ return [string]$g.GetCurrentPattern($EC).Current.Ex
 function Finish($st,$why){
   # Leaving after the helper opened a project group: close only that group, and only while the
   # owner is still away (Guard ends the run otherwise and the group stays as the owner sees it).
+  $script:endStatus=$st; $script:endReason=$why
   if($out.group_expanded -and $null -eq $out.group_restored){
     $g=GroupButtons (All $root) $P.parent_group
     if($g.Count -eq 1 -and -not (Collapsed $g[0])){ Guard 'restore_group'; $g[0].GetCurrentPattern($EC).Collapse(); $out.group_restored=$true } else { $out.group_restored=$false } }
   Done $st $why }
 function Open($e,$label){ try{ $e.GetCurrentPattern($IV).Invoke() }catch{ Guard ($label+'_select'); $e.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select() } }
+function PaneOf($all,$title){
+  # CHỐT #327 W2: the parent chat's own pane, proven by name: the split's secondary pane whose header
+  # is "<title>, rename session", or the main pane when the main Document is the parent. Else $null.
+  if(-not $title){ return $null }
+  foreach($g in @($all|Where-Object {$_.Current.ControlType -eq $T::Group -and $_.Current.Name -ceq 'Secondary pane'})){
+    if(@(All $g|Where-Object {$_.Current.ControlType -eq $T::Button -and $_.Current.Name -ceq ($title+', rename session')}).Count -eq 1){ return $g } }
+  $docs=@($all|Where-Object {$_.Current.ControlType -eq $T::Document -and $_.Current.Name -ceq ($title+' - Claude Code')})
+  if($docs.Count -ne 1){ return $null }
+  $primary=@(All $docs[0]|Where-Object {$_.Current.ControlType -eq $T::Group -and $_.Current.Name -ceq 'Primary pane'})
+  if($primary.Count -eq 1){ return $primary[0] }
+  if(@($all|Where-Object {$_.Current.ControlType -eq $T::Group -and $_.Current.Name -ceq 'Secondary pane'}).Count -gt 0){ return $null }
+  return $docs[0] }
+function Bottom($pane){
+  # Scroll only the parent pane's own message list to the end (ScrollPattern: no focus, no input).
+  foreach($s in @(All $pane|Where-Object {$_.Current.ControlType -eq $T::Group -and $_.Current.BoundingRectangle.Height -gt 300})){
+    try{ $p=$s.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
+      if($p.Current.VerticallyScrollable -and $p.Current.VerticalScrollPercent -lt 100){ $p.SetScrollPercent(-1,100); $out.scrolled=$true } }catch{} }
+  Start-Sleep -Milliseconds 600 }
+function FindCard($title){
+  # The card is looked for only inside the proven pane: scroll once, read again; then at most three
+  # "Load later messages" of that same pane, each followed by a scroll and a fresh read.
+  $pane=PaneOf (All $root) $title
+  if(-not $pane){ return ,@() }
+  Guard 'scroll_pane'; Bottom $pane
+  $pane=PaneOf (All $root) $title; if(-not $pane){ return ,@() }
+  $m=Card (All $pane)
+  for($k=0;$k -lt 3 -and $m.Count -eq 0;$k++){
+    $later=@(All $pane|Where-Object {$_.Current.ControlType -eq $T::Button -and $_.Current.Name -ceq 'Load later messages'})
+    if($later.Count -ne 1 -or (Fence 'load_later')){ break }
+    Guard 'load_later'; $later[0].GetCurrentPattern($IV).Invoke(); Start-Sleep -Milliseconds 900
+    $pane=PaneOf (All $root) $title; if(-not $pane){ break }
+    Bottom $pane; $m=Card (All $pane) }
+  return ,$m }
 try{
   $procs=@(Get-Process -Name claude -ErrorAction SilentlyContinue|Where-Object {$_.MainWindowHandle -ne 0})
   if($procs.Count -ne 1){ Done 'manual' "claude_windows:$($procs.Count)" }
@@ -265,7 +319,7 @@ try{
     Done 'failed' 'parent_not_shown' }
   Guard 'start'
   $fg0=[TDA]::GetForegroundWindow(); $focus0=[System.Windows.Automation.AutomationElement]::FocusedElement; $frid=Rid $focus0
-  $all=All $root; $views0=Views $all; $match=Card $all
+  $all=All $root; $views0=Views $all; $match=FindCard $P.parent_title
   if($match.Count -gt 1){ Done 'manual' 'card_not_unique' }
   if($match.Count -eq 0){
     if(-not $P.allow_nav -or -not $P.parent_title){ Done 'manual' 'card_not_visible' }
@@ -277,18 +331,21 @@ try{
       $grp=GroupButtons $all $P.parent_group
       if($grp.Count -eq 1 -and (Collapsed $grp[0])){
         $fence=Fence 'expand_group'; if($fence){ Done 'manual' $fence }
-        Guard 'expand_group'; $grp[0].GetCurrentPattern($EC).Expand(); $out.group_expanded=$true
+        Guard 'expand_group'; if($null -eq $script:acted){ $script:acted=Now }; $grp[0].GetCurrentPattern($EC).Expand(); $out.group_expanded=$true
         Start-Sleep -Milliseconds 900; $all=All $root; $back=Entry $all $views0[0]; $go=Entry $all $P.parent_title } }
     if($back.Count -ne 1 -or $go.Count -ne 1){ Finish 'manual' "sidebar_back:$($back.Count),parent:$($go.Count)" }
     $draft0=Draft $all
     $fence=Fence 'open_parent'; if($fence){ Finish 'manual' $fence }
-    Guard 'open_parent'; $out.navigated=$true; Open $go[0] 'open_parent'; Start-Sleep -Milliseconds 1200
-    $all=All $root; if((Views $all) -notcontains $P.parent_title){ Finish 'user_active' 'parent_not_shown' }
-    $match=Card $all
+    Guard 'open_parent'; $out.navigated=$true; if($null -eq $script:acted){ $script:acted=Now }; Open $go[0] 'open_parent'; Start-Sleep -Milliseconds 1200
+    $all=All $root; if(-not (PaneOf $all $P.parent_title)){ Finish 'user_active' 'parent_not_shown' }
+    $match=FindCard $P.parent_title
     if($match.Count -eq 0){
-      foreach($more in @($all|Where-Object {$_.Current.ControlType -eq $T::Button -and $_.Current.Name -match '^Show \d+ more$'})){
-        Guard 'expand'; $more.GetCurrentPattern($EC).Expand() }
-      Start-Sleep -Milliseconds 700; $all=All $root; $match=Card $all }
+      $pane=PaneOf (All $root) $P.parent_title
+      if($pane){
+        foreach($more in @(All $pane|Where-Object {$_.Current.ControlType -eq $T::Button -and $_.Current.Name -match '^Show \d+ more$'})){
+          Guard 'expand'; $more.GetCurrentPattern($EC).Expand() }
+        Start-Sleep -Milliseconds 700; $pane=PaneOf (All $root) $P.parent_title
+        if($pane){ $match=Card (All $pane) } } }
   }
   $fence=$null
   if($match.Count -ne 1){ $status='manual'; $reason="card_after_open:$($match.Count)" }
@@ -304,11 +361,13 @@ try{
     $f=[IO.File]::Open($P.intent_file,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write)
     try{ $b=[Text.Encoding]::UTF8.GetBytes(($rec|ConvertTo-Json -Compress)); $f.Write($b,0,$b.Length); $f.Flush($true) }finally{ $f.Dispose() }
     $out.intent=$true
+    if($null -eq $script:acted){ $script:acted=Now }
     $start.GetCurrentPattern($IV).Invoke()
     $status='invoked'; $reason=''
     Start-Sleep -Milliseconds 800 } }
   # Give the screen back only while the owner is still away; never fight an active user.
   # Each check sits right before its action, after the (possibly slow) UIA reads.
+  $script:endStatus=$status; $script:endReason=$reason
   if($out.navigated){
     $all=All $root; $back=Entry $all $views0[0]
     if($back.Count -eq 1){ Guard 'restore_view'; Open $back[0] 'restore_view'; Start-Sleep -Milliseconds 1200; $all=All $root }
@@ -355,10 +414,15 @@ def run_helper(params, *, runner=subprocess.run, timeout=HELPER_TIMEOUT):
     and paths can never push the encoded command past the 32767-character Windows limit.
     """
     script = compact_script(helper_script({}))
+    # CHỐT #327: the reviewed body travels in the environment too (W1-W3 grew it past the limit);
+    # the command line only carries this fixed bootstrap that runs the body unchanged.
+    bootstrap = ("$ErrorActionPreference='Stop';& ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString("
+                 "[Convert]::FromBase64String($env:TRAODOI_AUTOSTART_SCRIPT))))")
     command = ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-        '-EncodedCommand', base64.b64encode(script.encode('utf-16-le')).decode('ascii')]
+        '-EncodedCommand', base64.b64encode(bootstrap.encode('utf-16-le')).decode('ascii')]
     env = dict(os.environ, TRAODOI_AUTOSTART_PARAMS=base64.b64encode(
-        json.dumps(params, ensure_ascii=False).encode('utf-8')).decode('ascii'))
+        json.dumps(params, ensure_ascii=False).encode('utf-8')).decode('ascii'),
+        TRAODOI_AUTOSTART_SCRIPT=base64.b64encode(script.encode('utf-8')).decode('ascii'))
     try:
         done = runner(command, capture_output=True, timeout=timeout,
             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0), env=env)

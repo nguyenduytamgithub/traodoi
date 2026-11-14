@@ -350,6 +350,27 @@ class HelperScriptTests(unittest.TestCase):
         sent = json.loads(base64.b64decode(kw['env']['TRAODOI_AUTOSTART_PARAMS']).decode('utf-8'))
         self.assertEqual(params, sent)
 
+    def test_script_body_travels_in_the_environment_and_each_part_stays_under_the_limit(self):
+        # CHỐT #327: W1-W3 grew the reviewed script past the 32767-character command line; the
+        # body now travels like the parameters and a short fixed bootstrap runs it unchanged.
+        import base64
+        from traodoi_autostart import compact_script
+        captured = []
+        def runner(command, **kw):
+            captured.append((command, kw))
+            class Done:
+                stdout = b'{"status":"busy","reason":"input:start"}'
+            return Done()
+        run_helper(dict(mode='start', card_title='x'), runner=runner)
+        command, kw = captured[0]
+        decoded = base64.b64decode(command[-1]).decode('utf-16-le')
+        self.assertIn('TRAODOI_AUTOSTART_SCRIPT', decoded)
+        self.assertNotIn('function Guard', decoded)
+        body = kw['env']['TRAODOI_AUTOSTART_SCRIPT']
+        self.assertEqual(compact_script(helper_script({})), base64.b64decode(body).decode('utf-8'))
+        self.assertLess(len(body), 32000)
+        self.assertLess(len(' '.join(command)), 32000)
+
     def test_script_never_names_forbidden_controls_as_targets(self):
         script = helper_script({})
         for word in ('Do it here', 'Trust', 'SendKeys', 'SendInput'):
@@ -478,6 +499,145 @@ class HelperScriptTests(unittest.TestCase):
                 self.assertEqual(['Open', 'SetFocus'] if navigated else ['SetFocus'], answer['calls'],
                                  done.stdout + done.stderr)
                 self.assertEqual('invoked', answer['status'])
+
+    def ps_run(self, body):
+        """Run a PowerShell harness file; return (json answer, completed process)."""
+        import json
+        import subprocess
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/'h.ps1'
+            path.write_text(body, encoding='utf-8-sig')
+            done = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+                                   '-File', str(path)], capture_output=True, timeout=60)
+        out = done.stdout.decode('utf-8', 'replace').strip()
+        return (json.loads(out) if out else {}), done
+
+    def guard_run(self, idle, desktop=True, budget_in=1.0, label='invoke'):
+        script = helper_script({})
+        guard = script[script.index('function Now('):script.index('function Fence($label){')]
+        harness = (
+            "$ErrorActionPreference='Stop'\n"
+            "$P=[pscustomobject]@{mode='start';min_idle=120;force=$true;quiet=1.5;budget_until=0}\n"
+            "Add-Type -TypeDefinition @'\nusing System;\npublic static class TDA {\n"
+            " public static double Idle(){ return " + str(idle) + "; }\n"
+            " public static bool Desktop(){ return " + ('true' if desktop else 'false') + "; }\n}\n'@\n"
+            "$out=[ordered]@{intent=$false;navigated=$false;input_seen=$false;waited=$null;restore_skipped=$null}\n"
+            "$script:last=$null; $script:acted=$null; $script:t0=([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()/1000.0)\n"
+            "function Done($s,$r){ [Console]::Out.Write((@{status=$s;reason=$r;out=$out}|ConvertTo-Json -Compress)); exit 0 }\n"
+            + guard +
+            "$P.budget_until=(Now)+" + str(budget_in) + "\n"
+            "$t=[Diagnostics.Stopwatch]::StartNew(); Guard '" + label + "'\n"
+            "[Console]::Out.Write((@{status='went';ms=$t.ElapsedMilliseconds;out=$out}|ConvertTo-Json -Compress))\n")
+        return self.ps_run(harness)
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell')
+    def test_force_guard_prefers_quiet_then_goes_on_when_the_budget_ends(self):
+        # CHỐT #327 W1 path B: the owner keeps typing (idle 0.2 s); the helper waits only inside its budget.
+        answer, done = self.guard_run(idle=0.2, budget_in=1.0)
+        self.assertEqual('went', answer.get('status'), done.stdout + done.stderr)
+        self.assertGreaterEqual(answer['ms'], 800)
+        self.assertTrue(answer['out']['input_seen'])
+        quiet, done = self.guard_run(idle=5.0, budget_in=10.0)
+        self.assertEqual('went', quiet.get('status'), done.stdout + done.stderr)
+        self.assertLess(quiet['ms'], 800)
+        self.assertFalse(quiet['out']['input_seen'])
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell')
+    def test_force_guard_still_stops_on_a_locked_desktop(self):
+        answer, done = self.guard_run(idle=5.0, desktop=False)
+        self.assertEqual('busy', answer.get('status'), done.stdout + done.stderr)
+        self.assertIn('desktop_unavailable:', answer['reason'])
+
+    def force_restore_run(self, idle, acted_ago):
+        script = helper_script({})
+        guard = script[script.index('function Now('):script.index('function Fence($label){')]
+        restore = script[script.index('  # Give the screen back'):script.index('  Done $status $reason')]
+        harness = (
+            "$ErrorActionPreference='Stop'\n"
+            "$P=[pscustomobject]@{mode='start';min_idle=120;force=$true;quiet=1.5;budget_until=0}\n"
+            "Add-Type -TypeDefinition @'\nusing System;\npublic static class TDA {\n"
+            " public static double Idle(){ return " + str(idle) + "; }\n"
+            " public static bool Desktop(){ return true; }\n"
+            " public static IntPtr GetForegroundWindow(){ return new IntPtr(2); }\n"
+            " public static bool SetForegroundWindow(IntPtr h){ return true; }\n}\n'@\n"
+            "$out=[ordered]@{navigated=$true;intent=$true;input_seen=$false;restore_skipped=$null}\n"
+            "$script:last=$null; $script:t0=0; $global:calls=@()\n"
+            "$script:acted=([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()/1000.0)-" + str(acted_ago) + "\n"
+            "function Done($s,$r){ [Console]::Out.Write((@{status=$s;reason=$r;calls=@($global:calls);skipped=$out.restore_skipped}|ConvertTo-Json -Compress)); exit 0 }\n"
+            + guard +
+            "$el=[pscustomobject]@{Name='el'}\n"
+            "$el|Add-Member -MemberType ScriptMethod -Name SetFocus -Value { $global:calls+='SetFocus' }\n"
+            "function All($r){ return @($el) }\nfunction Rid($e){ 'rid' }\nfunction Entry($all,$title){ ,@($el) }\n"
+            "function Open($e,$label){ $global:calls+='Open' }\nfunction Views($all){ @('prev') }\n"
+            "function Draft($all){ 'd' }\n"
+            "$root=$null; $frid='rid'; $views0=@('prev'); $draft0='d'; $fg0=[IntPtr]::new(1); $status='invoked'; $reason=''\n"
+            + restore + "  Done $status $reason\n")
+        return self.ps_run(harness)
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell')
+    def test_force_restore_is_skipped_once_the_owner_acted_after_the_helper(self):
+        answer, done = self.force_restore_run(idle=1.0, acted_ago=5.0)
+        self.assertEqual('invoked', answer.get('status'), done.stdout + done.stderr)
+        self.assertEqual([], answer['calls'])
+        self.assertIn('user_active:restore', answer['skipped'])
+        away, done = self.force_restore_run(idle=10.0, acted_ago=5.0)
+        self.assertEqual(['Open', 'SetFocus'], away['calls'], done.stdout + done.stderr)
+
+    def tree_run(self, tree, title, card):
+        """Run the real PaneOf + Card on a fake UIA tree (nested dicts: name, type, kids)."""
+        import base64
+        script = helper_script({})
+        functions = (script[script.index('function All($r){'):script.index('function Rid($e)')]
+                     + script[script.index('function Card($all){'):script.index('function Next($e)')]
+                     + script[script.index('function PaneOf('):script.index('function Bottom(')])
+        harness = (
+            "$ErrorActionPreference='Stop'\nAdd-Type -AssemblyName UIAutomationClient,UIAutomationTypes\n"
+            "$T=[System.Windows.Automation.ControlType]\n"
+            "$spec=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('"
+            + base64.b64encode(json.dumps(tree, ensure_ascii=False).encode('utf-8')).decode('ascii') + "'))|ConvertFrom-Json\n"
+            "function Make($s,$parent){ $e=[pscustomobject]@{Current=[pscustomobject]@{Name=$s.name;ControlType=$T::($s.type)};"
+            "Kids=@();Parent=$parent}; $e|Add-Member -MemberType ScriptMethod -Name FindAll -Value { param($a,$b) Desc $this }; "
+            "foreach($k in @($s.kids)){ if($k){ $e.Kids+=,(Make $k $e) } }; return $e }\n"
+            "function Desc($e){ $r=@(); foreach($k in $e.Kids){ $r+=,$k; $r+=Desc $k }; return ,$r }\n"
+            "$W=[pscustomobject]@{}\n"
+            "$W|Add-Member -MemberType ScriptMethod -Name GetFirstChild -Value { param($e) if($e.Kids.Count){$e.Kids[0]}else{$null} }\n"
+            "$W|Add-Member -MemberType ScriptMethod -Name GetParent -Value { param($e) $e.Parent }\n"
+            "$W|Add-Member -MemberType ScriptMethod -Name GetNextSibling -Value { param($e) $p=$e.Parent; if(-not $p){return $null}; "
+            "$i=[array]::IndexOf($p.Kids,$e); if($i -ge 0 -and $i+1 -lt $p.Kids.Count){$p.Kids[$i+1]}else{$null} }\n"
+            "$root=Make $spec $null\n"
+            "$P=[pscustomobject]@{card_title=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('"
+            + base64.b64encode(card.encode('utf-8')).decode('ascii') + "'))}\n"
+            + functions +
+            "$title=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('"
+            + base64.b64encode(title.encode('utf-8')).decode('ascii') + "'))\n"
+            "$pane=PaneOf (All $root) $title\n"
+            "$m=if($pane){ Card (All $pane) }else{ ,@() }\n"
+            "[Console]::Out.Write((@{pane=$(if($pane){$pane.Current.Name}else{$null});matches=$m.Count}|ConvertTo-Json -Compress))\n")
+        return self.ps_run(harness)
+
+    @staticmethod
+    def card_group(name, title):
+        return dict(name=name, type='Group', kids=[dict(name='New session', type='Text'),
+            dict(name=title, type='Button'), dict(name='Dismiss suggestion '+title, type='Button'),
+            dict(name='Options', type='Button'), dict(name='Do it here', type='Button'), dict(name='Start', type='Button')])
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell')
+    def test_card_in_the_split_secondary_pane_and_the_singular_group_is_found_there_only(self):
+        # CHỐT #327 W2/W3 (runtime 13:08): the parent sits in the split's secondary pane; the group is singular.
+        parent, mine, card = 'Phiên cha thử', 'Phiên chính', 'TraoDoi rà độc lập · 8ae495ad'
+        tree = dict(name='Claude', type='Window', kids=[
+            dict(name=mine+' - Claude Code', type='Document', kids=[
+                dict(name='Primary pane', type='Group', kids=[dict(name=mine+', rename session', type='Button')]),
+                dict(name='Secondary pane', type='Group', kids=[dict(name=parent+', rename session', type='Button'),
+                    self.card_group('1 suggested task', card)])])])
+        answer, done = self.tree_run(tree, parent, card)
+        self.assertEqual({'pane': 'Secondary pane', 'matches': 1}, answer, done.stdout + done.stderr)
+        # The same card title in the other pane is never taken for the parent's.
+        answer, done = self.tree_run(tree, mine, card)
+        self.assertEqual({'pane': 'Primary pane', 'matches': 0}, answer, done.stdout + done.stderr)
+        answer, done = self.tree_run(tree, 'Không có', card)
+        self.assertEqual({'pane': None, 'matches': 0}, answer, done.stdout + done.stderr)
 
     def name_match_run(self, function, title, rows):
         """Run the real sidebar matching function on fake UIA rows (no Claude, no input)."""
