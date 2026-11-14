@@ -81,7 +81,7 @@ class WorkReplacementTests(unittest.TestCase):
                     and n.name in (name, "restore_say_draft",'begin_desktop_new','desktop_answer')]
         from traodoi_launch_dispatch import DesktopLaunchWorkflow,DESKTOP_LAUNCH_MODES
         env = dict(traodoi.__dict__, colors=traodoi_view_ui.palette("light"),
-            discussion_audit=SimpleNamespace(level=lambda:1,reset=lambda:None,auto_start=lambda:None),
+            discussion_audit=SimpleNamespace(level=lambda:1,reset=lambda:None,auto_start=lambda:None,force_start=lambda:None),
             desktop_launch=DesktopLaunchWorkflow(traodoi),DESKTOP_LAUNCH_MODES=DESKTOP_LAUNCH_MODES,
             desktop_mode=Widget('Phiên hiện tại'),desktop_controls=lambda *_:None,
             launch_auto=SimpleNamespace(value=lambda:None,reset=lambda:None,set=lambda on:None),

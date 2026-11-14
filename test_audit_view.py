@@ -77,8 +77,13 @@ class AuditViewTests(unittest.TestCase):
                                 unchanged=unchanged,event=messages[-1],added=len(messages)-len(old_messages),
                                 cleared=editor.get('1.0','end-1c'),calls=(declined.call_count,accepted.call_count))
                 result=self.open_window(act,900)
+                # CHỐT #327: the owner's "Bấm ngay" choice and its risk are a fixed line the confirmation must
+                # keep; the rest stays compact, without the full request text.
+                from traodoi_audit_ui import FORCE_START_TEXT
+                line='\nBấm ngay: BẬT — '+FORCE_START_TEXT
                 for preview in result['previews']:
-                    self.assertLessEqual(len(preview.args[1]),300,'The confirmation must fit without the full request text')
+                    self.assertIn(line,preview.args[1])
+                    self.assertLessEqual(len(preview.args[1].replace(line,'')),300,'The confirmation must fit without the full request text')
                     self.assertEqual('no',preview.kwargs['default'])
                 self.assertEqual(body,result['kept']);self.assertTrue(result['unchanged'])
                 self.assertIn(body,result['event']['text']);self.assertEqual(1,result['added'])

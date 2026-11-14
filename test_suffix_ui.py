@@ -104,7 +104,7 @@ class SuffixUITests(unittest.TestCase):
                   if isinstance(n,ast.FunctionDef) and n.name=='cmd_view')
         node=next(n for n in view.body if isinstance(n,ast.FunctionDef) and n.name==name)
         env=dict(vars(traodoi),colors=traodoi_view_ui.palette('light'),
-                 discussion_audit=SimpleNamespace(level=lambda:1,auto_start=lambda:None),review_audit=SimpleNamespace(level=lambda:1,auto_start=lambda:None),
+                 discussion_audit=SimpleNamespace(level=lambda:1,auto_start=lambda:None,force_start=lambda:None),review_audit=SimpleNamespace(level=lambda:1,auto_start=lambda:None,force_start=lambda:None),
                  discussion_suffix=self.discussion,decision_suffix=self.decision,
                  chat_attachments=AttachmentControls(
                      self.root, bindings.get('say', tk.Text(self.root)), self.temp.name, on_error=self.fail),
