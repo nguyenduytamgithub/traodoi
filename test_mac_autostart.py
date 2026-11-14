@@ -168,6 +168,10 @@ class CardUI:
         # Primary pane shows another chat. hidden: steps (scroll or Load later) before the card renders.
         self.panes = self.split = False
         self.hidden, self.scrolled, self.later_presses = 0, [], 0
+        # Measured 14/11 18:50 (5.11492.5): a parent pane left above its end shows a "Scroll to bottom" button;
+        # after it come the session side panel (Environment, Context, Changes) and the Prompt, so the last
+        # element before the Prompt is not a message and scrolling it into view never reaches the new card.
+        self.away = False
         self.blocked = False
         # Electron's web AX opt-in (AXManualAccessibility). Measured 14/11 15:04 on 5.11492.5: with the flag
         # False the view is readable but no web button offers AXPress; ~2.5 s after True all of them do.
@@ -213,6 +217,9 @@ class CardUI:
         return ('p' if self.panes else '') if self.view == self.parent_id else None
 
     def cards(self, pane):
+        if self.away:
+            return [button('Older message', 'msg'+pane), button('Changes', 'panel'+pane),
+                    button('Scroll to bottom', 'tobottom'+pane)]
         if self.hidden:
             return [button('Older message', 'msg'+pane), button('Load later messages', 'later'+pane)]
         cards = []
@@ -280,6 +287,8 @@ class CardUI:
             self.later_presses += 1
             if self.hidden:
                 self.hidden -= 1
+        elif ref == 'tobottom'+str(self.parent_pane()):
+            self.away = False
         else:
             raise AssertionError('Unexpected UI operation: '+str(ref))
 
@@ -420,6 +429,28 @@ class MacPaneTests(_MacStartBase):
         self.assertEqual(0, self.ui.started)
         self.assertIs(False, result['navigated'])  # the parent is shown: never take the owner's pane
         self.assertFalse(self.intent.exists())
+
+    def test_a_pane_left_above_its_end_is_brought_down_with_its_scroll_to_bottom_button(self):
+        # Runtime r3don2 (14/11 18:41, 6d34314): card_not_visible although the card was below the end.
+        for panes in (False, True):
+            self.ui = CardUI()
+            self.intent.unlink(missing_ok=True)
+            self.ui.panes, self.ui.away = panes, True
+            with self.subTest(panes=panes):
+                result = self.run_start()
+                self.assertEqual('invoked', result['status'])
+                self.assertEqual(1, self.ui.started)
+                self.assertIn('press:tobottom' + ('p' if panes else ''), self.ui.log)
+                self.assertEqual([], self.ui.scrolled)  # never scrolls panel elements
+                self.assertIs(True, result['scrolled'])
+
+    def test_ready_before_the_scroll_to_bottom_press_stops_it(self):
+        self.ui.away = True
+        self.ui.on_snapshot = lambda: self.ready.write_text('{}')
+        result = self.run_start()
+        self.assertEqual(('manual', 'ready_arrived'), (result['status'], result['reason']))
+        self.assertNotIn('press:tobottom', self.ui.log)
+        self.assertEqual(0, self.ui.started)
 
     def test_a_pane_header_alone_never_proves_the_main_view_parent(self):
         # Pane layout without a URL match: the Primary pane is the parent only when the view is.

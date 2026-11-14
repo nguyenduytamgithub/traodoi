@@ -216,6 +216,13 @@ def _bottom(pane):
     later = _later(pane)
     if later is not None:
         return later
+    # Measured 14/11 18:50 (5.11492.5, runtime r3don2): a pane left above its end shows "Scroll to bottom";
+    # after it come the session side panel and the Prompt, so "the last element before the Prompt" is no
+    # message. The pane's own button brings the message list to its end (pressed, not scrolled into view).
+    down = [node for node, _ in _walk(pane, native_only=True)
+            if node.get('role') == 'AXButton' and node.get('name') == 'Scroll to bottom']
+    if len(down) == 1:
+        return down[0]
     last = None
     for node, _ in _walk(pane, native_only=True):
         if node.get('role') in ('AXTextArea', 'AXTextField') and node.get('name') == 'Prompt':
@@ -461,7 +468,10 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sl
                 if target is not None:
                     final('scroll_pane')
                     fence()
-                    api.scroll_to_visible(target['ref'])
+                    if target.get('role') == 'AXButton' and target.get('name') == 'Scroll to bottom':
+                        api.press(target['ref'])
+                    else:
+                        api.scroll_to_visible(target['ref'])
                     out['scrolled'] = True
                     sleep(0.6)
                     view = snapshot()
