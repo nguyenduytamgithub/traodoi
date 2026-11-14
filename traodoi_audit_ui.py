@@ -12,6 +12,11 @@ AUDIT_LEVELS=(('1 · Thường',1),('2 · Hai đợt',2),('3 · Ba đợt',3),('
 AUTO_START_TEXT=('Cho phép TraoDoi tự mở và bấm Start các phiên rà của việc này '
     '(khi máy rảnh có thể mở đúng chat Claude rồi trả lại màn hình như cũ)')
 
+# CHỐT #327 (G): the warning shown with the choice in every confirmation (owner chose ON by default).
+FORCE_START_TEXT=('Không chờ máy rảnh: TraoDoi tự đưa chat Claude chính lên và bấm Start kể cả khi bạn đang '
+    'dùng chuột/bàn phím. Phím đang gõ, kể cả Enter hoặc phím tắt, có thể rơi vào chat Claude chính hoặc '
+    'chat khác và có thể gửi tin hoặc chạy lệnh ngoài ý muốn. TraoDoi không chặn bàn phím và không hoàn tác.')
+
 
 class AuditLevelChoice:
     def __init__(self,parent,scope):
@@ -29,17 +34,25 @@ class AuditLevelChoice:
         self.auto=tk.BooleanVar(value=True)
         self.auto_box=tk.Checkbutton(self.frame,text='Tự Start',variable=self.auto)
         self._tip=AUTO_START_TEXT
+        # CHỐT #327 (G): "Bấm ngay" sits beside Tự Start, ON by default (the owner's line in the CHỐT).
+        self.force=tk.BooleanVar(value=True)
+        self.force_box=tk.Checkbutton(self.frame,text='Bấm ngay',variable=self.force)
         self.value.trace_add('write',lambda *_:self._show())
+        self.auto.trace_add('write',lambda *_:self._show())
 
     def _show(self):
         if self.windows and self.level()!=1:self.auto_box.pack(side='left',padx=(0,6))
         else:self.auto_box.pack_forget()
+        if self.windows and self.level()!=1 and self.auto.get():self.force_box.pack(side='left',padx=(0,6))
+        else:self.force_box.pack_forget()
 
     def level(self):return dict(AUDIT_LEVELS)[self.value.get()]
     def auto_start(self):
         return bool(self.auto.get()) if self.windows and self.level()!=1 else None
+    def force_start(self):
+        return bool(self.force.get()) if self.auto_start() is True else None
     def reset(self):
-        self.value.set(AUDIT_LEVELS[0][0]);self.auto.set(True)
+        self.value.set(AUDIT_LEVELS[0][0]);self.auto.set(True);self.force.set(True)
 
 _PHASES=dict(execution='Chờ thực hiện',preparing='Đang chuẩn bị phiên phụ',
     pending='Đang chuẩn bị phiên phụ',ready='Phiên sẵn sàng; chờ đọc gói',

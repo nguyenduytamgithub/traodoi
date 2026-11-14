@@ -24,6 +24,12 @@ from traodoi_launch_native import CLAUDE_CARD_BACKGROUND
 
 MIN_IDLE = 120
 HELPER_TIMEOUT = 90
+# CHỐT #327 (W1): "Bấm ngay" path B. A preferred quiet gap before each focus/view change and the
+# Invoke; one waiting budget per attempt (kept across helper re-runs); the waiting phase also ends
+# FORCE_RESERVE seconds before the deadline. Deadline and every guard still decide.
+FORCE_QUIET = 1.5
+FORCE_BUDGET = 20
+FORCE_RESERVE = 60
 _START_TOOLS = ('mcp__ccd_session__start_session',)
 
 
@@ -432,9 +438,11 @@ class AutoStart:
             return 'manual'
         if Path(dispatch['ready_file']).exists():
             return None
-        idle = self.idle()
-        if idle is None or idle < MIN_IDLE:
-            return None  # Busy or unknown: wait for the next idle period.
+        force = snapshot.get('force') is True
+        if not force:
+            idle = self.idle()
+            if idle is None or idle < MIN_IDLE:
+                return None  # Busy or unknown: wait for the next idle period.
         bootstrap = self.dispatch._read_result(dispatch['bootstrap_file']).get('text')
         if (not isinstance(bootstrap, str)
                 or hashlib.sha256(bootstrap.encode('utf-8')).hexdigest() != dispatch['bootstrap_sha256']):
@@ -475,18 +483,30 @@ class AutoStart:
                 # the owner cancels and previews again; nothing invites pressing this card.
                 self._save(project, record, dict(result='blocked', reason=str(error), at=self.clock()))
                 return 'blocked'
+        budget = {}
+        if force:
+            # One waiting budget per attempt: stored before the helper runs and never reset.
+            started = start.get('budget_started_at')
+            if not isinstance(started, (int, float)) or isinstance(started, bool):
+                started = self.clock()
+                self._save(project, record, dict(start, budget_started_at=started))
+            budget = dict(force=True, quiet=FORCE_QUIET,
+                budget_until=min(started + FORCE_BUDGET, record['deadline'] - FORCE_RESERVE))
         answer = self.runner(dict(mode='start', card_title=dispatch['card_title'], parent_title=title,
             **({'parent_local_id':local_id} if self.platform == 'darwin' else {}),
             parent_group=group, allow_nav=bool(title), intent_file=str(intent), min_idle=MIN_IDLE,
             request_id=record['request_id'], attempt_id=item['attempt_id'],
             deadline=record['deadline'], ready_file=dispatch['ready_file'],
             app_file=str(self.dispatch.paths.app_file(project)),
-            app_expected=dict(record['previous'], binding_revision=record['binding_revision'])))
+            app_expected=dict(record['previous'], binding_revision=record['binding_revision']), **budget))
         status = answer.get('status')
         if status == 'busy':
             return None
         fields = {key: answer.get(key) for key in ('view_restored', 'draft_kept', 'focus_restored',
-            'foreground_restored', 'navigated', 'group_expanded', 'group_restored', 'build')}
+            'foreground_restored', 'navigated', 'group_expanded', 'group_restored', 'build',
+            'path', 'waited', 'input_seen', 'restore_skipped')}
+        if force:
+            fields['budget_started_at'] = budget and started
         if status == 'invoked':
             self._save(project, record, dict(intent_at=self.clock(), result='invoked', tool_use_id=call, **fields))
         elif intent.exists():

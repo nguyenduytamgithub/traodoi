@@ -80,7 +80,8 @@ def autostart_grant(events,kind,app):
     if any(event.get('kind')=='audit_autostart' and event.get('from')=='user' and event.get('on') is False
             and _origin(state,event) for event in events):
         return None
-    return dict(origin=copy.deepcopy(state['origin']),pair=dict(pair))
+    # CHỐT #327 (G): "Bấm ngay" belongs to this same owner event, so every revocation above covers it.
+    return dict(origin=copy.deepcopy(state['origin']),pair=dict(pair),force=owner.get('force_start') is True)
 
 
 def _new(event,index,kind,closed):

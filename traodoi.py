@@ -2221,6 +2221,14 @@ def auto_start_line(req):
     return '\nTự Start: '+('BẬT' if req['payload']['auto_start'] else 'TẮT')+' — '+AUTO_START_TEXT
 
 
+def force_start_line(req):
+    """CHỐT #327 (G): the confirmation says plainly whether "Bấm ngay" is on, and its risk."""
+    if 'force_start' not in req['payload']:
+        return ''
+    from traodoi_audit_ui import FORCE_START_TEXT
+    return '\nBấm ngay: '+('BẬT' if req['payload']['force_start'] else 'TẮT')+' — '+FORCE_START_TEXT
+
+
 def launch_auto_start_line(req):
     """SPEC 4.0.3 M2: the New Work confirmation says plainly whether its auto-Start is on."""
     if 'launch_auto_start' not in req['payload']:
@@ -4543,10 +4551,11 @@ def cmd_view(args):
             discussion=discussion,attachments=chat_attachments.records(),launch_mode=mode,
             audit_level=discussion_audit.level() if discussion else 1,
             auto_start=discussion_audit.auto_start() if discussion else None,
+            force_start=discussion_audit.force_start() if discussion else None,
             launch_auto_start=launch_auto.value() if mode in ('claude','both') else None)
         warning='Phiên: '+desktop_mode.get()+launch_auto_start_line(req)+'\n\n'+req['payload']['text'][:400]
         if req['payload'].get('audit_level',1)!=1:warning+='\nMức rà Thảo luận: '+str(req['payload']['audit_level'])
-        if 'auto_start' in req['payload']:warning+=auto_start_line(req)
+        if 'auto_start' in req['payload']:warning+=auto_start_line(req)+force_start_line(req)
         if req['replacing']:
             warning+='\n\n'+replacement_warning([fold(_read_events(item)) for item in req['replacing']])
         if (req['requires_confirmation'] or req['payload'].get('audit_level',1)!=1) and not messagebox.askyesno('Mở việc mới?',warning,parent=root,default='no'):
@@ -4647,9 +4656,9 @@ def cmd_view(args):
                 owner=OwnerActions(sys.modules[__name__])
                 req=owner.prepare(state_ref['project'],state_ref['current'],'discussion',body=body_text,
                     attachments=chat_attachments.records(),audit_level=discussion_audit.level(),
-                    auto_start=discussion_audit.auto_start())
+                    auto_start=discussion_audit.auto_start(),force_start=discussion_audit.force_start())
                 if not messagebox.askyesno('Gửi Thảo luận độc lập?',
-                        'Mức rà: '+str(req['payload']['audit_level'])+auto_start_line(req)+
+                        'Mức rà: '+str(req['payload']['audit_level'])+auto_start_line(req)+force_start_line(req)+
                         '\n\nGửi Thảo luận với nội dung và tệp đã chọn?\nToàn văn nằm trong ô soạn.',parent=root,default='no'):
                     return 'break'
                 answer=owner.execute(req,confirmation=req['confirmation'])
@@ -4963,9 +4972,9 @@ def cmd_view(args):
                 owner=OwnerActions(sys.modules[__name__])
                 req=owner.prepare(state_ref['project'],thread_id,'decision',body=body_text,plan=plan.get(),
                     assignee=doer.get(),attachments=decision_attachments.records(),audit_level=review_audit.level(),
-                    auto_start=review_audit.auto_start())
+                    auto_start=review_audit.auto_start(),force_start=review_audit.force_start())
                 if not messagebox.askyesno('Xác nhận CHỐT và mức rà?',
-                        'Mức rà CHỐT: '+str(req['payload']['audit_level'])+auto_start_line(req)+
+                        'Mức rà CHỐT: '+str(req['payload']['audit_level'])+auto_start_line(req)+force_start_line(req)+
                         '\nPhương án: '+req['payload']['plan']+'\nGiao cho: '+req['payload']['doer']+
                         '\n\nLưu CHỐT với nội dung và tệp đã chọn?\nToàn văn nằm trong ô soạn.',parent=root,default='no'):
                     return

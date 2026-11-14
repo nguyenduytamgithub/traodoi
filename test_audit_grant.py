@@ -69,6 +69,25 @@ class GrantFoldTests(unittest.TestCase):
         events.append(dict(kind='meta_update', status='closed', **{'from': 'user'}))
         self.assertIsNone(autostart_grant(events, 'discussion', APP))
 
+    def test_force_start_rides_only_on_the_owner_event_of_the_current_origin(self):
+        # CHỐT #327 (G): "Bấm ngay" is part of the owner's grant, never inferred from peers or defaults.
+        forced = granted()
+        forced[0]['force_start'] = True
+        self.assertIs(True, autostart_grant(forced, 'discussion', APP)['force'])
+        self.assertIs(False, autostart_grant(granted(), 'discussion', APP)['force'])
+        odd = granted()
+        odd[0]['force_start'] = 'yes'
+        self.assertIs(False, autostart_grant(odd, 'discussion', APP)['force'])
+        peer = granted() + [dict(kind='message', **{'from': 'codex'}, text='force_start=true', force_start=True)]
+        self.assertIs(False, autostart_grant(peer, 'discussion', APP)['force'])
+        origin = audit_state(forced, 'discussion')['origin']
+        for revoke in (dict(kind='audit_stop', **{'from': 'user'}, origin=origin),
+                       dict(kind='audit_autostart', **{'from': 'user'}, on=False, origin=origin)):
+            self.assertIsNone(autostart_grant(forced + [revoke], 'discussion', APP))
+        self.assertIsNone(autostart_grant(forced, 'discussion', dict(APP, claude_session='other')))
+        replaced = forced + [dict(synthetic.owner(action='owner-2'), auto_start=True, auto_start_pair=dict(PAIR))]
+        self.assertIs(False, autostart_grant(replaced, 'discussion', APP)['force'])
+
 
 import test_audit_dispatch as fixtures
 
@@ -95,6 +114,29 @@ class GrantOwnerTests(unittest.TestCase):
         self.assertEqual((True, PAIR), (event['auto_start'], event['auto_start_pair']))
         app = bridge.read_mapping(self.paths.app_file(self.project))
         self.assertIsNotNone(autostart_grant(self.events(), 'discussion', app))
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Auto-Start exists only on Windows')
+    def test_force_start_is_explicit_fingerprinted_and_reaches_the_grant(self):
+        # CHỐT #327 (G): only a caller that shows the choice passes it; absent means the safe path.
+        plain = self.discussion()
+        self.assertNotIn('force_start', plain['payload'])
+        forced = self.discussion(force_start=True)
+        self.assertIs(True, forced['payload']['force_start'])
+        tampered = copy.deepcopy(plain)
+        tampered['payload']['force_start'] = True
+        self.assertEqual('rejected', self.owner.execute(tampered, confirmation=tampered['confirmation'])['status'])
+        self.assertEqual('saved', self.owner.execute(forced, confirmation=forced['confirmation'])['status'])
+        event = self.events()[-1]
+        self.assertIs(True, event['force_start'])
+        app = bridge.read_mapping(self.paths.app_file(self.project))
+        self.assertIs(True, autostart_grant(self.events(), 'discussion', app)['force'])
+
+    def test_force_start_needs_auto_start_and_a_deep_level(self):
+        self.assertNotIn('force_start', self.owner.prepare(str(self.project), 'test', 'discussion',
+            body='Thường', audit_level=1, force_start=True)['payload'])
+        self.assertNotIn('force_start', self.discussion(auto_start=False, force_start=True)['payload'])
+        with self.assertRaises(ValueError):
+            self.discussion(force_start='yes')
 
     def test_level_one_and_other_platforms_have_no_choice(self):
         self.assertNotIn('auto_start', self.owner.prepare(str(self.project), 'test', 'discussion',
@@ -158,6 +200,42 @@ class GrantDesktopChoiceTests(unittest.TestCase):
         self.assertFalse(choice.auto_box.winfo_manager())
         choice.value.set(AUDIT_LEVELS[3][0])
         self.assertIs(True, choice.auto_start())
+
+    def test_force_choice_defaults_on_beside_auto_start_and_follows_it(self):
+        # CHỐT #327 (G): "Bấm ngay" defaults ON (owner's line in the CHỐT) and exists only with Tự Start.
+        import tkinter as tk
+        from traodoi_audit_ui import AuditLevelChoice, AUDIT_LEVELS
+        try:
+            root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(str(error))
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        choice = AuditLevelChoice(root, 'discussion')
+        self.assertIsNone(choice.force_start())
+        choice.value.set(AUDIT_LEVELS[1][0])
+        root.update_idletasks()
+        self.assertIs(True, choice.force_start())
+        self.assertTrue(choice.force_box.winfo_manager())
+        choice.force.set(False)
+        self.assertIs(False, choice.force_start())
+        choice.force.set(True)
+        choice.auto.set(False)
+        self.assertIsNone(choice.force_start())
+        choice.reset()
+        root.update_idletasks()
+        self.assertIsNone(choice.force_start())
+        self.assertFalse(choice.force_box.winfo_manager())
+        choice.value.set(AUDIT_LEVELS[1][0])
+        self.assertIs(True, choice.force_start())
+
+    def test_preview_line_names_the_force_choice_and_its_risk(self):
+        import traodoi
+        on = traodoi.force_start_line({'payload': {'auto_start': True, 'force_start': True}})
+        self.assertIn('Bấm ngay: BẬT', on)
+        self.assertIn('Enter', on)
+        self.assertIn('Bấm ngay: TẮT', traodoi.force_start_line({'payload': {'auto_start': True, 'force_start': False}}))
+        self.assertEqual('', traodoi.force_start_line({'payload': {'auto_start': True}}))
 
     def test_level_starts_and_resets_at_one_and_keeps_each_chosen_level(self):
         # 4.0.7 (owner, 14/11): the default stays Level 1; 2, 3 and N run only when chosen.

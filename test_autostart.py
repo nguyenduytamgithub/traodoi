@@ -253,6 +253,63 @@ class AutoStartTests(unittest.TestCase):
         self.assertEqual([], runner.calls)
 
 
+@unittest.skipUnless(sys.platform == 'win32', 'Auto-Start exists only on Windows')
+class ForceStartTests(AutoStartTests):
+    """CHỐT #327 (W1): with the owner's "Bấm ngay" the idle gate goes; one wait budget per attempt."""
+
+    def setUp(self):
+        self.setUp_base()
+        req = self.owner.prepare(str(self.project), 'test', 'discussion', body='Rà phạm vi', audit_level=2,
+            force_start=True)
+        self.assertEqual('saved', self.owner.execute(req, confirmation=req['confirmation'])['status'])
+        record = self.dispatch.prepare(self.project, 'test', 'discussion')
+        self.claim = self.dispatch.claim(self.project, record['request_id'], 'claude',
+            record['agents']['claude']['attempt_id'], 'primary-claude')
+        self.card = self.claim['card']
+        bridge.write_mapping_atomic(self.claim['result_file'], dict(status='uncertain', session_id=None,
+            message='Đã tạo thẻ; chờ Start'))
+        self.dispatch.finish(self.project, record['request_id'], 'claude',
+            record['agents']['claude']['attempt_id'], 'primary-claude')
+        self.home = Path(self.temp.name)/'claude-home'
+        self.parent_call()
+        self.now = [self.record()['created_at'] + 30]
+
+    def auto(self, runner, idle=600.0):
+        return AutoStart(self.dispatch, runner=runner, idle=lambda: idle, claude_home=self.home,
+            data_root=Path(self.temp.name)/'no-desktop-data', platform='win32', clock=lambda: self.now[0])
+
+    # The inherited idle-gate case does not apply under "Bấm ngay"; it is replaced below.
+    def test_busy_locked_or_unknown_idle_presses_nothing(self):
+        pass
+
+    def test_force_grant_skips_the_idle_gate_and_passes_one_budget(self):
+        self.assertIs(True, self.grant()['force'])
+        runner = Runner()
+        self.assertEqual('invoked', self.step(runner, idle=0.2))
+        params = runner.calls[0]
+        record = self.record()
+        started = record['agents']['claude']['dispatch']['start']['budget_started_at']
+        self.assertEqual(self.now[0], started)
+        self.assertEqual((True, 1.5, min(started + 20, record['deadline'] - 60)),
+                         (params['force'], params['quiet'], params['budget_until']))
+
+    def test_budget_is_not_reset_when_the_helper_is_called_again(self):
+        runner = Runner('manual', write_intent=False)
+        self.assertEqual('manual', self.step(runner, idle=0.2))
+        first = runner.calls[0]['budget_until']
+        self.now[0] += 61
+        self.assertEqual('manual', self.step(runner, idle=0.2))
+        self.assertEqual(2, len(runner.calls))
+        self.assertEqual(first, runner.calls[1]['budget_until'])
+
+    def test_without_force_the_idle_gate_stays(self):
+        record = self.record()
+        grant = dict(self.grant(), force=False)
+        runner = Runner()
+        self.assertIsNone(self.auto(runner, idle=5.0).step(self.project, record, grant))
+        self.assertEqual([], runner.calls)
+
+
 class HelperScriptTests(unittest.TestCase):
     def test_helper_module_ships_with_the_runtime(self):
         import install

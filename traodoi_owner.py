@@ -87,7 +87,7 @@ class OwnerActions:
     def prepare(self, project, thread, action, *, body='', plan='Codex', assignee='Codex',
                 on=True, discussion=False, action_id=None, attachments=None, launch_mode='current',
                 launch_source='local',audit_level=1,audit_scope=None,auto_start=None,
-                launch_auto_start=None):
+                launch_auto_start=None,force_start=None):
         if action not in ACTIONS:
             raise ValueError('Thao tác không được hỗ trợ.')
         if launch_mode not in ('current', 'claude', 'codex', 'both'):
@@ -187,6 +187,12 @@ class OwnerActions:
                 if auto_start is not None and type(auto_start) is not bool:
                     raise ValueError('Lựa chọn tự Start không hợp lệ.')
                 req['payload']['auto_start']=True if auto_start is None else auto_start
+                # CHỐT #327 (G): "Bấm ngay" only from a caller that shows the choice and its warning
+                # (the desktop preview); absent means the safe idle path. In the fingerprint.
+                if force_start is not None and type(force_start) is not bool:
+                    raise ValueError('Lựa chọn Bấm ngay không hợp lệ.')
+                if force_start is not None and req['payload']['auto_start'] is True:
+                    req['payload']['force_start']=force_start
         if records:
             req['payload']['attachments'] = records
         if launch_mode != 'current':
@@ -417,6 +423,8 @@ class OwnerActions:
                 # SPEC V6.5 A: the grant binds to the primary pair at the owner's confirmation.
                 stamp['auto_start']=req['payload']['auto_start']
                 stamp['auto_start_pair']=self._primary_pair(req['project'])
+            if 'force_start' in req['payload']:
+                stamp['force_start']=req['payload']['force_start']
             token = _STAMP.set(stamp)
             try:
                 with redirect_stdout(io.StringIO()):
