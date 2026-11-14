@@ -218,6 +218,22 @@ function Fence($label){
       $v=$a.($k.Name); if($null -eq $v -and $k.Name -eq 'binding_revision'){ $v=0 }
       if([string]$v -cne [string]$k.Value){ return "fence_binding:$label" } } }
   return $null }
+function Tops(){ @([System.Windows.Automation.AutomationElement]::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children,(New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty,[int]$claudePid)))).Count }
+function Blocked($all){
+  # CHỐT #327 path B ("không có modal hay Trust", Codex 20:09): a dialog in Claude's window, a security or
+  # permission prompt, or a second top-level Claude window (dialog, menu) stops every UI action. Measured
+  # 14/11 20:20 on 5.11492.2: normally one top-level Claude window and no dialog element.
+  foreach($e in $all){ $c=$e.Current
+    if($c.ControlType -eq $T::Button -and @('Trust workspace','Trust this workspace','Allow once','Allow','Grant access') -ccontains $c.Name){ return "security_or_modal_dialog:$($c.Name)" }
+    if(@('dialog','alert dialog') -contains $c.LocalizedControlType -or $c.ControlType -eq $T::Window){ return 'security_or_modal_dialog:dialog' } }
+  if((Tops) -ne 1){ return 'security_or_modal_dialog:window' }
+  return $null }
+function Gate($label){
+  # Right before an action, after the wait and the reads: the modal/Trust read, then the hard stops, then
+  # READY, deadline and binding. Returns why it must not act, else $null.
+  $b=Blocked (All $root); if($b){ return "$($b):$label" }
+  Final $label
+  return (Fence $label) }
 function All($r){ $r.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition) }
 function Views($all){ ,@($all|Where-Object {$_.Current.ControlType -eq $T::Document -and $_.Current.Name -like '* - Claude Code'}|ForEach-Object{ $_.Current.Name.Substring(0,$_.Current.Name.Length-14) }) }
 function Rid($e){ (($e.GetRuntimeId()) -join '.') }
@@ -272,7 +288,13 @@ function Finish($st,$why){
     $g=GroupButtons (All $root) $P.parent_group
     if($g.Count -eq 1 -and -not (Collapsed $g[0])){ Mine 'restore_group'; Guard 'restore_group'; $g[0].GetCurrentPattern($EC).Collapse(); $out.group_restored=$true } else { $out.group_restored=$false } }
   Done $st $why }
-function Open($e,$label){ try{ $e.GetCurrentPattern($IV).Invoke() }catch{ Guard ($label+'_select'); $e.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select() } }
+function Opener($e){
+  # CHỐT #327 (Codex 20:09): the pattern is chosen while reading, before the checks; an Invoke that fails is
+  # never followed by a Select (its effect is unknown) and nothing waits here.
+  try{ return ,@('invoke',$e.GetCurrentPattern($IV)) }catch{}
+  try{ return ,@('select',$e.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)) }catch{}
+  return $null }
+function Open($o){ if($o[0] -eq 'invoke'){ $o[1].Invoke() }else{ $o[1].Select() } }
 function PaneOf($all,$title){
   # CHỐT #327 W2: the parent chat's own pane, proven by name: the split's secondary pane whose header
   # is "<title>, rename session", or the main pane when the main Document is the parent. Else $null.
@@ -297,7 +319,7 @@ function Bottom($pane,$label){
   # fences, then scroll. Returns the fence that stopped it, else $null.
   $todo=Scrollers $pane
   if($todo.Count -gt 0){
-    Final $label; $fence=Fence $label; if($fence){ return $fence }
+    $fence=Gate $label; if($fence){ return $fence }
     foreach($p in $todo){ try{ $p.SetScrollPercent(-1,100); $out.scrolled=$true }catch{} } }
   Start-Sleep -Milliseconds 600; return $null }
 function FindCard($title){
@@ -317,7 +339,7 @@ function FindCard($title){
     Guard 'load_later'
     $pane=PaneOf (All $root) $title; if(-not $pane){ break }
     $later=Later $pane; if($later.Count -ne 1){ break }
-    Final 'load_later'; $script:findFence=Fence 'load_later'; if($script:findFence){ break }
+    $script:findFence=Gate 'load_later'; if($script:findFence){ break }
     $later[0].GetCurrentPattern($IV).Invoke(); Start-Sleep -Milliseconds 900
     Guard 'scroll_pane'
     $pane=PaneOf (All $root) $title; if(-not $pane){ break }
@@ -349,6 +371,8 @@ function Mine($label){
   # Before each restore step: once the foreground or focus differs from what the helper left, leave
   # everything as it now is and record why.
   if($script:foreign){ $out.restore_skipped='changed:'+$script:foreign; Done $script:endStatus $script:endReason }
+  # CHỐT #327 (Codex 20:09): no restore step while a dialog, security prompt or second Claude window is up.
+  $b=Blocked (All $root); if($b){ $out.restore_skipped=$b; Done $script:endStatus $script:endReason }
   if($null -ne $script:leftFg -and [TDA]::GetForegroundWindow() -ne $script:leftFg){
     $out.restore_skipped='changed:foreground'; Done $script:endStatus $script:endReason }
   if($null -ne $script:leftFocus -and (Focused) -ne $script:leftFocus){
@@ -367,7 +391,9 @@ try{
       $grp=GroupButtons (All $root) $P.parent_group
       if($grp.Count -eq 1 -and (Collapsed $grp[0])){ $grp[0].GetCurrentPattern($EC).Expand(); Start-Sleep -Milliseconds 900; $go=Entry (All $root) $P.parent_title } }
     if($go.Count -ne 1){ Done 'manual' "parent_entries:$($go.Count)" }
-    Open $go[0] 'open_mode'; Start-Sleep -Milliseconds 1200
+    $b=Blocked (All $root); if($b){ Done 'manual' $b }
+    $o=Opener $go[0]; if(-not $o){ Done 'manual' 'open_unavailable' }
+    Open $o; Start-Sleep -Milliseconds 1200
     [void][TDA]::SetForegroundWindow($hwnd)
     if((Views (All $root)) -contains $P.parent_title){ Done 'opened' '' }
     Done 'failed' 'parent_not_shown' }
@@ -389,7 +415,7 @@ try{
         Guard 'expand_group'
         $grp=GroupButtons (All $root) $P.parent_group
         if($grp.Count -ne 1 -or -not (Collapsed $grp[0])){ Done 'manual' 'group_changed' }
-        Final 'expand_group'; $fence=Fence 'expand_group'; if($fence){ Done 'manual' $fence }
+        $fence=Gate 'expand_group'; if($fence){ Done 'manual' $fence }
         if($null -eq $script:acted){ $script:acted=Now }; $grp[0].GetCurrentPattern($EC).Expand(); $out.group_expanded=$true
         Start-Sleep -Milliseconds 900; Left } }
     Guard 'open_parent'
@@ -399,8 +425,9 @@ try{
     $back=Entry $all $views0[0]; $go=Entry $all $P.parent_title
     if($back.Count -ne 1 -or $go.Count -ne 1){ Finish 'manual' "sidebar_back:$($back.Count),parent:$($go.Count)" }
     $draft0=Draft $all
-    Final 'open_parent'; $fence=Fence 'open_parent'; if($fence){ Finish 'manual' $fence }
-    $out.navigated=$true; if($null -eq $script:acted){ $script:acted=Now }; Open $go[0] 'open_parent'; Start-Sleep -Milliseconds 1200; Left
+    $o=Opener $go[0]; if(-not $o){ Finish 'manual' 'open_unavailable:open_parent' }
+    $fence=Gate 'open_parent'; if($fence){ Finish 'manual' $fence }
+    $out.navigated=$true; if($null -eq $script:acted){ $script:acted=Now }; Open $o; Start-Sleep -Milliseconds 1200; Left
     $all=All $root; if(-not (PaneOf $all $P.parent_title)){ Finish 'user_active' 'parent_not_shown' }
     $match=FindCard $P.parent_title
     if($script:findFence){ Finish 'manual' $script:findFence }
@@ -411,7 +438,7 @@ try{
         $pane=PaneOf (All $root) $P.parent_title
         if($pane){
           foreach($more in @(All $pane|Where-Object {$_.Current.ControlType -eq $T::Button -and $_.Current.Name -match '^Show \d+ more$'})){
-            Final 'expand'; $fence=Fence 'expand'; if($fence){ Finish 'manual' $fence }; $more.GetCurrentPattern($EC).Expand() } }
+            $fence=Gate 'expand'; if($fence){ Finish 'manual' $fence }; $more.GetCurrentPattern($EC).Expand() } }
         Start-Sleep -Milliseconds 700 }
       $pane=PaneOf (All $root) $P.parent_title
       if($pane){ $match=Card (All $pane) } }
@@ -425,13 +452,13 @@ try{
     if($start.Current.IsOffscreen){
       Guard 'scroll'
       if($start.Current.IsOffscreen){
-        Final 'scroll'; $fence=Fence 'scroll'
+        $fence=Gate 'scroll'
         if(-not $fence){ $start.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern).ScrollIntoView(); Start-Sleep -Milliseconds 500 } } }
     if($fence){ $status='manual'; $reason=$fence }
     else{
     Guard 'invoke'
     if(-not (Same $start)){ $fence='card_changed:invoke' }
-    if(-not $fence){ Final 'invoke'; $fence=Fence 'invoke' }
+    if(-not $fence){ $fence=Gate 'invoke' }
     if($fence){ $status='manual'; $reason=$fence }
     else{
     $rec=[ordered]@{at=(Get-Date).ToString('o');card_title=$P.card_title;request_id=$P.request_id;attempt_id=$P.attempt_id;build=$out.build;navigated=$out.navigated}
@@ -441,7 +468,7 @@ try{
     # After the fsync: no more waiting; read the card again, then every check again, then press. A change
     # now keeps the intent (uncertain): nothing is pressed and nothing is ever retried.
     if(-not (Same $start)){ $fence='card_changed:invoke_after_intent' }
-    if(-not $fence){ Final 'invoke_after_intent'; $fence=Fence 'invoke_after_intent' }
+    if(-not $fence){ $fence=Gate 'invoke_after_intent' }
     if($fence){ $status='uncertain'; $reason=$fence }
     else{
     if($null -eq $script:acted){ $script:acted=Now }
@@ -459,7 +486,8 @@ try{
     $all=All $root
     if(-not ((Views $all) -contains $P.parent_title)){ $out.restore_skipped='changed:view'; Done $status $reason }
     $back=Entry $all $views0[0]
-    if($back.Count -eq 1){ Mine 'restore_view'; Guard 'restore_view'; Open $back[0] 'restore_view'; Start-Sleep -Milliseconds 1200; $all=All $root; Left }
+    $o=$(if($back.Count -eq 1){ Opener $back[0] }else{ $null })
+    if($o){ Mine 'restore_view'; Guard 'restore_view'; Open $o; Start-Sleep -Milliseconds 1200; $all=All $root; Left }
     $out.view_restored=((Views $all) -contains $views0[0]); $out.draft_kept=($null -ne $draft0 -and (Draft $all) -eq $draft0) }
   if($out.group_expanded){
     $g=GroupButtons (All $root) $P.parent_group

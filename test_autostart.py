@@ -400,10 +400,11 @@ class HelperScriptTests(unittest.TestCase):
                     reach = 6 if action == '.Invoke()' else 2
                     window = '\n'.join(lines[max(0, number-reach):number+1])
                     # CHỐT #327: after the intent, Final is the fresh check that never waits.
-                    self.assertRegex(window, r"Guard '|Guard \(|Final '", f'no fresh input check before {action}')
+                    # Codex 20:09: Gate = modal/Trust check + Final + Fence, right before the action.
+                    self.assertRegex(window, r"Guard '|Guard \(|Final '|Gate '", f'no fresh input check before {action}')
         intent = body.index('[IO.FileMode]::CreateNew')
-        self.assertIn("Fence 'invoke'", body[:intent])
-        self.assertIn("Fence 'open_parent'", body)
+        self.assertIn("Gate 'invoke'", body[:intent])
+        self.assertIn("Gate 'open_parent'", body)
         for word in ('deadline', 'ready_file', 'app_expected'):
             self.assertIn('$P.'+word, script)
 
@@ -477,8 +478,9 @@ class HelperScriptTests(unittest.TestCase):
             + ("function All($r){ [TDA]::IdleValue=0; return @($el) }  # the owner returns during the read\n"
                if returns else "function All($r){ return @($el) }\n") +
             "function Rid($e){ 'rid' }\nfunction Entry($all,$title){ ,@($el) }\nfunction Focused(){ $global:focused }\nfunction Left(){ }\n"
+            "function Blocked($all){ $null }\n"
             + script[script.index('function Mine('):script.index('try{\n  $procs')] +
-            "function Open($e,$label){ $global:calls+='Open'; $global:opened=$true }\n"
+            "function Opener($e){ ,@('invoke',$e) }\nfunction Open($o){ $global:calls+='Open'; $global:opened=$true }\n"
             "function Views($all){ if($global:opened){ @('prev') } else { @('" + shown + "') } }\n"
             "function Draft($all){ 'd' }\n"
             "$root=$null; $frid='rid'; $views0=@('prev'); $draft0='d'; $fg0=[IntPtr]::new(1); $status='invoked'; $reason=''\n"
@@ -592,9 +594,9 @@ class HelperScriptTests(unittest.TestCase):
             "$el=[pscustomobject]@{Name='el'}\n"
             "$el|Add-Member -MemberType ScriptMethod -Name SetFocus -Value { $global:calls+='SetFocus' }\n"
             "function All($r){ return @($el) }\nfunction Rid($e){ 'rid' }\nfunction Entry($all,$title){ ,@($el) }\n"
-            "function Focused(){ $global:focused }\nfunction Left(){ }\n"
+            "function Focused(){ $global:focused }\nfunction Left(){ }\nfunction Blocked($all){ $null }\n"
             + script[script.index('function Mine('):script.index('try{\n  $procs')] +
-            "function Open($e,$label){ $global:calls+='Open'; $global:opened=$true }\n"
+            "function Opener($e){ ,@('invoke',$e) }\nfunction Open($o){ $global:calls+='Open'; $global:opened=$true }\n"
             "function Views($all){ if($global:opened){ @('prev') } else { @('parent') } }\n"
             "function Draft($all){ 'd' }\n"
             "$root=$null; $frid='rid'; $views0=@('prev'); $draft0='d'; $fg0=[IntPtr]::new(1); $status='invoked'; $reason=''\n"
@@ -610,7 +612,80 @@ class HelperScriptTests(unittest.TestCase):
         away, done = self.force_restore_run(idle=10.0, acted_ago=5.0)
         self.assertEqual(['Open', 'SetFocus'], away['calls'], done.stdout + done.stderr)
 
-    def invoke_run(self, ready_at_idle_call, budget_in=1.0, same=True, same_after=True, ready_in_same=0):
+    def open_run(self, invoke_supported=True, invoke_throws=False):
+        """Run the real Opener/Open with a stub element (InvokePattern and SelectionItemPattern)."""
+        script = helper_script({})
+        block = script[script.index('function Opener('):script.index('function PaneOf(')]
+        harness = (
+            "$ErrorActionPreference='Stop'\n"
+            "$IV='invoke-pattern'; $global:calls=@()\n"
+            "Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes\n"
+            "function Guard($label){ $global:calls+='Guard' }\n"
+            "$inv=[pscustomobject]@{}; $inv|Add-Member -MemberType ScriptMethod -Name Invoke -Value { $global:calls+='Invoke'"
+            + ("; throw 'invoke failed'" if invoke_throws else "") + " }\n"
+            "$sel=[pscustomobject]@{}; $sel|Add-Member -MemberType ScriptMethod -Name Select -Value { $global:calls+='Select' }\n"
+            "$e=[pscustomobject]@{}; $e|Add-Member -MemberType ScriptMethod -Name GetCurrentPattern -Value { param($p) "
+            "if($p -eq 'invoke-pattern'){ " + ("return $inv" if invoke_supported else "throw 'unsupported'") + " }; return $sel }\n"
+            + block +
+            "$o=Opener $e; $err=$null; try{ Open $o }catch{ $err='error' }\n"
+            "[Console]::Out.Write((@{kind=$o[0];calls=@($global:calls);err=$err}|ConvertTo-Json -Compress))\n")
+        return self.ps_run(harness)
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell')
+    def test_open_picks_its_pattern_first_and_never_selects_after_a_failed_invoke(self):
+        # Codex 20:09 #1: Open fell back to Guard (which may wait) and Select after an Invoke error.
+        answer, done = self.open_run(invoke_throws=True)
+        self.assertEqual(('invoke', ['Invoke'], 'error'), (answer.get('kind'), answer.get('calls'), answer.get('err')),
+                         done.stdout + done.stderr)
+        answer, done = self.open_run(invoke_supported=False)
+        self.assertEqual(('select', ['Select']), (answer.get('kind'), answer.get('calls')), done.stdout + done.stderr)
+        script = helper_script({})
+        opener = script[script.index('function Opener('):script.index('function PaneOf(')]
+        self.assertNotIn('Guard', opener)
+
+    def blocked_run(self, items, tops=1):
+        """Run the real Blocked on fake UIA elements (name, control type, localized type) and a Tops count."""
+        script = helper_script({})
+        block = script[script.index('function Blocked('):script.index('function Gate(')]
+        rows = ";".join("[pscustomobject]@{Current=[pscustomobject]@{Name='%s';ControlType=$T::%s;LocalizedControlType='%s'}}"
+                        % item for item in items)
+        harness = (
+            "$ErrorActionPreference='Stop'\nAdd-Type -AssemblyName UIAutomationClient, UIAutomationTypes\n"
+            "$T=[System.Windows.Automation.ControlType]\n"
+            "function Tops(){ " + str(tops) + " }\n"
+            + block +
+            "$all=@(" + rows + ")\n"
+            "[Console]::Out.Write((@{blocked=(Blocked $all)}|ConvertTo-Json -Compress))\n")
+        return self.ps_run(harness)
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell')
+    def test_a_dialog_trust_prompt_or_second_claude_window_blocks_every_ui_action(self):
+        # Codex 20:09 #2 / SPEC path B: "không có modal hay Trust" right before each action.
+        normal = [('Start', 'Button', 'button'), ('Load later messages', 'Button', 'button'), ('x', 'Group', 'group')]
+        answer, done = self.blocked_run(normal)
+        self.assertIsNone(answer.get('blocked', 'missing'), done.stdout + done.stderr)
+        for case, items, tops in (
+                ('trust', normal + [('Trust workspace', 'Button', 'button')], 1),
+                ('allow', normal + [('Allow once', 'Button', 'button')], 1),
+                ('dialog', normal + [('', 'Pane', 'dialog')], 1),
+                ('inner window', normal + [('Save', 'Window', 'window')], 1),
+                ('second window', normal, 2)):
+            with self.subTest(case=case):
+                answer, done = self.blocked_run(items, tops)
+                self.assertTrue((answer.get('blocked') or '').startswith('security_or_modal_dialog'),
+                                done.stdout + done.stderr)
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell')
+    def test_a_dialog_before_or_after_the_intent_is_never_pressed(self):
+        answer, done = self.invoke_run(ready_at_idle_call=0, blocked_at=1)
+        self.assertEqual((0, 'manual', False), (answer.get('pressed'), answer.get('status'), answer.get('intent')),
+                         done.stdout + done.stderr)
+        self.assertIn('security_or_modal_dialog', answer['reason'])
+        answer, done = self.invoke_run(ready_at_idle_call=0, blocked_at=2)
+        self.assertEqual((0, 'uncertain', True), (answer.get('pressed'), answer.get('status'), answer.get('intent')),
+                         done.stdout + done.stderr)
+
+    def invoke_run(self, ready_at_idle_call, budget_in=1.0, same=True, same_after=True, ready_in_same=0, blocked_at=0):
         """Run the real invoke block (Guard, Fence, intent, Invoke) with a stub card and a temp READY file.
 
         TDA.Idle creates ready.json on its N-th call (0 = never), so READY can arrive inside the wait;
@@ -638,6 +713,9 @@ class HelperScriptTests(unittest.TestCase):
             "$global:pressed=0; $global:sameCalls=0\n"
             "function Done($s,$r){ [Console]::Out.Write((@{status=$s;reason=$r;pressed=$global:pressed;intent=$out.intent}|ConvertTo-Json -Compress)); exit 0 }\n"
             + guard +
+            "$global:blockedCalls=0; function All($r){ ,@() }\n"
+            "function Blocked($all){ $global:blockedCalls++; if($global:blockedCalls -eq " + str(blocked_at) + "){ "
+            "return 'security_or_modal_dialog:Trust workspace' }; return $null }\n"
             "function Same($e){ $global:sameCalls++; if($global:sameCalls -eq " + str(ready_in_same) + "){ "
             "[IO.File]::WriteAllText('" + str(ready) + "','{}') }; if($global:sameCalls -eq 1){ return $" + ('true' if same else 'false')
             + " }; return $" + ('true' if same_after else 'false') + " }\n"
@@ -707,6 +785,7 @@ class HelperScriptTests(unittest.TestCase):
             "function Done($s,$r){ [Console]::Out.Write((@{status=$s;reason=$r}|ConvertTo-Json -Compress)); exit 0 }\n"
             + guard +
             "$root=$null; function All($r){ ,@() }; function PaneOf($all,$title){ 'pane' }; function Card($all){ ,@() }\n"
+            "function Blocked($all){ $null }\n"
             "$scroller=[pscustomobject]@{}; $scroller|Add-Member -MemberType ScriptMethod -Name SetScrollPercent -Value { param($h,$v) $global:scrolls++ }\n"
             "$pat=[pscustomobject]@{}; $pat|Add-Member -MemberType ScriptMethod -Name Invoke -Value { $global:laters++"
             + ("; [IO.File]::WriteAllText('" + str(ready) + "','{}')" if ready_on_later else "") + " }\n"
@@ -748,6 +827,7 @@ class HelperScriptTests(unittest.TestCase):
             "$global:focus=@(" + ",".join(repr(x) if isinstance(x, str) else str(x) for x in focus) + ")\n"
             "function Done($s,$r){ [Console]::Out.Write((@{status=$s;skipped=$out.restore_skipped}|ConvertTo-Json -Compress)); exit 0 }\n"
             "function FocusNow(){ ,@($global:focus) }\nfunction Focused(){ $global:focus[0] }\n"
+            "$root=$null; function All($r){ ,@() }; function Blocked($all){ $null }\n"
             + block +
             "Left; Mine 'restore_focus'\n"
             "[Console]::Out.Write((@{status='restoring';skipped=$out.restore_skipped}|ConvertTo-Json -Compress))\n")
@@ -773,10 +853,10 @@ class HelperScriptTests(unittest.TestCase):
         script = helper_script({})
         for label in ('expand_group', 'open_parent', 'load_later', 'scroll', 'invoke'):
             with self.subTest(label=label):
-                guard, fence = script.index("Guard '" + label + "'"), script.index("Fence '" + label + "'")
+                guard, fence = script.index("Guard '" + label + "'"), script.index("Gate '" + label + "'")
                 self.assertLess(guard, fence)
         intent, press = script.index('CreateNew'), script.index('$start.GetCurrentPattern($IV).Invoke()')
-        after = script.index("Fence 'invoke_after_intent'")
+        after = script.index("Gate 'invoke_after_intent'")
         self.assertLess(intent, after)
         self.assertLess(after, press)
 
@@ -983,7 +1063,7 @@ class HelperScriptTests(unittest.TestCase):
             "$g=[pscustomobject]@{Name='grp'}\n"
             "$g|Add-Member -MemberType ScriptMethod -Name GetCurrentPattern -Value { param($x) $pat }\n"
             "function All($r){ @() }\nfunction GroupButtons($all,$leaf){ ,@($g) }\n$root=$null\n"
-            "function Focused(){ $null }\n$script:leftFg=$null; $script:leftFocus=$null\n"
+            "function Focused(){ $null }\nfunction Blocked($all){ $null }\n$script:leftFg=$null; $script:leftFocus=$null\n"
             + script[script.index('function Mine('):script.index('try{\n  $procs')]
             + finish + "Finish 'manual' 'card_after_open:0'\n")
         with tempfile.TemporaryDirectory() as folder:
@@ -1014,8 +1094,9 @@ class HelperScriptTests(unittest.TestCase):
         script = helper_script({})
         body = script[script.index("Guard 'start'"):]
         expand = body.index("Guard 'expand_group'")
-        # CHỐT #327 (Codex 16:37): the fence is checked after the (possibly waiting) Guard, before Expand.
-        self.assertIn("Fence 'expand_group'", body[expand:body.index('Expand()', expand)])
+        # CHỐT #327 (Codex 16:37, 20:09): the gate (modal, hard stops, fences) runs after the (possibly
+        # waiting) Guard, before Expand.
+        self.assertIn("Gate 'expand_group'", body[expand:body.index('Expand()', expand)])
         self.assertIn("Guard 'restore_group'", body)
         self.assertIn('Collapse()', body[body.index("Guard 'restore_group'"):])
         self.assertIn('group_restored', script)
