@@ -244,6 +244,30 @@ def discussion_result(core,thread):
     return dict(body=body,signature=signature,complete=complete,phase=state['phase'])
 
 
+def audit_status_lines(core,project,events,thread=None):
+    """4.0.7 P3: per-scope status text for join/post. Read-only and unlocked:
+    never collect, launch, retry, notify or take the project lock (post holds it)."""
+    from pathlib import Path
+    from traodoi_bridge import InvalidStateError,RuntimePaths
+    from traodoi_launch import LaunchManager
+    lines={};record=None
+    for kind in ('discussion','review'):
+        state=audit_state(events,kind)
+        if not state:continue
+        status,message=None,''
+        try:
+            if state['phase']=='preparing':
+                if record is None:record=LaunchManager(RuntimePaths(Path(core.BUS)))._read(project) or {}
+                if record.get('purpose')=='audit' and record['audit_scope']['origin']==state['origin']:
+                    status,message=launch_view(record)
+        except (OSError,ValueError,TypeError,KeyError,InvalidStateError) as error:
+            status,message='blocked',type(error).__name__
+        try:waits=wake_stages(core,thread,state) if status is None and thread else None
+        except (OSError,ValueError,TypeError,KeyError,InvalidStateError):waits=None
+        lines[kind]=audit_progress(state,status,message,waits=waits)['text']
+    return lines
+
+
 def audit_snapshot(core,project,events,thread=None):
     """Read-only counterpart for Telegram; never collect, launch or retry."""
     events_thread=thread

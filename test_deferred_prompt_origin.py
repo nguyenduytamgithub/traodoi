@@ -65,6 +65,17 @@ class DeferredPromptOriginTests(unittest.TestCase):
         self.hook(self.event(payload))
         self.assertEqual('latest', self.owner(), 'a consumed human envelope cannot replay')
 
+    def test_verified_advisory_carries_the_pending_launch_reminder(self):
+        # 4.0.7 P2: the verified UserPromptSubmit advisory also names a pending offer.
+        self.prepare()
+        payload = self.desktop_submit()
+        mark = 'TRAODOI_DESKTOP_LAUNCH_DUE: fixture reminder\n'
+        with patch.object(traodoi, '_launch_due_line', return_value=mark) as reminder:
+            code, out, err = self.hook(self.event(payload))
+        self.assertEqual((0, ''), (code, err))
+        self.assertIn(mark, json.loads(out)['hookSpecificOutput']['additionalContext'])
+        self.assertFalse(reminder.call_args.kwargs['join'], 'advisory already has its own join command')
+
     def test_no_tool_turn_verifies_at_stop_and_rewakes_for_join_once(self):
         self.prepare()
         payload = self.desktop_submit()

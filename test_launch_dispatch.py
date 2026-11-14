@@ -387,6 +387,84 @@ class LaunchDispatchTests(unittest.TestCase):
             '--project',str(self.project),'--session','foreign'],output_writer=foreign.append)
         self.assertNotIn('TRAODOI_DESKTOP_LAUNCH_OFFER=', ''.join(foreign))
 
+    def join_text(self, agent, session):
+        output = []
+        self.assertEqual(0, core.main(['--home', str(self.paths.home), 'join', '--as', agent,
+            '--project', str(self.project), '--session', session], output_writer=output.append))
+        return ''.join(output)
+
+    def test_join_closes_with_one_due_block_for_the_offered_parent(self):
+        # 4.0.7 P1 (#286/#250): the offer printed only in the preamble was missed.
+        record = self.stage()
+        for agent in ('claude', 'codex'):
+            with self.subTest(agent=agent):
+                text = self.join_text(agent, 'old-'+agent)
+                tail = text.rstrip().splitlines()
+                due = [i for i, line in enumerate(tail) if line == 'TRAODOI_DESKTOP_LAUNCH_DUE=YES']
+                self.assertEqual(1, len(due), text[-800:])
+                block = dict(line.split('=', 1) for line in tail[due[0]:] if line.startswith('TRAODOI_'))
+                self.assertEqual(agent, block['TRAODOI_DESKTOP_LAUNCH_DUE_AGENT'])
+                self.assertEqual(datetime.fromtimestamp(record['deadline']).astimezone().isoformat(timespec='seconds'),
+                                 block['TRAODOI_DESKTOP_LAUNCH_DUE_DEADLINE'])
+                self.assertIn(block['TRAODOI_DESKTOP_LAUNCH_DUE_FIELD'],
+                              ('TRAODOI_DESKTOP_CLAIM_COMMAND', 'TRAODOI_DESKTOP_CLAIM_POWERSHELL_COMMAND'))
+                self.assertIn(block['TRAODOI_DESKTOP_LAUNCH_DUE_FIELD']+'=', text)
+                self.assertEqual(1, text.count('TRAODOI_DESKTOP_CLAIM_COMMAND='))
+                if 'USER_REPLY_DUE=' in text:
+                    self.assertGreater(text.index('TRAODOI_DESKTOP_LAUNCH_DUE=YES'), text.rindex('USER_REPLY_DUE='))
+
+    def test_no_due_block_for_a_foreign_or_expired_offer(self):
+        record = self.stage()
+        self.assertNotIn('TRAODOI_DESKTOP_LAUNCH_DUE', self.join_text('claude', 'foreign'))
+        record['deadline'] = time.time()-1
+        write_mapping_atomic(self.manager.request_file(self.project, record['request_id']), record)
+        self.assertNotIn('TRAODOI_DESKTOP_LAUNCH_DUE', self.join_text('claude', 'old-claude'))
+
+    def test_level_one_work_has_no_audit_status_line(self):
+        # 4.0.7 P3: level 1 stays the default and shows no independent-audit status.
+        self.assertNotIn('TRAODOI_AUDIT_STATUS', self.join_text('codex', 'old-codex'))
+
+    def test_no_due_block_after_the_parent_claimed(self):
+        self.stage()
+        self.claim('claude')
+        self.assertNotIn('TRAODOI_DESKTOP_LAUNCH_DUE', self.join_text('claude', 'old-claude'))
+
+    def pretool(self, session):
+        payload = dict(hook_event_name='PreToolUse', cwd=str(self.project), session_id=session,
+                       tool_name='Bash', tool_input={'command': 'echo busy'})
+        output = io.StringIO()
+        with patch.object(core.sys, 'stdin', io.StringIO(json.dumps(payload))), redirect_stdout(output):
+            self.assertEqual(0, core.cmd_hook(argparse.Namespace(timeout=60, listen=False)))
+        return output.getvalue()
+
+    def test_busy_parent_gets_one_short_reminder_before_each_tool_without_taking_the_offer(self):
+        # 4.0.7 P2: #286 had 35 PreToolUse hooks and none mentioned the pending offer.
+        record = self.stage()
+        file = self.manager.request_file(self.project, record['request_id'])
+        before = file.read_bytes()
+        context = json.loads(self.pretool('old-claude'))['hookSpecificOutput']
+        self.assertEqual('PreToolUse', context['hookEventName'])
+        text = context['additionalContext']
+        self.assertTrue(text.startswith('TRAODOI_DESKTOP_LAUNCH_DUE:'), text)
+        self.assertIn('TRAODOI_JOIN_COMMAND=', text)
+        self.assertNotIn('desktop-claim', text)
+        self.assertNotIn('TRAODOI_DESKTOP_CLAIM', text)
+        self.assertLessEqual(len(text.splitlines()), 2)
+        self.assertEqual(before, file.read_bytes(), 'a reminder never takes the Stop notification')
+        self.assertIsNotNone(self.dispatch.offer(self.project, 'claude', 'old-claude'))
+
+    def test_no_tool_reminder_for_foreign_claimed_or_expired_offers(self):
+        record = self.stage()
+        self.assertEqual('', self.pretool('foreign'))
+        self.claim('claude')
+        self.assertEqual('', self.pretool('old-claude'))
+
+    def test_no_tool_reminder_after_expiry(self):
+        record = self.stage()
+        record['deadline'] = time.time()-1
+        write_mapping_atomic(self.manager.request_file(self.project, record['request_id']), record)
+        self.assertEqual('', self.pretool('old-claude'))
+
     def test_claim_and_finish_cli_use_only_frozen_files_and_never_publish(self):
         self.stage()
         offer=self.dispatch.offer(self.project,'codex','old-codex')

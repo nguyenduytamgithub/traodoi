@@ -159,6 +159,25 @@ class GrantDesktopChoiceTests(unittest.TestCase):
         choice.value.set(AUDIT_LEVELS[3][0])
         self.assertIs(True, choice.auto_start())
 
+    def test_level_starts_and_resets_at_one_and_keeps_each_chosen_level(self):
+        # 4.0.7 (owner, 14/11): the default stays Level 1; 2, 3 and N run only when chosen.
+        import tkinter as tk
+        from traodoi_audit_ui import AuditLevelChoice, AUDIT_LEVELS
+        try:
+            root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(str(error))
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        for scope in ('discussion', 'decision'):
+            choice = AuditLevelChoice(root, scope)
+            self.assertEqual(1, choice.level())
+            for label, level in AUDIT_LEVELS[1:]:
+                choice.value.set(label)
+                self.assertEqual(level, choice.level())
+                choice.reset()
+                self.assertEqual(1, choice.level())
+
 
 import test_telegram_actions as telegram_fixtures
 

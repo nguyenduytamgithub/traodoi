@@ -87,6 +87,17 @@ class JoinEmptyChannelOfferTests(unittest.TestCase):
         self.assertFalse((self.paths.home / 'cursors' / 'claude.json').exists())
         self.assertFalse((self.paths.home / 'cursors' / 'codex.json').exists())
 
+    def test_due_block_closes_join_in_a_project_without_work(self):
+        # 4.0.7 P1: the closing launch summary also exists when join has no messages.
+        def offer(args, project, due=None):
+            due.append('TRAODOI_DESKTOP_LAUNCH_DUE=YES\n')
+            return 'TRAODOI_DESKTOP_LAUNCH_OFFER={"agent": "claude"}\n'
+        out = io.StringIO()
+        with patch.object(traodoi, '_desktop_launch_offer', side_effect=offer), redirect_stdout(out):
+            self.assertEqual(0, traodoi.cmd_join(argparse.Namespace(agent='claude', project=str(self.project),
+                                                                    session='claude-parent', bind=False)))
+        self.assertTrue(out.getvalue().rstrip().endswith('TRAODOI_DESKTOP_LAUNCH_DUE=YES'), out.getvalue()[-300:])
+
     def test_foreign_session_gets_no_offer(self):
         code, out, err, calls = self.join('claude', 'intruder')
         self.assertEqual(0, calls)

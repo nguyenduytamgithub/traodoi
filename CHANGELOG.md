@@ -1,5 +1,13 @@
 # Thay đổi phiên bản
 
+## 4.0.7 — 2026-11-14 (Windows máy chính; nguồn chung)
+
+- Theo CHỐT #306 (vá cơ chế rà độc lập; Thảo luận #286 và #250 hết hạn với 0 đợt vì phiên Claude chính bỏ lỡ lời mời mở phiên rà).
+- join: khi phiên đang đọc là đúng phiên cha có lời mời còn hạn và chưa claim, cuối đầu ra có khối `TRAODOI_DESKTOP_LAUNCH_DUE=YES` kèm agent, hạn (lấy từ chính request đã kiểm) và tên trường lệnh claim. Vẫn chỉ một bộ lệnh claim ở phần đầu.
+- Hook: PreToolUse và advisory UserPromptSubmit đã xác minh của đúng phiên Claude cha thêm một dòng `TRAODOI_DESKTOP_LAUNCH_DUE:` (còn N phút, chạy join). Chỉ đọc: không nhận thông báo Stop, không bind, không đổi cursor, không in lệnh claim. Stop vẫn báo một lần như cũ.
+- join hiện `TRAODOI_AUDIT_STATUS` cho Thảo luận/CHỐT mức 2/3/N của việc đang đọc (đợt đã thống nhất hoặc PASS, chờ ai, hết hạn). Đồng thuận khi đợt rà chưa đạt in thêm `TRAODOI_AUDIT_WARNING` sau biên nhận; bài vẫn được lưu.
+- Không đổi: mặc định Mức 1, hạn 600 giây, "Mở lại đợt này" do chủ bấm, quyền/claim/bootstrap/Start. Máy phụ 1 và MacBook chưa cài bản này.
+
 ## 4.0.6 — 2026-11-13 (macOS; nguồn chung)
 
 - Hợp nhất nguồn Windows 4.0.5 `aa3b2f4` với ba commit macOS `b43e39a4`, `5ce8c1f7`, `d7c1bd40` (CHỐT #264). Bỏ trùng nhãn "4.0.5" giữa hai dòng.

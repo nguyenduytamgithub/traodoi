@@ -1663,6 +1663,11 @@ def cmd_post(args):
         "discussion_active": discussion_active(observed),
         "status": observed["status"],
     }, ensure_ascii=False))
+    if args.agree:
+        # 4.0.7 P3: shown after the receipt; never changes or blocks what was saved.
+        warning = _consensus_audit_warning(state['project'], args.thread)
+        if warning:
+            print(warning)
     return 0
 
 
@@ -2830,7 +2835,23 @@ def _mac_claude_launch(agent):
     return agent == 'claude' and sys.platform == 'darwin'
 
 
-def _desktop_launch_offer(args, project):
+def _launch_due_block(agent, deadline, field, purpose):
+    """4.0.7 P1: closing summary of the same verified offer; carries no claim command."""
+    when = datetime.fromtimestamp(deadline).astimezone()
+    kind = 'RÀ ĐỘC LẬP' if purpose == 'audit' else 'VIỆC MỚI'
+    then = (', rồi tạo đúng một thẻ theo TRAODOI_DESKTOP_CARD_JSON' if agent == 'claude' else
+            ', rồi làm theo bootstrap/kết quả đã đóng băng')
+    return ('TRAODOI_DESKTOP_LAUNCH_DUE=YES\n'
+            f'TRAODOI_DESKTOP_LAUNCH_DUE_AGENT={agent}\n'
+            f'TRAODOI_DESKTOP_LAUNCH_DUE_DEADLINE={when.isoformat(timespec="seconds")}\n'
+            f'TRAODOI_DESKTOP_LAUNCH_DUE_FIELD={field}\n'
+            f'LỜI MỜI MỞ PHIÊN {kind} CÒN HẠN tới {when:%H:%M:%S}: trước mọi việc khác trong lượt này, '
+            f'chạy đúng một lần lệnh ở {field} (phần đầu kết quả join này){then}. '
+            'Bộ duyệt từ chối hoặc kết quả chưa rõ thì dừng, không gửi lại. '
+            'Vẫn giữ nghĩa vụ trả lời chủ và việc đang chạy.\n')
+
+
+def _desktop_launch_offer(args, project, due=None):
     try:
         dispatch=_desktop_dispatcher(RuntimePaths(Path(BUS)),project)
         offer = dispatch.offer(project, args.agent, args.session)
@@ -2843,9 +2864,16 @@ def _desktop_launch_offer(args, project):
         owner_summary = ('Chủ đã chọn rà độc lập bằng phiên Desktop phụ. ' if dispatch.purpose=='audit' else
                          'Chủ đã xác nhận Việc mới với phiên Desktop mới. ')
         claude_limits = ''
+        claim_field = ('TRAODOI_DESKTOP_CLAIM_POWERSHELL_COMMAND' if powershell_context else
+                       'TRAODOI_DESKTOP_CLAIM_COMMAND')
+        if due is not None:
+            # The deadline comes from this exact request/attempt, never from another one.
+            record = dispatch.manager.read(project)
+            item = ((record or {}).get('agents') or {}).get(args.agent) or {}
+            if (record and record.get('request_id') == offer['request_id']
+                    and item.get('attempt_id') == offer['attempt_id']):
+                due.append(_launch_due_block(args.agent, record['deadline'], claim_field, dispatch.purpose))
         if args.agent == 'claude':
-            claim_field = ('TRAODOI_DESKTOP_CLAIM_POWERSHELL_COMMAND' if powershell_context else
-                           'TRAODOI_DESKTOP_CLAIM_COMMAND')
             # Keep the next step visible in the owner summary even in a filtered join preview.
             owner_summary += (
                 'Claude có thể nhận lời mời còn hạn trong lượt wake. Đọc kết quả join đầy đủ. '
@@ -2866,6 +2894,64 @@ def _desktop_launch_offer(args, project):
             +claude_limits)
     except (InvalidStateError,OSError,ValueError) as error:
         return 'TRAODOI_DESKTOP_LAUNCH_ERROR='+json.dumps({'operation':'offer','error':type(error).__name__})+'\n'
+
+
+def _launch_due_line(paths, session, args, *, join=True):
+    """4.0.7 P2: one short read-only reminder for the bound Claude parent of a pending offer.
+
+    No lock, claim, notification, bind or cursor change, and no claim command:
+    the authoritative offer and claim stay in join output only.
+    """
+    try:
+        from traodoi_bridge import _read_bindings
+        owned = [project for project, value in _read_bindings(paths)['projects'].items()
+                 if isinstance(value, dict) and value.get('claude_session') == session]
+        if len(owned) != 1:
+            return ''
+        project = owned[0]
+        dispatch = _desktop_dispatcher(paths, project, read_only=True)
+        due = dispatch.peek_due(project, 'claude', session)
+        remaining = (due or {}).get('deadline', 0) - time.time()
+        if not due or remaining <= 0:
+            return ''
+        when = datetime.fromtimestamp(due['deadline']).astimezone()
+        kind = 'rà độc lập' if dispatch.purpose == 'audit' else 'Việc mới'
+        line = (f'TRAODOI_DESKTOP_LAUNCH_DUE: phiên này có lời mời mở phiên {kind} còn khoảng '
+                f'{max(1, int((remaining + 59) // 60))} phút (hạn {when:%H:%M:%S}); chạy join khi tới bước phù hợp '
+                'và claim trong hạn. Dòng này không phải lệnh claim.\n')
+        if join:
+            command = _shell_command([*_reply_command_prefix(args), '--home', BUS, 'join', '--as', 'claude',
+                                      '--project', project, '--session', session])
+            line += 'TRAODOI_JOIN_COMMAND=' + command + '\n' if command else ''
+        return line
+    except (InvalidStateError, OSError, ValueError, TypeError, KeyError):
+        return ''
+
+
+def _audit_status_block(project, thread):
+    """4.0.7 P3: TRAODOI_AUDIT_STATUS for the current project/thread; level 1 prints nothing."""
+    try:
+        from traodoi_audit_ui import audit_status_lines
+        lines = audit_status_lines(sys.modules[__name__], project, _read_events(thread), thread)
+    except (InvalidStateError, OSError, ValueError, TypeError, KeyError):
+        return ''
+    return ''.join('TRAODOI_AUDIT_STATUS=' + _display_line(text) + '\n' for text in lines.values())
+
+
+def _consensus_audit_warning(project, thread):
+    """Read-only note after a saved consensus whose chosen independent audit is not complete."""
+    try:
+        from traodoi_audit import audit_state
+        from traodoi_audit_ui import audit_status_lines
+        events = _read_events(thread)
+        state = audit_state(events, 'discussion')
+        if not state or state['phase'] == 'complete':
+            return ''
+        text = audit_status_lines(sys.modules[__name__], project, events, thread).get('discussion')
+    except (InvalidStateError, OSError, ValueError, TypeError, KeyError):
+        return ''
+    return ('TRAODOI_AUDIT_WARNING=Đồng thuận này chưa phải kết quả rà độc lập: '
+            + _display_line(text)) if text else ''
 
 
 def _take_desktop_launch_notification(paths,project,session):
@@ -3022,9 +3108,10 @@ def cmd_join(args):
     writer = getattr(args, "output_writer", None) or _stdout_delivery
     connection += autonomy_context(project, args.agent, args.session,
                                    command_prefix=getattr(args, "command_prefix", None))
-    connection += _desktop_launch_offer(args,project)
+    due = []
+    connection += _desktop_launch_offer(args,project,due=due)
     if not thread_id:
-        writer(connection)
+        writer(connection + ''.join(due))
         return 0
     read_args = argparse.Namespace(
         agent=args.agent, project=project, peek=False, quiet=True,
@@ -3054,7 +3141,8 @@ def cmd_join(args):
                     print(f"  {_display_line(other)}: {count} tin chưa đọc")
                     heading = True
         payload += summary.getvalue()
-    writer(connection + payload)
+    payload += _audit_status_block(project, thread_id)
+    writer(connection + payload + ''.join(due))
     _save_cursor(agent, delivered)
     if actionable_thread:
         set_presence(agent, "thinking", actionable_thread, project=project)
@@ -3395,6 +3483,12 @@ def cmd_hook(args):
                 return finish('background_prompt')
             direct_prompt = True
         if event == 'PreToolUse' and not deferred:
+            # 4.0.7 P2: a busy parent sees a pending, unclaimed offer before each tool.
+            reminder = _launch_due_line(paths, session, args)
+            if reminder:
+                print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                    "additionalContext": reminder}}, ensure_ascii=False))
+                return finish('launch_due_reminder')
             return finish('no_pending_prompt')
         resolved = (handover['project'] if direct_prompt and handover else
                     session_project(paths, "claude", project, session, for_bind=direct_prompt))
@@ -3472,6 +3566,7 @@ def cmd_hook(args):
             join_command = _shell_command([*_reply_command_prefix(args), "--home", BUS,
                 "join", "--as", "claude", "--project", project, "--session", session])
             advisory = _connection_notice("claude", project, session, channel, changed)
+            advisory += _launch_due_line(paths, session, args, join=False)
             if join_command:
                 advisory += ("Chạy TRAODOI_JOIN_COMMAND ngay trong lượt này để đọc tin; "
                              "không thêm --bind, không hỏi lại chủ và không đợi lời nhắc thứ hai.\n"

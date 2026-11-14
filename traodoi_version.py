@@ -6,9 +6,10 @@ import sys
 from traodoi_brand import DISPLAY_NAME
 
 # Windows and macOS share one release identity from the 3.2.8 union onward.
-VERSION = "4.0.6"
-RELEASE_DATE = "2026-11-13"
+VERSION = "4.0.7"
+RELEASE_DATE = "2026-11-14"
 RELEASE_NOTES = (
+    'Bản vá 4.0.7 cho máy chính Windows (CHỐT #306): khi chủ chọn rà độc lập mức 2/3/N, phiên Claude chính thấy lời mời mở phiên rà ở cuối kết quả join và một dòng nhắc trước mỗi lần dùng tool khi đang bận; join hiện trạng thái rà thật (đợt đã đạt/thống nhất, chờ ai, hết hạn). Mặc định vẫn là Mức 1. Máy phụ 1 và MacBook chưa cài bản này.',
     'Bản 4.0.6 hợp nhất nguồn Windows 4.0.5 (đếm đợt PASS cho Rà CHỐT 2/3, nhận thẻ Claude Desktop 5) với tự động hóa macOS (thẻ native, Tự Start bằng Trợ năng, worker sau resume). Đợt này chỉ cài cho MacBook; máy Windows giữ 4.0.5.',
     'Bản vá 4.0.5 cho Windows (máy chính, máy phụ 1); gói macOS chờ CHỐT riêng.',
     'Rà CHỐT mức 2/3 mới: mỗi đợt kéo dài qua các vòng sửa tới khi PASS; chỉ đợt kết thúc bằng PASS được đếm, đủ K đợt là xong, không còn hết đợt vì bị yêu cầu sửa. Mức N và CHỐT cũ giữ luật cũ.',

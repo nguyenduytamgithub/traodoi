@@ -171,6 +171,46 @@ class AuditDispatchTests(unittest.TestCase):
             record['agents']['claude']['attempt_id'],'primary-claude')
         self.assertEqual(self.before,(self.paths.app_file(self.project).read_bytes(),self.paths.bindings_file.read_bytes()))
 
+    def join_text(self,agent='claude'):
+        output=[]
+        self.assertEqual(0,core.main(['--home',str(self.home),'join','--as',agent,'--project',str(self.project),
+            '--session','primary-'+agent],output_writer=output.append))
+        return ''.join(output)
+
+    def status_lines(self,text):
+        return [line.split('=',1)[1] for line in text.splitlines() if line.startswith('TRAODOI_AUDIT_STATUS=')]
+
+    def test_join_shows_current_audit_status_then_expiry(self):
+        # 4.0.7 P3: every reader sees the real audit state, not only the GUI.
+        record=self.stage()
+        lines=self.status_lines(self.join_text())
+        self.assertEqual(1,len(lines),lines)
+        self.assertIn('Rà CHỐT · mức N',lines[0])
+        self.assertIn('đạt liên tiếp 0/2',lines[0])
+        self.assertIn('Chờ phiên chính nhận yêu cầu mở phiên',lines[0])
+        record['deadline']=record['created_at']+0.001
+        bridge.write_mapping_atomic(self.dispatch.manager.request_file(self.project,record['request_id']),record)
+        lines=self.status_lines(self.join_text())
+        self.assertEqual(1,len(lines),lines)
+        self.assertIn('Hết hạn chuẩn bị; chưa rà',lines[0])
+        self.assertEqual(0,audit_state(self.events(),'review')['audit_round'])
+
+    def test_consensus_before_any_audit_round_warns_after_the_saved_receipt(self):
+        # 4.0.7 P3: #286 consensus looked final while its level-2 audit had 0 rounds.
+        req=self.owner.prepare(str(self.project),'test','discussion',body='Rà phạm vi vá',audit_level=2)
+        self.assertEqual('saved',self.owner.execute(req,confirmation=req['confirmation'])['status'])
+        through=len(core.fold(self.events())['messages'])
+        text=('[ĐỒNG THUẬN]\nCHỐT: Giữ phạm vi.\nBẰNG CHỨNG: Đã đọc mã.\nĐÃ LOẠI: Không.\n'
+              'CHƯA CHẮC: Không.\nCHỦ DỰ ÁN CẦN LÀM: Duyệt.\n')
+        output=self.cli(['post','test','--from','codex','--reply-through',str(through),'--agree',
+            '--session','primary-codex','--text',text])
+        self.assertIn('TRAODOI_POST_SAVED',output)
+        warning=[line for line in output.splitlines() if line.startswith('TRAODOI_AUDIT_WARNING=')]
+        self.assertEqual(1,len(warning),output)
+        self.assertIn('mức 2',warning[0])
+        self.assertIn('0/2',warning[0])
+        self.assertLess(output.index('TRAODOI_POST_SAVED'),output.index('TRAODOI_AUDIT_WARNING='))
+
     def test_core_parent_offer_and_claim_route_typed_audit_without_publishing(self):
         record=self.stage()
         args=argparse.Namespace(agent='claude',session='primary-claude',project=str(self.project))

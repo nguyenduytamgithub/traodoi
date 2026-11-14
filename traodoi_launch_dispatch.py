@@ -173,6 +173,18 @@ class LaunchDispatcher:
         """Inspect pending scope without the project lock or attachment checks."""
         return self._offer(project, agent, parent_session, check_owner=False)
 
+    def peek_due(self, project, agent, parent_session):
+        """4.0.7 P2: the same read-only offer plus its own request deadline; never claims or notifies."""
+        offer = self._offer(project, agent, parent_session, check_owner=False)
+        if not offer:
+            return None
+        record = self.manager._read(project)
+        item = ((record or {}).get('agents') or {}).get(agent) or {}
+        if (not record or record.get('request_id') != offer['request_id']
+                or item.get('attempt_id') != offer['attempt_id']):
+            return None
+        return dict(offer, deadline=record['deadline'])
+
     def claude_child_wait(self, project, session, *, token=None):
         """Read-only permission to retain Stop's listener, never to bind or act.
 

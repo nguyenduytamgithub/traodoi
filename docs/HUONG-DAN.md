@@ -167,6 +167,15 @@ Phát triển và phát hành bởi NDT. Facebook: nguyenduytam3397.
 hay thay đổi hạn mức của các dịch vụ đó. Các thư viện đi kèm giữ thông tin
 giấy phép riêng trong THIRD-PARTY-NOTICES.txt của bộ cài.
 
+## Rà độc lập (mức 2, 3, N)
+
+Mặc định là Mức 1 (không mở phiên rà riêng). Khi bạn chọn mức 2, 3 hoặc N, app mở
+phiên rà mới cho từng đợt. Phiên Claude chính phải nhận lời mời trong 10 phút; từ
+4.0.7 lời mời có ở cuối kết quả join và được nhắc ngắn cả khi phiên đang bận. Join
+cũng hiện trạng thái rà thật (đợt đã thống nhất hoặc PASS, chờ ai, hết hạn). Đồng
+thuận giữa hai phiên chính chưa phải kết quả rà. Lời mời hết hạn thì bấm "Mở lại
+đợt này" để mở lại đúng đợt bằng phiên mới.
+
 ## Tùy chỉnh hậu tố
 
 Thảo luận và Chốt có ô tick “Thêm yêu cầu” và nút “Sửa…” riêng.
