@@ -735,6 +735,21 @@ class HelperScriptTests(unittest.TestCase):
                               badlevel=False), answer, done.stdout + done.stderr)
 
     @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell')
+    def test_a_short_or_missing_session_buffer_reads_as_unknown(self):
+        # Codex 01:44: Session() reads up to offset 16; a buffer shorter than 20 bytes must read as unknown.
+        answer, done = self.lock_run(
+            "$p=[Runtime.InteropServices.Marshal]::AllocHGlobal(24)\n"
+            "foreach($o in 0,4,8,12,16,20){ [Runtime.InteropServices.Marshal]::WriteInt32($p,$o,0) }\n"
+            "[Runtime.InteropServices.Marshal]::WriteInt32($p,0,1); [Runtime.InteropServices.Marshal]::WriteInt32($p,8,1)\n"
+            "[Runtime.InteropServices.Marshal]::WriteInt32($p,16,1)\n"
+            "$r=@{full=([TDA]::Read($p,24) -join ',');exact=([TDA]::Read($p,20) -join ',');short=([TDA]::Read($p,16) -join ',');"
+            "none=([TDA]::Read([IntPtr]::Zero,24) -join ',')}\n"
+            "[Runtime.InteropServices.Marshal]::FreeHGlobal($p)\n"
+            "[Console]::Out.Write(($r|ConvertTo-Json -Compress))\n")
+        self.assertEqual(dict(full='1,1,0,1', exact='1,1,0,1', short='-1,-1,-1,-1', none='-1,-1,-1,-1'), answer,
+                         done.stdout + done.stderr)
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell')
     def test_the_session_state_is_read_for_this_very_session(self):
         # The first probe read the WTSINFOEXW union at offset 4 and got session 0; the union is 8-byte aligned.
         answer, done = self.lock_run(

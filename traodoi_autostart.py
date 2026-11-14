@@ -169,8 +169,11 @@ public static class TDA {
   // whose flags say UNLOCK (1); LOCK (0), UNKNOWN (-1), any other state or a failed read is not free.
   [DllImport("wtsapi32.dll")] static extern bool WTSQuerySessionInformationW(IntPtr s, int id, int c, out IntPtr b, out int n);
   [DllImport("wtsapi32.dll")] static extern void WTSFreeMemory(IntPtr p);
-  public static int[] Session(){ IntPtr b; int n; if(!WTSQuerySessionInformationW(IntPtr.Zero,-1,25,out b,out n) || b==IntPtr.Zero) return new int[]{-1,-1,-1,-1};
-    try{ return new int[]{Marshal.ReadInt32(b,0),Marshal.ReadInt32(b,8),Marshal.ReadInt32(b,12),Marshal.ReadInt32(b,16)}; }finally{ WTSFreeMemory(b); } }
+  // {Level, SessionId, SessionState, SessionFlags}; a missing or short buffer (< 20 bytes, Codex 01:44) is unknown.
+  public static int[] Read(IntPtr b, int n){ if(b==IntPtr.Zero || n<20) return new int[]{-1,-1,-1,-1};
+    return new int[]{Marshal.ReadInt32(b,0),Marshal.ReadInt32(b,8),Marshal.ReadInt32(b,12),Marshal.ReadInt32(b,16)}; }
+  public static int[] Session(){ IntPtr b; int n; if(!WTSQuerySessionInformationW(IntPtr.Zero,-1,25,out b,out n)) return new int[]{-1,-1,-1,-1};
+    try{ return Read(b,n); }finally{ if(b!=IntPtr.Zero) WTSFreeMemory(b); } }
   public static bool Free(int level, int state, int flags){ return level==1 && state==0 && flags==1; }
   public static bool Desktop(){ IntPtr h=OpenInputDesktop(0,false,0x0100); if(h==IntPtr.Zero) return false; CloseDesktop(h); int[] s=Session(); return Free(s[0],s[2],s[3]); }
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
