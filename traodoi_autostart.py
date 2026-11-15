@@ -249,8 +249,8 @@ function Ctl($label){
   if(-not [TDA]::Alive()){ return "controller_gone:$label" }
   return $null }
 function Fence($label){
-  # Frozen request fences right before navigation and the intent/Invoke: controller, deadline, READY, binding.
-  $c=Ctl $label; if($c){ return $c }
+  # Frozen request fences right before navigation and the intent/Invoke: deadline, READY, binding, and last
+  # of all the controller, so nothing that can take time sits between that check and the action.
   if($null -ne $P.deadline -and ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()/1000.0) -ge [double]$P.deadline){ return "fence_deadline:$label" }
   if($P.ready_file -and (Test-Path -LiteralPath $P.ready_file)){ return "fence_ready:$label" }
   if($P.app_file){
@@ -260,7 +260,7 @@ function Fence($label){
     foreach($k in $P.app_expected.PSObject.Properties){
       $v=$a.($k.Name); if($null -eq $v -and $k.Name -eq 'binding_revision'){ $v=0 }
       if([string]$v -cne [string]$k.Value){ return "fence_binding:$label" } } }
-  return $null }
+  return (Ctl $label) }
 function Tops(){ [TDA]::Tops([int]$claudePid) }
 function Blocked($all){
   # CHỐT #327 path B ("không có modal hay Trust", Codex 20:09): a dialog in Claude's window, a security or
@@ -330,7 +330,7 @@ function Finish($st,$why){
   if($out.group_expanded -and $null -eq $out.group_restored){
     $g=GroupButtons (All $root) $P.parent_group
     # CHỐT #360 (2): the pattern is read first; after the checks only the prepared action runs.
-    if($g.Count -eq 1 -and -not (Collapsed $g[0])){ $ec=$g[0].GetCurrentPattern($EC); Mine 'restore_group'; Guard 'restore_group'; $ec.Collapse(); $out.group_restored=$true } else { $out.group_restored=$false } }
+    if($g.Count -eq 1 -and -not (Collapsed $g[0])){ $ec=$g[0].GetCurrentPattern($EC); Mine 'restore_group'; Guard 'restore_group'; Last 'restore_group'; $ec.Collapse(); $out.group_restored=$true } else { $out.group_restored=$false } }
   Done $st $why }
 function Opener($e){
   # CHỐT #327 (Codex 20:09): the pattern is chosen while reading, before the checks; an Invoke that fails is
@@ -425,6 +425,11 @@ function Mine($label){
     $out.restore_skipped='changed:foreground'; Done $script:endStatus $script:endReason }
   if($null -ne $script:leftFocus -and (Focused) -ne $script:leftFocus){
     $out.restore_skipped='changed:focus'; Done $script:endStatus $script:endReason } }
+function Last($label){
+  # CHỐT #360 (1), Codex 15/11 14:01: Mine reads the UI after its own controller check, and those reads can take
+  # time. This is the very last check of a restore step, after every UI read and the guard: the controller must
+  # still live. Only the prepared action follows it.
+  $c=Ctl $label; if($c){ $out.restore_skipped=$c; Done $script:endStatus $script:endReason } }
 try{
   $procs=@(Get-Process -Name claude -ErrorAction SilentlyContinue|Where-Object {$_.MainWindowHandle -ne 0})
   # CHỐT #360 (1): pin the controller before any UI read or action; without a proven live controller nothing is done.
@@ -552,16 +557,16 @@ try{
     if(-not ((Views $all) -contains $P.parent_title)){ $out.restore_skipped='changed:view'; Done $status $reason }
     $back=Entry $all $views0[0]
     $o=$(if($back.Count -eq 1){ Opener $back[0] }else{ $null })
-    if($o){ Mine 'restore_view'; Guard 'restore_view'; Open $o; Start-Sleep -Milliseconds 1200; $all=All $root; Left }
+    if($o){ Mine 'restore_view'; Guard 'restore_view'; Last 'restore_view'; Open $o; Start-Sleep -Milliseconds 1200; $all=All $root; Left }
     $out.view_restored=((Views $all) -contains $views0[0]); $out.draft_kept=($null -ne $draft0 -and (Draft $all) -eq $draft0) }
   if($out.group_expanded){
     $g=GroupButtons (All $root) $P.parent_group
-    if($g.Count -eq 1 -and -not (Collapsed $g[0])){ $ec=$g[0].GetCurrentPattern($EC); Mine 'restore_group'; Guard 'restore_group'; $ec.Collapse(); $out.group_restored=$true; Left } else { $out.group_restored=$false } }
+    if($g.Count -eq 1 -and -not (Collapsed $g[0])){ $ec=$g[0].GetCurrentPattern($EC); Mine 'restore_group'; Guard 'restore_group'; Last 'restore_group'; $ec.Collapse(); $out.group_restored=$true; Left } else { $out.group_restored=$false } }
   $all=All $root
   $again=@($all|Where-Object { (Rid $_) -eq $frid })
-  if($again.Count -eq 1){ Mine 'restore_focus'; Guard 'restore_focus'; try{ $again[0].SetFocus(); $out.focus_restored=$true }catch{ $out.focus_restored=$false }; Left } else { $out.focus_restored=$false }
+  if($again.Count -eq 1){ Mine 'restore_focus'; Guard 'restore_focus'; Last 'restore_focus'; try{ $again[0].SetFocus(); $out.focus_restored=$true }catch{ $out.focus_restored=$false }; Left } else { $out.focus_restored=$false }
   if([TDA]::GetForegroundWindow() -ne $fg0){
-    Mine 'restore_foreground'; Guard 'restore_foreground'
+    Mine 'restore_foreground'; Guard 'restore_foreground'; Last 'restore_foreground'
     $out.foreground_restored=[TDA]::SetForegroundWindow($fg0) } else { $out.foreground_restored=$true }
   Done $status $reason
 }catch{ Done ($(if($out.intent){'invoke_error'}else{'error'})) ($_.Exception.GetType().Name) }
@@ -579,11 +584,14 @@ def compact_script(script):
     The command line limit is 32767 characters; the reviewed script keeps its comments in the
     source. Nothing else changes: here-string bodies (C#) carry no '#' lines, and the closing
     '@ of a here-string must start a line anyway.
+    CHỐT #360: an environment variable has the same 32767-character limit and the body travels
+    there as base64, so full-line '//' comments of the C# block are dropped too (no PowerShell
+    line starts with '//').
     """
     lines = []
     for line in script.splitlines():
         text = line.lstrip(' ')
-        if not text or text.startswith('#'):
+        if not text or text.startswith('#') or text.startswith('//'):
             continue
         lines.append(text)
     return '\n'.join(lines) + '\n'

@@ -464,8 +464,11 @@ class HelperScriptTests(unittest.TestCase):
                                   capture_output=True, text=True, timeout=60)
         self.assertEqual('0', done.stdout.strip(), done.stdout + done.stderr)
 
-    def restore_run(self, navigated, returns=True, shown='parent', focused='rid-left', left_fg=2):
-        """Run the real Guard and restore block with harmless stubs (no Win32/UIA)."""
+    def restore_run(self, navigated, returns=True, shown='parent', focused='rid-left', left_fg=2, gone=''):
+        """Run the real Guard and restore block with harmless stubs (no Win32/UIA).
+
+        CHỐT #360: gone='before' = the controller exited before the restore; 'all:N' = it exits inside the
+        N-th full UI read (All); 'focused' = it exits inside Mine's focus read."""
         import subprocess
         import tempfile
         script = helper_script({})
@@ -480,15 +483,19 @@ class HelperScriptTests(unittest.TestCase):
             " public static IntPtr GetForegroundWindow(){ return new IntPtr(2); }\n"
             " public static bool SetForegroundWindow(IntPtr h){ return true; }\n}\n'@\n"
             "$out=[ordered]@{navigated=$" + ('true' if navigated else 'false') + ";intent=$false}\n"
-            "$script:last=$null; $global:calls=@(); $script:acted=1; $global:opened=$false\n"
+            "$script:last=$null; $global:calls=@(); $script:acted=1; $global:opened=$false; $global:alls=0\n"
+            + ("[TDA]::Gone=$true\n" if gone == 'before' else "") +
             "$script:leftFocus='rid-left'; $script:leftFg=[IntPtr]::new(" + str(left_fg) + "); $global:focused='" + focused + "'\n"
             "function Done($s,$r){ [Console]::Out.Write((@{status=$s;reason=$r;calls=@($global:calls);skipped=$out.restore_skipped}|ConvertTo-Json -Compress)); exit 0 }\n"
             + guard +
             "$el=[pscustomobject]@{Name='el'}\n"
             "$el|Add-Member -MemberType ScriptMethod -Name SetFocus -Value { $global:calls+='SetFocus' }\n"
             + ("function All($r){ [TDA]::IdleValue=0; return @($el) }  # the owner returns during the read\n"
-               if returns else "function All($r){ return @($el) }\n") +
-            "function Rid($e){ 'rid' }\nfunction Entry($all,$title){ ,@($el) }\nfunction Focused(){ $global:focused }\nfunction Left(){ }\n"
+               if returns else ("function All($r){ $global:alls++; if($global:alls -eq " + gone[4:] + "){ [TDA]::Gone=$true }; return @($el) }\n"
+                                if gone.startswith('all:') else "function All($r){ return @($el) }\n")) +
+            "function Rid($e){ 'rid' }\nfunction Entry($all,$title){ ,@($el) }\n"
+            + ("function Focused(){ [TDA]::Gone=$true; $global:focused }\n" if gone == 'focused' else "function Focused(){ $global:focused }\n") +
+            "function Left(){ }\n"
             "function Blocked($all){ $null }\n"
             + script[script.index('function Mine('):script.index('try{\n  $procs')] +
             "function Opener($e){ ,@('invoke',$e) }\nfunction Open($o){ $global:calls+='Open'; $global:opened=$true }\n"
@@ -525,6 +532,19 @@ class HelperScriptTests(unittest.TestCase):
                 self.assertEqual('invoked', answer.get('status'), done.stdout + done.stderr)
                 self.assertEqual(calls, answer['calls'])
                 self.assertEqual('changed:' + case, answer['skipped'])
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell')
+    def test_a_controller_that_exits_before_or_inside_the_last_restore_reads_stops_the_restore(self):
+        # CHỐT #360 (1), Codex early review 15/11 14:01: Mine checked the controller first and then read the UI
+        # (All, Focused); a controller that exited inside those reads was not seen and focus was still given back.
+        for navigated in (False, True):
+            step = 'restore_view' if navigated else 'restore_focus'
+            for gone in ('before', 'all:2', 'focused'):
+                with self.subTest(navigated=navigated, gone=gone):
+                    answer, done = self.restore_run(navigated, returns=False, gone=gone)
+                    self.assertEqual('invoked', answer.get('status'), done.stdout + done.stderr)
+                    self.assertEqual([], answer['calls'], 'acted after the controller had exited')
+                    self.assertEqual('controller_gone:' + step, answer['skipped'])
 
     @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell')
     def test_owner_still_away_gets_the_view_and_focus_back(self):

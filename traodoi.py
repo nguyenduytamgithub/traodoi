@@ -2619,11 +2619,12 @@ def _rendered_length(message):
 def _history_window(state, agent, seen, budget):
     """CHỐT #360 (3): which messages the automatic history of a session or binding change shows.
 
-    Every unread message stays. The owner's active Discussion request and the latest owner decision stay
-    too: they are the current work, outside the budget. Of the other, already read messages only the newest
-    whole ones that fit the budget stay, and the rest is counted. Nothing is cut inside a message. Authority
-    is unchanged: the renderer prints grants only for unread messages, and the task and review branches
-    still add their own required context for whatever is not printed here.
+    Every unread message stays. The current work stays too, outside the budget: the owner's active Discussion
+    request, the latest owner decision, and every message this agent still owes a reply to (an owner Chat or a
+    peer message that an earlier session read but did not answer; Codex early review 15/11 14:01). Of the other,
+    already read messages only the newest whole ones that fit the budget stay, and the rest is counted. Nothing
+    is cut inside a message. Authority is unchanged: the renderer prints grants only for unread messages, and
+    the task and review branches still add their own required context for whatever is not printed here.
     """
     messages = list(enumerate(state["messages"], start=1))
     unread = {index for index, message in messages if index > seen and message.get("from") != agent}
@@ -2631,6 +2632,11 @@ def _history_window(state, agent, seen, budget):
     decisions = [index for index, message in messages
                  if message.get("kind") == "decision" and message.get("from") == "user"]
     required.update(decisions[-1:])
+    reply = reply_status(state, agent)
+    owed = reply["reply_through_required"]
+    if owed and (reply["user_reply_due"] or reply["debate_reply_allowed"]):
+        debt = _reply_debt_messages(state, agent, owed, "user" if reply["user_reply_due"] else "debate")
+        required.update(index for index, message in messages if any(message is item for item in debt))
     required -= unread
     sizes = {index: _rendered_length(message) for index, message in messages}
     kept, used = set(), 0
@@ -2704,7 +2710,8 @@ def _render_read(args):
                 print(f"LỊCH SỬ TỰ ĐỘNG ĐÃ LƯỢC {history['history_trimmed']} tin cũ đã đọc. Còn in: "
                       f"{history['history_kept']} tin đã đọc gần nhất (trong {args.history_budget} ký tự), "
                       f"{history['unread_messages']} tin chưa đọc và {history['required_messages']} tin ngữ cảnh "
-                      "bắt buộc (yêu cầu Thảo luận đang mở, CHỐT mới nhất). Tin in ra là nguyên tin, không cắt giữa. "
+                      "bắt buộc (yêu cầu Thảo luận đang mở, CHỐT mới nhất, tin còn nợ trả lời). Tin in ra là nguyên tin, "
+                      "không cắt giữa. "
                       f"Xem toàn bộ việc này: lệnh show {_display_line(thread_id)}.")
             active_discussion = discussion_request(state)
             for index, msg in fresh:

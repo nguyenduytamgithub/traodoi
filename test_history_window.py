@@ -29,12 +29,13 @@ class HistoryWindowTests(unittest.TestCase):
     def owner(self, text, *, discussion=False):
         self.run_cli('post', 'first', '--from', 'user', '--text', text, *(['--discussion'] if discussion else []))
 
-    def agent_history(self, count, size=500, sender='claude', mark='OLD'):
+    def agent_history(self, count, size=500, sender='claude', mark='OLD', answered=False):
         """Append ordinary agent messages straight to the thread (posting needs live reply grants)."""
         path = traodoi._thread_path('first')
         start = len(self.messages())
         for number in range(start + 1, start + count + 1):
             traodoi._append(path, dict(kind='message', at=traodoi._now(), round=number, agree=False,
+                **({'reply_through': number - 1} if answered else {}),  # a real reply records what it answered
                 **{'from': sender}, text=f'{mark}_{number:04d}_BEGIN ' + 'x' * size + f' {mark}_{number:04d}_END'))
         traodoi._EVENTS_CACHE.clear()
 
@@ -76,12 +77,16 @@ class HistoryWindowTests(unittest.TestCase):
         sizes = [traodoi._rendered_length(message) for message in self.messages()]
         self.assertLessEqual(sum(sizes[index - 1] for index in kept), BUDGET)
         self.assertGreater(sum(sizes[index - 1] for index in kept) + sizes[kept[0] - 2], BUDGET, 'room was left unused')
-        self.assertNotIn('Hello from app', text)     # the first message of the thread is ordinary history too
-        trimmed = 400 - len(kept)
+        # The owner's first Chat was read by an earlier session but never answered by this agent: it is owed
+        # a reply, so it stays (once) although it lies far outside the window.
+        self.assertEqual(1, text.count('Hello from app'))
+        self.assertIn('USER_REPLY_DUE=YES', text)
+        trimmed = 399 - len(kept)
         self.assertIn(f'LỊCH SỬ TỰ ĐỘNG ĐÃ LƯỢC {trimmed} tin cũ đã đọc', text)
         self.assertIn('lệnh show first', text)
         row = self.diagnostics('join_context')[-1]
-        self.assertEqual((len(kept), trimmed, 5), (row['history_kept'], row['history_trimmed'], row['unread_messages']))
+        self.assertEqual((len(kept), trimmed, 5, 1), (row['history_kept'], row['history_trimmed'], row['unread_messages'],
+                                                     row['required_messages']))
         self.assertLessEqual(row['history_chars'], BUDGET)
         self.assertGreaterEqual(row['context_length'], len(text))
         self.assertEqual(405, traodoi._load_cursor('codex')['first'])  # delivered, so consumed
@@ -97,7 +102,7 @@ class HistoryWindowTests(unittest.TestCase):
         text = self.join()
         self.assertEqual([], self.shown(text))
         self.assertNotIn('x' * 1000, text)
-        self.assertIn('LỊCH SỬ TỰ ĐỘNG ĐÃ LƯỢC 5 tin cũ đã đọc', text)
+        self.assertIn('LỊCH SỬ TỰ ĐỘNG ĐÃ LƯỢC 4 tin cũ đã đọc', text)   # the owner's unanswered Chat is not ordinary history
         self.assertEqual(0, self.diagnostics('join_context')[-1]['history_kept'])
 
     def test_large_unread_messages_are_delivered_in_full_outside_the_budget(self):
@@ -149,6 +154,40 @@ class HistoryWindowTests(unittest.TestCase):
         # Read before: context only, no new assignment (the banner only names the key as "thread:index").
         self.assertNotRegex(text, r'(?m)^TRAODOI_DISCUSSION=first:')
         self.assertIn('LỊCH SỬ TỰ ĐỘNG ĐÃ LƯỢC', text)
+
+    def owed_owner_chat(self, agent):
+        """Codex early review 15/11 14:01: the owner asks in Chat, the peer answers with a 70 000-character message,
+        an earlier session of this agent read both but never answered, then a new session connects."""
+        self.new_work()
+        self.agent_history(20, sender=agent, mark='MINE', answered=True)   # this agent answered the earlier messages
+        self.owner('CURRENT_OWNER_QUESTION ' + 'q' * 500)
+        self.agent_history(1, size=70000, sender='claude' if agent == 'codex' else 'codex', mark='PEER')
+        self.read_all(agent)
+
+    def test_an_owner_chat_still_owed_a_reply_stays_although_a_huge_read_message_follows_it(self):
+        self.owed_owner_chat('codex')
+        text = self.join()
+        self.assertEqual(1, text.count('CURRENT_OWNER_QUESTION'))
+        self.assertIn('USER_REPLY_DUE=YES', text)
+        self.assertNotIn('PEER_0023_BEGIN', text)                # the 70 000-character read message is trimmed whole
+        self.assertNotIn('Hello from app', text)                 # answered long ago: ordinary history, outside the window
+        row = self.diagnostics('join_context')[-1]
+        self.assertEqual((0, 1), (row['unread_messages'], row['required_messages']))
+        self.assertEqual(1, self.show_text().count('CURRENT_OWNER_QUESTION'))
+
+    def show_text(self):
+        return '\n'.join(self.show())
+
+    def test_the_hook_preview_keeps_the_owed_owner_chat_too(self):
+        self.owed_owner_chat('claude')
+        before = dict(traodoi._load_cursor('claude'))
+        code, out, _ = self.hook('UserPromptSubmit', prompt='kết nối phiên đi')
+        context = json.loads(out)['hookSpecificOutput']['additionalContext']
+        self.assertEqual(1, context.count('CURRENT_OWNER_QUESTION'))
+        self.assertIn('USER_REPLY_DUE=YES', context)
+        self.assertNotRegex(context, '(?m)^TRAODOI_POST_COMMAND=')   # a preview carries no write command
+        self.assertEqual(before, traodoi._load_cursor('claude'))
+        self.assertEqual(1, self.diagnostics('prompt_context')[-1]['required_messages'])
 
     def test_hook_preview_is_bounded_keeps_the_join_command_and_consumes_nothing(self):
         self.new_work()
