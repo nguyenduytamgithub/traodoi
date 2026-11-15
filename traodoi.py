@@ -2604,6 +2604,51 @@ def _iterative_task_output(args, thread_id, state, task, cursor, printed_message
                 artifact_snapshot=snapshot, check_only=True))
 
 
+# CHỐT #360 (3): rendered Unicode characters of ordinary, already read history that the automatic history
+# of a session or binding change may show.
+HISTORY_BUDGET = 60000
+
+
+def _rendered_length(message):
+    out = io.StringIO()
+    with redirect_stdout(out):
+        _print_message(message)
+    return len(out.getvalue())
+
+
+def _history_window(state, agent, seen, budget):
+    """CHỐT #360 (3): which messages the automatic history of a session or binding change shows.
+
+    Every unread message stays. The owner's active Discussion request and the latest owner decision stay
+    too: they are the current work, outside the budget. Of the other, already read messages only the newest
+    whole ones that fit the budget stay, and the rest is counted. Nothing is cut inside a message. Authority
+    is unchanged: the renderer prints grants only for unread messages, and the task and review branches
+    still add their own required context for whatever is not printed here.
+    """
+    messages = list(enumerate(state["messages"], start=1))
+    unread = {index for index, message in messages if index > seen and message.get("from") != agent}
+    required = {index for index in (discussion_request(state),) if index}
+    decisions = [index for index, message in messages
+                 if message.get("kind") == "decision" and message.get("from") == "user"]
+    required.update(decisions[-1:])
+    required -= unread
+    sizes = {index: _rendered_length(message) for index, message in messages}
+    kept, used = set(), 0
+    for index, _ in reversed(messages):
+        if index in unread or index in required:
+            continue
+        if used + sizes[index] > budget:
+            break
+        kept.add(index)
+        used += sizes[index]
+    ordinary = len(messages) - len(unread) - len(required)
+    stats = dict(history_kept=len(kept), history_trimmed=ordinary - len(kept), history_chars=used,
+                 unread_messages=len(unread), unread_chars=sum(sizes[index] for index in unread),
+                 required_messages=len(required), required_chars=sum(sizes[index] for index in required))
+    shown = unread | required | kept
+    return [(index, message) for index, message in messages if index in shown], stats
+
+
 def _render_read(args):
     """Render unread content without committing its cursor."""
     agent = args.agent
@@ -2624,6 +2669,11 @@ def _render_read(args):
             fresh = [(i, m) for i, m in enumerate(state["messages"], start=1)
                      if getattr(args, "full", False)
                      or (i > seen and m.get("from") != agent)]
+            history = None
+            if getattr(args, "full", False) and getattr(args, "history_budget", None) is not None:
+                # Only the automatic history of join/hook passes a budget; an explicit full read does not.
+                fresh, history = _history_window(state, agent, seen, args.history_budget)
+                args.history_stats = history
             reply = reply_status(state, agent)
             pending = review_pending(state["events"], agent)
             task = iterative_pending(state["events"], agent)
@@ -2650,6 +2700,12 @@ def _render_read(args):
             progress = round_limit_label(state)
             print(f"  {progress} | nguoi chot: {_display_line(state['decider'])}")
             print("=" * 72)
+            if history and history["history_trimmed"]:
+                print(f"LỊCH SỬ TỰ ĐỘNG ĐÃ LƯỢC {history['history_trimmed']} tin cũ đã đọc. Còn in: "
+                      f"{history['history_kept']} tin đã đọc gần nhất (trong {args.history_budget} ký tự), "
+                      f"{history['unread_messages']} tin chưa đọc và {history['required_messages']} tin ngữ cảnh "
+                      "bắt buộc (yêu cầu Thảo luận đang mở, CHỐT mới nhất). Tin in ra là nguyên tin, không cắt giữa. "
+                      f"Xem toàn bộ việc này: lệnh show {_display_line(thread_id)}.")
             active_discussion = discussion_request(state)
             for index, msg in fresh:
                 if (not args.peek and not getattr(args, "advisory", False)
@@ -3143,7 +3199,7 @@ def cmd_join(args):
         return 0
     read_args = argparse.Namespace(
         agent=args.agent, project=project, peek=False, quiet=True,
-        thread=thread_id, full=binding_changed,
+        thread=thread_id, full=binding_changed, history_budget=HISTORY_BUDGET,
         session=args.session,
         command_prefix=getattr(args, "command_prefix", None),
     )
@@ -3170,7 +3226,12 @@ def cmd_join(args):
                     heading = True
         payload += summary.getvalue()
     payload += _audit_status_block(project, thread_id)
-    writer(connection + payload + _launch_due_tail(args, project, due))
+    output = connection + payload + _launch_due_tail(args, project, due)
+    if binding_changed:
+        # CHỐT #360 (3): numbers only, to measure the automatic history after a session or binding change.
+        _hook_log(BUS, "join_context", project=project, session=args.session, agent=args.agent,
+                  context_length=len(output), **getattr(read_args, "history_stats", {}))
+    writer(output)
     _save_cursor(agent, delivered)
     if actionable_thread:
         set_presence(agent, "thinking", actionable_thread, project=project)
@@ -3587,7 +3648,7 @@ def cmd_hook(args):
                 return finish('prompt_deferred_wake', 2)
             read_args = argparse.Namespace(
                 agent="claude", project=project, peek=True, quiet=True,
-                thread=channel, full=changed, advisory=True,
+                thread=channel, full=changed, advisory=True, history_budget=HISTORY_BUDGET,
                 command_prefix=getattr(args, "command_prefix", None),
             )
             context = _render_read(read_args)[0] if channel else ""
@@ -3606,6 +3667,9 @@ def cmd_hook(args):
                     "lệnh join được cấu hình để nhận metadata có thẩm quyền.\n\n"
                     + context
                 )
+            # CHỐT #360 (3): numbers only, to measure the automatic history after a session or binding change.
+            trace("prompt_context", changed=changed, context_length=len(advisory),
+                  **getattr(read_args, "history_stats", {}))
             print(json.dumps({
                 "hookSpecificOutput": {
                     "hookEventName": event,
