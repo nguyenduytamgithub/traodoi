@@ -517,7 +517,7 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sl
                 return view
             sleep(0.1)
 
-    def press_row(prior, target, title, label):
+    def press_row(prior, target, title, label, previous_ref=None):
         """One prepared navigation press, valid only while the exact prior view/unique row survives."""
         restoring = label.startswith('restore')
 
@@ -532,7 +532,7 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sl
             return node
 
         guard(label)
-        node = row(snapshot())
+        node = row(snapshot(), previous_ref)
         if node is None:
             return
         mine(label)
@@ -549,6 +549,7 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sl
         if again is not None:
             go()
             leave()
+            return node['ref']
 
     def show_parent(view):
         nonlocal expanded_group
@@ -571,11 +572,12 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sl
         if parent is None:
             raise _Abort('manual', 'parent_row_ambiguous')
         prior = view[1]
-        act('open_parent', lambda seen: _row(seen[0], params['parent_title']),
+        pressed = act('open_parent', lambda seen: _row(seen[0], params['parent_title']),
             lambda: out.update(navigated=True))
+        parent_ref = _row(pressed[0], params['parent_title'])['ref']
         view = wait_view(prior, params['parent_local_id'], 'open_parent')
         if view[1] != params['parent_local_id']:
-            press_row(prior, params['parent_local_id'], params['parent_title'], 'open_parent')
+            press_row(prior, params['parent_local_id'], params['parent_title'], 'open_parent', parent_ref)
             view = wait_view(prior, params['parent_local_id'], 'open_parent')
         if view[1] != params['parent_local_id']:
             raise _Abort('manual', 'parent_not_shown')
@@ -593,10 +595,10 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sl
                 if view[1] != params['parent_local_id']:
                     raise _Skip('changed:view')
                 if _row(view[0], old_view[2]):
-                    press_row(params['parent_local_id'], old_view[1], old_view[2], 'restore_view')
+                    back_ref = press_row(params['parent_local_id'], old_view[1], old_view[2], 'restore_view')
                     view = wait_view(params['parent_local_id'], old_view[1], 'restore_view')
-                    if view[1] == params['parent_local_id']:
-                        press_row(params['parent_local_id'], old_view[1], old_view[2], 'restore_view')
+                    if view[1] == params['parent_local_id'] and back_ref is not None:
+                        press_row(params['parent_local_id'], old_view[1], old_view[2], 'restore_view', back_ref)
                         wait_view(params['parent_local_id'], old_view[1], 'restore_view')
             finally:
                 view = snapshot()

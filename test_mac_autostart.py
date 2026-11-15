@@ -1042,6 +1042,25 @@ class MacBoundedNavigationTests(_MacStartBase):
                 self.assertEqual(0, self.ui.started)
                 self.assertFalse(self.intent.exists())
 
+    def test_changed_parent_row_reference_during_wait_cannot_receive_the_extra_press(self):
+        self.navigation(parent=(None, 0))
+        self.on_wait = lambda: self.change('identity', 'row-parent')
+        result = self.run_start()
+        self.assertEqual(('manual', 'target_changed:open_parent'), (result['status'], result['reason']))
+        self.assertEqual(['press:row-parent'], self.ui.log)
+        self.assertEqual(0, self.ui.started)
+        self.assertFalse(self.intent.exists())
+
+    def test_changed_restore_row_reference_during_wait_cannot_receive_the_extra_press(self):
+        self.navigation(back=(None, 0))
+        self.on_wait = lambda: self.change('identity', 'row-other')
+        result = self.run_start()
+        self.assertEqual(('invoked', 'changed:restore_view'), (result['status'], result['restore_skipped']))
+        self.assertEqual(['press:row-parent', 'press:start0', 'press:row-other'], self.ui.log)
+        self.assertEqual(1, self.ui.started)
+        self.assertIs(False, result['view_restored'])
+        self.assertIs(False, result['draft_kept'])
+
     def test_extra_parent_lookup_rechecks_view_owner_input_row_identity_and_modal(self):
         reasons = dict(view='view_changed:open_parent', foreground='changed:foreground',
                        focus='changed:focus', input='user_input_or_idle_unknown',
