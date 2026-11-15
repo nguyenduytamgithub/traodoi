@@ -190,6 +190,18 @@ public static class TDA {
   // 30 s on a window that does not (measured), so focus is then unknown instead.
   [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr h, uint m, IntPtr w, IntPtr l, uint f, uint t, out IntPtr r);
   public static bool Answers(){ IntPtr h=GetForegroundWindow(), r; return h!=IntPtr.Zero && SendMessageTimeout(h,0,IntPtr.Zero,IntPtr.Zero,0x0002,300,out r)!=IntPtr.Zero; }
+  // CHỐT #360 (1): the controller is the TraoDoi process that started this helper. It is pinned once by an open
+  // process handle (SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION) whose creation time equals the one the
+  // controller sent, so a reused PID is never taken for it. Alive = that handle is not signaled (WAIT_TIMEOUT).
+  [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+  [DllImport("kernel32.dll")] static extern uint WaitForSingleObject(IntPtr h, uint ms);
+  [DllImport("kernel32.dll")] static extern bool GetProcessTimes(IntPtr h, out long c, out long e, out long k, out long u);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+  static IntPtr ctl=IntPtr.Zero;
+  public static bool Pin(int pid, long started){ if(ctl!=IntPtr.Zero) return true; if(pid<=0 || started<=0) return false;
+    IntPtr h=OpenProcess(0x00101000,false,(uint)pid); if(h==IntPtr.Zero) return false; long c,e,k,u;
+    if(!GetProcessTimes(h,out c,out e,out k,out u) || c!=started){ CloseHandle(h); return false; } ctl=h; return true; }
+  public static bool Alive(){ return ctl!=IntPtr.Zero && WaitForSingleObject(ctl,0)==258; }
 }
 '@
 $T=[System.Windows.Automation.ControlType]; $W=[System.Windows.Automation.TreeWalker]::ControlViewWalker
@@ -231,12 +243,20 @@ function Final($label){
   if(-not $P.force){ Guard $label; return }
   if(-not [TDA]::Desktop()){ Done 'user_active_after_intent' "desktop_unavailable:$label" }
   if([TDA]::Idle() -lt 0){ Done 'user_active_after_intent' "idle_unreadable:$label" } }
+function Ctl($label){
+  # CHỐT #360 (1): nothing more is done on screen once the pinned controller has exited. A heartbeat or an
+  # app file it left behind is not proof that it lives.
+  if(-not [TDA]::Alive()){ return "controller_gone:$label" }
+  return $null }
 function Fence($label){
-  # Frozen request fences right before navigation and the intent/Invoke: deadline, READY, binding.
+  # Frozen request fences right before navigation and the intent/Invoke: controller, deadline, READY, binding.
+  $c=Ctl $label; if($c){ return $c }
   if($null -ne $P.deadline -and ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()/1000.0) -ge [double]$P.deadline){ return "fence_deadline:$label" }
   if($P.ready_file -and (Test-Path -LiteralPath $P.ready_file)){ return "fence_ready:$label" }
   if($P.app_file){
     try{ $a=Get-Content -LiteralPath $P.app_file -Raw -Encoding UTF8|ConvertFrom-Json }catch{ return "fence_app_unreadable:$label" }
+    # The live app of this project must still be this same controller (a newer view replaces the pid).
+    if([string]$a.pid -cne [string]$P.controller_pid){ return "fence_controller:$label" }
     foreach($k in $P.app_expected.PSObject.Properties){
       $v=$a.($k.Name); if($null -eq $v -and $k.Name -eq 'binding_revision'){ $v=0 }
       if([string]$v -cne [string]$k.Value){ return "fence_binding:$label" } } }
@@ -309,7 +329,8 @@ function Finish($st,$why){
   $script:endStatus=$st; $script:endReason=$why
   if($out.group_expanded -and $null -eq $out.group_restored){
     $g=GroupButtons (All $root) $P.parent_group
-    if($g.Count -eq 1 -and -not (Collapsed $g[0])){ Mine 'restore_group'; Guard 'restore_group'; $g[0].GetCurrentPattern($EC).Collapse(); $out.group_restored=$true } else { $out.group_restored=$false } }
+    # CHỐT #360 (2): the pattern is read first; after the checks only the prepared action runs.
+    if($g.Count -eq 1 -and -not (Collapsed $g[0])){ $ec=$g[0].GetCurrentPattern($EC); Mine 'restore_group'; Guard 'restore_group'; $ec.Collapse(); $out.group_restored=$true } else { $out.group_restored=$false } }
   Done $st $why }
 function Opener($e){
   # CHỐT #327 (Codex 20:09): the pattern is chosen while reading, before the checks; an Invoke that fails is
@@ -362,8 +383,10 @@ function FindCard($title){
     Guard 'load_later'
     $pane=PaneOf (All $root) $title; if(-not $pane){ break }
     $later=Later $pane; if($later.Count -ne 1){ break }
+    # CHỐT #360 (2): read the pattern before the checks; after them only the prepared Invoke runs.
+    $go=$later[0].GetCurrentPattern($IV)
     $script:findFence=Gate 'load_later'; if($script:findFence){ break }
-    $later[0].GetCurrentPattern($IV).Invoke(); Start-Sleep -Milliseconds 900
+    $go.Invoke(); Start-Sleep -Milliseconds 900
     Guard 'scroll_pane'
     $pane=PaneOf (All $root) $title; if(-not $pane){ break }
     $script:findFence=Bottom $pane 'scroll_pane'; if($script:findFence){ break }
@@ -394,6 +417,8 @@ function Mine($label){
   # Before each restore step: once the foreground or focus differs from what the helper left, leave
   # everything as it now is and record why.
   if($script:foreign){ $out.restore_skipped='changed:'+$script:foreign; Done $script:endStatus $script:endReason }
+  # CHỐT #360 (1): no restore step either once the controller has exited.
+  $c=Ctl $label; if($c){ $out.restore_skipped=$c; Done $script:endStatus $script:endReason }
   # CHỐT #327 (Codex 20:09): no restore step while a dialog, security prompt or second Claude window is up.
   $b=Blocked (All $root); if($b){ $out.restore_skipped=$b; Done $script:endStatus $script:endReason }
   if($null -ne $script:leftFg -and [TDA]::GetForegroundWindow() -ne $script:leftFg){
@@ -402,6 +427,10 @@ function Mine($label){
     $out.restore_skipped='changed:focus'; Done $script:endStatus $script:endReason } }
 try{
   $procs=@(Get-Process -Name claude -ErrorAction SilentlyContinue|Where-Object {$_.MainWindowHandle -ne 0})
+  # CHỐT #360 (1): pin the controller before any UI read or action; without a proven live controller nothing is done.
+  $started=0L; [void][long]::TryParse([string]$P.controller_started,[ref]$started)
+  $cpid=0; [void][int]::TryParse([string]$P.controller_pid,[ref]$cpid)
+  if(-not [TDA]::Pin($cpid,$started)){ Done 'manual' 'controller_unknown' }
   if($procs.Count -ne 1){ Done 'manual' "claude_windows:$($procs.Count)" }
   $hwnd=$procs[0].MainWindowHandle; $claudePid=$procs[0].Id; $root=[System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
   $out.build=(Get-Item $procs[0].Path).VersionInfo.ProductVersion
@@ -413,14 +442,16 @@ try{
     if($go.Count -eq 0 -and $P.parent_group){
       $grp=GroupButtons (All $root) $P.parent_group
       # CHỐT #327 (Codex 21:16): no dialog or Trust prompt right before each of the three UI changes.
+      # CHỐT #360: the controller must still live (1); patterns are read before the checks (2).
       if($grp.Count -eq 1 -and (Collapsed $grp[0])){
-        $b=Blocked (All $root); if($b){ Done 'manual' $b }
-        $grp[0].GetCurrentPattern($EC).Expand(); Start-Sleep -Milliseconds 900; $go=Entry (All $root) $P.parent_title } }
+        $ec=$grp[0].GetCurrentPattern($EC)
+        $b=Blocked (All $root); if(-not $b){ $b=Ctl 'open_expand_group' }; if($b){ Done 'manual' $b }
+        $ec.Expand(); Start-Sleep -Milliseconds 900; $go=Entry (All $root) $P.parent_title } }
     if($go.Count -ne 1){ Done 'manual' "parent_entries:$($go.Count)" }
-    $b=Blocked (All $root); if($b){ Done 'manual' $b }
     $o=Opener $go[0]; if(-not $o){ Done 'manual' 'open_unavailable' }
+    $b=Blocked (All $root); if(-not $b){ $b=Ctl 'open_parent' }; if($b){ Done 'manual' $b }
     Open $o; Start-Sleep -Milliseconds 1200
-    $b=Blocked (All $root); if($b){ Done 'manual' $b }
+    $b=Blocked (All $root); if(-not $b){ $b=Ctl 'open_foreground' }; if($b){ Done 'manual' $b }
     [void][TDA]::SetForegroundWindow($hwnd)
     if((Views (All $root)) -contains $P.parent_title){ Done 'opened' '' }
     Done 'failed' 'parent_not_shown' }
@@ -442,8 +473,10 @@ try{
         Guard 'expand_group'
         $grp=GroupButtons (All $root) $P.parent_group
         if($grp.Count -ne 1 -or -not (Collapsed $grp[0])){ Done 'manual' 'group_changed' }
+        # CHỐT #360 (2): the pattern is read before the checks; after them only the prepared action runs.
+        $ec=$grp[0].GetCurrentPattern($EC)
         $fence=Gate 'expand_group'; if($fence){ Done 'manual' $fence }
-        if($null -eq $script:acted){ $script:acted=Now }; $grp[0].GetCurrentPattern($EC).Expand(); $out.group_expanded=$true
+        if($null -eq $script:acted){ $script:acted=Now }; $ec.Expand(); $out.group_expanded=$true
         Start-Sleep -Milliseconds 900; Left } }
     Guard 'open_parent'
     # Read the view, the way back, the parent row and the draft after the wait, right before the checks.
@@ -465,7 +498,7 @@ try{
         $pane=PaneOf (All $root) $P.parent_title
         if($pane){
           foreach($more in @(All $pane|Where-Object {$_.Current.ControlType -eq $T::Button -and $_.Current.Name -match '^Show \d+ more$'})){
-            $fence=Gate 'expand'; if($fence){ Finish 'manual' $fence }; $more.GetCurrentPattern($EC).Expand() } }
+            $ec=$more.GetCurrentPattern($EC); $fence=Gate 'expand'; if($fence){ Finish 'manual' $fence }; $ec.Expand() } }
         Start-Sleep -Milliseconds 700 }
       $pane=PaneOf (All $root) $P.parent_title
       if($pane){ $match=Card (All $pane) } }
@@ -479,12 +512,17 @@ try{
     if($start.Current.IsOffscreen){
       Guard 'scroll'
       if($start.Current.IsOffscreen){
+        # CHỐT #360 (2): the pattern is read before the checks; after them only the prepared action runs.
+        $si=$start.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern)
         $fence=Gate 'scroll'
-        if(-not $fence){ $start.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern).ScrollIntoView(); Start-Sleep -Milliseconds 500 } } }
+        if(-not $fence){ $si.ScrollIntoView(); Start-Sleep -Milliseconds 500 } } }
     if($fence){ $status='manual'; $reason=$fence }
     else{
     Guard 'invoke'
-    if(-not (Same $start)){ $fence='card_changed:invoke' }
+    # CHỐT #360 (2): the Start pattern is read here, with the other slow reads and before every last check;
+    # after the intent's checks only this prepared Invoke runs (no UIA lookup in between).
+    $inv=$null; try{ $inv=$start.GetCurrentPattern($IV) }catch{ $fence='invoke_unavailable:invoke' }
+    if(-not $fence -and -not (Same $start)){ $fence='card_changed:invoke' }
     if(-not $fence){ $fence=Gate 'invoke' }
     if($fence){ $status='manual'; $reason=$fence }
     else{
@@ -499,7 +537,7 @@ try{
     if($fence){ $status='uncertain'; $reason=$fence }
     else{
     if($null -eq $script:acted){ $script:acted=Now }
-    $start.GetCurrentPattern($IV).Invoke()
+    $inv.Invoke()
     $status='invoked'; $reason=''
     Start-Sleep -Milliseconds 800; Left } } } }
   # Give the screen back only while the owner is still away; never fight an active user.
@@ -518,7 +556,7 @@ try{
     $out.view_restored=((Views $all) -contains $views0[0]); $out.draft_kept=($null -ne $draft0 -and (Draft $all) -eq $draft0) }
   if($out.group_expanded){
     $g=GroupButtons (All $root) $P.parent_group
-    if($g.Count -eq 1 -and -not (Collapsed $g[0])){ Mine 'restore_group'; Guard 'restore_group'; $g[0].GetCurrentPattern($EC).Collapse(); $out.group_restored=$true; Left } else { $out.group_restored=$false } }
+    if($g.Count -eq 1 -and -not (Collapsed $g[0])){ $ec=$g[0].GetCurrentPattern($EC); Mine 'restore_group'; Guard 'restore_group'; $ec.Collapse(); $out.group_restored=$true; Left } else { $out.group_restored=$false } }
   $all=All $root
   $again=@($all|Where-Object { (Rid $_) -eq $frid })
   if($again.Count -eq 1){ Mine 'restore_focus'; Guard 'restore_focus'; try{ $again[0].SetFocus(); $out.focus_restored=$true }catch{ $out.focus_restored=$false }; Left } else { $out.focus_restored=$false }
@@ -551,12 +589,34 @@ def compact_script(script):
     return '\n'.join(lines) + '\n'
 
 
+def process_started():
+    """Creation time of this process as a FILETIME string, or None when it cannot be read.
+
+    CHỐT #360 (1): with the PID it names exactly one process, so the helper can pin its controller
+    and never take a reused PID for it.
+    """
+    if sys.platform != 'win32':
+        return None
+    import ctypes
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+    kernel.GetProcessTimes.restype = wintypes.BOOL
+    times = [wintypes.FILETIME() for _ in range(4)]
+    if not kernel.GetProcessTimes(kernel.GetCurrentProcess(), *[ctypes.byref(item) for item in times]):
+        return None
+    return str((times[0].dwHighDateTime << 32) | times[0].dwLowDateTime)
+
+
 def run_helper(params, *, runner=subprocess.run, timeout=HELPER_TIMEOUT):
     """Run the UIA helper once; any failure to read its answer is reported, never retried here.
 
     The parameters travel in the child's environment, not on the command line, so long titles
     and paths can never push the encoded command past the 32767-character Windows limit.
     """
+    # CHỐT #360 (1): the helper acts only while this process, its controller, is alive.
+    params = dict(params, controller_pid=os.getpid(), controller_started=process_started())
     script = compact_script(helper_script({}))
     # CHỐT #327: the reviewed body travels in the environment too (W1-W3 grew it past the limit);
     # the command line only carries this fixed bootstrap that runs the body unchanged.

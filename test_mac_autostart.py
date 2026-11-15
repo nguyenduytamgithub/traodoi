@@ -180,6 +180,8 @@ class CardUI:
         self.presses_without_flag = False  # another assistive client already gave the web buttons AXPress
         self.unreadable_without_flag = False  # a build whose web view is not in the AX tree until the opt-in
         self.log = []
+        # CHỐT #360 (2): the native lookup (prepare) and the action are separate calls, as in the real _Api.
+        self.prepared, self.on_prepare = [], None
 
     def web_accessibility(self): return self.manual
 
@@ -209,7 +211,17 @@ class CardUI:
     def restore_focus(self, ref): self.focused = ref
     def restore_front(self, ref): self.foreground = ref
     def activate(self): self.foreground = 'claude-app'
+    def prepare_focus(self, ref): return lambda: self.restore_focus(ref)
+    def prepare_front(self, ref): return lambda: self.restore_front(ref)
+    def prepare_activate(self): return self.activate
     def value(self, ref): return self.drafts[self.view] if ref == 'prompt' else None
+
+    def prepare(self, ref, action='AXPress'):
+        """The lookup that can wait; the call it gives back is the action alone."""
+        self.prepared.append((action, ref))
+        if self.on_prepare:
+            self.on_prepare(action, ref)
+        return (lambda: self.press(ref)) if action == 'AXPress' else (lambda: self.scroll_to_visible(ref))
 
     def parent_pane(self):
         if self.split:
@@ -784,6 +796,132 @@ class MacForceStartTests(_MacStartBase):
                 self.assertEqual(0, self.ui.started)
 
 
+class MacPreparedActionTests(_MacStartBase):
+    """CHỐT #360 (2): the native lookup of an action runs before the last checks; after them only the
+    prepared action runs. Counterexample of 15/11 (final-lookup-repro): READY created inside
+    AXUIElementCopyActionNames, after the last fence, was still followed by AXUIElementPerformAction."""
+
+    def during_lookup(self, of, change):
+        def lookup(action, ref):
+            if of(action, ref):
+                change()
+        self.ui.on_prepare = lookup
+
+    def test_a_change_inside_the_start_lookup_after_the_intent_is_never_pressed(self):
+        changes = dict(
+            ready_arrived=lambda: self.ready.write_text('{}'),
+            deadline=lambda: setattr(self, 'now', 201),
+            binding_changed=lambda: self.app.write_text(json.dumps(dict(self.expected, binding_revision=5,
+                                                                        pid=os.getppid()))),
+            controller_changed=lambda: self.app.write_text(json.dumps(dict(self.expected, pid=os.getppid()+1))))
+        for reason, change in changes.items():
+            self.ui, self.now = CardUI(), 100
+            self.ready.unlink(missing_ok=True)
+            self.intent.unlink(missing_ok=True)
+            self.app.write_text(json.dumps(dict(self.expected, pid=os.getppid())))
+            self.during_lookup(lambda action, ref: ref.startswith('start'), change)
+            with self.subTest(reason=reason):
+                result = self.run_start()
+                self.assertEqual(0, self.ui.started)
+                self.assertNotIn('press:start0', self.ui.log)
+                self.assertEqual(('uncertain', reason), (result['status'], result['reason']))
+                self.assertTrue(self.intent.exists())  # kept: unclear, never pressed again
+                self.assertEqual(0, (self.run_start(), self.ui.started)[1])
+
+    def test_ready_arriving_inside_a_navigation_lookup_stops_before_the_press(self):
+        self.ui.view = CardUI.other_id  # the parent chat is hidden: the helper must open it from the sidebar
+        self.during_lookup(lambda action, ref: ref == 'row-parent', lambda: self.ready.write_text('{}'))
+        result = self.run_start()
+        self.assertEqual(('manual', 'ready_arrived'), (result['status'], result['reason']))
+        self.assertEqual(CardUI.other_id, self.ui.view)
+        self.assertEqual([], self.ui.log)  # no press at all
+        self.assertIs(False, result['navigated'])
+        self.assertFalse(self.intent.exists())
+
+    def test_ready_arriving_inside_a_scroll_or_load_later_lookup_stops_that_action(self):
+        for case, of in (('scroll', lambda action, ref: action == 'AXScrollToVisible'),
+                         ('later', lambda action, ref: ref.startswith('later'))):
+            self.ui = CardUI()
+            self.ready.unlink(missing_ok=True)
+            self.ui.panes, self.ui.hidden = True, 2
+            self.during_lookup(of, lambda: self.ready.write_text('{}'))
+            with self.subTest(case=case):
+                result = self.run_start()
+                self.assertEqual(('manual', 'ready_arrived', 0), (result['status'], result['reason'], self.ui.started))
+                self.assertEqual([] if case == 'scroll' else 0, self.ui.scrolled if case == 'scroll' else self.ui.later_presses)
+                self.assertFalse(self.intent.exists())
+
+    def test_a_valid_card_is_looked_up_then_pressed_exactly_once(self):
+        result = self.run_start()
+        self.assertEqual(('invoked', 1), (result['status'], self.ui.started))
+        self.assertEqual([('AXPress', 'start0')], self.ui.prepared)
+        self.assertEqual(['press:start0'], self.ui.log)
+        again = self.run_start()  # the intent exists: unclear, never a second press
+        self.assertEqual(('uncertain', 1), (again['status'], self.ui.started))
+
+    def test_a_failed_lookup_after_the_intent_stays_unclear_like_a_failed_press(self):
+        def lookup(action, ref):
+            if ref.startswith('start'):
+                raise ValueError('AXPress unavailable')
+        self.ui.on_prepare = lookup
+        result = self.run_start()
+        self.assertEqual(('uncertain', 'ValueError', 0), (result['status'], result['reason'], self.ui.started))
+        self.assertTrue(self.intent.exists())
+
+    def test_restore_steps_are_looked_up_before_their_checks_and_skipped_when_the_state_changed(self):
+        # The helper opened the parent; a third app takes the front inside the restore lookup: nothing is given back.
+        self.ui.view = CardUI.other_id
+        self.during_lookup(lambda action, ref: ref == 'row-other' and self.ui.started == 1,
+                           lambda: setattr(self.ui, 'foreground', 'third-app'))
+        result = self.run_start()
+        self.assertEqual('invoked', result['status'])
+        self.assertEqual('changed:foreground', result['restore_skipped'])
+        self.assertEqual(CardUI.parent_id, self.ui.view)  # left as it is
+        self.assertNotIn('press:row-other', self.ui.log)
+
+
+class MacApiPrepareTests(unittest.TestCase):
+    """CHỐT #360 (2): _Api.prepare does the native lookup; the call it gives back only performs the action."""
+
+    def api(self, names=('AXPress',), fail=0):
+        calls = []
+        class AX:
+            def AXUIElementCopyActionNames(self, ref, pointer):
+                calls.append(('names', ref))
+                return 0
+            def AXUIElementPerformAction(self, ref, action):
+                calls.append(('perform', ref, action))
+                return fail
+        api = mac._Api.__new__(mac._Api)
+        api.ax = AX()
+        api.keep = api.text = api.string = lambda value: value
+        api.array = lambda value: list(names)
+        return api, calls
+
+    def test_prepare_only_looks_up_and_the_returned_call_only_performs(self):
+        api, calls = self.api()
+        go = api.prepare('card')
+        self.assertEqual([('names', 'card')], calls)
+        go()
+        self.assertEqual([('names', 'card'), ('perform', 'card', 'AXPress')], calls)
+
+    def test_a_missing_action_is_refused_in_the_lookup_and_nothing_is_performed(self):
+        api, calls = self.api(names=('AXShowMenu',))
+        with self.assertRaises(ValueError):
+            api.prepare('card')
+        self.assertEqual([('names', 'card')], calls)
+
+    def test_a_failed_action_is_an_oserror_and_press_and_scroll_keep_their_one_call_form(self):
+        api, calls = self.api(fail=1)
+        with self.assertRaises(OSError):
+            api.prepare('card')()
+        api, calls = self.api(names=('AXPress', 'AXScrollToVisible'))
+        api.press('a')
+        api.scroll_to_visible('b')
+        self.assertEqual([('names', 'a'), ('perform', 'a', 'AXPress'),
+                          ('names', 'b'), ('perform', 'b', 'AXScrollToVisible')], calls)
+
+
 class MacForegroundTests(unittest.TestCase):
     """CHỐT #327 M1: LaunchServices names the front app; that app's own AX gives window/modal."""
 
@@ -868,7 +1006,12 @@ class MacForegroundTests(unittest.TestCase):
     def test_restore_front_uses_the_same_launch_services_token(self):
         api = self.api([4485], {})
         writes = []
-        api._set_true = lambda ref, name: writes.append((ref, name))
+        api._prepare_true = lambda ref, name: (lambda: writes.append((ref, name)))
+        go = api.prepare_front(('app', 25511))
+        self.assertEqual([], writes)  # CHỐT #360 (2): preparing only looks up; nothing is set yet
+        go()
+        self.assertEqual([('app-25511', 'AXFrontmost')], writes)
+        writes.clear()
         api.restore_front(('app', 25511))
         self.assertEqual([('app-25511', 'AXFrontmost')], writes)
         with self.assertRaises(ValueError):

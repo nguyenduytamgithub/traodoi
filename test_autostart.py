@@ -10,6 +10,11 @@ from traodoi_audit import autostart_grant
 from traodoi_autostart import AutoStart, helper_script, run_helper
 from traodoi_launch_native import CLAUDE_CARD_BACKGROUND
 
+# CHỐT #360 (1): every harness stub of the helper's TDA class answers the controller check. GoneAt=N makes
+# the N-th Alive() call (and every later one) find that the controller has exited.
+CONTROLLER_STUB = (" public static bool Gone=false; public static int AliveCalls=0; public static int GoneAt=0;\n"
+                   " public static bool Alive(){ AliveCalls++; if(GoneAt>0 && AliveCalls>=GoneAt){ Gone=true; } return !Gone; }\n")
+
 
 class Runner:
     def __init__(self, status='invoked', write_intent=True, **extra):
@@ -354,6 +359,12 @@ class HelperScriptTests(unittest.TestCase):
         decoded = base64.b64decode(command[-1]).decode('utf-16-le')
         self.assertNotIn('x'*200, decoded)
         sent = json.loads(base64.b64decode(kw['env']['TRAODOI_AUTOSTART_PARAMS']).decode('utf-8'))
+        # CHỐT #360 (1): the helper also receives the identity of the process that starts it (its controller).
+        import os
+        self.assertEqual(os.getpid(), sent.pop('controller_pid'))
+        started = sent.pop('controller_started')
+        if sys.platform == 'win32':
+            self.assertRegex(started, r'^[1-9]\d{16,18}$')  # FILETIME of this process' creation
         self.assertEqual(params, sent)
 
     def test_script_body_travels_in_the_environment_and_each_part_stays_under_the_limit(self):
@@ -463,7 +474,7 @@ class HelperScriptTests(unittest.TestCase):
         harness = (
             "$ErrorActionPreference='Stop'\n"
             "$P=[pscustomobject]@{mode='start';min_idle=120;parent_title='parent'}\n"
-            "Add-Type -TypeDefinition @'\nusing System;\npublic static class TDA {\n"
+            "Add-Type -TypeDefinition @'\nusing System;\npublic static class TDA {\n" + CONTROLLER_STUB +
             " public static double IdleValue=130; public static double Idle(){ return IdleValue; }\n"
             " public static bool Desktop(){ return true; }\n"
             " public static IntPtr GetForegroundWindow(){ return new IntPtr(2); }\n"
@@ -543,7 +554,7 @@ class HelperScriptTests(unittest.TestCase):
         harness = (
             "$ErrorActionPreference='Stop'\n"
             "$P=[pscustomobject]@{mode='start';min_idle=120;force=$true;quiet=1.5;budget_until=0}\n"
-            "Add-Type -TypeDefinition @'\nusing System;\npublic static class TDA {\n"
+            "Add-Type -TypeDefinition @'\nusing System;\npublic static class TDA {\n" + CONTROLLER_STUB +
             " public static double Idle(){ return " + str(idle) + "; }\n"
             " public static bool Desktop(){ return " + ('true' if desktop else 'false') + "; }\n}\n'@\n"
             "$out=[ordered]@{intent=$false;navigated=$false;input_seen=$false;waited=$null;restore_skipped=$null}\n"
@@ -580,7 +591,7 @@ class HelperScriptTests(unittest.TestCase):
         harness = (
             "$ErrorActionPreference='Stop'\n"
             "$P=[pscustomobject]@{mode='start';min_idle=120;force=$true;quiet=1.5;budget_until=0;parent_title='parent'}\n"
-            "Add-Type -TypeDefinition @'\nusing System;\npublic static class TDA {\n"
+            "Add-Type -TypeDefinition @'\nusing System;\npublic static class TDA {\n" + CONTROLLER_STUB +
             " public static double Idle(){ return " + str(idle) + "; }\n"
             " public static bool Desktop(){ return true; }\n"
             " public static IntPtr GetForegroundWindow(){ return new IntPtr(2); }\n"
@@ -643,15 +654,21 @@ class HelperScriptTests(unittest.TestCase):
         opener = script[script.index('function Opener('):script.index('function PaneOf(')]
         self.assertNotIn('Guard', opener)
 
-    def open_mode_run(self, blocked_at):
+    @staticmethod
+    def ctl_source(script):
+        """The helper's real controller check (CHỐT #360), for harnesses that run a block which calls it."""
+        return script[script.index('function Ctl($label){'):script.index('function Fence($label){')]
+
+    def open_mode_run(self, blocked_at, gone_at=0):
         """Run the real mode=open block (owner's "Mở đúng chat Claude") with stubs; Blocked answers a dialog
-        on its N-th call (0 = never). The parent row sits in a collapsed project group."""
+        on its N-th call (0 = never). The parent row sits in a collapsed project group. gone_at=N: the
+        controller is found exited at the N-th controller check."""
         script = helper_script({})
         block = script[script.index("  if($P.mode -eq 'open'){\n    # Owner pressed"):script.index("  Guard 'start'")]
         harness = (
             "$ErrorActionPreference='Stop'\n"
             "$P=[pscustomobject]@{mode='open';parent_title='p';parent_group='g'}\n"
-            "Add-Type -TypeDefinition @'\nusing System;\npublic static class TDA {\n"
+            "Add-Type -TypeDefinition @'\nusing System;\npublic static class TDA {\n" + CONTROLLER_STUB +
             " public static int Fronts=0; public static bool SetForegroundWindow(IntPtr h){ Fronts++; return true; }\n}\n'@\n"
             "$global:expanded=0; $global:opened=0; $global:blockedCalls=0; $hwnd=[IntPtr]::new(5); $root=$null; $EC='ec'\n"
             "function Done($s,$r){ [Console]::Out.Write((@{status=$s;reason=$r;expanded=$global:expanded;opened=$global:opened;"
@@ -666,8 +683,19 @@ class HelperScriptTests(unittest.TestCase):
             "function Opener($e){ ,@('invoke',$e) }\nfunction Open($o){ $global:opened++ }\n"
             "function Views($all){ if($global:opened){ @('p') } else { @('x') } }\n"
             "function Start-Sleep { }\n"
-            + block + "Done 'none' ''\n")
+            "[TDA]::GoneAt=" + str(gone_at) + "\n"
+            + self.ctl_source(script) + block + "Done 'none' ''\n")
         return self.ps_run(harness)
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell')
+    def test_open_mode_stops_before_each_ui_change_once_the_controller_has_exited(self):
+        # CHỐT #360 (1): the owner's "open the right chat" helper also ends when its TraoDoi view is gone.
+        for gone_at, expected in ((1, (0, 0, 0)), (2, (1, 0, 0)), (3, (1, 1, 0))):
+            with self.subTest(gone_at=gone_at):
+                answer, done = self.open_mode_run(0, gone_at=gone_at)
+                self.assertEqual('manual', answer.get('status'), done.stdout + done.stderr)
+                self.assertIn('controller_gone:open_', answer['reason'])
+                self.assertEqual(expected, (answer['expanded'], answer['opened'], answer['fronts']))
 
     @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell')
     def test_open_mode_checks_for_dialogs_before_expand_open_and_foreground(self):
@@ -833,24 +861,34 @@ class HelperScriptTests(unittest.TestCase):
         self.assertEqual((0, 'uncertain', True), (answer.get('pressed'), answer.get('status'), answer.get('intent')),
                          done.stdout + done.stderr)
 
-    def invoke_run(self, ready_at_idle_call, budget_in=1.0, same=True, same_after=True, ready_in_same=0, blocked_at=0):
+    def invoke_run(self, ready_at_idle_call, budget_in=1.0, same=True, same_after=True, ready_in_same=0, blocked_at=0,
+                   gone_at=0, lookup='', app=False):
         """Run the real invoke block (Guard, Fence, intent, Invoke) with a stub card and a temp READY file.
 
         TDA.Idle creates ready.json on its N-th call (0 = never), so READY can arrive inside the wait;
         the N-th Same (the slow UIA card read) can create it too (ready_in_same).
+        CHỐT #360: gone_at=N makes the N-th controller check find the controller exited; lookup is a
+        PowerShell snippet run inside the card's pattern lookup (GetCurrentPattern), where 'READY', 'APP' and
+        'INTENT' stand for the temp file paths; app=True binds the request to a temp app file whose pid is
+        the controller's.
         """
         import tempfile
         script = helper_script({})
         guard = script[script.index('function Now('):script.index('function All($r){')]
         block = script[script.index('  $fence=$null\n'):script.index('  # Give the screen back')]
         folder = tempfile.mkdtemp()
-        ready, intent = Path(folder)/'ready.json', Path(folder)/'start-intent.json'
+        ready, intent, app_file = Path(folder)/'ready.json', Path(folder)/'start-intent.json', Path(folder)/'app.json'
+        expected = dict(claude_session='parent', codex_session='codex', binding_revision=4)
+        app_file.write_text(json.dumps(dict(expected, pid=4242, channel='work')), encoding='utf-8')
+        lookup = lookup.replace('READY', str(ready)).replace('APP', str(app_file)).replace('INTENT', str(intent))
         harness = (
             "$ErrorActionPreference='Stop'\n"
             "$P=[pscustomobject]@{mode='start';min_idle=120;force=$true;quiet=1.5;budget_until=0;deadline=$null;"
-            "app_file='';ready_file='" + str(ready) + "';intent_file='" + str(intent) + "';card_title='c';"
+            "app_file='" + (str(app_file) if app else '') + "';controller_pid=4242;"
+            "app_expected=(ConvertFrom-Json '" + json.dumps(expected) + "');"
+            "ready_file='" + str(ready) + "';intent_file='" + str(intent) + "';card_title='c';"
             "request_id='r';attempt_id='a';parent_title='p'}\n"
-            "Add-Type -TypeDefinition @'\nusing System;\npublic static class TDA {\n"
+            "Add-Type -TypeDefinition @'\nusing System;\npublic static class TDA {\n" + CONTROLLER_STUB +
             " public static int Calls=0; public static int ReadyAt=" + str(ready_at_idle_call) + ";\n"
             " public static double Idle(){ Calls++; if(ReadyAt>0 && Calls==ReadyAt){ System.IO.File.WriteAllText(@\""
             + str(ready) + "\",\"{}\"); } return 0.2; }\n"
@@ -858,8 +896,9 @@ class HelperScriptTests(unittest.TestCase):
             " public static IntPtr GetForegroundWindow(){ return new IntPtr(2); }\n}\n'@\n"
             "$out=[ordered]@{intent=$false;navigated=$false;input_seen=$false;waited=$null;restore_skipped=$null;build='b'}\n"
             "$script:last=$null; $script:acted=$null; $script:t0=([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()/1000.0)\n"
-            "$global:pressed=0; $global:sameCalls=0\n"
-            "function Done($s,$r){ [Console]::Out.Write((@{status=$s;reason=$r;pressed=$global:pressed;intent=$out.intent}|ConvertTo-Json -Compress)); exit 0 }\n"
+            "$global:pressed=0; $global:sameCalls=0; $global:lookups=0; [TDA]::GoneAt=" + str(gone_at) + "\n"
+            "function Done($s,$r){ [Console]::Out.Write((@{status=$s;reason=$r;pressed=$global:pressed;intent=$out.intent;"
+            "lookups=$global:lookups;intent_file=(Test-Path -LiteralPath $P.intent_file)}|ConvertTo-Json -Compress)); exit 0 }\n"
             + guard +
             "$global:blockedCalls=0; function All($r){ ,@() }\n"
             "function Blocked($all){ $global:blockedCalls++; if($global:blockedCalls -eq " + str(blocked_at) + "){ "
@@ -870,11 +909,56 @@ class HelperScriptTests(unittest.TestCase):
             "function Focused(){ 'f' }\nfunction Left(){ }\n"
             "$pat=[pscustomobject]@{}; $pat|Add-Member -MemberType ScriptMethod -Name Invoke -Value { $global:pressed++ }\n"
             "$start=[pscustomobject]@{Current=[pscustomobject]@{IsOffscreen=$false}}\n"
-            "$start|Add-Member -MemberType ScriptMethod -Name GetCurrentPattern -Value { param($p) $pat }\n"
+            "$start|Add-Member -MemberType ScriptMethod -Name GetCurrentPattern -Value { param($p) $global:lookups++; "
+            + lookup + " $pat }\n"
             "$IV=$null; $match=@($start)\n"
             "$P.budget_until=(Now)+" + str(budget_in) + "\n"
             + block + "Done $status $reason\n")
         return self.ps_run(harness)
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell')
+    def test_a_controller_that_exited_stops_the_press_before_and_after_the_intent(self):
+        # CHỐT #360 (1), counterexample of 15/11 (orphan-controller-repro): the TraoDoi view exited while its
+        # helper still ran; the helper went on and pressed Start.
+        answer, done = self.invoke_run(ready_at_idle_call=0, gone_at=1)
+        self.assertEqual((0, 'manual', False, False), (answer.get('pressed'), answer.get('status'), answer.get('intent'),
+                                                       answer.get('intent_file')), done.stdout + done.stderr)
+        self.assertEqual('controller_gone:invoke', answer['reason'])
+        answer, done = self.invoke_run(ready_at_idle_call=0, gone_at=2)
+        self.assertEqual((0, 'uncertain', True, True), (answer.get('pressed'), answer.get('status'), answer.get('intent'),
+                                                        answer.get('intent_file')), done.stdout + done.stderr)
+        self.assertEqual('controller_gone:invoke_after_intent', answer['reason'])  # kept unclear, never retried
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell')
+    def test_the_app_of_the_project_must_still_be_this_controller(self):
+        # CHỐT #360 (1): a newer TraoDoi view took the project over (another pid in the app file).
+        answer, done = self.invoke_run(ready_at_idle_call=0, app=True)
+        self.assertEqual((1, 'invoked'), (answer.get('pressed'), answer.get('status')), done.stdout + done.stderr)
+        other = ("$j=Get-Content -LiteralPath 'APP' -Raw|ConvertFrom-Json; $j.pid=4243; "
+                 "[IO.File]::WriteAllText('APP',($j|ConvertTo-Json -Compress));")
+        answer, done = self.invoke_run(ready_at_idle_call=0, app=True, lookup=other)
+        self.assertEqual((0, 'manual', False), (answer.get('pressed'), answer.get('status'), answer.get('intent')),
+                         done.stdout + done.stderr)
+        self.assertEqual('fence_controller:invoke', answer['reason'])
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell')
+    def test_a_change_inside_the_start_pattern_lookup_is_never_pressed(self):
+        # CHỐT #360 (2), counterexample of 15/11 (final-lookup-repro): READY created inside GetCurrentPattern,
+        # which ran after the last Gate, was still invoked. The lookup now runs before the checks.
+        changes = (('fence_ready:invoke', "[IO.File]::WriteAllText('READY','{}');"),
+                   ('fence_deadline:invoke', "$script:P.deadline=1;"),
+                   ('fence_binding:invoke', "$j=Get-Content -LiteralPath 'APP' -Raw|ConvertFrom-Json; $j.binding_revision=5; "
+                                            "[IO.File]::WriteAllText('APP',($j|ConvertTo-Json -Compress));"))
+        for reason, lookup in changes:
+            with self.subTest(reason=reason):
+                answer, done = self.invoke_run(ready_at_idle_call=0, app=True, lookup=lookup)
+                self.assertEqual((0, 'manual', False, False), (answer.get('pressed'), answer.get('status'),
+                                 answer.get('intent'), answer.get('intent_file')), done.stdout + done.stderr)
+                self.assertEqual(reason, answer['reason'])
+                self.assertEqual(1, answer['lookups'])
+        answer, done = self.invoke_run(ready_at_idle_call=0, app=True)
+        self.assertEqual((1, 'invoked', 1), (answer.get('pressed'), answer.get('status'), answer.get('lookups')),
+                         done.stdout + done.stderr)  # one lookup, one press, nothing looked up after the intent
 
     @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell')
     def test_ready_arriving_inside_the_last_wait_is_never_pressed(self):
@@ -910,6 +994,76 @@ class HelperScriptTests(unittest.TestCase):
                          done.stdout + done.stderr)
         self.assertIn('fence_ready:invoke', answer['reason'])
 
+    def controller_run(self, wrong=False):
+        """Compile the helper's REAL TDA class (no stub) and let it pin a real, disposable controller process:
+        a Python child that prints its own PID and creation time, then exits when a flag file appears."""
+        import subprocess
+        import tempfile
+        script = helper_script({})
+        first = script.index("Add-Type -TypeDefinition @'")
+        types = script[first:script.index("'@\n", first) + 3]
+        fence = script[script.index('function Ctl($label){'):script.index('function Tops(){')]
+        folder = Path(tempfile.mkdtemp())
+        code = ("import os,sys,time\nfrom pathlib import Path\nfrom traodoi_autostart import process_started\n"
+                "print(os.getpid(), process_started(), flush=True)\n"
+                "while not Path(sys.argv[1]).exists(): time.sleep(0.05)\n")
+        child = subprocess.Popen([sys.executable, '-B', '-c', code, str(folder/'go')], stdout=subprocess.PIPE,
+            stdin=subprocess.DEVNULL, cwd=str(Path(__file__).resolve().parent),
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        try:
+            # The PID the child reports about itself (sys.executable may be a venv launcher with another PID).
+            pid, started = child.stdout.readline().decode('ascii').split()
+            harness = (
+                "$ErrorActionPreference='Stop'\n" + types +
+                "$pin=[TDA]::Pin(" + pid + "," + (str(int(started) + 1) if wrong else started) + "); $before=[TDA]::Alive()\n"
+                "[IO.File]::WriteAllText('" + str(folder/'go') + "','x')\n"
+                "$limit=[DateTime]::UtcNow.AddSeconds(20)\n"
+                "while((Get-Process -Id " + pid + " -ErrorAction SilentlyContinue) -and [DateTime]::UtcNow -lt $limit){ Start-Sleep -Milliseconds 50 }\n"
+                "$exited=-not (Get-Process -Id " + pid + " -ErrorAction SilentlyContinue)\n"
+                "$P=[pscustomobject]@{deadline=$null;ready_file='';app_file=''}\n" + fence +
+                "[Console]::Out.Write((@{pin=$pin;before=$before;exited=$exited;after=[TDA]::Alive();fence=(Fence 'x')}|ConvertTo-Json -Compress))\n")
+            return self.ps_run(harness)
+        finally:
+            (folder/'go').write_text('x')
+            child.wait(timeout=20)
+            child.stdout.close()
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows process handles')
+    def test_the_real_pin_follows_one_live_process_and_never_a_wrong_identity(self):
+        # CHỐT #360 (1): no stub here. The handle taken at the start tells a live controller from an exited one,
+        # and a process with the same PID but another creation time (what a reused PID would be) is refused.
+        answer, done = self.controller_run()
+        self.assertEqual((True, True, True, False), (answer.get('pin'), answer.get('before'), answer.get('exited'),
+                                                     answer.get('after')), done.stdout + done.stderr)
+        self.assertEqual('controller_gone:x', answer['fence'])
+        answer, done = self.controller_run(wrong=True)
+        self.assertEqual((False, False, False), (answer.get('pin'), answer.get('before'), answer.get('after')),
+                         done.stdout + done.stderr)
+        self.assertEqual('controller_gone:x', answer['fence'])
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell')
+    def test_the_whole_helper_does_nothing_without_a_proven_live_controller(self):
+        # CHỐT #360 (1): the complete, unmodified helper ends at its first step, before any UI read or action.
+        import os
+        import subprocess
+        import tempfile
+        cases = dict(missing={}, wrong_time=dict(controller_pid=os.getpid(), controller_started='1'),
+                     not_numbers=dict(controller_pid='x', controller_started='y'),
+                     no_such_process=dict(controller_pid=4, controller_started='1'))
+        for name, extra in cases.items():
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as folder:
+                path = Path(folder)/'helper.ps1'
+                intent = Path(folder)/'start-intent.json'
+                path.write_text(helper_script(dict(mode='start', card_title='c', intent_file=str(intent), **extra)),
+                                encoding='utf-8-sig')
+                done = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+                    '-File', str(path)], capture_output=True, timeout=90,
+                    env={key: value for key, value in os.environ.items() if key != 'TRAODOI_AUTOSTART_PARAMS'})
+                answer = json.loads(done.stdout.decode('utf-8', 'replace').strip() or '{}')
+                self.assertEqual(('manual', 'controller_unknown', False), (answer.get('status'), answer.get('reason'),
+                                 answer.get('intent')), done.stdout + done.stderr)
+                self.assertFalse(intent.exists())
+
     def findcard_run(self, ready_at_idle_call=0, ready_on_later=False):
         """Run the real Scrollers/Bottom/FindCard with stub panes, a stub "Load later" and a stub scroller."""
         import tempfile
@@ -922,7 +1076,7 @@ class HelperScriptTests(unittest.TestCase):
             "$ErrorActionPreference='Stop'\n"
             "$P=[pscustomobject]@{mode='start';min_idle=120;force=$true;quiet=1.5;budget_until=0;deadline=$null;"
             "app_file='';ready_file='" + str(ready) + "'}\n"
-            "Add-Type -TypeDefinition @'\nusing System;\npublic static class TDA {\n"
+            "Add-Type -TypeDefinition @'\nusing System;\npublic static class TDA {\n" + CONTROLLER_STUB +
             " public static int Calls=0; public static int ReadyAt=" + str(ready_at_idle_call) + ";\n"
             " public static double Idle(){ Calls++; if(ReadyAt>0 && Calls==ReadyAt){ System.IO.File.WriteAllText(@\""
             + str(ready) + "\",\"{}\"); } return 0.2; }\n"
@@ -967,7 +1121,7 @@ class HelperScriptTests(unittest.TestCase):
         block = script[script.index('function Left('):script.index('try{\n  $procs')]
         harness = (
             "$ErrorActionPreference='Stop'\n"
-            "Add-Type -TypeDefinition @'\nusing System;\npublic static class TDA {\n"
+            "Add-Type -TypeDefinition @'\nusing System;\npublic static class TDA {\n" + CONTROLLER_STUB +
             " public static IntPtr Fg=new IntPtr(" + str(fg) + "); public static IntPtr GetForegroundWindow(){ return Fg; }\n}\n'@\n"
             "$out=[ordered]@{restore_skipped=$null}; $script:endStatus='invoked'; $script:endReason=''\n"
             "$script:leftFg=$null; $script:leftFocus=$null; $script:foreign=$null\n"
@@ -976,7 +1130,7 @@ class HelperScriptTests(unittest.TestCase):
             "function Done($s,$r){ [Console]::Out.Write((@{status=$s;skipped=$out.restore_skipped}|ConvertTo-Json -Compress)); exit 0 }\n"
             "function FocusNow(){ ,@($global:focus) }\nfunction Focused(){ $global:focus[0] }\n"
             "$root=$null; function All($r){ ,@() }; function Blocked($all){ $null }\n"
-            + block +
+            + self.ctl_source(script) + block +
             "Left; Mine 'restore_focus'\n"
             "[Console]::Out.Write((@{status='restoring';skipped=$out.restore_skipped}|ConvertTo-Json -Compress))\n")
         return self.ps_run(harness)
@@ -1003,10 +1157,23 @@ class HelperScriptTests(unittest.TestCase):
             with self.subTest(label=label):
                 guard, fence = script.index("Guard '" + label + "'"), script.index("Gate '" + label + "'")
                 self.assertLess(guard, fence)
-        intent, press = script.index('CreateNew'), script.index('$start.GetCurrentPattern($IV).Invoke()')
+        intent, press = script.index('CreateNew'), script.index('$inv.Invoke()')
         after = script.index("Gate 'invoke_after_intent'")
         self.assertLess(intent, after)
         self.assertLess(after, press)
+        # CHỐT #360 (2): the Start pattern is read before the first of the last checks, never after them, and
+        # no UIA pattern lookup is left between any Gate and its action.
+        lookup = script.index('$inv=$start.GetCurrentPattern($IV)')
+        self.assertLess(script.index("Guard 'invoke'"), lookup)
+        self.assertLess(lookup, script.index("Gate 'invoke'"))
+        self.assertEqual(1, script.count('$inv.Invoke()'))
+        # Nowhere is a pattern looked up and used in one call; where a lookup shares a line with a check,
+        # the lookup comes first.
+        self.assertNotRegex(script, r'GetCurrentPattern\([^)\n]*\)\.(Invoke|Expand|Collapse|ScrollIntoView|Select|SetScrollPercent)\(')
+        for line in script.splitlines():
+            checks = [line.index(word) for word in ("Gate '", "Guard '", "Mine '", 'Blocked (') if word in line]
+            if 'GetCurrentPattern' in line and checks and not line.lstrip().startswith(('function', '#')):
+                self.assertLess(line.index('GetCurrentPattern'), min(checks), line.strip())
 
     def tree_run(self, tree, title, card):
         """Run the real PaneOf + Card on a fake UIA tree (nested dicts: name, type, kids)."""
@@ -1199,7 +1366,7 @@ class HelperScriptTests(unittest.TestCase):
         finish = script[script.index('function Collapsed('):script.index('function Open(')]
         harness = (
             "$ErrorActionPreference='Stop'\n$P=[pscustomobject]@{mode='start';min_idle=120;parent_group='traodoi-kiem4'}\n"
-            "Add-Type -TypeDefinition @'\nusing System;\npublic static class TDA {\n"
+            "Add-Type -TypeDefinition @'\nusing System;\npublic static class TDA {\n" + CONTROLLER_STUB +
             " public static double Idle(){ return " + str(idle) + "; }\n public static bool Desktop(){ return true; }\n}\n'@\n"
             "$EC='ec'; $global:calls=@()\n"
             "$out=[ordered]@{navigated=$true;intent=$false;group_expanded=$" + ('true' if expanded else 'false')

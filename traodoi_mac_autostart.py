@@ -383,6 +383,18 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sl
         else:
             guard(label)
 
+    def prepared(make):
+        # CHỐT #360 (2): every native lookup that can wait (an element's action list, whether an attribute can
+        # be set) runs here, before the caller's last checks; the call given back only performs the prepared
+        # action. A failed lookup is raised by that call, exactly where the action itself used to fail.
+        try:
+            return make()
+        except (OSError, ValueError) as error:
+            failure = error  # the name bound by "except" is cleared when the block ends
+            def fail():
+                raise failure
+            return fail
+
     def act(label, find, commit=None):
         # CHỐT #327 (Codex 16:37 and 18:11 #1): the possibly waiting guard first; then read the target again;
         # then the non-waiting checks and READY/deadline/binding, with nothing slow left before the press.
@@ -392,20 +404,24 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sl
         node = find(view)
         if node is None:
             raise _Abort('manual', 'target_changed:' + label)
+        go = prepared(lambda: api.prepare(node['ref']))
         final(label)
         fence()
         if commit:
             commit()
         if acted is None and label in ('expand_group', 'open_parent'):
             acted = clock()
-        api.press(node['ref'])
+        go()
         leave()
         return view
 
     def press(node, label):
         # Restore steps only: they never wait (guard returns or stops) and run after Start, when READY is expected.
+        # CHỐT #360 (2): prepare first; then "still what the helper left" and the guard; then the prepared press.
+        go = prepared(lambda: api.prepare(node['ref']))
+        mine(label)
         guard(label)
-        api.press(node['ref'])
+        go()
         leave()
 
     def mine(label):
@@ -466,12 +482,11 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sl
                     return view, None
                 target = _bottom(pane)
                 if target is not None:
+                    button = target.get('role') == 'AXButton' and target.get('name') == 'Scroll to bottom'
+                    go = prepared(lambda: api.prepare(target['ref'], 'AXPress' if button else 'AXScrollToVisible'))
                     final('scroll_pane')
                     fence()
-                    if target.get('role') == 'AXButton' and target.get('name') == 'Scroll to bottom':
-                        api.press(target['ref'])
-                    else:
-                        api.scroll_to_visible(target['ref'])
+                    go()
                     out['scrolled'] = True
                     sleep(0.6)
                     view = snapshot()
@@ -528,7 +543,6 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sl
             if not back:
                 out['view_restored'] = out['draft_kept'] = False
             else:
-                mine('restore_view')
                 press(back, 'restore_view')
                 view = snapshot()
                 out['view_restored'] = view[1] == old_view[1]
@@ -538,7 +552,6 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sl
             groups = [node for node, _ in _walk(view[0], native_only=True)
                 if node.get('role') == 'AXButton' and node.get('name') == expanded_group]
             if len(groups) == 1 and groups[0].get('expanded') is True:
-                mine('restore_group')
                 press(groups[0], 'restore_group')
                 out['group_restored'] = any(node.get('name') == expanded_group and node.get('expanded') is False
                     for node, _ in _walk(snapshot()[0], native_only=True))
@@ -546,16 +559,20 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sl
                 out['group_restored'] = False
         if mode != 'open' and old_front is not None:
             if old_focus is not None:
+                go = (prepared(lambda: api.prepare_focus(old_focus))
+                      if not api.same(api.focus(), old_focus) else None)
                 mine('restore_focus')
                 guard('restore_focus')
-                if not api.same(api.focus(), old_focus):
-                    api.restore_focus(old_focus)
+                if go:
+                    go()
                 out['focus_restored'] = api.same(api.focus(), old_focus)
                 leave(old_focus)
+            go = (prepared(lambda: api.prepare_front(old_front))
+                  if not api.same(api.front(), old_front) else None)
             mine('restore_foreground')
             guard('restore_foreground')
-            if not api.same(api.front(), old_front):
-                api.restore_front(old_front)
+            if go:
+                go()
             out['foreground_restored'] = api.same(api.front(), old_front)
 
     try:
@@ -609,8 +626,9 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sl
         if mode == 'open':
             if view[1] != params['parent_local_id']:
                 view = show_parent(view)
+            go = prepared(api.prepare_activate)
             guard()
-            api.activate()
+            go()
             out.update(status='opened', reason='')
         else:
             view, matches = find_cards(view)
@@ -653,11 +671,14 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sl
             card = same_card(snapshot(), matches[0]['ref'])
             if card is None:
                 raise _Abort('uncertain', 'card_changed:invoke_after_intent')
+            # CHỐT #360 (2): the Start action is prepared here, with the slow card read and before the last
+            # checks; after them only the prepared AXPress runs.
+            go = prepared(lambda: api.prepare(card['ref']))
             final('invoke_after_intent')
             fence()
             if acted is None:
                 acted = clock()
-            api.press(card['ref'])
+            go()
             leave()
             out.update(status='invoked', reason='')
     except _Abort as error:
@@ -884,25 +905,41 @@ class _Api:
             return node
         return walk(self._claude())
 
-    def press(self, ref):
+    def prepare(self, ref, action='AXPress'):
+        """CHỐT #360 (2): read the element's action list now (a lookup that can wait); the call given back
+        only performs the already prepared action, so nothing slow sits between the caller's last checks
+        and the action."""
         actions = ctypes.c_void_p()
         if self.ax.AXUIElementCopyActionNames(ref,ctypes.byref(actions)):
             raise ValueError('AX actions unavailable')
-        if 'AXPress' not in [self.text(item) for item in self.array(self.keep(actions.value))]:
-            raise ValueError('AXPress unavailable')
-        if self.ax.AXUIElementPerformAction(ref,self.string('AXPress')):
-            raise OSError('AXPress failed')
+        if action not in [self.text(item) for item in self.array(self.keep(actions.value))]:
+            raise ValueError(action+' unavailable')
+        name = self.string(action)
+        def perform():
+            if self.ax.AXUIElementPerformAction(ref,name):
+                raise OSError(action+' failed')
+        return perform
 
-    def _set_true(self, ref, name):
+    def press(self, ref): self.prepare(ref)()
+
+    def _prepare_true(self, ref, name):
+        """Check that the attribute can be set now; the call given back only sets it."""
         allowed = ctypes.c_bool()
-        if (not ref or self.ax.AXUIElementIsAttributeSettable(ref,self.string(name),ctypes.byref(allowed))
+        key = self.string(name)
+        if (not ref or self.ax.AXUIElementIsAttributeSettable(ref,key,ctypes.byref(allowed))
                 or not allowed.value):
             raise ValueError('AX attribute is not settable')
         value = ctypes.c_void_p.in_dll(self.cf,'kCFBooleanTrue')
-        if self.ax.AXUIElementSetAttributeValue(ref,self.string(name),value):
-            raise OSError('AX attribute failed')
+        def perform():
+            if self.ax.AXUIElementSetAttributeValue(ref,key,value):
+                raise OSError('AX attribute failed')
+        return perform
 
-    def restore_focus(self, ref): self._set_true(ref,'AXFocused')
+    def _set_true(self, ref, name): self._prepare_true(ref,name)()
+
+    def prepare_focus(self, ref): return self._prepare_true(ref,'AXFocused')
+
+    def restore_focus(self, ref): self.prepare_focus(ref)()
 
     def claude_owned(self, token):
         """CHỐT #327 (Codex 18:11 #2): True only for Claude's own front-app token or an AX element of Claude."""
@@ -935,23 +972,21 @@ class _Api:
         return any(item.get('role') in ('AXButton','AXPopUpButton') and 'AXPress' in self.actions(item['ref'])
                    for item, _ in _walk(node, native_only=True))
 
-    def restore_front(self, token):
+    def prepare_front(self, token):
         if not (isinstance(token,tuple) and len(token) == 2 and token[0] == 'app'
                 and type(token[1]) is int and token[1] > 0):
             raise ValueError('front token unknown')
-        self._set_true(self._app_of(token[1]),'AXFrontmost')
+        return self._prepare_true(self._app_of(token[1]),'AXFrontmost')
 
-    def activate(self): self._set_true(self._claude(),'AXFrontmost')
+    def restore_front(self, token): self.prepare_front(token)()
+
+    def prepare_activate(self): return self._prepare_true(self._claude(),'AXFrontmost')
+
+    def activate(self): self.prepare_activate()()
 
     def scroll_to_visible(self, ref):
         """Scroll one element into view (no focus, no input)."""
-        actions = ctypes.c_void_p()
-        if self.ax.AXUIElementCopyActionNames(ref,ctypes.byref(actions)):
-            raise ValueError('AX actions unavailable')
-        if 'AXScrollToVisible' not in [self.text(item) for item in self.array(self.keep(actions.value))]:
-            raise ValueError('AXScrollToVisible unavailable')
-        if self.ax.AXUIElementPerformAction(ref,self.string('AXScrollToVisible')):
-            raise OSError('AXScrollToVisible failed')
+        self.prepare(ref,'AXScrollToVisible')()
 
 
 def run_helper(params, *, runner=subprocess.run, timeout=90):
