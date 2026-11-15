@@ -1134,6 +1134,174 @@ class MacBoundedNavigationTests(_MacStartBase):
                     self.assertEqual('owner-app', self.ui.foreground)
 
 
+class MacRestoreIdentityTests(_MacStartBase):
+    """READY after Start permits restoration, but a different controller or binding does not."""
+
+    run_start = MacBoundedNavigationTests.run_start
+    after_first_lookup = MacBoundedNavigationTests.after_first_lookup
+
+    def setUp(self):
+        super().setUp()
+        self.navigation()
+
+    def navigation(self, *, back=(0,), group=False):
+        MacBoundedNavigationTests.navigation(self, back=back)
+        self.controller_exited = False
+        self.ui.on_start = lambda: self.ready.write_text('{}')
+        focus, front = self.ui.restore_focus, self.ui.restore_front
+
+        def restore_focus(ref):
+            self.ui.log.append('focus:' + ref)
+            focus(ref)
+
+        def restore_front(ref):
+            self.ui.log.append('front:' + ref)
+            front(ref)
+
+        self.ui.restore_focus, self.ui.restore_front = restore_focus, restore_front
+        if group:
+            self.expanded = False
+            snapshot, press = self.ui.snapshot, self.ui.press
+
+            def grouped_snapshot():
+                root = snapshot()
+                rows = root['children'][0]['children'][0]['children'][0]['children']
+                if not self.expanded:
+                    rows[:] = [row for row in rows if row.get('ref') not in ('row-parent', 'menu-parent')]
+                rows[:0] = [button('project', 'group', expanded=self.expanded),
+                            button('New session in project', 'new-session')]
+                return root
+
+            def group_press(ref):
+                if ref == 'group':
+                    self.ui.log.append('press:group')
+                    self.expanded = not self.expanded
+                else:
+                    press(ref)
+
+            self.ui.snapshot, self.ui.press = grouped_snapshot, group_press
+
+    def invalidate(self, kind):
+        if kind == 'missing':
+            self.app.unlink()
+        elif kind == 'malformed':
+            self.app.write_text('{')
+        elif kind == 'not_mapping':
+            self.app.write_text('[]')
+        elif kind == 'exited':
+            self.controller_exited = True
+        else:
+            app = dict(self.expected, pid=os.getppid())
+            if kind == 'replaced':
+                app['pid'] += 1
+            elif kind == 'binding':
+                app['binding_revision'] += 1
+            elif kind == 'session':
+                app['codex_session'] = 'another-codex'
+            self.app.write_text(json.dumps(app))
+
+    def during_restore_lookup(self, step, change):
+        if step in ('focus', 'foreground'):
+            name = 'prepare_focus' if step == 'focus' else 'prepare_front'
+            prepare = getattr(self.ui, name)
+
+            def lookup(ref):
+                change()
+                return prepare(ref)
+
+            setattr(self.ui, name, lookup)
+        else:
+            ref = 'group' if step == 'group' else 'row-other'
+            self.ui.on_prepare = lambda action, found: change() if found == ref and self.ui.started else None
+
+    def run_checked(self):
+        probe = mac.os.kill
+
+        def alive(pid, sig):
+            if self.controller_exited:
+                raise ProcessLookupError('fixture controller exited')
+            return probe(pid, sig)
+
+        with patch.object(mac.os, 'kill', alive):
+            return self.run_start()
+
+    def test_ready_and_expired_deadline_keep_valid_controller_restoration(self):
+        for force in (False, True):
+            with self.subTest(force=force):
+                self.navigation(back=(None, 0), group=True)
+                self.params.update(force=force, quiet=1.5, budget_until=150)
+
+                def ready_after_deadline():
+                    self.ready.write_text('{}')
+                    self.now = 201
+
+                self.ui.on_start = ready_after_deadline
+                result = self.run_checked()
+                self.assertEqual(('invoked', 1), (result['status'], self.ui.started))
+                self.assertTrue(self.intent.exists())
+                self.assertEqual(['press:group', 'press:row-parent', 'press:start0', 'press:row-other',
+                                  'press:row-other', 'press:group', 'focus:owner-field', 'front:owner-app'], self.ui.log)
+                self.assertIsNone(result['restore_skipped'])
+                for field in ('view_restored', 'draft_kept', 'group_restored', 'focus_restored', 'foreground_restored'):
+                    self.assertIs(True, result[field], field)
+
+    def test_extra_restore_lookup_invalid_identity_skips_all_remaining_actions(self):
+        reasons = dict(replaced='controller_changed', missing='controller_changed',
+                       malformed='controller_unavailable', not_mapping='controller_unavailable',
+                       binding='binding_changed', session='binding_changed', exited='controller_unavailable')
+        for kind, reason in reasons.items():
+            with self.subTest(kind=kind):
+                self.navigation(back=(None, 0))
+                self.after_first_lookup('row-other', lambda: self.invalidate(kind))
+                result = self.run_checked()
+                self.assertEqual(('invoked', 1), (result['status'], self.ui.started))
+                self.assertEqual(reason + ':restore_view', result['restore_skipped'])
+                self.assertEqual(['press:row-parent', 'press:start0', 'press:row-other'], self.ui.log)
+                self.assertTrue(self.intent.exists())
+                self.assertIs(False, result['view_restored'])
+                self.assertIs(False, result['draft_kept'])
+
+    def test_each_other_restore_lookup_blocks_controller_or_binding_changes(self):
+        expected = dict(
+            view=['press:row-parent', 'press:start0'],
+            group=['press:group', 'press:row-parent', 'press:start0', 'press:row-other'],
+            focus=['press:row-parent', 'press:start0', 'press:row-other'],
+            foreground=['press:row-parent', 'press:start0', 'press:row-other', 'focus:owner-field'])
+        for step, actions in expected.items():
+            for kind, reason in (('replaced', 'controller_changed'), ('binding', 'binding_changed')):
+                with self.subTest(step=step, kind=kind):
+                    self.navigation(group=step == 'group')
+                    self.during_restore_lookup(step, lambda: self.invalidate(kind))
+                    result = self.run_checked()
+                    self.assertEqual(('invoked', 1), (result['status'], self.ui.started))
+                    self.assertEqual(reason + ':restore_' + step, result['restore_skipped'])
+                    self.assertEqual(actions, self.ui.log)
+                    self.assertTrue(self.intent.exists())
+
+    def test_open_group_restoration_needs_no_controller_fields(self):
+        self.navigation(group=True)
+        self.params = dict(mode='open', parent_title='Phiên chính', parent_local_id=CardUI.parent_id,
+                           parent_group='project', intent_file='')
+        result = self.run_checked()
+        self.assertEqual(('opened', 0), (result['status'], self.ui.started))
+        self.assertEqual(['press:group', 'press:row-parent', 'press:group'], self.ui.log)
+        self.assertIs(True, result['group_restored'])
+        self.assertIsNone(result['restore_skipped'])
+        self.assertFalse(self.intent.exists())
+
+    def test_own_web_accessibility_cleanup_is_retained_after_restore_identity_skip(self):
+        self.navigation(back=(None, 0))
+        self.ui.manual = False
+        self.after_first_lookup('row-other', lambda: self.invalidate('replaced'))
+        result = self.run_checked()
+        self.assertEqual(('invoked', 1), (result['status'], self.ui.started))
+        self.assertEqual('controller_changed:restore_view', result['restore_skipped'])
+        self.assertEqual(['press:row-parent', 'press:start0', 'press:row-other'], self.ui.log)
+        self.assertEqual([True, False], self.ui.manual_writes)
+        self.assertIs(True, result['web_ax_restored'])
+        self.assertTrue(self.intent.exists())
+
+
 class MacApiPrepareTests(unittest.TestCase):
     """CHỐT #360 (2): _Api.prepare does the native lookup; the call it gives back only performs the action."""
 
