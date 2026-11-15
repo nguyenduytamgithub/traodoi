@@ -428,7 +428,12 @@ function Mine($label){
 function Last($label){
   # CHỐT #360 (1), Codex 15/11 14:01: Mine reads the UI after its own controller check, and those reads can take
   # time. This is the very last check of a restore step, after every UI read and the guard: the controller must
-  # still live. Only the prepared action follows it.
+  # still own the project and live. READY is expected after Start, so skip the pre-Start request fences here.
+  try{ $a=Get-Content -LiteralPath $P.app_file -Raw -Encoding UTF8|ConvertFrom-Json }catch{
+    $out.restore_skipped="fence_app_unreadable:$label"; Done $script:endStatus $script:endReason }
+  if(($a.pid -isnot [int] -and $a.pid -isnot [long]) -or [string]$a.pid -cne [string]$P.controller_pid){
+    $out.restore_skipped="fence_controller:$label"; Done $script:endStatus $script:endReason }
+  # The app read can also take time: check the pinned process after it, with only the prepared action left.
   $c=Ctl $label; if($c){ $out.restore_skipped=$c; Done $script:endStatus $script:endReason } }
 try{
   $procs=@(Get-Process -Name claude -ErrorAction SilentlyContinue|Where-Object {$_.MainWindowHandle -ne 0})

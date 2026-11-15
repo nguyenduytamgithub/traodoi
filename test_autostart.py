@@ -476,7 +476,9 @@ class HelperScriptTests(unittest.TestCase):
         restore = script[script.index('  # Give the screen back'):script.index('  Done $status $reason')]
         harness = (
             "$ErrorActionPreference='Stop'\n"
-            "$P=[pscustomobject]@{mode='start';min_idle=120;parent_title='parent'}\n"
+            "$P=[pscustomobject]@{mode='start';min_idle=120;parent_title='parent';controller_pid=4242;"
+            "app_file=(Join-Path $PSScriptRoot 'app.json')}\n"
+            "[IO.File]::WriteAllText($P.app_file,'{\"pid\":4242}')\n"
             "Add-Type -TypeDefinition @'\nusing System;\npublic static class TDA {\n" + CONTROLLER_STUB +
             " public static double IdleValue=130; public static double Idle(){ return IdleValue; }\n"
             " public static bool Desktop(){ return true; }\n"
@@ -555,6 +557,138 @@ class HelperScriptTests(unittest.TestCase):
                                  done.stdout + done.stderr)
                 self.assertEqual('invoked', answer['status'])
 
+    def controller_restore_run(self, step, change='none', during='focused', result='invoked'):
+        """Execute the real restore/Finish with file mutations during slow reads; no UIA or Win32 calls."""
+        script = helper_script({})
+        guard = script[script.index('function Guard($label){'):script.index('function Fence($label){')]
+        ownership = script[script.index('function Mine('):script.index('try{\n  $procs')]
+        finish = script[script.index('function Collapsed('):script.index('function Opener(')]
+        restore = script[script.index('  # Give the screen back'):script.index('  Done $status $reason')]
+        mutations = {
+            'none': '',
+            'replaced': "[IO.File]::WriteAllText($P.app_file,'{\"pid\":4243}')",
+            'missing': '[IO.File]::Delete($P.app_file)',
+            'malformed': "[IO.File]::WriteAllText($P.app_file,'{')",
+            'pid_missing': "[IO.File]::WriteAllText($P.app_file,'{}')",
+            'pid_invalid': "[IO.File]::WriteAllText($P.app_file,'{\"pid\":\"invalid\"}')",
+            'pid_array': "[IO.File]::WriteAllText($P.app_file,'{\"pid\":[4242]}')",
+            'pid_string': "[IO.File]::WriteAllText($P.app_file,'{\"pid\":\"4242\"}')",
+            'path_missing': "$P.app_file=''",
+            'ready': "[IO.File]::WriteAllText($P.ready_file,'{}')",
+            'exit_in_app_read': '',
+        }
+        harness = (
+            "$ErrorActionPreference='Stop'\n"
+            "$P=[pscustomobject]@{mode='start';min_idle=120;parent_title='parent';parent_group='group';"
+            "controller_pid=4242;app_file=(Join-Path $PSScriptRoot 'app.json');"
+            "ready_file=(Join-Path $PSScriptRoot 'ready.json');intent_file=(Join-Path $PSScriptRoot 'intent.json')}\n"
+            "[IO.File]::WriteAllText($P.app_file,'{\"pid\":4242}')\n"
+            + ("[IO.File]::WriteAllText($P.intent_file,'preserved intent')\n" if step != 'finish' else '') +
+            "Add-Type -TypeDefinition @'\nusing System;\npublic static class TDA {\n" + CONTROLLER_STUB +
+            " public static System.Collections.Generic.List<string> Calls=new System.Collections.Generic.List<string>();\n"
+            " public static double Idle(){ return 130; }\n public static bool Desktop(){ return true; }\n"
+            " public static IntPtr GetForegroundWindow(){ return new IntPtr(2); }\n"
+            " public static bool SetForegroundWindow(IntPtr h){ Calls.Add(\"SetForegroundWindow\"); return true; }\n}\n'@\n"
+            "$out=[ordered]@{navigated=$" + ('true' if step == 'view' else 'false') + ";intent=$"
+            + ('false' if step == 'finish' else 'true') + ";"
+            "group_expanded=$" + ('true' if step in ('group', 'finish') else 'false') + ";group_restored=$null;restore_skipped=$null}\n"
+            "$script:last=$null; $script:acted=1; $script:foreign=$null; $script:changed=$false; $global:opened=$false\n"
+            "$script:leftFocus='rid-left'; $script:leftFg=[IntPtr]::new(2)\n"
+            "function Done($s,$r){ [Console]::Out.Write((@{status=$s;reason=$r;calls=@([TDA]::Calls.ToArray());"
+            "skipped=$out.restore_skipped;intent=$out.intent;"
+            "intent_text=$(if([IO.File]::Exists($P.intent_file)){[IO.File]::ReadAllText($P.intent_file)}else{$null});"
+            "app_text=$(if($P.app_file -and [IO.File]::Exists($P.app_file)){[IO.File]::ReadAllText($P.app_file)}else{$null});"
+            "controller_live=[TDA]::Alive();changed=$script:changed;ready=(Test-Path -LiteralPath $P.ready_file)}"
+            "|ConvertTo-Json -Compress)); exit 0 }\n"
+            + guard + ownership + finish +
+            "function Change($where){ if($where -eq '" + during + "' -and -not $script:changed){ "
+            "$script:changed=$true; " + mutations[change] + " } }\n"
+            "$el=[pscustomobject]@{Name='el'}\n"
+            "$el|Add-Member -MemberType ScriptMethod -Name SetFocus -Value { [TDA]::Calls.Add('SetFocus') }\n"
+            "$pat=[pscustomobject]@{Current=[pscustomobject]@{ExpandCollapseState='Expanded'}}\n"
+            "$pat|Add-Member -MemberType ScriptMethod -Name Collapse -Value { [TDA]::Calls.Add('Collapse') }\n"
+            "$el|Add-Member -MemberType ScriptMethod -Name GetCurrentPattern -Value { param($patternId) Change 'pattern'; $pat }\n"
+            "function All($r){ Change 'all'; ,@($el) }\n"
+            "function Rid($e){ '" + ('rid' if step == 'focus' else 'other') + "' }\n"
+            "function Focused(){ Change 'focused'; 'rid-left' }\n"
+            "function Entry($all,$title){ ,@($el) }\nfunction GroupButtons($all,$title){ ,@($el) }\n"
+            "function Opener($e){ Change 'opener'; ,@('invoke',$e) }\n"
+            "function Open($o){ [TDA]::Calls.Add('Open'); $global:opened=$true }\n"
+            "function Views($all){ if($global:opened){ @('prev') }else{ @('parent') } }\n"
+            "function Draft($all){ 'd' }\nfunction Left(){ }\nfunction Blocked($all){ $null }\n"
+            "$root=$null; $EC='ec'; $frid='rid'; $views0=@('prev'); $draft0='d'; $fg0=[IntPtr]::new("
+            + ('1' if step == 'foreground' else '2') + "); $status='" + result + "'; $reason='preserved result'\n"
+            + ("function Get-Content { param([string]$LiteralPath,[switch]$Raw,[string]$Encoding) "
+               "$v=Microsoft.PowerShell.Management\\Get-Content @PSBoundParameters; [TDA]::Gone=$true; $v }\n"
+               if change == 'exit_in_app_read' else '')
+            + ("Finish $status $reason\n" if step == 'finish' else restore + "  Done $status $reason\n"))
+        return self.ps_run(harness)
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell')
+    def test_replaced_controller_during_restore_reads_stops_each_remaining_action(self):
+        # A live pinned process is insufficient when a new controller owns the project after a slow read.
+        for step, reads in (('view', ('opener', 'focused')), ('group', ('pattern', 'focused')),
+                            ('focus', ('all', 'focused')), ('foreground', ('focused',))):
+            for during in reads:
+                with self.subTest(step=step, during=during):
+                    answer, done = self.controller_restore_run(step, 'replaced', during)
+                    self.assertEqual(0, done.returncode, done.stderr)
+                    self.assertTrue(answer['changed'])
+                    self.assertEqual(4243, json.loads(answer['app_text'])['pid'])
+                    self.assertTrue(answer['controller_live'])
+                    self.assertEqual([], answer['calls'], 'acted after the app controller changed')
+                    self.assertEqual('fence_controller:restore_' + step, answer['skipped'])
+                    self.assertEqual(('invoked', 'preserved result', True, 'preserved intent'),
+                                     (answer['status'], answer['reason'], answer['intent'], answer['intent_text']))
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell')
+    def test_missing_or_invalid_controller_record_stops_restore_without_changing_start_result(self):
+        for change, reason in (('missing', 'fence_app_unreadable'), ('malformed', 'fence_app_unreadable'),
+                               ('path_missing', 'fence_app_unreadable'), ('pid_missing', 'fence_controller'),
+                               ('pid_invalid', 'fence_controller'), ('pid_array', 'fence_controller'),
+                               ('pid_string', 'fence_controller')):
+            with self.subTest(change=change):
+                answer, done = self.controller_restore_run('focus', change, result='uncertain')
+                self.assertEqual(0, done.returncode, done.stderr)
+                self.assertEqual([], answer['calls'])
+                self.assertEqual(reason + ':restore_focus', answer['skipped'])
+                self.assertEqual(('uncertain', 'preserved result', True, 'preserved intent'),
+                                 (answer['status'], answer['reason'], answer['intent'], answer['intent_text']))
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell')
+    def test_restore_accepts_unchanged_controller_after_start_even_when_ready_arrives(self):
+        for step, action in (('view', 'Open'), ('group', 'Collapse'), ('focus', 'SetFocus'),
+                             ('foreground', 'SetForegroundWindow'), ('finish', 'Collapse')):
+            with self.subTest(step=step):
+                status = 'manual' if step == 'finish' else 'invoked'
+                answer, done = self.controller_restore_run(step, 'ready', result=status)
+                self.assertEqual(0, done.returncode, done.stderr)
+                self.assertTrue(answer['ready'])
+                self.assertEqual([action], answer['calls'])
+                self.assertIsNone(answer['skipped'])
+                expected = (('manual', 'preserved result', False, None) if step == 'finish'
+                            else ('invoked', 'preserved result', True, 'preserved intent'))
+                self.assertEqual(expected,
+                                 (answer['status'], answer['reason'], answer['intent'], answer['intent_text']))
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell')
+    def test_early_group_restore_stops_when_controller_changes_during_pattern_lookup(self):
+        answer, done = self.controller_restore_run('finish', 'replaced', 'pattern', result='manual')
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual(4243, json.loads(answer['app_text'])['pid'])
+        self.assertEqual([], answer['calls'])
+        self.assertEqual('fence_controller:restore_group', answer['skipped'])
+        self.assertEqual(('manual', 'preserved result', False, None),
+                         (answer['status'], answer['reason'], answer['intent'], answer['intent_text']))
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell')
+    def test_restore_rechecks_pinned_controller_after_reading_app_record(self):
+        answer, done = self.controller_restore_run('focus', 'exit_in_app_read')
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual([], answer['calls'])
+        self.assertEqual('controller_gone:restore_focus', answer['skipped'])
+        self.assertFalse(answer['controller_live'])
+
     def ps_run(self, body):
         """Run a PowerShell harness file; return (json answer, completed process)."""
         import json
@@ -610,7 +744,9 @@ class HelperScriptTests(unittest.TestCase):
         restore = script[script.index('  # Give the screen back'):script.index('  Done $status $reason')]
         harness = (
             "$ErrorActionPreference='Stop'\n"
-            "$P=[pscustomobject]@{mode='start';min_idle=120;force=$true;quiet=1.5;budget_until=0;parent_title='parent'}\n"
+            "$P=[pscustomobject]@{mode='start';min_idle=120;force=$true;quiet=1.5;budget_until=0;parent_title='parent';"
+            "controller_pid=4242;app_file=(Join-Path $PSScriptRoot 'app.json')}\n"
+            "[IO.File]::WriteAllText($P.app_file,'{\"pid\":4242}')\n"
             "Add-Type -TypeDefinition @'\nusing System;\npublic static class TDA {\n" + CONTROLLER_STUB +
             " public static double Idle(){ return " + str(idle) + "; }\n"
             " public static bool Desktop(){ return true; }\n"
@@ -1385,7 +1521,9 @@ class HelperScriptTests(unittest.TestCase):
         guard = script[script.index('function Guard($label){'):script.index('function Fence($label){')]
         finish = script[script.index('function Collapsed('):script.index('function Open(')]
         harness = (
-            "$ErrorActionPreference='Stop'\n$P=[pscustomobject]@{mode='start';min_idle=120;parent_group='traodoi-kiem4'}\n"
+            "$ErrorActionPreference='Stop'\n$P=[pscustomobject]@{mode='start';min_idle=120;parent_group='traodoi-kiem4';"
+            "controller_pid=4242;app_file=(Join-Path $PSScriptRoot 'app.json')}\n"
+            "[IO.File]::WriteAllText($P.app_file,'{\"pid\":4242}')\n"
             "Add-Type -TypeDefinition @'\nusing System;\npublic static class TDA {\n" + CONTROLLER_STUB +
             " public static double Idle(){ return " + str(idle) + "; }\n public static bool Desktop(){ return true; }\n}\n'@\n"
             "$EC='ec'; $global:calls=@()\n"
