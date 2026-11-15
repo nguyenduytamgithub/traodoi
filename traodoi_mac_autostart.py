@@ -497,6 +497,59 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sl
             steps += 1
         return view, matches
 
+    def wait_view(prior, target, label):
+        """Read the exact view for at most two seconds; a foreign view is never a no-op."""
+        restoring = label.startswith('restore')
+        until = clock() + 2
+        while True:
+            view = snapshot()
+            if view[1] == target:
+                leave()  # An asynchronous row action may only now have moved Claude's own focus/front.
+            mine(label)
+            guard(label if restoring else 'watch')
+            if not restoring:
+                fence()
+            if view[1] == target:
+                return view
+            if view[1] != prior:
+                raise _Skip('changed:view') if restoring else _Abort('manual', 'view_changed:' + label)
+            if clock() >= until:
+                return view
+            sleep(0.1)
+
+    def press_row(prior, target, title, label):
+        """One prepared navigation press, valid only while the exact prior view/unique row survives."""
+        restoring = label.startswith('restore')
+
+        def row(view, ref=None):
+            if view[1] == target:
+                return None  # The preceding press finished during a wait or native lookup.
+            if view[1] != prior:
+                raise _Skip('changed:view') if restoring else _Abort('manual', 'view_changed:' + label)
+            node = _row(view[0], title)
+            if node is None or ref is not None and not api.same(node['ref'], ref):
+                raise _Skip('changed:' + label) if restoring else _Abort('manual', 'target_changed:' + label)
+            return node
+
+        guard(label)
+        node = row(snapshot())
+        if node is None:
+            return
+        mine(label)
+        go = prepared(lambda: api.prepare(node['ref']))
+        again = row(snapshot(), node['ref'])
+        if again is None:
+            leave()
+        mine(label)
+        if restoring:
+            guard(label)  # READY is expected after Start; restore retains its ownership/input checks.
+        else:
+            final(label)
+            fence()  # As in act(): nothing slow remains between the last hard stops and the action.
+        if again is not None:
+            go()
+            leave()
+
     def show_parent(view):
         nonlocal expanded_group
         parent = _row(view[0], params['parent_title'])
@@ -517,17 +570,16 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sl
                 parent = _row(view[0], params['parent_title'])
         if parent is None:
             raise _Abort('manual', 'parent_row_ambiguous')
+        prior = view[1]
         act('open_parent', lambda seen: _row(seen[0], params['parent_title']),
             lambda: out.update(navigated=True))
-        until = clock()+2
-        while True:
-            view = snapshot()
-            if view[1] == params['parent_local_id']:
-                return view
-            guard('watch')
-            if clock() >= until:
-                raise _Abort('manual', 'parent_not_shown')
-            sleep(0.1)
+        view = wait_view(prior, params['parent_local_id'], 'open_parent')
+        if view[1] != params['parent_local_id']:
+            press_row(prior, params['parent_local_id'], params['parent_title'], 'open_parent')
+            view = wait_view(prior, params['parent_local_id'], 'open_parent')
+        if view[1] != params['parent_local_id']:
+            raise _Abort('manual', 'parent_not_shown')
+        return view
 
     def restore():
         # CHỐT #327 (Codex 16:37): nothing to give back when the helper changed nothing; otherwise give back
@@ -536,17 +588,21 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sl
         if acted is None:
             return
         if out['navigated'] and mode != 'open' and old_view:
-            view = snapshot()
-            if view[1] != params['parent_local_id']:
-                raise _Skip('changed:view')
-            back = _row(view[0], old_view[2])
-            if not back:
-                out['view_restored'] = out['draft_kept'] = False
-            else:
-                press(back, 'restore_view')
+            try:
                 view = snapshot()
+                if view[1] != params['parent_local_id']:
+                    raise _Skip('changed:view')
+                if _row(view[0], old_view[2]):
+                    press_row(params['parent_local_id'], old_view[1], old_view[2], 'restore_view')
+                    view = wait_view(params['parent_local_id'], old_view[1], 'restore_view')
+                    if view[1] == params['parent_local_id']:
+                        press_row(params['parent_local_id'], old_view[1], old_view[2], 'restore_view')
+                        wait_view(params['parent_local_id'], old_view[1], 'restore_view')
+            finally:
+                view = snapshot()
+                # A successful AXPress is not proof of a restored view, or of its draft.
                 out['view_restored'] = view[1] == old_view[1]
-                out['draft_kept'] = old_draft is not None and draft(view[0]) == old_draft
+                out['draft_kept'] = out['view_restored'] and old_draft is not None and draft(view[0]) == old_draft
         if expanded_group:
             view = snapshot()
             groups = [node for node, _ in _walk(view[0], native_only=True)
@@ -681,6 +737,8 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sl
             go()
             leave()
             out.update(status='invoked', reason='')
+    except _Skip as skip:
+        out.update(status='uncertain' if written else 'manual', reason=skip.reason)
     except _Abort as error:
         out.update(status='uncertain' if written else error.status, reason=error.reason)
     except Exception as error:

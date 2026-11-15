@@ -371,6 +371,7 @@ class MacStartActionTests(_MacStartBase):
         self.assertEqual('invoked', result['status'])
         self.assertEqual(CardUI.other_id, self.ui.view)
         self.assertEqual('Bản nháp riêng chưa gửi', self.ui.drafts[CardUI.other_id])
+        self.assertEqual(['press:row-parent', 'press:start0', 'press:row-other'], self.ui.log)
         for field in ('navigated','view_restored','draft_kept','focus_restored','foreground_restored'):
             self.assertIs(True, result[field], field)
 
@@ -878,6 +879,240 @@ class MacPreparedActionTests(_MacStartBase):
         self.assertEqual('changed:foreground', result['restore_skipped'])
         self.assertEqual(CardUI.parent_id, self.ui.view)  # left as it is
         self.assertNotIn('press:row-other', self.ui.log)
+
+
+class MacBoundedNavigationTests(_MacStartBase):
+    """A successful AXPress can leave a background Claude row unchanged; only that exact row may repeat."""
+
+    def setUp(self):
+        super().setUp()
+        self.navigation()
+
+    def navigation(self, parent=(0,), back=(0,)):
+        self.ui, self.now, self.idle = CardUI(), 100, 500
+        self.ui.view = CardUI.other_id
+        self.ready.unlink(missing_ok=True)
+        self.intent.unlink(missing_ok=True)
+        self.app.write_text(json.dumps(dict(self.expected, pid=os.getppid())))
+        self.params['mode'] = 'start'
+        self.effects = {'row-parent': list(parent), 'row-other': list(back)}
+        self.pending, self.row_changes, self.on_wait = [], {}, None
+        real_press, real_snapshot = self.ui.press, self.ui.snapshot
+
+        def moved(ref):
+            self.ui.view = CardUI.parent_id if ref == 'row-parent' else CardUI.other_id
+            if ref == 'row-parent':
+                self.ui.foreground, self.ui.focused = 'claude-app', 'claude-field'
+
+        def press(ref):
+            if ref not in self.effects:
+                return real_press(ref)
+            effects = self.effects[ref]
+            delay = effects.pop(0) if effects else 0
+            if delay == 0:
+                return real_press(ref)
+            self.ui.log.append('press:' + ref)
+            if delay is not None:
+                self.pending.append((self.now + delay, ref))
+
+        def snapshot():
+            root = real_snapshot()
+            rows = root['children'][0]['children'][0]['children'][0]['children']
+            for ref, change in self.row_changes.items():
+                index = next(i for i, row in enumerate(rows) if row.get('ref') == ref)
+                if change == 'duplicate':
+                    rows.extend(copy.deepcopy(rows[index:index+2]))
+                else:
+                    rows[index]['ref'] = ref + '-changed'
+            return root
+
+        def sleep(seconds):
+            self.now += seconds
+            self.idle += seconds
+            for at, ref in list(self.pending):
+                if self.now >= at:
+                    moved(ref)
+                    self.pending.remove((at, ref))
+            if self.on_wait:
+                callback, self.on_wait = self.on_wait, None
+                callback()
+
+        self.ui.press, self.ui.snapshot, self.sleep = press, snapshot, sleep
+
+    def run_start(self):
+        return mac.run(self.params, self.ui, idle=lambda: self.idle, console=lambda: True,
+                       clock=lambda: self.now, sleep=self.sleep)
+
+    def change(self, kind, ref):
+        if kind == 'view':
+            self.ui.view = 'local_99999999-2222-3333-4444-555555555555'
+            self.ui.drafts[self.ui.view] = self.ui.drafts[CardUI.other_id]
+        elif kind == 'foreground':
+            self.ui.foreground = 'third-app'
+        elif kind == 'focus':
+            self.ui.focused = 'third-field'
+        elif kind == 'input':
+            self.idle = 0
+        elif kind == 'modal':
+            self.ui.modal = True
+        else:
+            self.row_changes[ref] = kind
+
+    def after_first_lookup(self, ref, change):
+        def prepare(action, found):
+            if found == ref and self.ui.log.count('press:' + ref) == 1:
+                change()
+        self.ui.on_prepare = prepare
+
+    def test_delayed_first_parent_press_finishes_without_a_second_press(self):
+        self.navigation(parent=(0.5,))
+        result = self.run_start()
+        self.assertEqual(('invoked', 1), (result['status'], self.ui.started))
+        self.assertEqual(1, self.ui.log.count('press:row-parent'))
+        self.assertTrue(result['view_restored'])
+
+    def test_one_noop_each_way_repeats_only_the_rows_and_keeps_the_nonempty_draft(self):
+        self.navigation(parent=(None, 0), back=(None, 0))
+        result = self.run_start()
+        self.assertEqual(('invoked', 1), (result['status'], self.ui.started))
+        self.assertEqual(['press:row-parent', 'press:row-parent', 'press:start0',
+                          'press:row-other', 'press:row-other'], self.ui.log)
+        self.assertEqual(CardUI.other_id, self.ui.view)
+        self.assertEqual('Bản nháp riêng chưa gửi', self.ui.drafts[CardUI.other_id])
+        self.assertTrue(result['view_restored'])
+        self.assertTrue(result['draft_kept'])
+        self.assertLess(self.now, 105)
+
+    def test_two_parent_noops_fail_with_a_bound_and_without_start_or_intent(self):
+        self.navigation(parent=(None, None))
+        result = self.run_start()
+        self.assertEqual(('manual', 'parent_not_shown'), (result['status'], result['reason']))
+        self.assertEqual(['press:row-parent', 'press:row-parent'], self.ui.log)
+        self.assertEqual((0, CardUI.other_id), (self.ui.started, self.ui.view))
+        self.assertFalse(self.intent.exists())
+        self.assertLess(self.now, 105)
+
+    def test_delayed_first_restore_is_read_back_without_a_second_press(self):
+        self.navigation(back=(0.5,))
+        result = self.run_start()
+        self.assertEqual(('invoked', 1), (result['status'], self.ui.started))
+        self.assertEqual(1, self.ui.log.count('press:row-other'))
+        self.assertEqual(CardUI.other_id, self.ui.view)
+        self.assertTrue(result['view_restored'])
+        self.assertTrue(result['draft_kept'])
+
+    def test_two_restore_noops_report_the_actual_view_and_draft_with_a_bound(self):
+        self.navigation(back=(None, None))
+        result = self.run_start()
+        self.assertEqual(('invoked', 1), (result['status'], self.ui.started))
+        self.assertEqual(2, self.ui.log.count('press:row-other'))
+        self.assertEqual(CardUI.parent_id, self.ui.view)
+        self.assertIs(False, result['view_restored'])
+        self.assertIs(False, result['draft_kept'])
+        self.assertLess(self.now, 105)
+
+    def test_parent_wait_stops_on_foreign_view_owner_input_or_ambiguous_row(self):
+        reasons = dict(view='view_changed:open_parent', foreground='changed:foreground',
+                       focus='changed:focus', input='user_input_or_idle_unknown',
+                       duplicate='target_changed:open_parent')
+        for kind, reason in reasons.items():
+            with self.subTest(kind=kind):
+                self.navigation(parent=(None, 0))
+                self.on_wait = lambda: self.change(kind, 'row-parent')
+                result = self.run_start()
+                self.assertEqual(reason, result['reason'])
+                self.assertEqual(['press:row-parent'], self.ui.log)
+                self.assertEqual(0, self.ui.started)
+                self.assertFalse(self.intent.exists())
+
+    def test_extra_parent_lookup_keeps_ready_binding_deadline_and_controller_fences(self):
+        changes = dict(
+            ready_arrived=lambda: self.ready.write_text('{}'),
+            deadline=lambda: setattr(self, 'now', 201),
+            binding_changed=lambda: self.app.write_text(json.dumps(dict(self.expected, binding_revision=5,
+                                                                        pid=os.getppid()))),
+            controller_changed=lambda: self.app.write_text(json.dumps(dict(self.expected, pid=os.getppid()+1))))
+        for reason, change in changes.items():
+            with self.subTest(reason=reason):
+                self.navigation(parent=(None, 0))
+                self.after_first_lookup('row-parent', change)
+                result = self.run_start()
+                self.assertEqual(('manual', reason), (result['status'], result['reason']))
+                self.assertEqual(['press:row-parent'], self.ui.log)
+                self.assertEqual(0, self.ui.started)
+                self.assertFalse(self.intent.exists())
+
+    def test_extra_parent_lookup_rechecks_view_owner_input_row_identity_and_modal(self):
+        reasons = dict(view='view_changed:open_parent', foreground='changed:foreground',
+                       focus='changed:focus', input='user_input_or_idle_unknown',
+                       duplicate='target_changed:open_parent', identity='target_changed:open_parent',
+                       modal='security_or_modal_dialog')
+        for kind, reason in reasons.items():
+            with self.subTest(kind=kind):
+                self.navigation(parent=(None, 0))
+                self.after_first_lookup('row-parent', lambda: self.change(kind, 'row-parent'))
+                result = self.run_start()
+                self.assertEqual(reason, result['reason'])
+                self.assertEqual(['press:row-parent'], self.ui.log)
+                self.assertEqual(0, self.ui.started)
+                self.assertFalse(self.intent.exists())
+
+    def test_parent_arriving_during_extra_lookup_is_not_pressed_again(self):
+        self.navigation(parent=(None, 0))
+        self.after_first_lookup('row-parent', lambda: setattr(self.ui, 'view', CardUI.parent_id))
+        result = self.run_start()
+        self.assertEqual(('invoked', 1), (result['status'], self.ui.started))
+        self.assertEqual(1, self.ui.log.count('press:row-parent'))
+        self.assertTrue(result['view_restored'])
+
+    def test_restore_wait_stops_on_foreign_view_owner_input_or_ambiguous_row(self):
+        for kind in ('view', 'foreground', 'focus', 'input', 'duplicate'):
+            with self.subTest(kind=kind):
+                self.navigation(back=(None, 0))
+                self.on_wait = lambda: self.change(kind, 'row-other')
+                result = self.run_start()
+                self.assertEqual(1, self.ui.started)
+                self.assertEqual(1, self.ui.log.count('press:row-other'))
+                self.assertTrue(result['restore_skipped'] or result['reason'], result)
+                self.assertIs(False, result['view_restored'])
+                self.assertIs(False, result['draft_kept'])
+
+    def test_extra_restore_lookup_rechecks_view_owner_input_and_row_identity(self):
+        for kind in ('view', 'foreground', 'focus', 'input', 'duplicate', 'identity'):
+            with self.subTest(kind=kind):
+                self.navigation(back=(None, 0))
+                self.after_first_lookup('row-other', lambda: self.change(kind, 'row-other'))
+                result = self.run_start()
+                self.assertEqual(1, self.ui.started)
+                self.assertEqual(1, self.ui.log.count('press:row-other'))
+                self.assertTrue(result['restore_skipped'] or result['reason'], result)
+                self.assertIs(False, result['view_restored'])
+                self.assertIs(False, result['draft_kept'])
+
+    def test_restore_arriving_during_extra_lookup_is_not_pressed_again(self):
+        self.navigation(back=(None, 0))
+        self.after_first_lookup('row-other', lambda: setattr(self.ui, 'view', CardUI.other_id))
+        result = self.run_start()
+        self.assertEqual(('invoked', 1), (result['status'], self.ui.started))
+        self.assertEqual(1, self.ui.log.count('press:row-other'))
+        self.assertTrue(result['view_restored'])
+        self.assertTrue(result['draft_kept'])
+
+    def test_open_mode_repeats_a_noop_row_but_still_stops_for_a_modal_in_lookup(self):
+        for modal in (False, True):
+            with self.subTest(modal=modal):
+                self.navigation(parent=(None, 0))
+                self.params['mode'] = 'open'
+                if modal:
+                    self.after_first_lookup('row-parent', lambda: setattr(self.ui, 'modal', True))
+                result = self.run_start()
+                self.assertEqual('manual' if modal else 'opened', result['status'])
+                self.assertEqual(1 if modal else 2, self.ui.log.count('press:row-parent'))
+                self.assertEqual(0, self.ui.started)
+                self.assertFalse(self.intent.exists())
+                if modal:
+                    self.assertEqual('security_or_modal_dialog', result['reason'])
+                    self.assertEqual('owner-app', self.ui.foreground)
 
 
 class MacApiPrepareTests(unittest.TestCase):
