@@ -1,6 +1,8 @@
-# ClaudeGPT - MÃI LÀ ANH EM cho macOS (4.0.8)
+# ClaudeGPT - MÃI LÀ ANH EM cho macOS (4.0.9)
 
-Bản 4.0.8 dùng chung nguồn với máy chính Windows (CHỐT #327). Tự Start trên Mac
+Bản 4.0.9 dùng chung nguồn với máy chính Windows (CHỐT #360, trên nền 4.0.8 của CHỐT #327). Bản này
+tra cứu thao tác Trợ năng trước lần kiểm cuối rồi mới bấm, và rút gọn lịch sử in ra khi một phiên mới
+kết nối (xem CHANGELOG.md). Tự Start trên Mac
 xác định app đang ở trước bằng LaunchServices cộng Trợ năng của chính app đó và tạm bật
 chế độ Trợ năng web của Claude (AXManualAccessibility) cho đúng một lần bấm rồi trả
 lại, nên bấm được trên macOS 26; launcher chạy view arm64 trên Apple Silicon để kéo thả hoạt
@@ -32,7 +34,7 @@ SHA256SUMS của cùng Release rồi giải nén và chạy INSTALL-MAC.command.
 không cập nhật runtime đã cài. Không reset/pull đè checkout hoặc dữ liệu cũ.
 
 Gói ứng viên được tạo bằng `python build_mac.py --repo <checkout-sạch>
---commit <SHA-đầy-đủ> --version 4.0.8 --output <thư-mục-mới>`. Gói chứa build-manifest.json với
+--commit <SHA-đầy-đủ> --version 4.0.9 --output <thư-mục-mới>`. Gói chứa build-manifest.json với
 version/source_sha/platform/architecture/build_id và hash mọi tệp, gồm toàn bộ
 TkDND đã ghim. Bộ cài xác minh gói trước khi ghi cấu hình, giữ định danh này trong
 `~/Library/Application Support/TraoDoi/app/install-manifest.json`. Đối chiếu
@@ -66,8 +68,8 @@ toàn bộ vào nội dung hiển thị của Codex.
 Cài từ gói ZIP (Mac Apple Silicon), một lệnh sau khi kiểm SHA256:
 
 ```sh
-shasum -a 256 TraoDoi-4.0.8-macOS-arm64-<sha7>.zip   # phải khớp SHA256 được bàn giao
-ditto -x -k TraoDoi-4.0.8-macOS-arm64-<sha7>.zip ~/Downloads/TraoDoi-4.0.8 && ~/Downloads/TraoDoi-4.0.8/TraoDoi-4.0.8-macOS-arm64/INSTALL-MAC.command
+shasum -a 256 TraoDoi-4.0.9-macOS-arm64-<sha7>.zip   # phải khớp SHA256 được bàn giao
+ditto -x -k TraoDoi-4.0.9-macOS-arm64-<sha7>.zip ~/Downloads/TraoDoi-4.0.9 && ~/Downloads/TraoDoi-4.0.9/TraoDoi-4.0.9-macOS-arm64/INSTALL-MAC.command
 ```
 
 Hoặc chạy trong thư mục nguồn: `./INSTALL-MAC.command`.

@@ -186,6 +186,13 @@ chỉ bấm khi máy rảnh 120 giây. Telegram và yêu cầu tạo trước 4.
 TraoDoi chỉ trả lại màn hình khi bạn chưa thao tác lại; khung chia đôi và chat chưa cuộn
 tới cuối vẫn được tìm đúng thẻ.
 
+Từ 4.0.9, Tự Start trên Windows dừng ngay khi cửa sổ TraoDoi đã đóng. Trên cả Windows và macOS, TraoDoi
+không bấm nếu phiên rà vừa sẵn sàng, yêu cầu hết hạn hoặc kết nối đổi đúng lúc nó đang tra cứu nút.
+
+Từ 4.0.9, khi một phiên Claude hoặc Codex mới kết nối, TraoDoi không in lại cả kênh. Tin chưa đọc, yêu cầu
+Thảo luận đang mở và CHỐT mới nhất vẫn in đủ; lịch sử đã đọc chỉ gồm các tin gần nhất trong 60.000 ký tự,
+kèm một dòng ghi số tin đã lược. Xem toàn bộ một việc bằng lệnh `show <mã việc>`.
+
 ## Tùy chỉnh hậu tố
 
 Thảo luận và Chốt có ô tick “Thêm yêu cầu” và nút “Sửa…” riêng.
