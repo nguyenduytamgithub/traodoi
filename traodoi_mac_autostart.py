@@ -15,7 +15,7 @@ import subprocess
 import sys
 import time
 
-from traodoi_bridge import read_mapping
+from traodoi_bridge import InvalidStateError, read_mapping
 
 
 _LOCAL_ID = re.compile(r'local_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
@@ -314,6 +314,17 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sl
             raise _Abort('busy', 'user_input_or_idle_unknown')
         last_idle = value
 
+    def controller_identity():
+        app = read_mapping(params['app_file'])
+        controller = params.get('controller_pid')
+        if (type(controller) is not int or controller <= 0 or controller != os.getppid()
+                or app.get('pid') != controller):
+            raise _Abort('manual', 'controller_changed')
+        os.kill(controller, 0)
+        for key, value in params['app_expected'].items():
+            if app.get(key, 0 if key == 'binding_revision' else None) != value:
+                raise _Abort('manual', 'binding_changed')
+
     def fence():
         if mode == 'open':
             return
@@ -324,15 +335,18 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sl
             raise _Abort('manual', 'deadline')
         if Path(params['ready_file']).exists():
             raise _Abort('manual', 'ready_arrived')
-        app = read_mapping(params['app_file'])
-        controller = params.get('controller_pid')
-        if (type(controller) is not int or controller <= 0 or controller != os.getppid()
-                or app.get('pid') != controller):
-            raise _Abort('manual', 'controller_changed')
-        os.kill(controller, 0)
-        for key, value in params['app_expected'].items():
-            if app.get(key, 0 if key == 'binding_revision' else None) != value:
-                raise _Abort('manual', 'binding_changed')
+        controller_identity()
+
+    def restore_fence(label):
+        # READY/deadline govern Start; restoration still belongs to the same live controller/binding.
+        if mode == 'open':
+            return
+        try:
+            controller_identity()
+        except _Abort as error:
+            raise _Skip(error.reason + ':' + label) from error
+        except (InvalidStateError, OSError, ValueError) as error:
+            raise _Skip('controller_unavailable:' + label) from error
 
     def snapshot():
         root = api.snapshot()
@@ -421,6 +435,7 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sl
         go = prepared(lambda: api.prepare(node['ref']))
         mine(label)
         guard(label)
+        restore_fence(label)
         go()
         leave()
 
@@ -543,6 +558,7 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sl
         mine(label)
         if restoring:
             guard(label)  # READY is expected after Start; restore retains its ownership/input checks.
+            restore_fence(label)
         else:
             final(label)
             fence()  # As in act(): nothing slow remains between the last hard stops and the action.
@@ -621,6 +637,7 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sl
                       if not api.same(api.focus(), old_focus) else None)
                 mine('restore_focus')
                 guard('restore_focus')
+                restore_fence('restore_focus')
                 if go:
                     go()
                 out['focus_restored'] = api.same(api.focus(), old_focus)
@@ -629,6 +646,7 @@ def run(params, api, *, idle=idle_seconds, console=_console, clock=time.time, sl
                   if not api.same(api.front(), old_front) else None)
             mine('restore_foreground')
             guard('restore_foreground')
+            restore_fence('restore_foreground')
             if go:
                 go()
             out['foreground_restored'] = api.same(api.front(), old_front)
