@@ -23,7 +23,7 @@ from build_exe import source_identity, _check_private_bytes, _check_runtime_name
 from traodoi_brand import DISPLAY_NAME
 from traodoi_drop import PINNED_SHA256
 from traodoi_mac_bundle import (BUNDLE_ID, BUNDLE_NAME, BUILD_INFO, EXECUTABLE,
-                                inventory, inspect_bundle, sha256)
+                                copy_bundle, inventory, inspect_bundle, sha256)
 from traodoi_version import VERSION
 
 ROOT = Path(__file__).resolve().parent
@@ -234,7 +234,7 @@ def seal(build):
     scan_private(app)
     release = build/'release'
     release.mkdir()
-    shutil.copytree(app, release/BUNDLE_NAME, symlinks=True)
+    copy_bundle(app, release/BUNDLE_NAME)
     inspect_bundle(release/BUNDLE_NAME, expected=manifest)
     (release/'runtime-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
     (release/'README.txt').write_text(

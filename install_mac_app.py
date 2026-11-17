@@ -18,7 +18,7 @@ import install as core
 from install import InstallError, InstallCancelled
 import install_mac as legacy
 from traodoi_mac_bundle import (BUNDLE_ID, BUNDLE_NAME, BUILD_INFO, EXECUTABLE,
-                                BundleError, current_bundle, inspect_bundle, inventory, sha256)
+                                BundleError, copy_bundle, current_bundle, inspect_bundle, inventory, sha256)
 from traodoi_mac_install_session import MacBackend, installer_session
 from traodoi_version import VERSION, version_tuple
 
@@ -330,7 +330,7 @@ def install(paths, *, verify_bundle=inspect_bundle, dependencies=dependencies,
             progress('Đang kiểm và chuẩn bị ứng dụng…')
             if not same:
                 target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copytree(paths['source'], staged, symlinks=True)
+                copy_bundle(paths['source'], staged)
                 verify_bundle(staged, expected=checks['manifest'])
             session.capture()
             if not same:

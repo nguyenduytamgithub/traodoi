@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -88,6 +89,21 @@ class BundleInstallTests(unittest.TestCase):
         self.assertTrue(second['same_build'])
         self.assertNotIn('close', self.session.events)
         self.assertEqual(settings, self.paths['claude'].read_bytes())
+
+    def test_install_preserves_native_script_code_signature(self):
+        script = self.paths['source']/'Contents/MacOS/signed-test.sh'
+        script.write_bytes(b'#!/bin/sh\nexit 0\n')
+        script.chmod(0o755)
+        subprocess.run(['/usr/bin/codesign', '--sign', '-', str(script)],
+                       check=True, capture_output=True, text=True, timeout=30)
+        subprocess.run(['/usr/bin/codesign', '--verify', '--strict', str(script)],
+                       check=True, capture_output=True, text=True, timeout=30)
+        self.install()
+        installed = self.paths['target']/'Contents/MacOS/signed-test.sh'
+        verified = subprocess.run(['/usr/bin/codesign', '--verify', '--strict', str(installed)],
+                                  capture_output=True, text=True, timeout=30)
+        self.assertEqual(verified.returncode, 0, verified.stderr)
+        self.assertEqual(script.read_bytes(), installed.read_bytes())
 
     def test_upgrade_retires_whole_old_bundle_and_keeps_it_for_listeners(self):
         previous = self.old()

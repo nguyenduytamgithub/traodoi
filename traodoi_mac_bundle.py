@@ -21,6 +21,24 @@ class BundleError(RuntimeError):
     pass
 
 
+def copy_bundle(source, destination):
+    """Preserve signed-script metadata and quarantine while copying a bundle."""
+    source, destination = Path(source), Path(destination)
+    if source.is_symlink() or not source.is_dir():
+        raise BundleError('Nguồn sao chép không phải thư mục bundle nguyên bản')
+    # Reserve a new directory: ditto must not merge into an existing target.
+    try:
+        destination.mkdir()
+        result = subprocess.run(['/usr/bin/ditto', '--rsrc', '--extattr',
+                                 str(source), str(destination)],
+                                stdin=subprocess.DEVNULL, capture_output=True,
+                                text=True, timeout=120)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise BundleError('Không sao chép được đầy đủ bundle và metadata') from error
+    if result.returncode:
+        raise BundleError('Sao chép bundle thất bại: ' + result.stderr.strip()[:1000])
+
+
 def sha256(path):
     digest = hashlib.sha256()
     with Path(path).open('rb') as stream:
