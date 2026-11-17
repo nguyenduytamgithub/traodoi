@@ -241,6 +241,63 @@ class InstallSessionTests(unittest.TestCase):
         with self.assertRaises(SessionError):
             self.session.assert_quiet()
 
+    def _write_channel(self, name, project, *, closed=False):
+        directory = self.paths.home / "threads"
+        directory.mkdir(exist_ok=True)
+        records = [{"kind": "meta", "id": name,
+                    "project": os.path.normcase(str(project))}]
+        if closed:
+            records.append({"kind": "meta_update", "status": "closed"})
+        (directory / (name + ".jsonl")).write_text(
+            "\n".join(json.dumps(item) for item in records) + "\n", encoding="utf-8")
+
+    def _reopen_on_channel(self, old_channel, new_channel):
+        touch_app(self.paths, self.project, old_channel, pid=400, now=time.time())
+        self.session.capture()
+        self.session.close_and_drain()
+        launch = self.backend.launch
+
+        def choose_default(command):
+            pid = launch(command)
+            touch_app(self.paths, self.project, new_channel, pid=pid, now=time.time())
+            return pid
+        self.backend.launch = choose_default
+        self.session.reopen(self.executable)
+
+    def test_closed_selection_reopens_on_actual_default_open_channel(self):
+        self._write_channel("closed-item", self.project, closed=True)
+        self._write_channel("open-item", self.project)
+        before = self.paths.bindings_file.read_bytes()
+        self._reopen_on_channel("closed-item", "open-item")
+        self.assertTrue(self.session.reopen_complete)
+        self.assertEqual(before, self.paths.bindings_file.read_bytes())
+        self.assertTrue(all(self.session._ready(a) for a in self.session.attempts))
+        events = [e for e in self.session.events if e["event"] == "default_channel_selected"]
+        self.assertEqual(1, len(events))
+        self.assertEqual("closed-item", events[0]["previous"])
+        self.assertEqual("open-item", events[0]["channel"])
+
+    def test_closed_selection_with_no_open_work_reopens_on_empty_channel(self):
+        self._write_channel("closed-item", self.project, closed=True)
+        self._reopen_on_channel("closed-item", "")
+        self.assertTrue(self.session.reopen_complete)
+        self.assertEqual(1, len(self.backend.launched))
+
+    def test_reopen_rejects_a_channel_belonging_to_another_project(self):
+        self._write_channel("foreign-item", self.project.parent / "Foreign")
+        with self.assertRaises(SessionError):
+            self._reopen_on_channel("closed-item", "foreign-item")
+
+    def test_reopen_rejects_empty_channel_while_project_has_open_work(self):
+        self._write_channel("open-item", self.project)
+        with self.assertRaises(SessionError):
+            self._reopen_on_channel("closed-item", "")
+
+    def test_reopen_rejects_an_unrelated_closed_selection_in_same_project(self):
+        self._write_channel("other-closed", self.project, closed=True)
+        with self.assertRaises(SessionError):
+            self._reopen_on_channel("closed-item", "other-closed")
+
     def test_failed_reopen_does_not_launch_a_second_process(self):
         self.session.capture()
         self.session.close_and_drain()

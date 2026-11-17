@@ -34,6 +34,14 @@
 - [ ] Task6 Mac native migration, two-build upgrade and permission proof.
 - [ ] Task7 exact release(s), Git, checksums and final independent review.
 
+### Windows review correction checkpoint
+
+Claude independently reviewed clean99c45be and ran220focusedtestsPASS/13skip in a separate archive. F1 reproduced: reading a closed work item before upgrade caused the reopened default Open selection to time out and roll back incorrectly. Added actual JSONL regressions; the two positive cases failed first. Accept only the captured selection or the exact existing default Open selection for that project (including empty when none), log the change, and never write bindings/cursors. Reject foreign-project and unrelated-closed selections. F2's20s reopen bound will be assessed from PHU1 cold native timing; F3's inaccessible other-account process is a documented fail-closed limit.
+
+The99c45be full suite was deliberately stopped after848.7s to repair F1; it is NOT a PASS. Windows candidate now has version4.0.10. Build/full validation will use its frozen clean checkout so independent Mac implementation can continue without changing those tested bytes. Mac Tk feasibility compiled in75.69s; adding the omitted vendor dylib without changing its hash and signing the outer probe again passed deep/strict verification and native Tk9.0.3/TkDND2.10.3. No product installation has occurred.
+
+After F1 correction:126testsPASS in22.722s (test_install_session, test_traodoi_exe, test_release_exe, test_source_package_manifest) on CPython3.14.5 with the native Tk fixture enabled. Includes five new channel cases and repeated readiness observation without duplicate event logging. Release-note wording was then narrowed to avoid treating test evidence as an application feature; fresh exact-candidate full validation follows.
+
 ## Task1: Windows transaction rollback
 
 **Files:** Modify install.py and test_traodoi_exe.py.

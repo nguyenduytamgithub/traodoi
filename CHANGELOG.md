@@ -1,5 +1,13 @@
 # Thay đổi phiên bản
 
+## 4.0.10 — 2026-11-17 (bộ cài Windows x64)
+
+- Setup tự đối chiếu project, owner, PID, image, tài khoản, phiên desktop và thời điểm sinh; đóng view bằng WM_CLOSE rồi chờ worker Telegram nhả khóa trong tối đa 75 giây. Giữ nguyên Claude/Codex và hook/listener.
+- Sau khi xác minh payload/cấu hình, thay runtime qua staging, mở lại các dự án vừa đóng và kiểm heartbeat. Cài cùng build giữ view đang hoạt động; record chết không làm mở thêm view. Nếu cửa sổ cũ đang xem việc đã đóng, chấp nhận lựa chọn Đang mở mặc định của cửa sổ mới và ghi nhật ký, không đổi binding.
+- Khi cài thất bại, chỉ khôi phục runtime/cấu hình do chính lần cài đã ghi nếu vẫn khớp byte dự kiến. Có sửa đổi đồng thời thì giữ dữ liệu và backup, báo chưa hoàn tất.
+- Bao gồm nguồn 4.0.9 và bản vá wake `dc8db65`; giữ giao thức quyền, snapshot, chống trùng, binding/cursor và tính năng hiện có. Bộ cài Mac tự chứa chưa nằm trong bản Windows này.
+- Thời gian cài và kết quả trên máy đích được ghi riêng trong hồ sơ nghiệm thu; thay đổi nguồn không phải bằng chứng đã cài.
+
 ## 4.0.9 — 2026-11-15 (Windows máy chính và macOS; nguồn chung)
 
 - Theo CHỐT #360 (Thảo luận #354), nền 4.0.8 `8b120e9`. Máy phụ 1 chưa cài.

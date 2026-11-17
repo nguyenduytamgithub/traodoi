@@ -83,6 +83,11 @@ Khi cài lỗi, Setup chỉ khôi phục các byte runtime/cấu hình của ch�
 nếu chúng chưa bị thay đổi. Có sửa đổi đồng thời thì giữ dữ liệu và backup,
 báo rõ chưa hoàn tất. Nhật ký đóng/mở nằm trong thư mục backup của lần cài.
 Không dùng tên EXE để phân biệt view với worker: bản cũ dùng cùng GUI executable.
+Nếu cửa sổ cũ đang xem việc đã đóng, cửa sổ mở lại dùng bộ lọc Đang mở như khi
+mở ứng dụng bình thường; nhật ký ghi việc thay đổi lựa chọn, không đổi kết nối.
+Khi tài khoản Windows khác cũng đang chạy TraoDoi và hệ điều hành không cho
+kiểm tra tiến trình đó, Setup dừng trước khi đóng hoặc thay runtime. Không tự
+nâng quyền hoặc đóng ứng dụng của tài khoản khác.
 
 Setup chưa được ký số nên Windows SmartScreen có thể hiện cảnh báo uy tín. Cảnh
 báo unsigned không được báo cáo như một phát hiện malware; kết quả Defender phải

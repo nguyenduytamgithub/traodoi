@@ -9,7 +9,7 @@ import subprocess
 import time
 
 from traodoi_bridge import (RuntimePaths, project_window_lock, read_project_window_owner,
-                           session_lock)
+                           session_lock, _channel_events, canonical_project)
 
 
 class SessionError(RuntimeError):
@@ -409,6 +409,27 @@ class InstallSession:
         while self.holds:
             self.holds.pop().close()
 
+    def _channel_allowed(self, project, previous, observed):
+        if observed == previous:
+            return True
+        # A newly opened view uses the existing Open filter, even if the old
+        # window was reading closed work. Match its actual default selection;
+        # never rewrite a binding, cursor, work item, or the view's selection.
+        from traodoi import fold
+        expected = ""
+        for path in sorted((self.paths.home / "threads").glob("*.jsonl"), reverse=True):
+            state = fold(_channel_events(self.paths, path.stem))
+            if state.get("project") == canonical_project(project) and state.get("status") != "closed":
+                expected = path.stem
+                break
+        if observed != expected:
+            return False
+        if not any(e.get("event") == "default_channel_selected" and e.get("project") == project
+                   and e.get("previous") == previous and e.get("channel") == observed
+                   for e in self.events):
+            self._event("default_channel_selected", project=project, previous=previous, channel=observed)
+        return True
+
     def _ready(self, attempt):
         process = self.backend.snapshot(attempt["pid"])
         if not process:
@@ -428,8 +449,8 @@ class InstallSession:
         return (owner is not None and owner["pid"] == attempt["pid"]
                 and state["pid"] == attempt["pid"]
                 and _path_key(owner["executable"]) == _path_key(self.executable)
-                and state["channel"] == attempt["channel"]
-                and state["heartbeat_at"] >= attempt["at"] - 1)
+                and state["heartbeat_at"] >= attempt["at"] - 1
+                and self._channel_allowed(attempt["project"], attempt["channel"], state["channel"]))
 
     def reopen(self, executable, fresh=False, *, _targets=None):
         self.release()
@@ -450,9 +471,9 @@ class InstallSession:
                     state = self._app(project)
                     if (not self._identity_allowed(live) or state["pid"] != live["pid"]
                             or _path_key(existing["executable"]) != _path_key(self.executable)
-                            or state["channel"] != channel
                             or (self.promoted_at is not None and live["started_at"] < self.promoted_at)
-                            or not 0 <= time.time() - state["heartbeat_at"] <= 30):
+                            or not 0 <= time.time() - state["heartbeat_at"] <= 30
+                            or not self._channel_allowed(project, channel, state["channel"])):
                         raise SessionError("Cửa sổ thay thế chưa khớp dự án/runtime/heartbeat; giữ nguyên")
                     # Never steal a project back from a user-opened replacement.
                     self._event("existing_view_preserved", project=project)
