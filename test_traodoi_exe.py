@@ -1115,6 +1115,74 @@ class ExeInstallTransactionTests(unittest.TestCase):
         self.assertTrue(updated["cleanup_pending"])
         self.assert_exe_integration("build-b")
 
+    def test_failed_upgrade_restores_previous_runtime_and_original_configuration(self):
+        self.install()
+        before = {key: self.paths[key].read_bytes()
+                  for key in ("claude", "codex", "shortcut")}
+        self.write_payload("build-b")
+
+        def fail_after_first_config(step, _path):
+            if step == "codex":
+                raise OSError("fixture configuration failure")
+
+        with self.assertRaisesRegex(self.installer.InstallError, "fixture configuration failure"):
+            self.install(step_hook=fail_after_first_config)
+
+        self.assertEqual("build-a", self.traodoi_exe.verify_runtime(self.paths["app"])["build_id"])
+        for key, value in before.items():
+            self.assertEqual(value, self.paths[key].read_bytes(), key)
+        self.assertFalse(self.paths["app"].with_name("app.previous").exists())
+
+    def test_failed_first_install_restores_config_and_removes_promoted_runtime(self):
+        before = {key: self.installer._current_bytes(self.paths[key])
+                  for key in ("claude", "codex", "shortcut")}
+
+        def broken_shortcut(*_args, **_kwargs):
+            raise OSError("fixture shortcut failure")
+
+        with self.assertRaisesRegex(self.installer.InstallError, "fixture shortcut failure"):
+            self.install(shortcut_writer=broken_shortcut)
+
+        self.assertFalse(self.paths["app"].exists())
+        for key, value in before.items():
+            self.assertEqual(value, self.installer._current_bytes(self.paths[key]), key)
+        self.assertEqual(1, len(list((self.home / "backups").iterdir())))
+
+    def test_concurrent_edit_after_write_keeps_new_bytes_and_recovery_artifacts(self):
+        self.install()
+        self.write_payload("build-b")
+        changed = b'{"owner_changed_after_installer": true}\n'
+
+        def change_written_config(step, _path):
+            if step == "codex":
+                self.paths["claude"].write_bytes(changed)
+                raise OSError("fixture concurrent writer")
+
+        with self.assertRaisesRegex(self.installer.InstallError, "(?i)không.*khôi phục"):
+            self.install(step_hook=change_written_config)
+
+        self.assertEqual(changed, self.paths["claude"].read_bytes())
+        self.assertEqual("build-b", self.traodoi_exe.verify_runtime(self.paths["app"])["build_id"])
+        self.assertEqual("build-a", self.traodoi_exe.verify_runtime(
+            self.paths["app"].with_name("app.previous"))["build_id"])
+
+    def test_changed_promoted_runtime_is_preserved_instead_of_removed_by_rollback(self):
+        self.install()
+        self.write_payload("build-b")
+
+        def change_runtime(step, _path):
+            if step == "claude":
+                (self.paths["app"] / "bin" / "support.dll").write_bytes(b"concurrent runtime change")
+                raise OSError("fixture runtime writer")
+
+        with self.assertRaisesRegex(self.installer.InstallError, "(?i)không.*khôi phục"):
+            self.install(step_hook=change_runtime)
+
+        self.assertEqual(b"concurrent runtime change",
+                         (self.paths["app"] / "bin" / "support.dll").read_bytes())
+        self.assertEqual("build-a", self.traodoi_exe.verify_runtime(
+            self.paths["app"].with_name("app.previous"))["build_id"])
+
     def test_config_change_after_preflight_is_preserved(self):
         changed = b'{"user_edit": true}\n'
 
@@ -1129,8 +1197,10 @@ class ExeInstallTransactionTests(unittest.TestCase):
         self.assertEqual("build-a", self.traodoi_exe.verify_runtime(self.paths["app"])["build_id"])
 
     @WINDOWS_ONLY
-    def test_failure_after_promotion_keeps_recoverable_state_and_rerun_finishes(self):
+    def test_failure_after_promotion_restores_source_install_and_rerun_finishes(self):
         self.seed_python_install()
+        before = {p.relative_to(self.paths["app"]): p.read_bytes()
+                  for p in self.paths["app"].rglob("*") if p.is_file()}
 
         def broken_shortcut(*_args, **_kwargs):
             raise OSError("shortcut failed")
@@ -1139,12 +1209,13 @@ class ExeInstallTransactionTests(unittest.TestCase):
             self.install(shortcut_writer=broken_shortcut)
 
         previous = self.paths["app"].with_name("app.previous")
-        self.assertEqual("build-a", self.traodoi_exe.verify_runtime(self.paths["app"])["build_id"])
-        self.assertTrue(previous.is_dir())
+        self.assertEqual(before, {p.relative_to(self.paths["app"]): p.read_bytes()
+                                  for p in self.paths["app"].rglob("*") if p.is_file()})
+        self.assertFalse(previous.exists())
 
         recovered = self.install()
 
-        self.assertTrue(recovered["same_build"])
+        self.assertFalse(recovered["same_build"])
         self.assert_exe_integration("build-a")
         self.assertFalse(previous.exists())
 

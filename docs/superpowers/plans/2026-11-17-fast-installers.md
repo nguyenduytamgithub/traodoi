@@ -26,8 +26,8 @@
 
 - [x] Shared SPEC agreed with Claude; source baseline96testsPASS/8skip using3.13.
 - [x] Existing Windows build interpreter verified: D:\TraoDoi-Build-20260911\tools\py314\Scripts\python.exe,3.14.5,Nuitka4.2.1.
-- [ ] Task1 Windows rollback transaction.
-- [ ] Task2 scoped view lifecycle and Windows native adapter.
+- [x] Task1 Windows rollback transaction. Four new red regressions, then33transactiontestsPASS and78module testsPASS on CPython3.14.5. Native installation remains untested.
+- [ ] Task2 scoped view lifecycle and Windows native adapter (in progress).
 - [ ] Task3 Windows candidate, full suite, build and Claude source/artifact review.
 - [ ] Task4 PHU1 native upgrade, isolated fresh install, performance and review.
 - [ ] Task5 Mac native commands, self-contained package and install transaction.

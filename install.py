@@ -910,6 +910,67 @@ def _verify_installed_exe(app, expected_manifest):
     return actual
 
 
+def _runtime_tree_snapshot(root):
+    """Hash a real installer tree; never traverse a redirected child during recovery."""
+    root = Path(root)
+    if not root.exists():
+        return None
+    if not root.is_dir() or root.is_symlink() or root.is_junction():
+        raise InstallError(f"Runtime không phải thư mục thường: {root}")
+    result = {}
+    for directory, names, files in os.walk(root, followlinks=False):
+        for name in names + files:
+            path = Path(directory) / name
+            if path.is_symlink() or path.is_junction():
+                raise InstallError(f"Runtime có đường dẫn chuyển hướng: {path}")
+        for name in files:
+            path = Path(directory) / name
+            if not path.is_file():
+                raise InstallError(f"Runtime có tệp không thường: {path}")
+            result[path.relative_to(root).as_posix()] = _sha256(path)
+    return result
+
+
+def _rollback_exe_install(paths, *, original_runtime, incoming_runtime,
+                          promoted, raw, written, remove_runtime):
+    """Restore only this transaction's unchanged bytes, otherwise preserve evidence."""
+    app, staging, previous = _runtime_locations(paths)
+    expected_config = {**raw, **written}
+    for key, expected in expected_config.items():
+        if _current_bytes(paths[key]) != expected:
+            raise InstallError(f"Cấu hình {paths[key]} vừa thay đổi; giữ sửa đổi mới")
+    expected_runtime = incoming_runtime if promoted else original_runtime
+    if _runtime_tree_snapshot(app) != expected_runtime:
+        raise InstallError("Runtime hiện tại đã thay đổi ngoài giao dịch")
+    if promoted:
+        if staging.exists():
+            raise InstallError("Đường dẫn staging đang được dùng; giữ các bản runtime")
+        if original_runtime is not None and _runtime_tree_snapshot(previous) != original_runtime:
+            raise InstallError("Runtime phục hồi đã thay đổi ngoài giao dịch")
+        os.replace(app, staging)
+        if original_runtime is not None:
+            os.replace(previous, app)
+    for key, installed in written.items():
+        if _current_bytes(paths[key]) != installed:
+            raise InstallError(f"Cấu hình {paths[key]} vừa thay đổi khi khôi phục")
+        if raw[key] is None:
+            paths[key].unlink(missing_ok=True)
+        elif raw[key] != installed:
+            _atomic_write(paths[key], raw[key])
+    if _runtime_tree_snapshot(app) != original_runtime:
+        raise InstallError("Không xác minh được runtime sau khôi phục")
+    for key, expected in raw.items():
+        if _current_bytes(paths[key]) != expected:
+            raise InstallError(f"Không xác minh được cấu hình sau khôi phục: {paths[key]}")
+    if promoted:
+        # A loaded DLL may keep an owned retired directory alive. That does not
+        # invalidate restoration; never destroy the restored runtime to clean it.
+        try:
+            remove_runtime(paths, staging)
+        except PermissionError:
+            pass
+
+
 def install_exe(payload, paths, *, executable_name="TraoDoi.exe",
                 gui_executable_name="TraoDoi-GUI.exe", step_hook=None,
                 shortcut_writer=None, printer=print, probes=None, remove_runtime=None,
@@ -942,20 +1003,25 @@ def install_exe(payload, paths, *, executable_name="TraoDoi.exe",
         except PermissionError as exc:
             _fail(f"Bản cũ đang bị khóa ({exc})", "đóng TraoDoi rồi chạy lại Setup")
 
-    if not same_build:
-        _stage_exe_runtime(
-            checks["payload"], paths, checks["manifest"], remove_runtime=remove_runtime,
-        )
-    verified_manifest = _verify_installed_exe(app, checks["manifest"])
-
+    original_runtime = _runtime_tree_snapshot(app)
+    incoming_runtime = _runtime_tree_snapshot(checks["payload"])
     backup = backup_globals(paths, checks["raw"], printer)
-    step = "claude"
+    promoted = False
+    written = {}
+    step = "runtime"
     shortcut_writer = create_command_shortcut if shortcut_writer is None else shortcut_writer
     try:
+        if not same_build:
+            _stage_exe_runtime(
+                checks["payload"], paths, checks["manifest"], remove_runtime=remove_runtime,
+            )
+            promoted = True
+        verified_manifest = _verify_installed_exe(app, checks["manifest"])
         for step in ("claude", "codex"):
             if step_hook:
                 step_hook(step, paths[step])
             _write_if_unchanged(paths[step], checks["raw"][step], checks["payloads"][step])
+            written[step] = checks["payloads"][step]
         step = "shortcut"
         if step_hook:
             step_hook(step, paths["shortcut"])
@@ -966,14 +1032,27 @@ def install_exe(payload, paths, *, executable_name="TraoDoi.exe",
             ["--home", str(paths["home"]), "view"], app,
             powershell=checks["powershell"],
         )
-        _remove_owned_legacy_shortcut(paths, backup, powershell=checks["powershell"], printer=printer)
+        written["shortcut"] = _current_bytes(paths["shortcut"])
     except Exception as exc:
-        printer(f"[LỖI] Bước {step} thất bại. Backup: {backup}. "
-                "Hãy sửa điều kiện lỗi rồi chạy lại Setup.")
-        if isinstance(exc, InstallError):
-            raise
-        raise InstallError(str(exc)) from exc
+        rollback_complete = False
+        try:
+            _rollback_exe_install(
+                paths, original_runtime=original_runtime, incoming_runtime=incoming_runtime,
+                promoted=promoted, raw=checks["raw"], written=written,
+                remove_runtime=remove_runtime,
+            )
+            rollback_complete = True
+            recovery = "Đã khôi phục runtime và cấu hình trước cài"
+        except Exception as recovery_error:
+            recovery = f"Không thể khôi phục an toàn: {recovery_error}; giữ runtime và backup để kiểm tra"
+        message = f"Bước {step} thất bại: {exc}. {recovery}. Backup: {backup}"
+        printer(f"[LỖI] {message}")
+        error = InstallError(message)
+        error.rollback_complete = rollback_complete
+        error.backup = backup
+        raise error from exc
 
+    _remove_owned_legacy_shortcut(paths, backup, powershell=checks["powershell"], printer=printer)
     cleanup_pending = False
     if previous.exists():
         try:
