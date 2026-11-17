@@ -23,7 +23,7 @@ RUNTIME_FILES = ("traodoi.py", "traodoi_bridge.py", "traodoi_codex_queue.py", "t
                  "traodoi_attachments.py", "traodoi_clipboard.py", "traodoi_attachment_ui.py",
                  "traodoi_review_contract.py", "traodoi_autonomy.py", "traodoi_launch.py",
                  "traodoi_launch_native.py", "traodoi_launch_dispatch.py", "traodoi_autostart.py", "traodoi_resume.py", "traodoi_mac_autostart.py",
-                 "traodoi_keychain.py", "install_mac.py",
+                 "traodoi_keychain.py", "install_mac.py", "traodoi_install_session.py",
                  "traodoi_view_ui.py", "traodoi_conversation.py", "traodoi_drop.py",
                  # Pinned tkdnd builds for file drop (GĐ2); source installs load them by path.
                  *("vendor/tkdnd/" + _name for _name in _TKDND_PINNED))
@@ -863,7 +863,7 @@ def preflight_exe(payload, paths, *, executable_name="TraoDoi.exe",
     }
 
 
-def _stage_exe_runtime(payload, paths, manifest, *, remove_runtime):
+def _stage_exe_runtime(payload, paths, manifest, *, remove_runtime, before_promote=None):
     from traodoi_exe import MANIFEST_NAME
 
     app, staging, previous = _runtime_locations(paths)
@@ -883,6 +883,11 @@ def _stage_exe_runtime(payload, paths, manifest, *, remove_runtime):
             shutil.copy2(source, target)
         shutil.copy2(payload / MANIFEST_NAME, staging / MANIFEST_NAME)
         _verify_exe_runtime(staging)
+        if before_promote is not None:
+            try:
+                before_promote()
+            except Exception as exc:
+                raise InstallError(str(exc)) from exc
         if app.exists():
             os.replace(app, previous)
             moved_previous = True
@@ -974,7 +979,19 @@ def _rollback_exe_install(paths, *, original_runtime, incoming_runtime,
 def install_exe(payload, paths, *, executable_name="TraoDoi.exe",
                 gui_executable_name="TraoDoi-GUI.exe", step_hook=None,
                 shortcut_writer=None, printer=print, probes=None, remove_runtime=None,
-                confirm=None):
+                confirm=None, lifecycle=None):
+    if lifecycle is True:
+        from traodoi_install_session import installer_session, SessionError
+        try:
+            with installer_session(paths, paths["app"] / gui_executable_name) as session:
+                return install_exe(
+                    payload, paths, executable_name=executable_name,
+                    gui_executable_name=gui_executable_name, step_hook=step_hook,
+                    shortcut_writer=shortcut_writer, printer=printer, probes=probes,
+                    remove_runtime=remove_runtime, confirm=confirm, lifecycle=session,
+                )
+        except (SessionError, OSError) as exc:
+            raise InstallError(str(exc)) from exc
     probes = {} if probes is None else probes
     checks = preflight_exe(
         payload,
@@ -993,6 +1010,9 @@ def install_exe(payload, paths, *, executable_name="TraoDoi.exe",
     if confirm is not None and not confirm(summary):
         raise InstallCancelled("Bạn đã hủy cài đặt; bản đang dùng được giữ nguyên.")
     same_build = current == checks["manifest"]
+    for key, expected in checks["raw"].items():
+        if _current_bytes(paths[key]) != expected:
+            _fail(f"Cấu hình vừa thay đổi sau preflight: {paths[key]}", "giữ thay đổi và chạy lại Setup")
 
     if previous.exists() and not same_build:
         if not app.is_dir() or (current is None and not _runtime_valid(app)):
@@ -1011,11 +1031,22 @@ def install_exe(payload, paths, *, executable_name="TraoDoi.exe",
     step = "runtime"
     shortcut_writer = create_command_shortcut if shortcut_writer is None else shortcut_writer
     try:
+        if lifecycle is not None:
+            step = "đóng cửa sổ và chờ worker"
+            lifecycle.accept_current_manifest(checks["current_manifest"])
+            lifecycle.capture()
+            if not same_build:
+                lifecycle.close_and_drain()
+                lifecycle.assert_quiet()
+        step = "runtime"
         if not same_build:
             _stage_exe_runtime(
                 checks["payload"], paths, checks["manifest"], remove_runtime=remove_runtime,
+                before_promote=lifecycle.assert_quiet if lifecycle is not None else None,
             )
             promoted = True
+            if lifecycle is not None:
+                lifecycle.promoted_at = time.time()
         verified_manifest = _verify_installed_exe(app, checks["manifest"])
         for step in ("claude", "codex"):
             if step_hook:
@@ -1033,14 +1064,24 @@ def install_exe(payload, paths, *, executable_name="TraoDoi.exe",
             powershell=checks["powershell"],
         )
         written["shortcut"] = _current_bytes(paths["shortcut"])
+        if lifecycle is not None:
+            step = "mở lại cửa sổ"
+            lifecycle.reopen(app / gui_executable_name, fresh=not lifecycle.views)
+            verified_manifest = _verify_installed_exe(app, checks["manifest"])
     except Exception as exc:
         rollback_complete = False
         try:
+            if lifecycle is not None and lifecycle.attempts:
+                lifecycle.close_reopened()
+            if lifecycle is not None and promoted:
+                lifecycle.assert_quiet()
             _rollback_exe_install(
                 paths, original_runtime=original_runtime, incoming_runtime=incoming_runtime,
                 promoted=promoted, raw=checks["raw"], written=written,
                 remove_runtime=remove_runtime,
             )
+            if lifecycle is not None:
+                lifecycle.restore_closed(app / gui_executable_name)
             rollback_complete = True
             recovery = "Đã khôi phục runtime và cấu hình trước cài"
         except Exception as recovery_error:
@@ -1051,6 +1092,13 @@ def install_exe(payload, paths, *, executable_name="TraoDoi.exe",
         error.rollback_complete = rollback_complete
         error.backup = backup
         raise error from exc
+    finally:
+        if lifecycle is not None:
+            lifecycle.release()
+            try:
+                lifecycle.save_evidence(backup / "view-lifecycle.json")
+            except OSError as log_error:
+                printer(f"Không ghi được nhật ký cửa sổ: {log_error}")
 
     _remove_owned_legacy_shortcut(paths, backup, powershell=checks["powershell"], printer=printer)
     cleanup_pending = False

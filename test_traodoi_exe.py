@@ -1115,6 +1115,79 @@ class ExeInstallTransactionTests(unittest.TestCase):
         self.assertTrue(updated["cleanup_pending"])
         self.assert_exe_integration("build-b")
 
+    def lifecycle_fixture(self):
+        from test_install_session import FakeDesktop
+        from traodoi_bridge import RuntimePaths
+        from traodoi_install_session import InstallSession
+        project = self.root / "Dự án cài thử"
+        project.mkdir(exist_ok=True)
+        runtime = RuntimePaths(self.home)
+        executable = self.paths["app"] / "TraoDoi-GUI.exe"
+        backend = FakeDesktop(runtime, executable)
+        backend.add_view(project)
+        clock = [0.]
+        lifecycle = InstallSession(self.paths, executable, backend=backend, timeout=.2,
+                                   clock=lambda: clock[0],
+                                   sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+        self.addCleanup(lifecycle.release)
+        return lifecycle, backend
+
+    def test_lifecycle_opens_view_only_after_new_runtime_is_verified(self):
+        self.install()
+        lifecycle, backend = self.lifecycle_fixture()
+        self.write_payload("build-b")
+        launch = backend.launch
+        observed = []
+
+        def checked_launch(command):
+            observed.append(self.traodoi_exe.verify_runtime(self.paths["app"])["build_id"])
+            return launch(command)
+        backend.launch = checked_launch
+        self.install(lifecycle=lifecycle)
+        self.assertEqual([400], backend.closed)
+        self.assertEqual(["build-b"], observed)
+        self.assertEqual(1, len(backend.launched))
+
+    def test_worker_timeout_leaves_old_runtime_and_reopens_closed_view(self):
+        from traodoi_bridge import RuntimePaths, session_lock
+        self.install()
+        lifecycle, backend = self.lifecycle_fixture()
+        holder = session_lock(RuntimePaths(self.home), "telegram-worker")
+        self.write_payload("build-b")
+        with holder, self.assertRaisesRegex(self.installer.InstallError, "(?i)telegram|thời hạn"):
+            self.install(lifecycle=lifecycle)
+        self.assertEqual("build-a", self.traodoi_exe.verify_runtime(self.paths["app"])["build_id"])
+        self.assertEqual(1, len(backend.launched))
+        self.assertFalse(self.paths["app"].with_name("app.previous").exists())
+
+    def test_failed_reopen_restores_runtime_then_opens_old_build(self):
+        self.install()
+        lifecycle, backend = self.lifecycle_fixture()
+        self.write_payload("build-b")
+        launch = backend.launch
+        observed = []
+
+        def fail_first_launch(command):
+            observed.append(self.traodoi_exe.verify_runtime(self.paths["app"])["build_id"])
+            if len(observed) == 1:
+                return 799  # Fixture process exited before producing its owner/heartbeat.
+            return launch(command)
+        backend.launch = fail_first_launch
+        with self.assertRaises(self.installer.InstallError) as failed:
+            self.install(lifecycle=lifecycle)
+        self.assertTrue(failed.exception.rollback_complete)
+        self.assertEqual(["build-b", "build-a"], observed)
+        self.assertEqual("build-a", self.traodoi_exe.verify_runtime(self.paths["app"])["build_id"])
+        self.assertEqual(1, len(backend.launched))
+
+    def test_same_build_preserves_healthy_view_without_launch_or_close(self):
+        self.install()
+        lifecycle, backend = self.lifecycle_fixture()
+        result = self.install(lifecycle=lifecycle)
+        self.assertTrue(result["same_build"])
+        self.assertEqual([], backend.closed)
+        self.assertEqual([], backend.launched)
+
     def test_failed_upgrade_restores_previous_runtime_and_original_configuration(self):
         self.install()
         before = {key: self.paths[key].read_bytes()

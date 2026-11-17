@@ -218,6 +218,7 @@ def install_exe_cli(argv):
     try:
         result = install.install_exe(
             payload, install.layout(source=payload), printer=_best_effort_print,
+            lifecycle=True,
         )
     except install.InstallError as exc:
         _best_effort_print(f"[LỖI] {exc}", file=sys.stderr)
@@ -227,7 +228,7 @@ def install_exe_cli(argv):
         f"Đã xác minh sau cài: build {result['verified_build_id']} tại {result['app']}"
     )
     _best_effort_print(f"Backup: {result['backup']}")
-    _best_effort_print("Hãy đóng và mở lại các phiên Claude đang chạy.")
+    _best_effort_print("TraoDoi đã mở lại. Các phiên Claude/Codex đang chạy được giữ nguyên.")
     return 0
 
 
@@ -242,6 +243,7 @@ def install_exe_ui(argv):
         install.install_exe(
             payload, install.layout(source=payload), printer=_best_effort_print,
             confirm=lambda message: _confirm_install(message, parent_hwnd),
+            lifecycle=True,
         )
     except install.InstallCancelled:
         return 3

@@ -72,9 +72,17 @@ bằng chứng: số test tự động và kết quả chạy EXE thật trực 
   -File .\dist\exe\TraoDoi-Setup.exe -DisableRemediation
 ```
 
-Sau mỗi lần cài hoặc cập nhật, phải đóng và mở lại các phiên Claude để hook mới
-được nạp. Lịch sử vẫn nằm ở `%USERPROFILE%\.traodoi`; runtime nằm ở
+Setup xác minh đúng cửa sổ, đóng bình thường, chờ worker Telegram nhả khóa
+(tối đa 75 giây), rồi thay runtime và mở lại các dự án vừa đóng. Cài mới mở
+hộp chọn dự án hiện có. Cài lại cùng build giữ cửa sổ đang hoạt động. Các phiên
+Claude/Codex và listener đang chạy được giữ; phiên mới dùng cấu hình hook mới.
+Lịch sử vẫn nằm ở `%USERPROFILE%\.traodoi`; runtime nằm ở
 `%LOCALAPPDATA%\TraoDoi\app`.
+
+Khi cài lỗi, Setup chỉ khôi phục các byte runtime/cấu hình của chính lần cài
+nếu chúng chưa bị thay đổi. Có sửa đổi đồng thời thì giữ dữ liệu và backup,
+báo rõ chưa hoàn tất. Nhật ký đóng/mở nằm trong thư mục backup của lần cài.
+Không dùng tên EXE để phân biệt view với worker: bản cũ dùng cùng GUI executable.
 
 Setup chưa được ký số nên Windows SmartScreen có thể hiện cảnh báo uy tín. Cảnh
 báo unsigned không được báo cáo như một phát hiện malware; kết quả Defender phải

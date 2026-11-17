@@ -27,7 +27,7 @@
 - [x] Shared SPEC agreed with Claude; source baseline96testsPASS/8skip using3.13.
 - [x] Existing Windows build interpreter verified: D:\TraoDoi-Build-20260911\tools\py314\Scripts\python.exe,3.14.5,Nuitka4.2.1.
 - [x] Task1 Windows rollback transaction. Four new red regressions, then33transactiontestsPASS and78module testsPASS on CPython3.14.5. Native installation remains untested.
-- [ ] Task2 scoped view lifecycle and Windows native adapter (in progress).
+- [x] Task2 scoped view lifecycle and Windows native adapter. Latest55focusedtestsPASS, including the actual Tk WM_CLOSE fixture. Read-only MAIN4.0.9 recognition finds exactly the view and excludes its same-image Telegram worker. Clean-candidate full suite and Claude review remain Task3.
 - [ ] Task3 Windows candidate, full suite, build and Claude source/artifact review.
 - [ ] Task4 PHU1 native upgrade, isolated fresh install, performance and review.
 - [ ] Task5 Mac native commands, self-contained package and install transaction.
@@ -70,7 +70,7 @@ Run:
 
 **Files:** Create traodoi_install_session.py and test_install_session.py; modify traodoi_exe.py, install.py, TraoDoi.nsi and installer tests. Add new runtime module to install.RUNTIME_FILES when source runtime imports it.
 
-**Interfaces:** InstallSession(paths, gui_executable, *, timeout=75, clock=time.monotonic, sleep=time.sleep, process_probe=None, close_process=None, launch=None) provides capture(), close_and_drain(), assert_quiet(), reopen(executable, fresh=False), close_reopened(). The default adapter is native; test doubles replace only process/window operations, leaving real bridge owner records/locks/files intact.
+**Interfaces:** InstallSession(paths, gui_executable, *, backend=None, timeout=75, clock=time.monotonic, sleep=time.sleep) provides capture(), close_and_drain(), assert_quiet(), reopen(executable, fresh=False), restore_closed(executable), close_reopened(). WindowsBackend supplies snapshot/candidates/command/request_close/launch/has_window. The default adapter is native; test doubles replace only process/window operations, leaving real bridge owner records/locks/files intact. Setup passes lifecycle=True to install_exe; low-level transaction fixtures do not open real views.
 
 - [ ] Write tests using temporary RuntimePaths and real owner/app records. Verify changed owner or process birth prevents close; unrelated installation/user/session is refused; partial close/timeout reopens only closed projects; held telegram-worker lock prevents promotion and is never deleted; reopening each captured project happens at most once and requires matching new owner/heartbeat.
 - [ ] Run tests red.
@@ -148,3 +148,9 @@ session.reopen(paths["app"] / "TraoDoi-GUI.exe", fresh=not session.views)
 ## Verification ledger
 
 Baseline source:96tests,8skip,40.922s, exit0 (Python3.13). This is not the full candidate suite and not a native installer pass. Verified Windows build interpreter3.14.5/Nuitka4.2.1; no new build/install yet.
+
+Task1 commit8fee6d4: four new failing regression tests first;33transactiontests and78module tests then passed. Task2 latest55focusedtests passed6.266s with native Tk fixture enabled. The earlier196-test run passed150.211s with10skip but predates final stale-record cases; do not substitute it for the final candidate suite.
+
+Runtime discovery corrected a source assumption: MAIN4.0.9 viewPID43528 and workerPID22812 share TraoDoi-GUI.exe; distinguish actual argv. The view's old owner record names app/python.exe. Claude independently reproduced the alias on PHU1 4.0.5 and confirmed it has no live views, only old records. Installer accepts that exact alias only behind a verified pre4.0.10 current manifest and the actual image/user/session/birth/argv checks. New compiled views write the real process image. Historical owner/app entries and temporary owner files never become reopen requests. A new same-installation view from a different home makes installation stop instead of closing it.
+
+Mac builder prepared in isolated /Users/tam/.traodoi/build-tools/fast-installers-20261117/venv: Python3.14.6 arm64,Nuitka4.2.1,pip26.1.2,14.270953s. No installed application/runtime/keychain/signing identity changed. PHU1 interactive acceptance must first open an existing4.0.5 view and Claude Desktop in its active admin session6, then test upgrade/worker drain; current Telegram configuration exists according to Claude's read-only probes.

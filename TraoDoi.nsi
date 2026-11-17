@@ -120,6 +120,6 @@ install_fallback:
 
 install_ok:
   IfSilent +2
-  MessageBox MB_ICONINFORMATION|MB_OK "Đã cài ${DISPLAY_NAME} ${VERSION} thành công. Hãy đóng và mở lại các phiên Claude đang chạy."
+  MessageBox MB_ICONINFORMATION|MB_OK "Đã cài ${DISPLAY_NAME} ${VERSION} thành công và mở lại TraoDoi. Các phiên Claude/Codex đang chạy được giữ nguyên."
   SetErrorLevel 0
 SectionEnd

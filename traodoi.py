@@ -4260,6 +4260,13 @@ def claim_project_window(paths, project, *, pid, executable, confirm_recovery,
     return {"lock": holder, "instance_id": instance_id, "owner": owner}
 
 
+def view_process_image():
+    compiled = bool(globals().get('__compiled__')) or getattr(sys, 'frozen', False)
+    if os.name == 'nt' and not compiled:
+        return sys.executable
+    return process_image_path(os.getpid())
+
+
 def cmd_view(args):
     """O xem don gian: nhin la biet hai agent dang noi gi va ai dang nghi."""
     try:
@@ -4334,7 +4341,7 @@ def cmd_view(args):
         # window sees through proc_pidpath; sys.executable is the bin/ stub.
         claimed = claim_project_window(
             bridge_paths, project, pid=os.getpid(),
-            executable=sys.executable if os.name == "nt" else process_image_path(os.getpid()),
+            executable=view_process_image(),
             confirm_recovery=lambda owner: messagebox.askyesno(
                 "Cửa sổ cũ không phản hồi",
                 "Cửa sổ TraoDoi đang giữ dự án không xác nhận yêu cầu mở lại.\n\n"
