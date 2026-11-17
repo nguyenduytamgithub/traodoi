@@ -1,0 +1,150 @@
+# Fast installers implementation plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: use superpowers:executing-plans inline. Codex implements; the existing Claude MAIN session reviews independently. Do not create subagents.
+
+**Goal:** Deliver the agreed Windows x64 and Mac Apple Silicon installers through native installation and private Release, preserving the delivered wake hotfix.
+
+**Architecture:** Keep the Windows NSIS/standalone entrypoint and add a scoped install transaction and view lifecycle. Package the same Python/Tk application with Nuitka on Mac; all subprocess entrypoints become native bundle commands. Build and install evidence is tied to exact clean commits and signed bytes, with Claude review before release.
+
+**Tech Stack:** Standard-library Python, CPython3.14, Nuitka4.2.1, NSIS, existing Tk/TkDND and native OS APIs. No new runtime framework.
+
+## Global constraints
+
+- Source baseline459a56766a54133bd3bee7d40926e16a530a80f5, containingdc8db65fdc0eaf3ffc7a1f78cdc009f942605ce2. Existing isolated worktree, new branchcodex/fast-installers-20261117; do not change the delivered hotfix branch.
+- Exact agreed SPEC: docs/superpowers/specs/2026-11-17-fast-installers.md. Original SHA256834d72c26e39e210c3e5c2771b08e63afc59f9b1259fd5e8cf656b2d0bdbb0b4 (17560bytes). Claude agreement2026-11-17T19:58:54+07:00. Owner directly authorized implementation; no additional CHOT required.
+- Windows10/11x64; MacM1+. Windows MAIN stays untouched. Native targets PHU1 DESKTOP-TJU00GG and existing MacBook.
+- Graceful close only. View+Telegram drain75s before promote; never terminate workers/hooks/listeners, delete locks or rewrite offsets.
+- Install confirmation→new view heartbeat≤120s; subsequent launch≤10s. Record OS consent/download/build/login separately; targets are not current results.
+- No Python/compiler/dependency download on recipient; no identity/session/token/history copied. Preserve binding/cursors, measure before probes.
+- Stable Mac bundle identity/signing key; no key export, root trust, Gatekeeper/TCC bypass or paid DeveloperID setup.
+- Build1 listeners must survive build2. Stage whole bundles and rename; preserve any retired bundle still used.
+- Keep changes proportional. Tests exercise actual transaction/file effects and native boundaries; do not test source spelling.
+- Durable evidence directory: C:\Users\Admin\.traodoi\investigations\20261117-fast-installer-spec-codex. No production fault injection.
+- Staged publication per SPEC9: Windows4.0.10 first if ready; eventual joint4.0.11, otherwise one joint4.0.10. Recheck unused tags. Review exact artifact before publish.
+
+## Ledger
+
+- [x] Shared SPEC agreed with Claude; source baseline96testsPASS/8skip using3.13.
+- [x] Existing Windows build interpreter verified: D:\TraoDoi-Build-20260911\tools\py314\Scripts\python.exe,3.14.5,Nuitka4.2.1.
+- [ ] Task1 Windows rollback transaction.
+- [ ] Task2 scoped view lifecycle and Windows native adapter.
+- [ ] Task3 Windows candidate, full suite, build and Claude source/artifact review.
+- [ ] Task4 PHU1 native upgrade, isolated fresh install, performance and review.
+- [ ] Task5 Mac native commands, self-contained package and install transaction.
+- [ ] Task6 Mac native migration, two-build upgrade and permission proof.
+- [ ] Task7 exact release(s), Git, checksums and final independent review.
+
+## Task1: Windows transaction rollback
+
+**Files:** Modify install.py and test_traodoi_exe.py.
+**Interfaces:** Preserve install_exe(payload, paths, ...); add optional lifecycle argument consumed only by the Setup wrapper in Task2. It implements close_and_drain(), assert_quiet(), reopen(executable, fresh=False), and close_reopened(). No lifecycle is used by low-level source transaction fixtures. Results include rollback/evidence paths on failures via InstallError.
+
+- [ ] Add regression tests to ExeInstallTransactionTests: a failure after promote restores previous runtime and original config/shortcut bytes; failed first install removes its promoted runtime; a concurrent config edit is preserved and blocks unsafe rollback; altered promoted bytes are never silently removed. Existing fixtures use real temporary files/manifests and step_hook at the failing boundary.
+- [ ] Run the new tests and record failing behavior before changing production.
+- [ ] Back up config before promote. Track original runtime manifest and config bytes, written bytes and promotion state. On exception, precheck every rollback target against the exact installer-owned expected bytes before any rollback; preserve backup and stop if another writer changed a target.
+- [ ] Move promoted runtime aside under the existing guarded installer paths, restore previous runtime with rename, restore only checked config/shortcut bytes. Re-verify restored runtime before reopening. If rollback itself fails, retain artifacts and report partial recovery; do not reopen mixed state.
+- [ ] Place legacy shortcut cleanup only after successful installation/reopen; retain the old runtime until verify/reopen succeeds. Preserve existing locked-runtime handling and safe lexical destination guards.
+- [ ] Run transaction/entrypoint tests and commit Task1.
+
+Regression shape (literal expected bytes, real files):
+```python
+self.install()
+before = {key: self.paths[key].read_bytes() for key in ("claude", "codex", "shortcut")}
+self.write_payload("build-b")
+def fail(step, path):
+    if step == "codex":
+        raise OSError("fixture configuration failure")
+with self.assertRaises(self.installer.InstallError):
+    self.install(step_hook=fail)
+self.assertEqual("build-a", self.traodoi_exe.verify_runtime(self.paths["app"])["build_id"])
+for key, value in before.items():
+    self.assertEqual(value, self.paths[key].read_bytes())
+```
+
+Run:
+```powershell
+& 'D:\TraoDoi-Build-20260911\tools\py314\Scripts\python.exe' -B -m unittest test_traodoi_exe.ExeInstallTransactionTests
+```
+
+## Task2: Scoped view lifecycle and Windows adapter
+
+**Files:** Create traodoi_install_session.py and test_install_session.py; modify traodoi_exe.py, install.py, TraoDoi.nsi and installer tests. Add new runtime module to install.RUNTIME_FILES when source runtime imports it.
+
+**Interfaces:** InstallSession(paths, gui_executable, *, timeout=75, clock=time.monotonic, sleep=time.sleep, process_probe=None, close_process=None, launch=None) provides capture(), close_and_drain(), assert_quiet(), reopen(executable, fresh=False), close_reopened(). The default adapter is native; test doubles replace only process/window operations, leaving real bridge owner records/locks/files intact.
+
+- [ ] Write tests using temporary RuntimePaths and real owner/app records. Verify changed owner or process birth prevents close; unrelated installation/user/session is refused; partial close/timeout reopens only closed projects; held telegram-worker lock prevents promotion and is never deleted; reopening each captured project happens at most once and requires matching new owner/heartbeat.
+- [ ] Run tests red.
+- [ ] Capture live views under this home, exact installed GUI path, project/channel/instance/PID and process creation identity. Re-read owner immediately before close. Native Windows probe reads process image, creation time, user SID and desktop session with limited process/token query rights; keep the process handle during WM_CLOSE. Never request terminate rights.
+- [ ] Enumerate only matching top-level windows and send normal WM_CLOSE. Wait for the captured view processes to exit and acquire/release the existing telegram-worker lock to prove drain; enforce a single75s deadline. Hold project window locks while promoting, release before reopen.
+- [ ] Reject newly appeared/changed owners before promote. If preparation fails, restore only the views the installer actually closed; do not replay a channel event or change binding.
+- [ ] Integrate lifecycle in install_exe_cli, not merely an external kit. After preflight/confirmation, close and drain; promote/configure/verify; reopen the captured projects with installed GUI. A new installation opens the existing project chooser. Do not wait indefinitely for the human chooser; record visible chooser vs project heartbeat separately in the isolated fresh-install evidence.
+- [ ] On reopen failure, close only new views started by this install, drain, rollback and reopen old verified runtime. Same-build repeats do not close existing healthy views or create duplicates.
+- [ ] Remove obsolete NSIS instruction to restart all Claude sessions; show actual install result.
+- [ ] Run focused tests, one real isolated Windows process identity/WM_CLOSE fixture, then commit.
+
+Contract example:
+```python
+session = InstallSession(paths, paths["app"] / "TraoDoi-GUI.exe")
+session.capture()
+session.close_and_drain()
+session.assert_quiet()
+# install_exe performs stage/config/verify here
+session.reopen(paths["app"] / "TraoDoi-GUI.exe", fresh=not session.views)
+```
+
+## Task3: Windows candidate and independent review
+
+**Files:** Existing build_exe.py, build_setup.py, version/changelog/release documents only as necessary; no unrelated product behavior.
+
+- [ ] Synchronize CodeGraph and inspect changed call paths; run appropriate complete Windows suite on exact candidate with TRAODOI_HOME isolated.
+- [ ] Commit a clean candidate and build using the verified3.14.5/Nuitka4.2.1 toolchain and existing NSIS executable. Build from that exact commit; verify complete runtime manifest and Setup provenance.
+- [ ] Send Claude full candidate SHA, diff scope, test log, Setup hash/build metadata and known limits. Resolve concrete review findings with a regression and new clean candidate. A prior pass never approves changed bytes.
+- [ ] Do not install PHU1 until exact Windows artifact/source review is complete.
+
+## Task4: PHU1 native acceptance
+
+**Files/artifacts:** Durable probe scripts/results under the evidence directory, packaged product unchanged unless a real fault is found.
+
+- [ ] Reverify machine/user/session/old4.0.5 runtime, live owner records, agent login and worker state. Use an interactive scheduled one-shot starter only where SSH lacks the desktop; do not replay old4.0.9 approval scripts.
+- [ ] Transfer the exact artifact and reproduce browser download provenance (actual Release browser download or Zone.Identifier); observe native consent. Do not remove MOTW to pass.
+- [ ] Record before/after bindings/cursors/settings outside intended edits, exact process birth/path/hash and installation timestamps. Run Setup once, observe ordinary close/drain/reopen and compare with120s. Preserve logs on error and diagnose before another attempt.
+- [ ] Run controlled existing-project join/POST with actual generated commands and matching receipts. Source tests or POST saved alone are not installation proof.
+- [ ] Install same Setup into isolated fresh Unicode/space user-data layout without external Python. Exercise project choice and native window; distinguish chooser visibility from subsequent heartbeat. Reinstall same artifact and test scoped failure fixtures off production.
+- [ ] Measure subsequent launch against10s. Ask Claude to independently inspect/run relevant checks against the exact artifact. Publish Windows only if it fully passes, using Task7 requirements while Mac work continues.
+
+## Task5: Mac native runtime, packaging and transaction
+
+**Files:** traodoi_exe.py, traodoi.py, traodoi_resume.py, traodoi_mac_autostart.py, install_mac.py, build_mac.py (keep legacy source compatibility), new build_mac_app.py and install_mac_app.py, relevant regression tests and build docs.
+
+**Interfaces:** Native command prefix uses __compiled__ or established frozen context, not .exe suffix. A native --mac-autostart-helper entrypoint consumes the existing helper JSON environment. Mac installer takes an actual source .app and verifies its code signature plus a full byte/symlink inventory before copying. The external post-signing release manifest remains outside the signed app; App Translocation must not require access to adjacent files.
+
+- [ ] Add tests that run generated native join/reply/resume/helper argument construction for an extensionless executable and paths containing spaces/Unicode. Existing source commands remain supported. Verify flags and frozen snapshots survive the new prefix.
+- [ ] Implement those exact prefix/entrypoint changes, keeping wake text short and the hashed UTF8 instruction file mechanism unchanged. Run the diagnostics/2026-10-21-codex-wake-scroll.md regression list.
+- [ ] Add Mac graceful close handler on the Tk event loop, using an installer request tied to the exact project/instance and current runtime; ordinary app Quit goes through close_view. It must not change the channel authority protocol. Old source runtime is normally closed once by the existing Mac agent during migration.
+- [ ] In an isolated Mac toolchain install the pinned compiler dependencies. Build one Nuitka app with all Tcl/Tk9 and TkDND resources, native CLI/helper entrypoints, bundleIDvn.ndt.traodoi and declared real OS floor. No embedded source/runtime outside the .app.
+- [ ] Use one stable dedicated self-signed code-signing identity in the builder Keychain; never export its private key. Sign nested code in correct order, verify strict signature, then create external manifest and ZIP from the signed bytes.
+- [ ] Install from any launch path, including translocated readonly bundle, into ~/Applications/ClaudeGPT - MÃI LÀ ANH EM.app. Stage next to target and rename the complete app. Metadata lives in ~/Library/Application Support/TraoDoi/install-manifest.json. Build a full previous-bundle identity before mutation and retain any bundle still in use.
+- [ ] Reuse Task1's checked configuration rollback contract and Task2's scoped session lifecycle; Mac implementation must verify uid/login session/process birth and exact bundle path. Source→bundle migration keeps old source available for existing hooks. New sessions use the installed native executable.
+- [ ] Test relative internal symlink inventory and rejection of absolute/outside/undeclared links, signature/file corruption, concurrent config edits, rollback and same-build install using real temp files.
+- [ ] Run full relevant Mac suite and compile runtime tests; send Claude exact candidate and bundle hash for review before migration.
+
+## Task6: Mac installed proof and upgrade proof
+
+- [ ] Run the accepted package with quarantine and observe actual Gatekeeper/App Translocation; never clear quarantine or edit TCC. Use existing agent to handle permitted UI. If credentials/OS consent truly cannot be provided by agent, preserve progress and ask the owner only for that specific boundary.
+- [ ] On existing4.0.9+dc8db65, snapshot identities/data; normally close the exact old source view once. Install and reopen; measure automatic segment120s and subsequent10s.
+- [ ] Inspect every Mach-O with otool and actual loaded view/CLI/helper libraries with lsof/vmmap. Reject dependencies on external Python/Tk/Homebrew/source. No claim of a second clean Mac.
+- [ ] Exercise native Unicode/clipboard/drop, allowed autoStart/restore, old/new Claude hooks, resume listener, generated join/POST/ACK/consensus/REPORT in isolated TEST with valid frozen metadata.
+- [ ] Run a fresh cold TEST wake; correlate queue/client/content→task_started→task_complete+reply receipt. Do not replay priorC1/D1/E1 intents, queues or commands.
+- [ ] Build a second different-hash candidate with the same signing identity and path. Upgrade without killing a listener from build1; observe its normal completion. Query AXIsProcessTrusted in the real helper and perform the authorized TEST action after upgrade.
+- [ ] Preserve exact tested artifacts/metadata/logs. Claude reviews exact current candidate and installed evidence; fix concrete failures within SPEC and repeat only affected proof.
+
+## Task7: Release and final delivery
+
+- [ ] Confirm working tree clean, remote refs/unused version tags and exact reviewer-approved source/artifacts. No mixing artifacts built from different commits under one version.
+- [ ] Merge/push only scoped changes after independent review; do not incorporate the unrelated root checkout branch. Publish approved private Release asset(s), SHA256SUMS, source/build identities, short recipient instructions and actual limitations.
+- [ ] Download/read back release metadata and hashes; record remote commit/tag/asset identity.
+- [ ] Final report in Vietnamese: what changed, tested/installed results and measured times, release/download links, remaining boundaries. Whole task is complete only when both platforms meet SPEC; Windows-only delivery is a milestone.
+
+## Verification ledger
+
+Baseline source:96tests,8skip,40.922s, exit0 (Python3.13). This is not the full candidate suite and not a native installer pass. Verified Windows build interpreter3.14.5/Nuitka4.2.1; no new build/install yet.
