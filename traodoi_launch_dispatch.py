@@ -342,7 +342,11 @@ class LaunchDispatcher:
             if not self.take_notification(project,'codex',app['codex_session']):
                 return False
             try:
-                runner([executable,'queue','--thread',app['codex_session'],'--message',bubble],
+                from traodoi_codex_queue import start_codex_queue
+                start_codex_queue([executable,'queue','--thread',app['codex_session'],'--message',bubble],
+                    home=self.paths.home, attempt=dict(kind='launch', project=str(project),
+                        session=app['codex_session'], request_id=offer['request_id'], attempt_id=offer['attempt_id']),
+                    runner=runner,
                     creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
             except OSError:
                 self.manager.fail(project,offer['request_id'],'codex',offer['attempt_id'],

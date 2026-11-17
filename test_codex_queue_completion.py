@@ -5,8 +5,10 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import traodoi_bridge as bridge
+import traodoi_codex_queue as transport
 
 
 class CodexQueueCompletionTests(unittest.TestCase):
@@ -20,6 +22,17 @@ class CodexQueueCompletionTests(unittest.TestCase):
         bridge.bind_session(self.paths, 'codex', self.project, 'codex-test')
         self.message()
         self.children = []
+        self.observers = []
+        real_thread = transport.threading.Thread
+
+        def track_observer(*args, **kwargs):
+            observer = real_thread(*args, **kwargs)
+            self.observers.append(observer)
+            return observer
+
+        observer_patch = mock.patch.object(transport.threading, 'Thread', side_effect=track_observer)
+        observer_patch.start()
+        self.addCleanup(observer_patch.stop)
         self.addCleanup(self.close_children)
         self.before = {path: path.read_bytes() for path in
                        (self.paths.app_file(self.project), self.paths.bindings_file)}
@@ -29,6 +42,11 @@ class CodexQueueCompletionTests(unittest.TestCase):
             if child.poll() is None:
                 child.terminate()
             child.wait(timeout=10)
+        # On Mac, child exit precedes the background observer's final journal
+        # write. Finish both owners before TemporaryDirectory removes its home.
+        for observer in self.observers:
+            observer.join(timeout=5)
+            self.assertFalse(observer.is_alive(), 'Completion observer leaked')
 
     def message(self):
         bridge.append_jsonl(self.paths.home / 'threads/work.jsonl',

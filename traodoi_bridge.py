@@ -1496,7 +1496,10 @@ def queue_codex_once(paths, project, *, after=0, attempted=0, executable=None,
             wake['attempts'] = attempts
             write_mapping_atomic(wake_path, wake)
             try:
-                child = runner([executable, "queue", "--thread", state["codex_session"], "--message", message],
+                from traodoi_codex_queue import start_codex_queue
+                child = start_codex_queue([executable, "queue", "--thread", state["codex_session"], "--message", message],
+                               home=paths.home, attempt=dict(kind='message', project=wake['project'],
+                                   channel=wake['channel'], session=wake['session'], upto=wake['upto']), runner=runner,
                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 if callable(getattr(child, 'poll', None)):

@@ -465,7 +465,10 @@ class AuditDispatcher(LaunchDispatcher):
             wake=self.take_wake(project,'codex',session)
             if not wake:return False
             try:
-                (runner or subprocess.Popen)([executable,'queue','--thread',session,'--message',wake.bubble],
+                from traodoi_codex_queue import start_codex_queue
+                start_codex_queue([executable,'queue','--thread',session,'--message',wake.bubble],
+                    home=self.paths.home, attempt=dict(kind='audit', project=str(project),
+                        session=session, task_key=wake.task_key), runner=runner or subprocess.Popen,
                     creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
             except OSError:
                 record=self.manager._read(project)
