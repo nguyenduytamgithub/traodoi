@@ -42,6 +42,8 @@ The99c45be full suite was deliberately stopped after848.7s to repair F1; it is N
 
 After F1 correction:126testsPASS in22.722s (test_install_session, test_traodoi_exe, test_release_exe, test_source_package_manifest) on CPython3.14.5 with the native Tk fixture enabled. Includes five new channel cases and repeated readiness observation without duplicate event logging. Release-note wording was then narrowed to avoid treating test evidence as an application feature; fresh exact-candidate full validation follows.
 
+Claude accepted F1 on8338f69 but found the existing release-version test still pinned4.0.9. Correct its two explicit expectations to4.0.10. Separate Windows harness finding: Mac action fixtures really call os.kill(parent,0); on Windows0 means CTRL_C_EVENT, not a POSIX liveness probe. A focused run printed112OK but interrupted its parent, so it is not recorded as PASS. Mark only the _MacStartBase-derived action fixtures Mac-only, retaining their real PID-liveness checks on Mac and leaving platform-independent parser/transport tests enabled. Do not change product signal semantics to accommodate the wrong test OS. The8338f69 full run was stopped before reaching these fixtures; preserve log as incomplete. The8338f69 Setup is not releasable; rebuild from the corrected clean commit.
+
 ## Task1: Windows transaction rollback
 
 **Files:** Modify install.py and test_traodoi_exe.py.

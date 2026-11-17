@@ -305,6 +305,8 @@ class CardUI:
             raise AssertionError('Unexpected UI operation: '+str(ref))
 
 
+@unittest.skipUnless(sys.platform == 'darwin',
+                     'Mac controller liveness uses POSIX kill(pid, 0), unsafe on Windows')
 class _MacStartBase(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
