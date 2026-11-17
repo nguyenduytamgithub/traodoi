@@ -12,6 +12,19 @@ from unittest.mock import patch
 import traodoi
 
 
+def _close_test_window(root):
+    """Cancel both Python and native Tcl timers, then always run ordinary close."""
+    try:
+        for pending in root.tk.splitlist(root.tk.call('after', 'info')):
+            try:
+                root.after_cancel(pending)
+            except TypeError:
+                # Tk can register a Tcl-list script, not a Python command name.
+                root.tk.call('after', 'cancel', pending)
+    finally:
+        root.tk.call(root.protocol('WM_DELETE_WINDOW'))
+
+
 class ViewScrollTests(unittest.TestCase):
     def setUp(self):
         # Free each test's Tk interpreter here, not by a later garbage collection that can
@@ -57,9 +70,7 @@ class ViewScrollTests(unittest.TestCase):
             try:
                 result.update(first_action(root, reading_text()))
             finally:
-                for pending in root.tk.splitlist(root.tk.call('after', 'info')):
-                    root.after_cancel(pending)
-                root.tk.call(root.protocol('WM_DELETE_WINDOW'))
+                _close_test_window(root)
 
         root.mainloop = lambda: (root.after(delay, act), original_loop())
         with patch('tkinter.Tk', return_value=root), \
@@ -104,9 +115,7 @@ class ViewScrollTests(unittest.TestCase):
 
         def check():
             seen['later'] = reading_text().yview()[0]
-            for pending in root.tk.splitlist(root.tk.call('after', 'info')):
-                root.after_cancel(pending)
-            root.tk.call(root.protocol('WM_DELETE_WINDOW'))
+            _close_test_window(root)
 
         def loop():
             root.after(10, scroll_up)
@@ -146,9 +155,7 @@ class ViewScrollTests(unittest.TestCase):
                     return
             except Exception as error:  # surface in the test, never hang the loop
                 seen['error'] = repr(error)
-            for pending in root.tk.splitlist(root.tk.call('after', 'info')):
-                root.after_cancel(pending)
-            root.tk.call(root.protocol('WM_DELETE_WINDOW'))
+            _close_test_window(root)
 
         root.mainloop = lambda: (root.after(steps[0][0], run, 0), original_loop())
         with patch('tkinter.Tk', return_value=root), \
@@ -230,6 +237,32 @@ class ViewScrollTests(unittest.TestCase):
             (500, lambda _root, text: {'later': text.yview()[0]}),
         ])
         self.assertLess(seen['later'], 0.2)
+
+
+class WindowCleanupTests(unittest.TestCase):
+    def test_cleanup_cancels_python_and_native_tcl_timers_and_closes(self):
+        import tkinter as tk
+        root = tk.Tk()
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        closed = []
+        root.protocol('WM_DELETE_WINDOW', lambda: closed.append(True))
+        python_timer = root.after(5000, lambda: None)
+        python_command = root.tk.splitlist(root.tk.call('after', 'info', python_timer))[0]
+        root.tk.call('after', 5000, ('set', 'native_timer', '1'))
+        _close_test_window(root)
+        self.assertEqual(root.tk.call('after', 'info'), '')
+        self.assertEqual(root.tk.call('info', 'commands', python_command), '')
+        self.assertEqual(closed, [True])
+
+    def test_cleanup_still_closes_if_timer_enumeration_fails(self):
+        from unittest.mock import Mock
+        root = Mock()
+        root.tk.call.side_effect = [RuntimeError('timer enumeration failed'), None]
+        root.protocol.return_value = 'close_command'
+        with self.assertRaisesRegex(RuntimeError, 'timer enumeration failed'):
+            _close_test_window(root)
+        root.tk.call.assert_any_call('close_command')
 
 
 if __name__ == '__main__':
