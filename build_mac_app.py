@@ -209,6 +209,11 @@ def prepare(identity):
     return build
 
 
+def package_release(release, zip_path):
+    # Archive Utility must consume AppleDouble metadata outside the sealed tree.
+    run(['/usr/bin/ditto', '-c', '-k', '--sequesterRsrc', '--keepParent', release, zip_path])
+
+
 def seal(build):
     from traodoi_mac_install_session import MacBackend
     MacBackend(Path.home()/'.traodoi').current_identity()  # Require the GUI audit session.
@@ -240,12 +245,13 @@ def seal(build):
     (release/'README.txt').write_text(
         f'{DISPLAY_NAME} v{VERSION}\nMac Apple Silicon, macOS {manifest["minimum_os"]} trở lên.\n'
         'Cần Claude và ChatGPT/Codex đã cài, đăng nhập.\n'
+        'Giải nén ZIP ngay trên Mac bằng bấm đúp (Archive Utility); không giải nén qua Windows hoặc công cụ khác.\n'
         'Mở ứng dụng trong thư mục này, chọn Cài đặt. Bản đã cài nằm trong Applications của tài khoản.\n'
         'Không cần cài Python, pip, brew hoặc chạy Terminal.\n'
         'Gói dùng chứng chỉ tự ký riêng, chưa notarized. Làm theo xác nhận mở/cấp quyền của macOS nếu được yêu cầu.\n'
         'Không tắt Gatekeeper hoặc sửa quyền hệ thống.\n', encoding='utf-8')
     zip_path = build/f'TraoDoi-{VERSION}-macOS-arm64.zip'
-    run(['/usr/bin/ditto', '-c', '-k', '--keepParent', release, zip_path])
+    package_release(release, zip_path)
     if source_identity(ROOT) != receipt['source_sha']:
         raise BuildError('Nguồn đổi trong khi seal')
     result = dict(status='signed_packaged_not_installed', source_sha=receipt['source_sha'],

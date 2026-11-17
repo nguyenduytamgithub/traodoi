@@ -1,6 +1,9 @@
 import tempfile
 from pathlib import Path
+import subprocess
+import sys
 import unittest
+import zipfile
 from unittest.mock import patch
 
 from build_mac_app import dependency_path, load_commands, BuildError
@@ -8,6 +11,31 @@ import build_mac_app as builder
 
 
 class MacDependencyTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == 'darwin', 'native signed metadata archive')
+    def test_archive_keeps_signature_metadata_outside_payload(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            release = root/'release'
+            script = release/'Test.app/Contents/MacOS/signed-test.sh'
+            script.parent.mkdir(parents=True)
+            script.write_bytes(b'#!/bin/sh\nexit 0\n')
+            script.chmod(0o755)
+            subprocess.run(['/usr/bin/codesign', '--sign', '-', str(script)],
+                           check=True, capture_output=True, text=True, timeout=30)
+            archive = root/'release.zip'
+            builder.package_release(release, archive)
+            with zipfile.ZipFile(archive) as zipped:
+                names = zipped.namelist()
+            sidecars = [name for name in names if '/._' in name]
+            self.assertTrue(sidecars, 'The signed-script metadata must be retained')
+            self.assertTrue(all(name.startswith('__MACOSX/') for name in sidecars), sidecars)
+            unpacked = root/'unpacked'
+            subprocess.run(['/usr/bin/ditto', '-x', '-k', str(archive), str(unpacked)], check=True)
+            verified = subprocess.run(['/usr/bin/codesign', '--verify', '--strict',
+                                       str(unpacked/'release/Test.app/Contents/MacOS/signed-test.sh')],
+                                      capture_output=True, text=True, timeout=30)
+            self.assertEqual(verified.returncode, 0, verified.stderr)
+
     def test_nuitka_elf_origin_is_normalized_only_in_main_before_audit(self):
         app = Path('/fixture/TraoDoi.app')
         text = 'Load command 0\n cmd LC_RPATH\n path $ORIGIN (offset 12)\n'
