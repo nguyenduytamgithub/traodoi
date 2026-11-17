@@ -1,6 +1,6 @@
 # Mac queued wake: installed acceptance, 17 November 2026
 
-The authorized Mac wake repair is complete. A real dormant TEST chat, woken through an ordinary view using the installed runtime, began its task **440.878 ms after queue exit was observed**. One native message, one completed turn and one matching reply receipt were verified. This note records the installation and acceptance checkpoint through 19:00:56 UTC+7; it is not continuous monitoring.
+The authorized Mac wake repair is complete. A real dormant TEST chat, woken through an ordinary view using the installed runtime, began its task **440.878 ms after queue exit was observed**. One native message, one completed turn and one matching reply receipt were verified. This note records the installation and acceptance checkpoint through 19:00:56 UTC+7, plus Claude's independent review delivered at 19:07:37; it is not continuous monitoring.
 
 ## Artifact identity and scope
 
@@ -43,7 +43,7 @@ There is no queue/open retry, new daemon, cursor reset, binding change or author
 
 The Mac full suite ran on a precommit snapshot. Its 354 files map to runtime commit `dc8db65`: 20 byte-identical, 333 differing only by CRLF/LF, and one plan-ledger update. Runtime/test semantics did not change. This is not a claim that the full suite ran on the postcommit Git-LF archive. The earlier snapshot 1554 had one test-cleanup race; teardown was corrected to join its own observers before deleting its temporary home. The earlier failed evidence is retained.
 
-Claude independently verified the exact package and accepted C1+D1 evidence at 16:41:30. E1 acceptance is independently established by MAIN and Codex Mac; this note does not claim Claude reviewed E1. Codex Mac's verdict is `PASS_INSTALLED_RUNTIME_E1_TEST_HOME`.
+Claude independently verified the exact package and accepted C1+D1 evidence at 16:41:30. E1 acceptance is independently established by MAIN and Codex Mac. Codex Mac's verdict is `PASS_INSTALLED_RUNTIME_E1_TEST_HOME`. In a subsequent read-only review delivered at 19:07:37, Claude rehashed all ten embedded E1 records, recalculated the timings, inspected native events/foreground samples and directly checked the installed production process and manifest over SSH. Claude reported no finding and accepted C1+D1+E1 as proof of the repair, while distinguishing it from a naturally occurring production-chat wake.
 
 ## Installation and E1
 
@@ -70,5 +70,7 @@ Raw records remain in the local `20261117-mac-wake-delay-fix` investigation dire
 - TraoDoi must remain running until queue completion within the observer's 30-second deadline. Closing it earlier or exceeding that deadline can omit the supplemental wake; there is no catch-up daemon or retry.
 - A narrow race remains if Desktop quits after process verification but before LaunchServices handles the open request. Absent Desktop is not deliberately started by this helper.
 - E1 verifies the ordinary installed-view path with a real native TEST chat. It does not establish every audit/launch UI workflow or fix dormant Windows chats. No Windows runtime was deployed.
+- At Claude's 19:06 production check, no ordinary production-chat wake had yet used the new helper. The first naturally occurring production wake remains unobserved; no fake owner input or additional replay was sent to manufacture that evidence.
+- Claude noted a 109-second interval between the E1 not-loaded recheck artifact and queue creation that its embedded Desktop log excerpt did not independently cover. The causal conclusion also uses C1 and D1; the excerpt alone is not proof that no resume occurred anywhere in that interval.
 - Desktop can show its ordinary turn-complete notification. There is no direct internal `thread/resume` RPC receipt; conclusions use queue identity, native events, Desktop logs and sampled foreground state.
 - Source checks, package identity, installed identity and native receipt are distinct evidence levels. No `SENT`-to-received/read inference is made.
