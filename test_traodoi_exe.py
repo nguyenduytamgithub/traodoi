@@ -66,7 +66,7 @@ class EntrypointTests(unittest.TestCase):
             "cwd": str(project),
             "session_id": "session-1",
         })
-        with patch.object(sys, "argv", [str(launcher)]), patch.object(
+        with patch.dict(traodoi_exe.__dict__, {"__compiled__": object()}), patch.object(sys, "argv", [str(launcher)]), patch.object(
             sys, "stdin", io.StringIO(payload),
         ), patch(
             "traodoi.main", side_effect=source_hook,
@@ -105,7 +105,7 @@ class EntrypointTests(unittest.TestCase):
             print(json.dumps(structured))
             return 0
 
-        with patch.object(sys, "argv", [str(launcher)]), patch(
+        with patch.dict(traodoi_exe.__dict__, {"__compiled__": object()}), patch.object(sys, "argv", [str(launcher)]), patch(
             "traodoi.main", side_effect=source_main,
         ), redirect_stderr(stderr), patch("sys.stdout", stdout):
             result = traodoi_exe.main(["--home", "X", "hook"])
@@ -133,7 +133,7 @@ class EntrypointTests(unittest.TestCase):
 
         argv = ["--home", "X", "join", "--as", "codex",
                 "--project", "P", "--session", "S"]
-        with patch.object(sys, "argv", [str(launcher)]), patch.object(
+        with patch.dict(traodoi_exe.__dict__, {"__compiled__": object()}), patch.object(sys, "argv", [str(launcher)]), patch.object(
             Path, "resolve", return_value=virtualized,
         ), patch(
             "traodoi.main", side_effect=source_main,

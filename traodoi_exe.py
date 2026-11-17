@@ -305,7 +305,7 @@ def _stderr_delivery(payload, *, stream=None):
 
 def _run_traodoi(argv):
     launcher = Path(os.path.abspath(sys.argv[0]))
-    if launcher.suffix.casefold() != ".exe":
+    if not (bool(globals().get("__compiled__")) or getattr(sys, "frozen", False)):
         return traodoi.main(argv)
 
     command_name = _command_name(argv)
@@ -340,6 +340,33 @@ def _run_traodoi(argv):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    compiled = bool(globals().get('__compiled__')) or getattr(sys, 'frozen', False)
+    if sys.platform == 'darwin' and compiled and not argv:
+        from traodoi_mac_bundle import current_bundle, EXECUTABLE
+        import install_mac_app
+        source = current_bundle(sys.argv[0])
+        paths = install_mac_app.layout(source)
+        if source == paths['target']:
+            from traodoi_mac_install_session import MacBackend
+            MacBackend(paths['home']).launch([
+                str(paths['target']/EXECUTABLE), '--home', str(paths['home']), 'view'])
+            return 0
+        return install_mac_app.run_ui(source)
+    if argv[:1] == ['--mac-verify-bundle']:
+        if len(argv) != 2 or sys.platform != 'darwin':
+            return _invalid_internal_command('Tự kiểm bundle cần đúng một đường dẫn app trên Mac')
+        try:
+            from traodoi_mac_bundle import inspect_bundle
+            import tkinter
+            manifest = inspect_bundle(Path(argv[1]))
+            print(json.dumps({'version': manifest['version'], 'build_id': manifest['build_id'],
+                              'tk': tkinter.Tcl().call('info', 'patchlevel')}))
+            return 0
+        except Exception as error:
+            return _invalid_internal_command(str(error))
+    if argv == ["--mac-autostart-helper"]:
+        from traodoi_mac_autostart import helper_main
+        return helper_main()
     if argv[:1] == ["--exe-verify-runtime"]:
         if len(argv) != 2:
             return _invalid_internal_command("Lệnh verify cần đúng một thư mục runtime")

@@ -171,13 +171,19 @@ def window_title(project=None):
 
 def release_info(runtime=None):
     compiled = bool(globals().get("__compiled__")) or getattr(sys, "frozen", False)
+    bundle_manifest = None
+    if runtime is None and compiled and sys.platform == 'darwin':
+        from traodoi_mac_bundle import current_bundle, BUILD_INFO
+        bundle = current_bundle(sys.argv[0])
+        if bundle is not None:
+            bundle_manifest = bundle / BUILD_INFO
     if runtime is None and compiled:
         runtime = Path(sys.executable).parent
     info = {"version": VERSION, "release_date": RELEASE_DATE,
             "notes": list(RELEASE_NOTES), "build_id": "không xác định" if runtime else "chạy từ mã nguồn"}
     if runtime is not None:
         try:
-            manifest = json.loads((Path(runtime)/"runtime-manifest.json").read_text(encoding="utf-8"))
+            manifest = json.loads((bundle_manifest or Path(runtime)/"runtime-manifest.json").read_text(encoding="utf-8"))
             if (manifest.get("product") == "TraoDoi" and manifest.get("version") == VERSION
                     and isinstance(manifest.get("build_id"), str)):
                 info["build_id"] = manifest["build_id"]

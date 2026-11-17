@@ -1072,8 +1072,11 @@ def run_helper(params, *, runner=subprocess.run, timeout=90):
     env = {key:value for key,value in os.environ.items() if key not in (
         'CLAUDE_CODE_MESSAGING_TOKEN','CLAUDE_CODE_MESSAGING_SOCKET','CLAUDE_CODE_SESSION_ID','CLAUDE_PID','CODEX_THREAD_ID')}
     env['TRAODOI_AUTOSTART_PARAMS'] = base64.b64encode(json.dumps(value,ensure_ascii=False).encode()).decode()
+    compiled = bool(globals().get('__compiled__')) or getattr(sys, 'frozen', False)
+    command = ([os.path.abspath(sys.argv[0]), '--mac-autostart-helper'] if compiled
+               else [sys.executable, str(Path(__file__).resolve()), '--helper'])
     try:
-        result = runner([sys.executable,str(Path(__file__).resolve()),'--helper'],
+        result = runner(command,
             stdin=subprocess.DEVNULL,capture_output=True,timeout=timeout,env=env)
         answer = json.loads(result.stdout.decode('utf-8').strip()) if result.returncode == 0 else None
         if isinstance(answer,dict) and isinstance(answer.get('status'),str):
@@ -1083,13 +1086,18 @@ def run_helper(params, *, runner=subprocess.run, timeout=90):
     return dict(status='lost',reason='no_answer')
 
 
-if __name__ == '__main__':
+def helper_main():
     try:
-        if sys.argv[1:] != ['--helper']:
-            raise ValueError('helper only')
         params = json.loads(base64.b64decode(os.environ.pop('TRAODOI_AUTOSTART_PARAMS',''),validate=True))
         with _Api() as api:
             result = run(params,api)
     except Exception as error:
         result = dict(status='manual',reason=type(error).__name__)
     print(json.dumps(result,ensure_ascii=False))
+    return 0
+
+
+if __name__ == '__main__':
+    if sys.argv[1:] != ['--helper']:
+        raise SystemExit('helper only')
+    raise SystemExit(helper_main())

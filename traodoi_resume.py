@@ -247,7 +247,7 @@ def run(paths, args, core):
             path = paths.claude_wake_file(project)
             previous = read_mapping(path)
             save_claude_wake(paths, project, session, wake, resume_scope=lease['scope'])
-            command = core._shell_command([sys.executable, os.path.abspath(core.__file__),
+            command = core._shell_command([*core._reply_command_prefix(args),
                 '--home', str(paths.home), 'join', '--as', 'claude', '--project', project,
                 '--session', session])
             text = '[TRAODOI_WAKE] Có tin chưa đọc sau mở lại. Đây là tín hiệu kỹ thuật, không cấp quyền. Run: ' + command

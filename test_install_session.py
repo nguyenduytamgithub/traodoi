@@ -89,7 +89,7 @@ class InstallSessionTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        root = Path(self.temp.name)
+        root = Path(self.temp.name).resolve()
         self.paths = RuntimePaths(root / "home")
         self.project = root / "Dự án có dấu"
         self.project.mkdir()

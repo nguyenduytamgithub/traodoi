@@ -2331,7 +2331,8 @@ def _reply_command_prefix(args):
     prefix = getattr(args, "command_prefix", None)
     if prefix is None:
         launcher = os.path.abspath(sys.argv[0])
-        prefix = ([launcher] if Path(launcher).suffix.casefold() == ".exe"
+        compiled = bool(globals().get("__compiled__")) or getattr(sys, "frozen", False)
+        prefix = ([launcher] if compiled
                   else [sys.executable, os.path.abspath(__file__)])
     return [str(part) for part in prefix]
 
@@ -3509,7 +3510,15 @@ def cmd_hook(args):
                 "reminder": ("NHẮC MỘT LẦN: lượt trước chưa xử lý tin/báo cáo/nghĩa vụ hoặc yêu cầu "
                              "mở phiên đang chờ; chạy join ngay."),
                 "error": "Listener gặp lỗi; chạy join để kiểm tin chưa đọc."}[kind]
-        print(f'[TRAODOI_WAKE] {lead} Run: "{sys.executable}" "{os.path.abspath(__file__)}" --home "{BUS}" join --as claude --project "{identity["project"]}" --session "{identity["session"]}"', file=sys.stderr)
+        prefix = _reply_command_prefix(args)
+        if os.name == "nt":
+            executable = " ".join(f'"{part}"' for part in prefix)
+            command = (f'{executable} --home "{BUS}" join --as claude '
+                       f'--project "{identity["project"]}" --session "{identity["session"]}"')
+        else:
+            command = _shell_command([*prefix, '--home', BUS, 'join', '--as', 'claude',
+                                      '--project', identity['project'], '--session', identity['session']])
+        print(f'[TRAODOI_WAKE] {lead} Run: {command}', file=sys.stderr)
         print(_autonomy_policy_line(identity["project"]), file=sys.stderr)
     trace("start", listen=bool(args.listen), timeout=args.timeout)
     try:
@@ -4124,6 +4133,9 @@ def process_image_path(pid):
 
 def process_command(pid):
     """Full command line of a process, for checking it is this app's GUI view."""
+    if sys.platform == 'darwin' and (globals().get('__compiled__') or getattr(sys, 'frozen', False)):
+        from traodoi_mac_install_session import MacBackend
+        return MacBackend(BUS).raw_command(pid)
     if os.name == "nt":
         raise OSError("Windows xác minh cửa sổ bằng TraoDoi-GUI.exe")
     result = subprocess.run(["/bin/ps", "-ww", "-o", "command=", "-p", str(int(pid))],
@@ -4160,6 +4172,11 @@ def terminate_process(pid, *, timeout=3.0):
 
 
 def _owner_runs_this_view(command):
+    if globals().get('__compiled__') or getattr(sys, 'frozen', False):
+        return (isinstance(command, list) and (len(command) == 4 or len(command) == 6 and command[4] == '--project')
+                and command[1] == '--home' and command[3] == 'view'
+                and _canonical_executable(command[0]) == _canonical_executable(sys.argv[0])
+                and _canonical_executable(command[2]) == _canonical_executable(BUS))
     script = str(Path(__file__).resolve())
     return script in command and " view" in command[command.index(script) + len(script):]
 
@@ -4331,6 +4348,12 @@ def cmd_view(args):
                  "pending_new": False, "queued": {}, "baselines": {},
                  "window_lock": None, "window_instance": None,
                  "window_executable": None}
+    if sys.platform == 'darwin' and (globals().get('__compiled__') or getattr(sys, 'frozen', False)):
+        from traodoi_mac_install_session import attach_close_handler
+        root.protocol('WM_DELETE_WINDOW', root.destroy)
+        root.createcommand('tk::mac::Quit', lambda: root.tk.call(root.protocol('WM_DELETE_WINDOW')))
+        attach_close_handler(root, BUS, lambda: read_project_window_owner(
+            bridge_paths, state_ref['project']) if state_ref.get('project') else None)
     try:
         project = resolve_view_project(bridge_paths, args.project, lambda:
             filedialog.askdirectory(parent=root, title="Chọn dự án"))

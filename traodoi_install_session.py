@@ -6,6 +6,7 @@ import os
 import re
 from pathlib import Path
 import subprocess
+import sys
 import time
 
 from traodoi_bridge import (RuntimePaths, project_window_lock, read_project_window_owner,
@@ -31,6 +32,9 @@ def installer_session(paths, executable):
 
 def _path_key(path):
     # Keep the lexical installed path; resolving it can enter Windows VFS aliases.
+    # macOS exposes /var as /private/var through RuntimePaths and proc_pidpath.
+    if sys.platform == 'darwin':
+        return str(Path(path).resolve())
     return os.path.normcase(os.path.abspath(path))
 
 
