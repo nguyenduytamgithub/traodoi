@@ -245,11 +245,8 @@ class GuiInputRoundTripTests(unittest.TestCase):
                     try:
                         self.assertEqual(0,traodoi.cmd_view(argparse.Namespace(interval=1,project=str(project))))
                     finally:
-                        for pending in root.tk.splitlist(root.tk.call('after','info')):
-                            root.after_cancel(pending)
-                        close = root.protocol('WM_DELETE_WINDOW')
-                        if close:
-                            root.tk.call(close)
+                        from test_view_scroll import _close_test_window
+                        _close_test_window(root)
         finally:
             traodoi._set_bus(previous_home)
             try:

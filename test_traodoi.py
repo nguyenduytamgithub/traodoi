@@ -139,9 +139,8 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             except Exception as exc:
                 failures.append(exc)
             finally:
-                for pending in root.tk.splitlist(root.tk.call('after', 'info')):
-                    root.after_cancel(pending)
-                root.tk.call(root.protocol('WM_DELETE_WINDOW'))
+                from test_view_scroll import _close_test_window
+                _close_test_window(root)
         def loop():
             root.after(100, inspect)
             original_loop()

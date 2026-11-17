@@ -46,9 +46,8 @@ class AttachmentViewTests(TraoDoiCliTestCase):
                 core.cmd_view(argparse.Namespace(project=str(self.home), interval=1))
         finally:
             try:
-                for pending in root.tk.splitlist(root.tk.call('after', 'info')):
-                    root.after_cancel(pending)
-                root.eval(root.protocol('WM_DELETE_WINDOW'))
+                from test_view_scroll import _close_test_window
+                _close_test_window(root)
             except tk.TclError:
                 pass
 
@@ -122,9 +121,8 @@ class AttachmentViewTests(TraoDoiCliTestCase):
                 core.cmd_view(argparse.Namespace(project=str(self.home), interval=1))
         finally:
             try:
-                for pending in root.tk.splitlist(root.tk.call('after', 'info')):
-                    root.after_cancel(pending)
-                root.eval(root.protocol('WM_DELETE_WINDOW'))
+                from test_view_scroll import _close_test_window
+                _close_test_window(root)
             except tk.TclError:
                 pass
 
