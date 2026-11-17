@@ -95,6 +95,44 @@ class BundleInstallTests(unittest.TestCase):
         self.assertEqual(self.verify(Path(result['previous_bundle'])), previous)
         self.assertIn('close', self.session.events)
         self.assertTrue(json.loads(self.paths['claude'].read_bytes())['unrelated'])
+        retired = Path(result['previous_bundle'])
+        self.assertTrue(retired.is_relative_to(self.paths['retired']))
+        self.assertEqual(list(self.paths['target'].parent.glob('*.app')), [self.paths['target']])
+
+    def test_next_install_cleans_only_recorded_unchanged_idle_retired_bundle(self):
+        self.old()
+        first = self.install()
+        retired = Path(first['previous_bundle'])
+        foreign = self.paths['retired']/'foreign.app'
+        foreign.mkdir()
+        (foreign/'keep').write_bytes(b'not installer owned')
+        with patch.object(installer, 'bundle_in_use', return_value=False) as probe:
+            self.install()
+        probe.assert_called_once_with(retired)
+        self.assertFalse(retired.exists())
+        self.assertEqual((foreign/'keep').read_bytes(), b'not installer owned')
+
+    def test_retired_reader_or_uncertain_probe_keeps_whole_bundle(self):
+        self.old()
+        retired = Path(self.install()['previous_bundle'])
+        before = self.verify(retired)
+        for value in (True, None):
+            with self.subTest(value=value), patch.object(installer, 'bundle_in_use', return_value=value):
+                self.install()
+            self.assertEqual(self.verify(retired), before)
+
+    def test_changed_retirement_is_never_deleted_even_when_idle(self):
+        self.old()
+        retired = Path(self.install()['previous_bundle'])
+        (retired/'foreign.txt').write_bytes(b'user change')
+        with patch.object(installer, 'bundle_in_use', return_value=False) as probe:
+            self.install()
+        probe.assert_not_called()
+        self.assertEqual((retired/'foreign.txt').read_bytes(), b'user change')
+
+    def test_real_open_file_is_a_retirement_reader(self):
+        with (self.paths['source']/EXECUTABLE).open('rb'):
+            self.assertTrue(installer.bundle_in_use(self.paths['source']))
 
     def test_failure_after_promote_restores_exact_old_tree_and_config(self):
         previous = self.old()
@@ -107,6 +145,10 @@ class BundleInstallTests(unittest.TestCase):
         self.assertEqual(self.paths['claude'].read_bytes(), before)
         self.assertFalse(self.paths['metadata'].exists())
         self.assertIn('restore-old', self.session.events)
+        record = json.loads((Path(error.exception.backup)/'transaction.json').read_text())
+        self.assertTrue(Path(record['failed']).is_relative_to(self.paths['retired']))
+        self.assertTrue(Path(record['failed']).is_dir())
+        self.assertEqual(list(self.paths['target'].parent.glob('*.app')), [self.paths['target']])
 
     def test_concurrent_config_edit_is_kept_and_rollback_refuses_mixed_restore(self):
         previous = self.old()

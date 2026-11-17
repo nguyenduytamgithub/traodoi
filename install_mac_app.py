@@ -30,7 +30,7 @@ def layout(source, *, user=None):
                 home=Path(os.environ.get('TRAODOI_HOME') or user/'.traodoi'),
                 claude=user/'.claude/settings.json', codex=user/'.codex/AGENTS.md',
                 desktop=user/'Desktop'/BUNDLE_NAME, metadata=local/'install-manifest.json',
-                legacy_app=local/'app')
+                legacy_app=local/'app', retired=local/'retired.noindex')
 
 
 def _json_bytes(value):
@@ -54,6 +54,81 @@ def _link_state(path):
 
 def _tree(path):
     return inventory(path) if path.exists() or path.is_symlink() else None
+
+
+def bundle_in_use(path):
+    """Include mapped libraries and open files, not just executable paths.
+
+    Unknown or partial lsof results retain the bundle. No process is stopped.
+    """
+    try:
+        result = subprocess.run(['/usr/sbin/lsof', '-n', '-P', '-Fpn', '+D', str(path)],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if any(line.startswith('p') and line[1:].isdigit() for line in result.stdout.splitlines()):
+        return True
+    if result.returncode == 1 and not result.stdout.strip() and not result.stderr.strip():
+        return False
+    return None
+
+
+def cleanup_retired(root):
+    """Collect only unchanged, recorded, idle bundles from earlier transactions."""
+    _unredirected(root)
+    root = root.resolve()
+    result = []
+    inspected = 0
+    for folder in sorted(root.iterdir()):
+        try:
+            if not re.fullmatch(r'\d{8}-\d{6}-[0-9a-f]{8}', folder.name):
+                continue
+            if not (folder/'retirement.json').exists():
+                continue
+            _unredirected(folder/'retirement.json')
+            data = json.loads((folder/'retirement.json').read_text('utf-8'))
+            if data.get('schema') != 1 or not isinstance(data.get('bundles'), dict):
+                continue
+            if inspected >= 3:
+                break
+            inspected += 1
+            for name, expected in list(data['bundles'].items()):
+                if name not in ('previous.app', 'failed.app'):
+                    continue
+                path = folder/name
+                _unredirected(path)
+                if not path.resolve().is_relative_to(root) or _tree(path) != expected:
+                    continue
+                if bundle_in_use(path) is not False or _tree(path) != expected:
+                    result.append(dict(path=str(path), status='retained'))
+                    continue
+                # The tree and all parents are real, confined and unchanged.
+                shutil.rmtree(path)
+                data['bundles'].pop(name)
+                core._atomic_write(folder/'retirement.json', _json_bytes(data))
+                result.append(dict(path=str(path), status='removed'))
+            if not data['bundles']:
+                (folder/'retirement.json').unlink()
+                folder.rmdir()  # Refuses any unrelated content added to the folder.
+        except (OSError, ValueError, TypeError, InstallError, BundleError) as error:
+            result.append(dict(path=str(folder), status='retained', reason=str(error)))
+    return result
+
+
+def _record_retirement(transaction, original):
+    bundles = {}
+    previous, failed, staged = (Path(transaction[key]) for key in ('previous', 'failed', 'staged'))
+    # An unpromoted complete stage is also retained outside Applications.
+    if (staged.exists() and not failed.exists() and not failed.is_symlink()
+            and _tree(staged) == transaction['incoming']):
+        staged.rename(failed)
+    for path, expected in ((previous, original), (failed, transaction['incoming'])):
+        if expected is not None and _tree(path) == expected:
+            bundles[path.name] = expected
+    if bundles:
+        core._atomic_write(previous.parent/'retirement.json', _json_bytes(dict(schema=1, bundles=bundles)))
+    else:
+        previous.parent.rmdir()  # Only remove this transaction's empty directory.
 
 
 def _legacy_current(paths):
@@ -128,7 +203,7 @@ def verify_native(target):
 
 
 def preflight(paths, *, verify_bundle=inspect_bundle, dependencies=dependencies):
-    for key in ('source', 'target', 'home', 'claude', 'codex', 'metadata'):
+    for key in ('source', 'target', 'home', 'claude', 'codex', 'metadata', 'retired'):
         _unredirected(paths[key])
     manifest = verify_bundle(paths['source'])
     if manifest['version'] != VERSION:
@@ -159,7 +234,7 @@ def preflight(paths, *, verify_bundle=inspect_bundle, dependencies=dependencies)
 
 
 def _rollback(paths, checks, transaction, written):
-    target, staged, previous = (Path(transaction[key]) for key in ('target', 'staged', 'previous'))
+    target, failed, previous = (Path(transaction[key]) for key in ('target', 'failed', 'previous'))
     for key, before in checks['raw'].items():
         _unredirected(paths[key])
         if core._current_bytes(paths[key]) != written.get(key, before):
@@ -174,9 +249,9 @@ def _rollback(paths, checks, transaction, written):
     if transaction['old_moved'] and _tree(previous) != checks['original']:
         raise InstallError('Bundle trước vừa đổi; không khôi phục đè')
     if transaction['promoted']:
-        if staged.exists() or staged.is_symlink():
+        if failed.exists() or failed.is_symlink():
             raise InstallError('Đường giữ bundle lỗi đã được dùng')
-        target.rename(staged)  # Retain: a newly started hook could still use these bytes.
+        target.rename(failed)  # Retain: a newly started hook could still use these bytes.
     if transaction['old_moved']:
         previous.rename(target)
     for key, after in written.items():
@@ -218,9 +293,17 @@ def install(paths, *, verify_bundle=inspect_bundle, dependencies=dependencies,
             if raw is not None:
                 (backup/(key + '.before')).write_bytes(raw)
         target = paths['target']
-        staged = target.with_name(target.stem + '.installing-' + token + '.app')
-        previous = target.with_name(target.stem + '.previous-' + token + '.app')
-        transaction = dict(target=str(target), staged=str(staged), previous=str(previous),
+        target.parent.mkdir(parents=True, exist_ok=True)
+        paths['retired'].mkdir(parents=True, exist_ok=True)
+        if target.parent.stat().st_dev != paths['retired'].stat().st_dev:
+            raise InstallError('Nơi giữ bundle cũ khác volume; chưa đóng hay thay ứng dụng')
+        cleanup = cleanup_retired(paths['retired'])
+        retired = paths['retired']/token
+        retired.mkdir()
+        staged = target.with_name('.TraoDoi.installing-' + token + '.app')
+        previous, failed = retired/'previous.app', retired/'failed.app'
+        transaction = dict(target=str(target), staged=str(staged), previous=str(previous), failed=str(failed),
+                           cleanup=cleanup,
                            promoted=False, old_moved=False, link_created=False,
                            incoming={key: checks['manifest'][key] for key in ('files', 'symlinks')})
         same = checks['current'] == checks['manifest']
@@ -291,6 +374,10 @@ def install(paths, *, verify_bundle=inspect_bundle, dependencies=dependencies,
             failure.rollback_complete, failure.backup = rollback, str(backup)
             raise failure from error
         finally:
+            try:
+                _record_retirement(transaction, checks['original'])
+            except (OSError, ValueError, TypeError, BundleError) as error:
+                transaction['retirement_warning'] = str(error)
             transaction.update(completed=completed, started_at=started, finished_at=time.time(),
                                same_build=same, retained_previous=transaction['old_moved'])
             record()

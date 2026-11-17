@@ -1,11 +1,27 @@
 import tempfile
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 from build_mac_app import dependency_path, load_commands, BuildError
+import build_mac_app as builder
 
 
 class MacDependencyTests(unittest.TestCase):
+    def test_nuitka_elf_origin_is_normalized_only_in_main_before_audit(self):
+        app = Path('/fixture/TraoDoi.app')
+        text = 'Load command 0\n cmd LC_RPATH\n path $ORIGIN (offset 12)\n'
+        with patch.object(builder, 'output', return_value=text), patch.object(builder, 'run') as run:
+            builder.normalize_nuitka_rpath(app)
+        run.assert_called_once_with(['/usr/bin/install_name_tool', '-rpath', '$ORIGIN',
+                                     '@executable_path', app/builder.EXECUTABLE])
+
+    def test_native_rpath_does_not_trigger_a_binary_rewrite(self):
+        text = 'Load command 0\n cmd LC_RPATH\n path @executable_path (offset 12)\n'
+        with patch.object(builder, 'output', return_value=text), patch.object(builder, 'run') as run:
+            builder.normalize_nuitka_rpath(Path('/fixture/TraoDoi.app'))
+        run.assert_not_called()
+
     def test_dependency_must_be_system_or_resolve_inside_bundle(self):
         with tempfile.TemporaryDirectory() as temp:
             app = Path(temp).resolve()/'A.app'

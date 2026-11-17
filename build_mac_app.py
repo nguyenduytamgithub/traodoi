@@ -86,6 +86,15 @@ def dependency_path(name, binary, app, rpaths):
     raise BuildError('Thư viện phụ thuộc bên ngoài/không có trong app: ' + name)
 
 
+def normalize_nuitka_rpath(app):
+    # Nuitka4.2.1 can leave its ELF $ORIGIN token in the macOS main binary.
+    # Rewrite only that known token before signing; vendor dylibs remain pinned.
+    binary = Path(app)/EXECUTABLE
+    commands = load_commands(output(['/usr/bin/otool', '-l', binary]))
+    if '$ORIGIN' in commands['rpaths']:
+        run(['/usr/bin/install_name_tool', '-rpath', '$ORIGIN', '@executable_path', binary])
+
+
 def audit_macho(app):
     app = Path(app).resolve()
     native = []
@@ -175,6 +184,7 @@ def prepare(identity):
         destination = app/'Contents/MacOS/vendor/tkdnd'/relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, destination)
+    normalize_nuitka_rpath(app)
     audit = audit_macho(app)
     plist = plistlib.loads((app/'Contents/Info.plist').read_bytes())
     plist.update(CFBundleIdentifier=BUNDLE_ID, CFBundleExecutable='TraoDoi',
