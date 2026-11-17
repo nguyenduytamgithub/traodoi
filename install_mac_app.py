@@ -78,8 +78,18 @@ def cleanup_retired(root):
     _unredirected(root)
     root = root.resolve()
     result = []
+    entries = []
+    for folder in root.iterdir():
+        if not re.fullmatch(r'\d{8}-\d{6}-[0-9a-f]{8}', folder.name):
+            continue
+        marker = folder/'retirement.json'
+        try:
+            _unredirected(marker)
+            entries.append((marker.stat().st_mtime_ns, folder))
+        except (OSError, InstallError):
+            continue
     inspected = 0
-    for folder in sorted(root.iterdir()):
+    for _, folder in sorted(entries):
         try:
             if not re.fullmatch(r'\d{8}-\d{6}-[0-9a-f]{8}', folder.name):
                 continue
@@ -110,6 +120,11 @@ def cleanup_retired(root):
             if not data['bundles']:
                 (folder/'retirement.json').unlink()
                 folder.rmdir()  # Refuses any unrelated content added to the folder.
+            else:
+                # Rotate retained entries so three long-lived readers cannot
+                # indefinitely prevent checking a later idle bundle.
+                _unredirected(folder/'retirement.json')
+                os.utime(folder/'retirement.json', None, follow_symlinks=False)
         except (OSError, ValueError, TypeError, InstallError, BundleError) as error:
             result.append(dict(path=str(folder), status='retained', reason=str(error)))
     return result

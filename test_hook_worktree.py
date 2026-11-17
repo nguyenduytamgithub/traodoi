@@ -2,7 +2,9 @@ from test_reply_attribution import assert_policy_context_only
 """Existing session ownership must survive Git worktree cwd without stealing another project."""
 import io
 import json
+import os
 from pathlib import Path
+import shlex
 import subprocess
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -42,7 +44,12 @@ class HookWorktreeTests(unittest.TestCase):
         code, output, error = self.hook()
         self.assertEqual(2, code)
         self.assertEqual('', output)
-        self.assertIn('--project "'+bridge.canonical_project(self.home)+'"', error)
+        if os.name == 'nt':
+            self.assertIn('--project "'+bridge.canonical_project(self.home)+'"', error)
+        else:
+            command = next(line.split('Run: ', 1)[1] for line in error.splitlines() if 'Run: ' in line)
+            words = shlex.split(command)
+            self.assertEqual(words[words.index('--project') + 1], bridge.canonical_project(self.home))
         self.assertEqual(before, self.paths.bindings_file.read_bytes())
 
     def test_worktree_prompt_previews_existing_channel(self):

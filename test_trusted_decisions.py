@@ -522,7 +522,8 @@ class TrustedDecisionTests(unittest.TestCase):
 
     def test_compiled_next_uses_real_output_before_consuming_decision(self):
         self.decision()
-        with patch('sys.argv', [str(self.home / 'TraoDoi.exe')]), \
+        with patch.dict(traodoi_exe.__dict__, {'__compiled__': object()}), \
+             patch('sys.argv', [str(self.home / 'TraoDoi.exe')]), \
              patch('sys.stderr', Mock(write=Mock(side_effect=OSError('PTY failed')))), \
              redirect_stdout(io.StringIO()), self.assertRaisesRegex(OSError, 'PTY failed'):
             traodoi_exe.main(['--home', str(self.home), 'next', '--for', 'codex',
@@ -533,7 +534,8 @@ class TrustedDecisionTests(unittest.TestCase):
         self.decision('claude')
         payload = json.dumps({'hook_event_name': 'SessionStart', 'cwd': str(self.home),
                               'session_id': 'claude-1'})
-        with patch('sys.argv', [str(self.home / 'TraoDoi.exe')]), \
+        with patch.dict(traodoi_exe.__dict__, {'__compiled__': object()}), \
+             patch('sys.argv', [str(self.home / 'TraoDoi.exe')]), \
              patch('sys.stdin', io.StringIO(payload)), \
              patch('sys.stderr', Mock(write=Mock(side_effect=OSError('PTY failed')))):
             try:

@@ -134,6 +134,24 @@ class BundleInstallTests(unittest.TestCase):
         with (self.paths['source']/EXECUTABLE).open('rb'):
             self.assertTrue(installer.bundle_in_use(self.paths['source']))
 
+    def test_real_idle_bundle_is_collectable(self):
+        self.assertIs(installer.bundle_in_use(self.paths['source']), False)
+
+    def test_three_busy_bundles_do_not_starve_later_idle_retirement(self):
+        retired = []
+        with patch.object(installer, 'bundle_in_use', return_value=True):
+            self.old()
+            for number in range(4):
+                (self.paths['source']/EXECUTABLE).write_bytes(('candidate'+str(number)).encode())
+                retired.append(Path(self.install()['previous_bundle']))
+        for number, path in enumerate(retired):
+            os.utime(path.parent/'retirement.json', (number + 1, number + 1))
+        with patch.object(installer, 'bundle_in_use', side_effect=lambda path: path != retired[-1]):
+            installer.cleanup_retired(self.paths['retired'])
+            installer.cleanup_retired(self.paths['retired'])
+        self.assertFalse(retired[-1].exists())
+        self.assertTrue(all(path.exists() for path in retired[:3]))
+
     def test_failure_after_promote_restores_exact_old_tree_and_config(self):
         previous = self.old()
         before = self.paths['claude'].read_bytes()

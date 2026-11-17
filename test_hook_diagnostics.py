@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import shlex
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
@@ -79,7 +80,12 @@ class HookDiagnosticsTests(unittest.TestCase):
         self.assertEqual(2, code)
         self.assertIn('TRAODOI_HOOK_ERROR', error)
         self.assertIn('join --as claude', error)
-        self.assertIn('--session "session"', error)
+        if os.name == 'nt':
+            self.assertIn('--session "session"', error)
+        else:
+            command = next(line.split('Run: ', 1)[1] for line in error.splitlines() if 'Run: ' in line)
+            words = shlex.split(command)
+            self.assertEqual(words[words.index('--session') + 1], 'session')
         self.assertNotIn('PRIVATE_ERROR_SENTINEL', error)
         rows = self.records()
         failure = next(row for row in rows if row['phase'] == 'exception')
