@@ -1609,7 +1609,7 @@ class BuildContractTests(unittest.TestCase):
         self.assertEqual(
             [
                 str(interpreter.resolve()),
-                "-m", "nuitka",
+                "-X", "utf8", "-m", "nuitka",
                 "--mode=standalone",
                 "--enable-plugin=tk-inter",
                 "--windows-console-mode=force",

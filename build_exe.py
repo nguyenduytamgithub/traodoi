@@ -37,7 +37,7 @@ def nuitka_command(interpreter, entrypoint, output_dir, report_path, *, version=
     report_path = Path(report_path).resolve()
     return [
         str(Path(interpreter).resolve()),
-        "-m", "nuitka",
+        "-X", "utf8", "-m", "nuitka",
         "--mode=standalone",
         "--enable-plugin=tk-inter",
         f"--windows-console-mode={console_mode}",

@@ -158,7 +158,7 @@ def prepare(identity):
     build.mkdir(parents=True)
     out = build/'nuitka'
     vendor = ROOT/'vendor/tkdnd/osx-arm64-tcl9'
-    command = [sys.executable, '-m', 'nuitka', '--mode=app', '--enable-plugin=tk-inter',
+    command = [sys.executable, '-X', 'utf8', '-m', 'nuitka', '--mode=app', '--enable-plugin=tk-inter',
         '--python-flag=no_docstrings', '--macos-target-arch=arm64', '--jobs=4',
         '--macos-app-name=' + DISPLAY_NAME, '--macos-signed-app-name=' + BUNDLE_ID,
         '--macos-app-version=' + VERSION, '--output-filename=TraoDoi',
