@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+import unicodedata
 
 from traodoi_bridge import (RuntimePaths, project_window_lock, read_project_window_owner,
                            session_lock, _channel_events, canonical_project)
@@ -34,7 +35,15 @@ def _path_key(path):
     # Keep the lexical installed path; resolving it can enter Windows VFS aliases.
     # macOS exposes /var as /private/var through RuntimePaths and proc_pidpath.
     if sys.platform == 'darwin':
-        return str(Path(path).resolve())
+        # LaunchServices may decompose argv while proc_pidpath returns NFC.
+        resolved = str(Path(path).resolve())
+        normalized = unicodedata.normalize('NFC', resolved)
+        try:
+            if normalized != resolved and Path(resolved).samefile(normalized):
+                return normalized
+        except OSError:
+            pass  # A missing or distinct alias is not identity evidence.
+        return resolved
     return os.path.normcase(os.path.abspath(path))
 
 

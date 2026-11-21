@@ -4047,7 +4047,15 @@ def activate_view_project(paths, state, project, *, pid=None):
 
 
 def _canonical_executable(executable):
-    return os.path.normcase(str(Path(executable).resolve(strict=False)))
+    resolved = os.path.normcase(str(Path(executable).resolve(strict=False)))
+    if sys.platform == 'darwin':
+        normalized = unicodedata.normalize('NFC', resolved)
+        try:
+            if normalized != resolved and Path(resolved).samefile(normalized):
+                return normalized
+        except OSError:
+            pass
+    return resolved
 
 
 def windows_process_image(pid):
