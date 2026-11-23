@@ -1871,6 +1871,130 @@ class LegacyReaderOptionACompatTests(unittest.TestCase):
         # Target C/X project remains completely unaffected throughout.
         self.assertTrue(auto_mod.read_policy(str(home), str(p_target))["enabled"])
 
+    def test_r6_policy_lookup_skips_unrelated_histories_and_preserves_lifecycle(self):
+        """R6: read_policy avoids scanning/parsing unrelated histories while keeping STOP/rev/new/close/reopen."""
+        import traodoi_autonomy as auto_mod
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        home = root / "home-r6"
+        proj_cx = root / "proj-cx-r6"
+        proj_ca = root / "proj-ca-r6"
+        proj_foreign = root / "proj-foreign-r6"
+        for p in (proj_cx, proj_ca, proj_foreign):
+            p.mkdir()
+        paths = _bind_traodoi_home(self, home)
+        owner = owner_mod.OwnerActions(traodoi)
+        for p in (proj_cx, proj_ca):
+            bridge_mod.touch_app(paths, p, "", pid=os.getpid())
+            for a in agents_mod.AI_AGENTS:
+                bridge_mod.bind_session(paths, a, p, f"{a}-{p.name}")
+
+        # Populate 30 multi-line unrelated 2-agent histories (30 * 50 = 1,500 unrelated message lines).
+        threads_dir = home / "threads"
+        threads_dir.mkdir(parents=True, exist_ok=True)
+        canon_foreign = bridge_mod.canonical_project(proj_foreign)
+        msg_payload = json.dumps({
+            "kind": "message", "from": "claude", "at": "2026-11-23T00:00:00+07:00",
+            "text": "x" * 2048,
+        }) + "\n"
+        for idx in range(30):
+            tpath = threads_dir / f"foreign-big-{idx:02d}.jsonl"
+            meta_line = json.dumps({
+                "kind": "meta", "id": f"foreign-big-{idx:02d}", "title": "Foreign",
+                "project": canon_foreign, "opener": "user",
+                "created_at": "2026-11-23T00:00:00+07:00", "decider": "user",
+                "context": {}, "debate_allowed": False,
+            }) + "\n"
+            tpath.write_text(meta_line + (msg_payload * 50), encoding="utf-8")
+
+        r_cx = owner.prepare(proj_cx, None, "new", body="CX work", participants=("claude", "codex"))
+        self.assertEqual("saved", owner.execute(r_cx, confirmation=r_cx["confirmation"])["status"])
+        tid_cx = r_cx["thread"]
+        r_ca = owner.prepare(proj_ca, None, "new", body="CA work", participants=("claude", "antigravity"))
+        self.assertEqual("saved", owner.execute(r_ca, confirmation=r_ca["confirmation"])["status"])
+        tid_ca = r_ca["thread"]
+        bridge_mod.touch_app(paths, proj_cx, tid_cx, pid=os.getpid())
+        bridge_mod.touch_app(paths, proj_ca, tid_ca, pid=os.getpid())
+        for p, tid in ((proj_cx, tid_cx), (proj_ca, tid_ca)):
+            req_on = owner.prepare(p, tid, "autonomy", on=True)
+            self.assertEqual("saved", owner.execute(req_on, confirmation=req_on["confirmation"])["status"])
+
+        inspected = []
+        json_loads_calls = 0
+        orig_inspect = auto_mod._inspect_thread_for_project
+        orig_loads = auto_mod.json.loads
+
+        def spy_inspect(path, project, *, is_active_channel):
+            inspected.append((path.name, is_active_channel))
+            return orig_inspect(path, project, is_active_channel=is_active_channel)
+
+        def spy_loads(*a, **kw):
+            nonlocal json_loads_calls
+            json_loads_calls += 1
+            return orig_loads(*a, **kw)
+
+        with unittest.mock.patch.object(auto_mod, "_inspect_thread_for_project", side_effect=spy_inspect), \
+             unittest.mock.patch.object(auto_mod.json, "loads", side_effect=spy_loads):
+            # 1. 2-agent C/X read_policy touches ZERO thread files.
+            pol_cx = auto_mod.read_policy(str(home), str(proj_cx))
+            self.assertTrue(pol_cx["enabled"])
+            self.assertEqual([], inspected)
+
+            # 2. Active Antigravity read_policy with bound apps/<hash>.json touches ONLY its active channel.
+            inspected.clear()
+            json_loads_calls = 0
+            pol_ca = auto_mod.read_policy(str(home), str(proj_ca))
+            self.assertTrue(pol_ca["enabled"])
+            self.assertEqual([(f"{tid_ca}.jsonl", True)], inspected)
+
+            # 3. Fallback (no apps/<hash>.json) reads ONLY line 1 (meta) of each unrelated non-v2 history,
+            #    never parsing the 1,500 body lines.
+            paths.app_file(proj_ca).unlink()
+            inspected.clear()
+            json_loads_calls = 0
+            pol_ca_fb = auto_mod.read_policy(str(home), str(proj_ca))
+            self.assertTrue(pol_ca_fb["enabled"])
+            # 30 foreign files + 1 CX + 1 CA => << 1,500 (at most ~40 json.loads total, 1 per unrelated file).
+            self.assertLess(json_loads_calls, 60)
+
+        # Restore app binding and verify full STOP / resume / close / reopen / legacy-close lifecycle.
+        bridge_mod.touch_app(paths, proj_ca, tid_ca, pid=os.getpid())
+        rev_on = auto_mod.read_policy(str(home), str(proj_ca))["revision"]
+        pol_stop = auto_mod.stop_policy(str(home), str(proj_ca))
+        self.assertTrue(pol_stop["blocked"])
+        self.assertGreater(pol_stop["revision"], rev_on)
+        pol_resumed = auto_mod.resume_policy(str(home), str(proj_ca))
+        self.assertFalse(pol_resumed["blocked"])
+        self.assertTrue(pol_resumed["enabled"])
+        self.assertGreater(pol_resumed["revision"], pol_stop["revision"])
+
+        # Close via 4.1.0 -> restores legacy ON; reopen C/A -> re-fences legacy enabled=False & restores v2.
+        req_close = owner.prepare(proj_ca, tid_ca, "close")
+        self.assertEqual("saved", owner.execute(req_close, confirmation=req_close["confirmation"])["status"])
+        canon_ca = bridge_mod.canonical_project(proj_ca)
+        self.assertFalse(auto_mod._policy_v2_path(str(home), canon_ca).exists())
+        self.assertTrue(auto_mod.read_policy(str(home), str(proj_ca))["enabled"])
+
+        req_reopen = owner.prepare(proj_ca, tid_ca, "reopen")
+        self.assertEqual("saved", owner.execute(req_reopen, confirmation=req_reopen["confirmation"])["status"])
+        self.assertTrue(auto_mod._policy_v2_path(str(home), canon_ca).exists())
+        self.assertFalse(json.loads(auto_mod._policy_path(str(home), canon_ca).read_text(encoding="utf-8"))["enabled"])
+        self.assertTrue(auto_mod.read_policy(str(home), str(proj_ca))["enabled"])
+
+        # Simulated legacy close (appends meta_update status=closed without sync_policy_for_work):
+        # read_policy must fail closed to legacy (enabled=False) instead of serving stale v2 ON.
+        traodoi._append(traodoi._thread_path(tid_ca), {
+            "kind": "meta_update", "status": "closed", "from": "user", "at": traodoi._now(),
+        })
+        self.assertFalse(auto_mod.read_policy(str(home), str(proj_ca))["enabled"])
+
+        # Subsequent 4.1.0 Việc mới (2-agent C/X) cleanly reconciles and restores ON.
+        req_new_cx = owner.prepare(proj_ca, None, "new", body="Switch to CX", participants=("claude", "codex"))
+        self.assertEqual("saved", owner.execute(req_new_cx, confirmation=req_new_cx["confirmation"])["status"])
+        self.assertFalse(auto_mod._policy_v2_path(str(home), canon_ca).exists())
+        self.assertTrue(auto_mod.read_policy(str(home), str(proj_ca))["enabled"])
+
 
 class AntigravityPluginInstallRollbackTests(unittest.TestCase):
     """Verify scoped plugin install (project-first, no Stop hook) and surgical rollback."""

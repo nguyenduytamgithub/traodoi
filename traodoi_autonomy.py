@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 
 from traodoi_agents import uses_antigravity, work_participants
@@ -82,37 +83,33 @@ def _active_channel_for_project(home, project) -> str | None:
         app_path = RuntimePaths(Path(home)).app_file(project)
         raw = app_path.read_text(encoding="utf-8")
         data = json.loads(raw)
-        if isinstance(data, dict) and isinstance(data.get("channel"), str) and data["channel"]:
-            return data["channel"]
+        ch = data.get("channel") if isinstance(data, dict) else None
+        if isinstance(ch, str) and ch and Path(ch).name == ch and ch not in (".", ".."):
+            return ch
     except (OSError, UnicodeError, ValueError, InvalidStateError):
         pass
     return None
 
 
-def _active_work_uses_antigravity(home, project) -> bool:
-    """Return True if any open work for ``project`` has an Antigravity participant group.
+def _inspect_thread_for_project(path: Path, project: str, *, is_active_channel: bool) -> bool:
+    """Inspect one thread file without reading/parsing non-v2 or foreign bodies.
 
-    Reads files as raw bytes and checks project ownership from ``meta`` before
-    scanning later lines so corrupt UTF-8/JSON in a foreign project's history
-    never breaks this project's policy lookup. Fails closed with
-    ``AutonomyPolicyError`` if this project's own active channel or v2 history
-    is unreadable.
+    Reads only the first non-empty line (``meta``) for non-Antigravity works
+    because ``participants`` is locked on ``meta``. Raises
+    ``AutonomyPolicyError`` if this project's own active channel or Antigravity
+    work history is unreadable or corrupt.
     """
-    threads_dir = Path(home) / "threads"
-    if not threads_dir.is_dir():
+    try:
+        handle = path.open("rb")
+    except FileNotFoundError:
         return False
-    active_channel = _active_channel_for_project(home, project)
-    for path in sorted(threads_dir.glob("*.jsonl")):
-        is_active_channel = active_channel is not None and path.stem == active_channel
-        try:
-            raw_lines = path.read_bytes().splitlines()
-        except OSError as exc:
-            if is_active_channel:
-                raise AutonomyPolicyError(f"Cannot read project history for autonomy policy: {path}") from exc
-            continue
+    except OSError as exc:
+        if is_active_channel:
+            raise AutonomyPolicyError(f"Cannot read project history for autonomy policy: {path}") from exc
+        return False
+    with handle:
         meta = None
-        meta_idx = -1
-        for idx, raw_line in enumerate(raw_lines):
+        for raw_line in handle:
             if not raw_line.strip():
                 continue
             try:
@@ -120,25 +117,24 @@ def _active_work_uses_antigravity(home, project) -> bool:
             except (UnicodeDecodeError, ValueError) as exc:
                 if is_active_channel:
                     raise AutonomyPolicyError(f"Corrupt project history for autonomy policy: {path}") from exc
-                meta = None
-                break
+                return False
             if isinstance(ev, dict) and ev.get("kind") == "meta":
                 meta = ev
-                meta_idx = idx
             break
         if meta is None:
-            continue
+            return False
+        if not uses_antigravity(work_participants([meta])):
+            return False
         thread_project = meta.get("project") if isinstance(meta.get("project"), str) else ""
         try:
             belongs_to_project = bool(thread_project) and canonical_project(thread_project) == project
         except (InvalidStateError, OSError, TypeError, ValueError):
             belongs_to_project = False
-        is_v2_meta = uses_antigravity(work_participants([meta]))
         if not belongs_to_project and not is_active_channel:
             status = "open"
             migrated_here = False
-            for raw_line in raw_lines[meta_idx + 1:]:
-                if not raw_line.strip():
+            for raw_line in handle:
+                if b"meta_update" not in raw_line and b"\\u" not in raw_line:
                     continue
                 try:
                     ev = json.loads(raw_line.decode("utf-8"))
@@ -155,14 +151,10 @@ def _active_work_uses_antigravity(home, project) -> bool:
                     if not (ev.get("status") == "awaiting_decision"
                             and ev.get("reason") == "het vong phan bien"):
                         status = ev["status"]
-            if migrated_here and status != "closed" and is_v2_meta:
-                return True
-            continue
-        if not is_v2_meta:
-            continue
+            return migrated_here and status != "closed"
         status = "open"
         still_belongs = belongs_to_project
-        for raw_line in raw_lines[meta_idx + 1:]:
+        for raw_line in handle:
             if not raw_line.strip():
                 continue
             try:
@@ -180,7 +172,37 @@ def _active_work_uses_antigravity(home, project) -> bool:
                 if not (ev.get("status") == "awaiting_decision"
                         and ev.get("reason") == "het vong phan bien"):
                     status = ev["status"]
-        if still_belongs and status != "closed":
+        return still_belongs and status != "closed"
+
+
+def _active_work_uses_antigravity(home, project) -> bool:
+    """Return True if any open work for ``project`` has an Antigravity participant group.
+
+    Checks this project's bound active channel first (O(1), avoiding all
+    unrelated histories on the common path). Falls back to a line-1-only
+    ``meta`` scan so non-Antigravity histories are never read past their first
+    line and corrupt UTF-8/JSON in foreign histories never breaks this project,
+    while own active channel / own v2 corruption fails closed.
+    """
+    threads_dir = Path(home) / "threads"
+    if not threads_dir.is_dir():
+        return False
+    active_channel = _active_channel_for_project(home, project)
+    checked_name = None
+    if active_channel is not None:
+        checked_name = f"{active_channel}.jsonl"
+        if _inspect_thread_for_project(threads_dir / checked_name, project, is_active_channel=True):
+            return True
+    try:
+        with os.scandir(threads_dir) as entries:
+            names = sorted(
+                entry.name for entry in entries
+                if entry.name.endswith(".jsonl") and entry.name != checked_name and entry.is_file()
+            )
+    except OSError:
+        return False
+    for name in names:
+        if _inspect_thread_for_project(threads_dir / name, project, is_active_channel=False):
             return True
     return False
 
@@ -270,6 +292,8 @@ def _update(home, project, *, enabled=None, blocked=None, resume_only=False):
         v2 = _read_path(v2_path, project)
         stale_v2 = v2 is not None and legacy["revision"] > v2["revision"]
         effective = _reconcile_policy(legacy, v2)
+        if resume_only and v2 is None and not legacy["enabled"] and not legacy["blocked"]:
+            return legacy
         active_v2 = _active_work_uses_antigravity(home, project)
         if active_v2:
             if resume_only and not effective["blocked"]:
