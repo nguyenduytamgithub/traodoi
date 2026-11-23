@@ -18,7 +18,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from traodoi_agents import AI_AGENTS, peers as agent_peers, thread_participants
+from traodoi_agents import (AI_AGENTS, ALL_REPORT_KINDS, CONVERSATION_KINDS,
+    HISTORY_KINDS, peers as agent_peers, thread_participants)
 from traodoi_review import ITERATIVE_GUIDANCE, iterative_pending, review_pending
 
 
@@ -581,7 +582,7 @@ def _channel_events(paths, channel):
 
 def _messages(paths, channel):
     return [event for event in _channel_events(paths, channel)
-            if event.get("kind") in {"message", "decision"}]
+            if event.get("kind") in CONVERSATION_KINDS]
 
 def _pending_review(paths, agent, channel):
     events = _channel_events(paths, channel)
@@ -590,7 +591,7 @@ def _pending_review(paths, agent, channel):
 def channel_message_count(paths, channel):
     # Wake revision differs from the message-only read cursor: a report can
     # create a review obligation without pretending to be a chat message.
-    return sum(event.get("kind") in {"message", "decision", "report", "audit_report"}
+    return sum(event.get("kind") in HISTORY_KINDS
                for event in _channel_events(paths, channel))
 def unread_info(paths, agent, channel, *, now=None):
     all_events = _channel_events(paths, channel)
@@ -598,7 +599,7 @@ def unread_info(paths, agent, channel, *, now=None):
     if agent in AI_AGENTS and agent not in participants:
         return 0, 0, None
     seen = _cursor_position(paths, agent, channel)
-    events = [event for event in all_events if event.get("kind") in {"message", "decision"}]
+    events = [event for event in all_events if event.get("kind") in CONVERSATION_KINDS]
     unread = [event for i, event in enumerate(events, 1)
               if i > seen and event.get("from") != agent]
     if not unread:
@@ -655,8 +656,8 @@ def _unread_upto(paths, agent, channel):
     participants = thread_participants(events)
     if agent in AI_AGENTS and agent not in participants:
         return 0
-    messages = [event for event in events if event.get("kind") in {"message", "decision"}]
-    reports = [event for event in events if event.get("kind") in {"report","audit_report"}]
+    messages = [event for event in events if event.get("kind") in CONVERSATION_KINDS]
+    reports = [event for event in events if event.get("kind") in ALL_REPORT_KINDS]
     seen = _cursor_position(paths, agent, channel)
     report_seen = _cursor_position(paths, agent, report_cursor_key(channel)) if reports else 0
     unread = [message for index, message in enumerate(messages, 1)
@@ -673,7 +674,7 @@ def _unread_upto(paths, agent, channel):
     unread_ids = {id(event) for event in unread}
     revision = upto = 0
     for event in events:
-        if event.get("kind") in {"message", "decision", "report", "audit_report"}:
+        if event.get("kind") in HISTORY_KINDS:
             revision += 1
             if id(event) in unread_ids:
                 upto = revision
@@ -1090,9 +1091,9 @@ def consumed_revision(paths, agent, channel):
         return 0
     for event in _channel_events(paths, channel):
         kind = event.get("kind")
-        if kind in {"message", "decision", "report", "audit_report"}:
+        if kind in HISTORY_KINDS:
             revision += 1
-            if kind in {"message", "decision"}:
+            if kind in CONVERSATION_KINDS:
                 messages += 1
                 if messages == seen:
                     return revision

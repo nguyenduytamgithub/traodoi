@@ -7,7 +7,7 @@ import threading
 import time
 import unicodedata
 
-from traodoi_agents import (AI_AGENTS, PARTICIPANT_GROUP_CHOICES,
+from traodoi_agents import (AI_AGENTS, HISTORY_KINDS, PARTICIPANT_GROUP_CHOICES,
     format_group_label, normalize_group, resolve_assignee_for_group)
 from traodoi_bridge import RuntimePaths, canonical_project, session_lock, listener_status
 from traodoi_owner import OwnerActions, PLANS, ASSIGNEES, launch_mode_agents
@@ -914,9 +914,12 @@ class TelegramController:
         senders = {'user': 'Bạn', 'claude': 'Claude', 'codex': 'Codex', 'antigravity': 'Antigravity'}
         sender = event.get('from', event.get('by'))
         actor = senders.get(sender, str(sender or 'Hệ thống'))
-        labels = {'message': 'Tin nhắn', 'decision': 'CHỐT', 'report':
-            'Báo cáo rà soát' if event.get('report_type') == 'review' else 'Báo cáo thực hiện'}
-        labels.update(audit_report='Báo cáo rà độc lập',audit_candidate='Ứng viên Thảo luận',audit_confirm='Xác nhận ứng viên')
+        report_label = 'Báo cáo rà soát' if event.get('report_type') == 'review' else 'Báo cáo thực hiện'
+        labels = {'message': 'Tin nhắn', 'message_v2': 'Tin nhắn',
+            'decision': 'CHỐT', 'decision_v2': 'CHỐT',
+            'report': report_label, 'report_v2': report_label}
+        labels.update(audit_report='Báo cáo rà độc lập', audit_report_v2='Báo cáo rà độc lập',
+            audit_candidate='Ứng viên Thảo luận', audit_confirm='Xác nhận ứng viên')
         kind = event.get('kind')
         extras = []
         label = self.core.audit_discussion_label(event) or self.core.review_result_label(event)
@@ -965,7 +968,7 @@ class TelegramController:
                     events = self.core._read_events(thread) or []
                     start = tails.get(thread, 0) if checkpoint else len(events)
                     for index, event in enumerate(events[start:], start + 1):
-                        if event.get('kind') in ('message', 'decision', 'report','audit_report','audit_candidate','audit_confirm'):
+                        if event.get('kind') in (*HISTORY_KINDS, 'audit_candidate', 'audit_confirm'):
                             self._emit_event(project, thread, index, event,
                                 key=_id('mirror', project, thread, index, event))
                     updated[thread] = len(events)
@@ -976,7 +979,7 @@ class TelegramController:
     def _history(self, page):
         c = self._context()
         events = [(i, e) for i, e in enumerate(self.core._read_events(c['thread']) or [], 1)
-                  if e.get('kind') in ('message', 'decision', 'report','audit_report','audit_candidate','audit_confirm')]
+                  if e.get('kind') in (*HISTORY_KINDS, 'audit_candidate', 'audit_confirm')]
         end = max(0, len(events) - page * 8)
         start = max(0, end - 8)
         for index, event in events[start:end]:

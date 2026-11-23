@@ -13,6 +13,18 @@ AI_AGENTS = ('claude', 'codex', 'antigravity')
 LEGACY_AI_AGENTS = ('claude', 'codex')
 ALL_ACTORS = (*AI_AGENTS, 'user')
 
+# Option A v2 event kinds: pure 2-agent (Claude+Codex) threads keep emitting
+# legacy kinds so f215/2d readers continue working byte-identically; groups
+# involving Antigravity emit *_v2 kinds so legacy readers locally ignore/refuse
+# them without mutating cursors, downgrading N, or issuing permissions.
+MESSAGE_KINDS = ('message', 'message_v2')
+DECISION_KINDS = ('decision', 'decision_v2')
+CONVERSATION_KINDS = (*MESSAGE_KINDS, *DECISION_KINDS)
+REPORT_KINDS = ('report', 'report_v2')
+AUDIT_REPORT_KINDS = ('audit_report', 'audit_report_v2')
+ALL_REPORT_KINDS = (*REPORT_KINDS, *AUDIT_REPORT_KINDS)
+HISTORY_KINDS = (*CONVERSATION_KINDS, *ALL_REPORT_KINDS)
+
 AGENT_DISPLAY = {
     'claude': 'Claude',
     'codex': 'Codex',
@@ -102,6 +114,20 @@ def uses_antigravity(participants) -> bool:
     return bool(participants and 'antigravity' in participants)
 
 
+def message_kind_for(participants) -> str:
+    return 'message_v2' if uses_antigravity(participants) else 'message'
+
+
+def decision_kind_for(participants) -> str:
+    return 'decision_v2' if uses_antigravity(participants) else 'decision'
+
+
+def report_kind_for(participants, *, audit: bool = False) -> str:
+    if audit:
+        return 'audit_report_v2' if uses_antigravity(participants) else 'audit_report'
+    return 'report_v2' if uses_antigravity(participants) else 'report'
+
+
 def peers(agent: str, participants=AI_AGENTS) -> tuple[str, ...]:
     return tuple(a for a in participants if a in AI_AGENTS and a != agent)
 
@@ -163,13 +189,7 @@ def normalize_group(value) -> tuple[str, ...] | None:
 
 
 def active_participants(app_state=None) -> tuple[str, ...]:
-    """Return currently bound AI participants without dragging unbound agents in.
-
-    If at least 2 agents are bound, returns exactly those bound agents (so a
-    bound Claude+Antigravity pair stays Claude+Antigravity and never adds
-    Codex). When fewer than 2 agents are bound (e.g. legacy/unbound fixtures),
-    falls back to the legacy Claude+Codex pair.
-    """
+    """Diagnostic/readiness helper returning bound agents; NEVER use to pick/expand a work group."""
     if isinstance(app_state, Mapping):
         bound = tuple(agent for agent in AI_AGENTS if app_state.get(session_key(agent)))
         if len(bound) >= 2:
@@ -330,7 +350,7 @@ def thread_participants(events, *, fallback=LEGACY_AI_AGENTS) -> tuple[str, ...]
             group = normalize_group(event.get('participants'))
             if group is not None:
                 latest_group = group
-        elif kind == 'decision' and event.get('from') == 'user':
+        elif kind in DECISION_KINDS and event.get('from') == 'user':
             if 'participants' in event:
                 group = normalize_group(event.get('participants'))
                 if group is not None:
@@ -339,7 +359,7 @@ def thread_participants(events, *, fallback=LEGACY_AI_AGENTS) -> tuple[str, ...]
                 inferred = decision_group(event)
                 if inferred is not None:
                     latest_group = inferred
-        elif kind == 'message' and event.get('from') == 'user' and 'participants' in event:
+        elif kind in MESSAGE_KINDS and event.get('from') == 'user' and 'participants' in event:
             group = normalize_group(event.get('participants'))
             if group is not None:
                 latest_group = group

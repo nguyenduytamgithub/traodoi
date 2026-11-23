@@ -10,8 +10,9 @@ import hashlib
 import json
 import re
 
-from traodoi_agents import (AI_AGENTS, LEGACY_AI_AGENTS, decision_group,
-    decision_roles, normalize_group, session_key)
+from traodoi_agents import (AI_AGENTS, AUDIT_REPORT_KINDS, CONVERSATION_KINDS,
+    DECISION_KINDS, LEGACY_AI_AGENTS, MESSAGE_KINDS, REPORT_KINDS,
+    decision_group, decision_roles, normalize_group, session_key)
 
 _AGENTS=AI_AGENTS
 # SPEC V6.5 H: owner Discussion scopes stamped with this policy keep one round open as an
@@ -64,7 +65,7 @@ def _origin(state,event):
 def _owner_of(events,origin):
     index=0
     for event in events:
-        if event.get('kind') in ('message','decision'):
+        if event.get('kind') in CONVERSATION_KINDS:
             index+=1
             if index==origin['owner_index']:
                 return event if event.get('owner_action_id')==origin['owner_action_id'] else None
@@ -324,7 +325,7 @@ def audit_state(events,kind):
     for event in events or ():
         if not isinstance(event,dict):continue
         event_kind=event.get('kind')
-        if event_kind in ('message','decision'):index+=1
+        if event_kind in CONVERSATION_KINDS:index+=1
         if event_kind=='meta_update':
             if 'status' in event:
                 closed=event['status']=='closed'
@@ -334,9 +335,9 @@ def audit_state(events,kind):
                     and state['phase'] not in ('cancelled','stopped','needs_user','complete','exhausted','artifact_changed')):
                 state.update(phase='stopped',audit_stopped=True,trigger=event)
             continue
-        if event.get('from')=='user' and event_kind in ('message','decision'):
-            discussion=event_kind=='message' and event.get('owner_intent')=='discussion'
-            starts=event_kind=='decision' if kind=='review' else discussion
+        if event.get('from')=='user' and event_kind in CONVERSATION_KINDS:
+            discussion=event_kind in MESSAGE_KINDS and event.get('owner_intent')=='discussion'
+            starts=event_kind in DECISION_KINDS if kind=='review' else discussion
             if starts:state=_new(event,index,kind,closed)
             # SPEC V6.5 E: an ordinary owner chat/decision stops only an ACTIVE discussion audit.
             elif state and kind=='discussion' and state['phase'] not in _TERMINAL:state['phase']='cancelled'
@@ -359,9 +360,9 @@ def audit_state(events,kind):
             if state['kind']=='discussion' or state['phase'] not in ('execution','scanning'):
                 state['phase']='stopped'
             state['trigger']=event
-        elif event_kind=='report':_execution(state,event)
+        elif event_kind in REPORT_KINDS:_execution(state,event)
         elif event_kind=='audit_round':_start(state,event)
-        elif event_kind=='audit_report':_report(state,event)
+        elif event_kind in AUDIT_REPORT_KINDS:_report(state,event)
         elif event_kind=='audit_confirm':_confirm(state,event)
         elif (event_kind=='audit_candidate' and state['kind']=='discussion' and state['phase']=='comparing'
                 and event.get('from')=='app' and _bound(state,event)

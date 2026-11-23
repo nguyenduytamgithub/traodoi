@@ -14,7 +14,7 @@ import secrets
 import sys
 from types import SimpleNamespace
 
-from traodoi_agents import (AI_AGENTS, LEGACY_AI_AGENTS, active_participants,
+from traodoi_agents import (AI_AGENTS, DECISION_KINDS, LEGACY_AI_AGENTS, MESSAGE_KINDS,
     derive_reviewers, encode_event_assignee, normalize_group, parse_assignees,
     resolve_assignee_for_group, session_key, thread_participants, uses_antigravity)
 from traodoi_bridge import canonical_project, read_mapping, write_mapping_atomic, InvalidStateError
@@ -89,9 +89,9 @@ def decision_payload(body, plan, assignee, setting):
 
 def control_revision(events):
     # Agent replies/reports must not invalidate an owner's pending chat.
-    controls = [e for e in events or [] if e.get('kind') in ('meta', 'meta_update', 'decision','audit_stop')]
+    controls = [e for e in events or [] if e.get('kind') in ('meta', 'meta_update', *DECISION_KINDS, 'audit_stop')]
     latest = next((e for e in reversed(events or [])
-                   if e.get('kind') == 'message' and e.get('from') == 'user'), {})
+                   if e.get('kind') in MESSAGE_KINDS and e.get('from') == 'user'), {})
     intent = latest.get('owner_intent','chat')
     if latest.get('audit_level',1)!=1:
         intent=[intent,latest['audit_level'],latest.get('owner_action_id')]
@@ -115,6 +115,7 @@ class OwnerActions:
 
     def _resolve_participants(self, project, action, *, state=None, participants=None,
                               launch_mode='current', assignee=None):
+        """Resolve frozen participants without EVER expanding from live bindings (SPEC v4 §2)."""
         if participants is not None:
             group = normalize_group(participants)
             if group is None:
@@ -124,25 +125,9 @@ class OwnerActions:
             launch_agents = tuple(launch_mode_agents(launch_mode))
             if len(launch_agents) >= 2:
                 return launch_agents
+            return LEGACY_AI_AGENTS
         if state is not None:
-            frozen = thread_participants(state.get('events'), fallback=None)
-            if frozen is not None:
-                return frozen
-        try:
-            from traodoi_bridge import RuntimePaths, _read_app
-            app = _read_app(RuntimePaths(Path(self.core.BUS)), project)
-        except (InvalidStateError, OSError, ValueError):
-            app = {}
-        bound = tuple(agent for agent in AI_AGENTS if app.get(session_key(agent)))
-        if len(bound) >= 2:
-            return bound
-        if action == 'decision' and assignee is not None:
-            token = ASSIGNEES.get(assignee, assignee)
-            parsed = parse_assignees(token)
-            if parsed and len(parsed) >= 2:
-                return parsed
-            if parsed == ('antigravity',) and len(bound) == 1 and bound[0] in ('claude', 'codex'):
-                return tuple(agent for agent in AI_AGENTS if agent in (bound[0], 'antigravity'))
+            return thread_participants(state.get('events'), fallback=LEGACY_AI_AGENTS)
         return LEGACY_AI_AGENTS
 
     def prepare(self, project, thread, action, *, body='', plan='Codex', assignee='Codex',
@@ -184,9 +169,9 @@ class OwnerActions:
                 project, action, state=state, participants=participants,
                 launch_mode=launch_mode, assignee=assignee if action == 'decision' else None,
             )
-            if action == 'new' and launch_mode != 'current' and participants is not None:
+            if action == 'new' and launch_mode != 'current':
                 if any(agent not in selected_participants for agent in launch_mode_agents(launch_mode)):
-                    raise ValueError('Phiên mở mới nằm ngoài nhóm tham gia đã chọn.')
+                    raise ValueError('Phiên mở mới nằm ngoài nhóm tham gia đã chọn; hãy chọn rõ nhóm chứa phiên đó.')
         elif participants is not None:
             raise ValueError('Thao tác này không nhận lựa chọn nhóm tham gia.')
         kind = ('discussion' if action == 'discussion' or (action == 'new' and discussion)
@@ -443,8 +428,8 @@ class OwnerActions:
             if event.get('owner_action_hash') != req['fingerprint']:
                 raise ValueError('Mã thao tác đã dùng với nội dung khác.')
             kind = event.get('kind')
-            primary = ((action in ('chat', 'discussion', 'new') and kind == 'message' and event.get('from') == 'user')
-                or (action == 'decision' and kind == 'decision' and event.get('from') == 'user')
+            primary = ((action in ('chat', 'discussion', 'new') and kind in MESSAGE_KINDS and event.get('from') == 'user')
+                or (action == 'decision' and kind in DECISION_KINDS and event.get('from') == 'user')
                 or (action == 'audit_stop' and kind == 'audit_stop' and event.get('from')=='user'
                     and event.get('origin')==req['payload']['origin'])
                 or (action == 'audit_reopen' and kind == 'audit_reopen' and event.get('from')=='user'

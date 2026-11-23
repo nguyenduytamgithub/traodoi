@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 
+from traodoi_agents import report_kind_for, thread_participants
 from traodoi_audit import _digest,audit_state,audit_task,package_digest
 from traodoi_bridge import InvalidStateError,canonical_project,read_mapping
 from traodoi_review_contract import verify_artifact
@@ -90,7 +91,8 @@ def submit(core,args):
             package=audit['package'] if args.operation=='findings' else audit['candidate']
             for artifact in package['artifacts'].values():verify_artifact(artifact)
         if args.operation=='findings':
-            event.update(kind='audit_report',**{'from':args.agent},report_type='discussion',verdict=args.choice,
+            event.update(kind=report_kind_for(thread_participants(events), audit=True),
+                **{'from':args.agent},report_type='discussion',verdict=args.choice,
                 status='needs_user' if args.choice=='needs_user' else 'done')
         elif args.operation=='proposal':
             if not args.candidate_file:raise ValueError('Candidate file is required')

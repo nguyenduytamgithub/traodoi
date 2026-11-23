@@ -28,6 +28,8 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
+from types import SimpleNamespace
 import subprocess
 import sys
 import tempfile
@@ -248,6 +250,89 @@ class FourGroupMatrixTests(unittest.TestCase):
                             self.project, tid, "decision", body="Invalid outsider",
                             plan=valid_plan, assignee=labels[outsider], participants=group,
                         )
+
+    def test_r1_legacy_threads_and_omitted_group_never_expand_from_bindings(self):
+        """R1: legacy threads without participants & omitted new-work groups never widen on Antigravity bind."""
+        paths, owner = self._fresh_project_home("r1-legacy")
+        # 1. Legacy thread written without any participants field (matches f215/2d format).
+        legacy_tid = "legacy-2agent-no-participants"
+        traodoi._ensure_dirs()
+        tpath = traodoi._thread_path(legacy_tid)
+        created = traodoi._now()
+        traodoi._append(tpath, {
+            "kind": "meta", "id": legacy_tid, "title": "Legacy work",
+            "decider": "user", "opener": "user", "created_at": created,
+            "project": bridge_mod.canonical_project(self.project),
+            "context": {}, "debate_allowed": False,
+        })
+        traodoi._append(tpath, {
+            "kind": "message", "from": "user", "at": created,
+            "round": 1, "agree": False, "text": "[THẢO LUẬN]\nLegacy thread",
+            "reply_protocol": 2, "owner_intent": "discussion",
+        })
+        bridge_mod.touch_app(paths, self.project, legacy_tid, pid=os.getpid())
+        self.assertEqual(("claude", "codex"), agents_mod.thread_participants(traodoi._read_events(legacy_tid)))
+
+        # Antigravity is already bound in _fresh_project_home; rebind to be explicit.
+        bridge_mod.bind_session(paths, "antigravity", self.project, "agy-later")
+
+        # 1a. CLI decide --assignee both --review-until-done (no --participants) keeps C/X, both, iterative_v1.
+        traodoi.cmd_decide(SimpleNamespace(
+            thread=legacy_tid, by="user", text="Legacy CLI CHOT", file=None,
+            assignee="both", review_until_done=True, review_contract=None,
+            attachments=None, attach=None, participants=None,
+        ))
+        events_cli = traodoi._read_events(legacy_tid)
+        dec_cli = events_cli[-1]
+        self.assertEqual("decision", dec_cli["kind"])
+        self.assertEqual("both", dec_cli["assignee"])
+        self.assertEqual("iterative_v1", dec_cli["review_policy"])
+        self.assertNotIn("participants", dec_cli)
+        it_cli = review_mod.iterative_state(events_cli)
+        self.assertEqual(("claude", "codex"), it_cli["assignees"])
+        self.assertEqual(("claude", "codex"), it_cli["reviewers"])
+        self.assertEqual((0, 0, None), bridge_mod.unread_info(paths, "antigravity", legacy_tid))
+        self.assertEqual(0, bridge_mod._unread_upto(paths, "antigravity", legacy_tid))
+
+        # 1b. OwnerActions prepare/execute decision with assignee="Cả hai" (no participants) also stays C/X.
+        req = owner.prepare(
+            self.project, legacy_tid, "decision", body="Legacy Owner CHOT",
+            plan=owner_mod.PLANS[0], assignee="Cả hai",
+        )
+        self.assertEqual(["claude", "codex"], req["payload"]["participants"])
+        self.assertEqual("both", req["payload"]["assignee"])
+        self.assertEqual(["claude", "codex"], req["payload"]["reviewers"])
+        self.assertEqual("saved", owner.execute(req, confirmation=req["confirmation"])["status"])
+        events_owner = traodoi._read_events(legacy_tid)
+        dec_owner = events_owner[-1]
+        self.assertEqual("decision", dec_owner["kind"])
+        self.assertEqual("both", dec_owner["assignee"])
+        self.assertEqual("iterative_v1", dec_owner["review_policy"])
+        self.assertEqual(("claude", "codex"), agents_mod.thread_participants(events_owner))
+        self.assertEqual((0, 0, None), bridge_mod.unread_info(paths, "antigravity", legacy_tid))
+        self.assertEqual(0, bridge_mod._unread_upto(paths, "antigravity", legacy_tid))
+
+        # 2. New work omitting participants while all 3 agents are bound stays legacy C/X, never expands.
+        new_req = owner.prepare(self.project, None, "new", body="Omitted new work", discussion=True)
+        self.assertEqual(["claude", "codex"], new_req["payload"]["participants"])
+        self.assertEqual("saved", owner.execute(new_req, confirmation=new_req["confirmation"])["status"])
+        new_tid = new_req["thread"]
+        new_events = traodoi._read_events(new_tid)
+        self.assertEqual(("claude", "codex"), agents_mod.thread_participants(new_events))
+        self.assertEqual("message", new_events[-1]["kind"])
+        self.assertEqual((0, 0, None), bridge_mod.unread_info(paths, "antigravity", new_tid))
+        self.assertEqual(0, bridge_mod._unread_upto(paths, "antigravity", new_tid))
+
+        # 3. CLI new omitting participants while all 3 bound also stays legacy C/X.
+        traodoi.cmd_new(_new_thread_args("cli-omitted", self.project, participants=None), replacing=[new_tid])
+        cli_events = traodoi._read_events("cli-omitted")
+        self.assertEqual(("claude", "codex"), agents_mod.thread_participants(cli_events))
+        self.assertEqual("message", cli_events[-1]["kind"])
+        self.assertEqual(0, bridge_mod._unread_upto(paths, "antigravity", "cli-omitted"))
+
+        # 4. launch_mode="antigravity" without explicit Antigravity group is rejected instead of guessing.
+        with self.assertRaises(ValueError):
+            owner.prepare(self.project, None, "new", body="Missing group", launch_mode="antigravity")
 
     def test_discussion_n_and_chot_n_reducers_for_all_four_groups(self):
         valid_plan = owner_mod.PLANS[0]
@@ -495,7 +580,10 @@ class TransportReadyAndRoutingTests(unittest.TestCase):
 
     def _start_agy_launch(self):
         agy_mod.touch_sidecar(self.paths, project=self.project, agentapi_ready=True)
-        req = self.owner.prepare(self.project, None, "new", body="Launch AGY", launch_mode="antigravity")
+        req = self.owner.prepare(
+            self.project, None, "new", body="Launch AGY",
+            launch_mode="antigravity", participants=agents_mod.AI_AGENTS,
+        )
         wf = launch_disp_mod.DesktopLaunchWorkflow(traodoi)
         wf.start(req, confirmation=req["confirmation"])
         return wf, req
@@ -821,6 +909,108 @@ class SidecarAndAuditQueueTests(unittest.TestCase):
                 else:
                     self.assertEqual("cancelled", final["state"])
 
+    def test_r2_audit_wake_scanning_and_comparing_rebind_and_missing_snapshot(self):
+        """R2: scanning & comparing wakes invalidate on same-session reconnect, A->B->A, peer rebind, missing rev."""
+        for phase in ("scanning", "comparing"):
+            for scenario in (
+                "unchanged_control",
+                "same_primary_reconnect",
+                "primary_A_B_A",
+                "selected_peer_rebind",
+                "stop_control",
+                "missing_binding_revision",
+            ):
+                with self.subTest(phase=phase, scenario=scenario):
+                    sub_home = self.root / f"r2-{phase}-{scenario}"
+                    self.paths = _bind_traodoi_home(self, sub_home)
+                    tid = f"t-{phase}-{scenario}"
+                    bridge_mod.touch_app(self.paths, self.project_a, "", pid=os.getpid())
+                    bridge_mod.bind_session(self.paths, "claude", self.project_a, "c-prim")
+                    bridge_mod.bind_session(self.paths, "antigravity", self.project_a, "a-prim")
+                    traodoi.cmd_new(_new_thread_args(tid, self.project_a, participants=["claude", "antigravity"]))
+                    bridge_mod.touch_app(self.paths, self.project_a, tid, pid=os.getpid())
+                    owner = owner_mod.OwnerActions(traodoi)
+                    req = owner.prepare(
+                        self.project_a, tid, "discussion", body=f"R2 {phase} {scenario}",
+                        audit_level=2, participants=("claude", "antigravity"),
+                    )
+                    owner.execute(req, confirmation=req["confirmation"])
+                    events = traodoi._read_events(tid)
+                    st = audit_mod.audit_state(events, "discussion")
+                    pkg = {"request": st["request"], "spec": st["request"], "artifacts": {}}
+                    dig = audit_mod.package_digest(pkg)
+                    ctxs = {
+                        "claude": {"session_id": "c-child-1", "bootstrap_sha256": "a" * 64, "native_transcript_sha256": "b" * 64},
+                        "antigravity": {"session_id": "a-child-1", "bootstrap_sha256": "c" * 64, "native_transcript_sha256": "d" * 64},
+                    }
+                    traodoi._append(traodoi._thread_path(tid), {
+                        "kind": "audit_round", "from": "app", "origin": st["origin"],
+                        "audit_round": 1, "cycle": 1, "attempt_id": "att-r2",
+                        "package": pkg, "input_digest": dig, "contexts": ctxs,
+                    })
+                    if phase == "comparing":
+                        for member, sid in (("claude", "c-child-1"), ("antigravity", "a-child-1")):
+                            traodoi._append(traodoi._thread_path(tid), {
+                                "kind": "audit_report_v2", "from": member, "origin": st["origin"],
+                                "audit_round": 1, "cycle": 1, "attempt_id": "att-r2",
+                                "session_id": sid, "input_digest": dig,
+                                "verdict": "clean", "text": f"{member} scan clean",
+                            })
+                    st_live = audit_mod.audit_state(traodoi._read_events(tid), "discussion")
+                    self.assertEqual(phase, st_live["phase"])
+                    task = audit_mod.audit_task(st_live, "antigravity", "a-child-1")
+                    self.assertIsNotNone(task)
+                    app_before = bridge_mod._read_app(self.paths, self.project_a)
+                    scope = {"origin": st["origin"], "audit_round": 1, "cycle": 1, "input_digest": dig}
+                    queued = agy_mod.queue_antigravity_audit_wake(
+                        self.paths, self.project_a, tid, "a-child-1", task["task_key"], "[TRAODOI_WAKE] r2",
+                        scope=scope, attempt_id="att-r2",
+                        binding_revision=app_before.get("binding_revision", 0),
+                        primary_session=app_before.get("antigravity_session"),
+                    )
+                    self.assertTrue(queued)
+                    wfile = agy_mod._audit_wake_file(self.paths, self.project_a, "a-child-1", task["task_key"])
+                    if scenario == "same_primary_reconnect":
+                        bridge_mod.bind_session(self.paths, "antigravity", self.project_a, "a-prim")
+                    elif scenario == "primary_A_B_A":
+                        bridge_mod.bind_session(self.paths, "antigravity", self.project_a, "a-other")
+                        bridge_mod.bind_session(self.paths, "antigravity", self.project_a, "a-prim")
+                    elif scenario == "selected_peer_rebind":
+                        bridge_mod.bind_session(self.paths, "claude", self.project_a, "c-prim-new")
+                    elif scenario == "stop_control":
+                        traodoi._append(traodoi._thread_path(tid), {
+                            "kind": "audit_stop", "from": "user", "origin": st["origin"],
+                        })
+                    elif scenario == "missing_binding_revision":
+                        rec = bridge_mod.read_mapping(wfile)
+                        rec.pop("binding_revision", None)
+                        bridge_mod.write_mapping_atomic(wfile, rec)
+
+                    sent = []
+                    def runner(command, **kwargs):
+                        sent.append(command)
+                        return subprocess.CompletedProcess(command, 0, stdout="ok", stderr="")
+
+                    stats = agy_mod.process_sidecar_once(
+                        self.paths, runner=runner,
+                        env={"ANTIGRAVITY_AGENTAPI_EXE": str(self.fake_exe)},
+                    )
+                    final = bridge_mod.read_mapping(wfile)
+                    if scenario == "unchanged_control":
+                        self.assertEqual(1, len(sent))
+                        self.assertEqual("finished", final["state"])
+                        self.assertEqual(1, stats["audits_sent"])
+                    else:
+                        self.assertEqual(0, len(sent))
+                        self.assertEqual("cancelled", final["state"])
+                        self.assertEqual(1, stats["audits_cancelled"])
+                        # Must never retry a cancelled item on subsequent sidecar ticks.
+                        agy_mod.process_sidecar_once(
+                            self.paths, runner=runner,
+                            env={"ANTIGRAVITY_AGENTAPI_EXE": str(self.fake_exe)},
+                        )
+                        self.assertEqual(0, len(sent))
+
     def test_sidecar_logs_errors_and_never_swallows_run_sidecar_failure(self):
         with patch.object(agy_mod, "process_sidecar_once", side_effect=RuntimeError("boom-sidecar")):
             rc = agy_mod.run_sidecar(self.paths, once=True)
@@ -975,7 +1165,10 @@ class LegacyReaderOptionACompatTests(unittest.TestCase):
                             audit_level=2, participants=agents_mod.AI_AGENTS)
         owner.execute(r3c, confirmation=r3c["confirmation"])
         agy_mod.touch_sidecar(paths, project=proj3, agentapi_ready=True)
-        r3l = owner.prepare(proj3, None, "new", body="3-agent launch", launch_mode="antigravity")
+        r3l = owner.prepare(
+            proj3, None, "new", body="3-agent launch",
+            launch_mode="antigravity", participants=agents_mod.AI_AGENTS,
+        )
         launch_disp_mod.DesktopLaunchWorkflow(traodoi).start(r3l, confirmation=r3l["confirmation"])
 
         # Also test ordinary 3-agent CHỐT (level 1) on a separate project proj3s.
@@ -1046,6 +1239,169 @@ class LegacyReaderOptionACompatTests(unittest.TestCase):
                 self.assertTrue(ok, f"Legacy reader {label} failed check {key}: {data}")
         if not extracted_any:
             self.skipTest("Git archive of pinned legacy commits not available in standalone copy")
+
+    def test_r3_legacy_join_refuses_antigravity_groups_and_keeps_2agent_and_410_cursors(self):
+        """R3 + R1 real-upgrade: real f215/2d traodoi.py join & thread upgrade checks across all 7 scenarios."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        extracted = []
+        for label, sha in LEGACY_SHAS:
+            dest = root / f"legacy-{label}"
+            if self._extract_legacy(sha, dest):
+                extracted.append((label, dest))
+        if not extracted:
+            self.skipTest("Git archive of pinned legacy commits not available in standalone copy")
+
+        # Part A (R3): Produce all 7 scenarios via 4.1.0 OwnerActions and run real f215/2d join.
+        cases = [
+            ("cc_discN", ("claude", "codex"), "discussion", "N", None),
+            ("ca_disc", ("claude", "antigravity"), "discussion", 1, None),
+            ("xa_discN", ("codex", "antigravity"), "discussion", "N", None),
+            ("all_disc", ("claude", "codex", "antigravity"), "discussion", 1, None),
+            ("ca_chot", ("claude", "antigravity"), "decision", 1, "Claude"),
+            ("xa_chot", ("codex", "antigravity"), "decision", 1, "Antigravity"),
+            ("all_chotN", ("claude", "codex", "antigravity"), "decision", "N", "Codex"),
+        ]
+        home_r3 = root / "home-r3"
+        paths_r3 = _bind_traodoi_home(self, home_r3)
+        owner = owner_mod.OwnerActions(traodoi)
+        case_projects = {}
+        for name, group, action, level, assignee in cases:
+            proj = root / f"proj-{name}"
+            proj.mkdir()
+            case_projects[name] = (proj, group)
+            tid = f"t-{name}"
+            bridge_mod.touch_app(paths_r3, proj, "", pid=os.getpid())
+            for agent in agents_mod.AI_AGENTS:
+                bridge_mod.bind_session(paths_r3, agent, proj, f"{agent}-{name}")
+            traodoi.cmd_new(_new_thread_args(tid, proj, participants=list(group)))
+            bridge_mod.touch_app(paths_r3, proj, tid, pid=os.getpid())
+            if action == "discussion":
+                req = owner.prepare(proj, tid, "discussion", body=f"Body {name}", audit_level=level, participants=group)
+            else:
+                req = owner.prepare(
+                    proj, tid, "decision", body=f"Body {name}", plan=owner_mod.PLANS[0],
+                    assignee=assignee, audit_level=level, participants=group,
+                )
+            self.assertEqual("saved", owner.execute(req, confirmation=req["confirmation"])["status"])
+
+        forbidden_markers = (
+            "TRAODOI_DISCUSSION=",
+            "USER_REPLY_DUE=YES",
+            "TRAODOI_POST_COMMAND=",
+            "TRAODOI_CONSENSUS_COMMAND=",
+            "TRAODOI_ACK_COMMAND=",
+            "TRAODOI_DECISION=",
+            "TRAODOI_TASK=",
+            "TRAODOI_AUDIT_STATUS=",
+        )
+        clean_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        for label, legacy_dir in extracted:
+            for name, (proj, group) in case_projects.items():
+                home_copy = root / f"copy-{label}-{name}"
+                shutil.copytree(home_r3, home_copy)
+                for agent in ("claude", "codex"):
+                    proc = subprocess.run(
+                        [
+                            sys.executable, "-X", "utf8", "-B",
+                            str(legacy_dir / "traodoi.py"),
+                            "--home", str(home_copy),
+                            "join", "--as", agent, "--project", str(proj), "--session", f"{agent}-{name}",
+                        ],
+                        capture_output=True, text=True, encoding="utf-8", timeout=20,
+                        env=clean_env,
+                    )
+                    self.assertEqual(0, proc.returncode, f"{label} {name} {agent} stderr={proc.stderr}")
+                    self.assertNotIn("Traceback", proc.stdout + proc.stderr)
+                    cursor_file = home_copy / "cursors" / f"{agent}.json"
+                    cursor_val = json.loads(cursor_file.read_text(encoding="utf-8")).get(f"t-{name}", 0) if cursor_file.is_file() else 0
+                    if name == "cc_discN":
+                        self.assertIn(f"TRAODOI_DISCUSSION=t-{name}:2", proc.stdout, f"{label} {agent} missed 2-agent disc")
+                        self.assertIn("USER_REPLY_DUE=YES", proc.stdout)
+                        self.assertIn("TRAODOI_POST_COMMAND=", proc.stdout)
+                        self.assertEqual(2, cursor_val)
+                    else:
+                        for marker in forbidden_markers:
+                            self.assertNotIn(
+                                marker, proc.stdout,
+                                f"Legacy {label} leaked {marker} for {name}/{agent}:\n{proc.stdout[:500]}",
+                            )
+                        self.assertEqual(0, cursor_val, f"Legacy {label} mutated cursor for {name}/{agent}")
+
+        # Verify 4.1.0 itself still delivers full duties with contiguous indices to included agents
+        # and isolates excluded agents without mutating their cursor.
+        worktree_traodoi = Path(__file__).resolve().parent / "traodoi.py"
+        home_410 = root / "copy-410-ca_disc"
+        shutil.copytree(home_r3, home_410)
+        proj_ca = case_projects["ca_disc"][0]
+        for agent in agents_mod.AI_AGENTS:
+            proc = subprocess.run(
+                [
+                    sys.executable, "-X", "utf8", "-B",
+                    str(worktree_traodoi),
+                    "--home", str(home_410),
+                    "join", "--as", agent, "--project", str(proj_ca), "--session", f"{agent}-ca_disc",
+                ],
+                capture_output=True, text=True, encoding="utf-8", timeout=20,
+                env=clean_env,
+            )
+            self.assertEqual(0, proc.returncode, proc.stderr)
+            cursor_file = home_410 / "cursors" / f"{agent}.json"
+            cursor_val = json.loads(cursor_file.read_text(encoding="utf-8")).get("t-ca_disc", 0) if cursor_file.is_file() else 0
+            if agent in ("claude", "antigravity"):
+                self.assertIn("TRAODOI_DISCUSSION=t-ca_disc:2", proc.stdout)
+                self.assertIn("USER_REPLY_DUE=YES", proc.stdout)
+                self.assertIn("TRAODOI_POST_COMMAND=", proc.stdout)
+                self.assertEqual(2, cursor_val)
+            else:
+                for marker in forbidden_markers:
+                    self.assertNotIn(marker, proc.stdout)
+                self.assertEqual(0, cursor_val)
+
+        # Part B (R1 real upgrade): create legacy thread via real f215 & 2d OwnerActions, then bind all 3 in 4.1.0.
+        for label, legacy_dir in extracted:
+            up_home = root / f"upgrade-{label}"
+            up_proj = root / f"upgrade-proj-{label}"
+            up_proj.mkdir()
+            creator = (
+                "import sys; sys.path.insert(0, sys.argv[1])\n"
+                "import traodoi, traodoi_owner\n"
+                "traodoi._set_bus(sys.argv[2])\n"
+                "owner = traodoi_owner.OwnerActions(traodoi)\n"
+                "req = owner.prepare(sys.argv[3], None, 'new', body='Real legacy thread', discussion=True)\n"
+                "res = owner.execute(req, confirmation=req['confirmation'])\n"
+                "assert res.get('status') == 'saved', res\n"
+                "print(req['thread'])\n"
+            )
+            proc_new = subprocess.run(
+                [
+                    sys.executable, "-X", "utf8", "-B", "-c", creator,
+                    str(legacy_dir), str(up_home), str(up_proj),
+                ],
+                capture_output=True, text=True, encoding="utf-8", timeout=20,
+                env=clean_env,
+            )
+            self.assertEqual(0, proc_new.returncode, proc_new.stderr)
+            tid = proc_new.stdout.strip().splitlines()[-1]
+            up_paths = _bind_traodoi_home(self, up_home)
+            bridge_mod.touch_app(up_paths, up_proj, tid, pid=os.getpid())
+            for agent in agents_mod.AI_AGENTS:
+                bridge_mod.bind_session(up_paths, agent, up_proj, f"{agent}-up-{label}")
+            up_owner = owner_mod.OwnerActions(traodoi)
+            req = up_owner.prepare(
+                up_proj, tid, "decision", body=f"Upgrade CHOT {label}",
+                plan=owner_mod.PLANS[0], assignee="Cả hai",
+            )
+            self.assertEqual(["claude", "codex"], req["payload"]["participants"])
+            self.assertEqual("both", req["payload"]["assignee"])
+            self.assertEqual("saved", up_owner.execute(req, confirmation=req["confirmation"])["status"])
+            ev_up = traodoi._read_events(tid)
+            self.assertEqual("decision", ev_up[-1]["kind"])
+            self.assertEqual("iterative_v1", ev_up[-1]["review_policy"])
+            self.assertEqual(("claude", "codex"), agents_mod.thread_participants(ev_up))
+            self.assertEqual((0, 0, None), bridge_mod.unread_info(up_paths, "antigravity", tid))
+            self.assertEqual(0, bridge_mod._unread_upto(up_paths, "antigravity", tid))
 
 
 class AntigravityPluginInstallRollbackTests(unittest.TestCase):

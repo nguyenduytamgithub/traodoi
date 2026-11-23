@@ -1,6 +1,6 @@
 """Read-only eligibility and event-derived state for counterpart review."""
 
-from traodoi_agents import AI_AGENTS, decision_roles
+from traodoi_agents import AI_AGENTS, CONVERSATION_KINDS, DECISION_KINDS, REPORT_KINDS, decision_roles
 
 _AGENTS = AI_AGENTS
 ITERATIVE_POLICIES = frozenset(('iterative_v1', 'iterative_v2'))
@@ -66,9 +66,9 @@ def iterative_state(events):
     """Fold the latest owner's iterative decision and its valid reports."""
     events=list(events or ())
     from traodoi_audit import audit_state
-    messages=[event for event in events if isinstance(event,dict) and event.get('kind') in ('message','decision')]
+    messages=[event for event in events if isinstance(event,dict) and event.get('kind') in CONVERSATION_KINDS]
     latest=next(((index,event) for index,event in reversed(list(enumerate(messages,1)))
-        if event.get('kind')=='decision' and event.get('from')=='user'),None)
+        if event.get('kind') in DECISION_KINDS and event.get('from')=='user'),None)
     enhanced=bool(latest and 'audit_level' in latest[1]
         and not (type(latest[1]['audit_level']) is int and latest[1]['audit_level']==1))
     try:audit=audit_state(events,'review')
@@ -97,9 +97,9 @@ def iterative_state(events):
         if not isinstance(event, dict):
             continue
         kind = event.get('kind')
-        if kind in ('message', 'decision'):
+        if kind in CONVERSATION_KINDS:
             index += 1
-        if kind == 'decision' and event.get('from') == 'user':
+        if kind in DECISION_KINDS and event.get('from') == 'user':
             assignees, reviewers = decision_roles(event)
             if event.get('review_policy') not in ITERATIVE_POLICIES or not assignees or not reviewers:
                 state = None
@@ -117,7 +117,7 @@ def iterative_state(events):
                 state['phase'] = 'cancelled'
                 state['trigger'] = event
             continue
-        if kind != 'report' or state is None or state['phase'] not in ('execution', 'review'):
+        if kind not in REPORT_KINDS or state is None or state['phase'] not in ('execution', 'review'):
             continue
         if (type(event.get('decision_index')) is not int
                 or event['decision_index'] != state['decision_index']
@@ -185,16 +185,16 @@ def review_pending(events, agent):
     reports = []
     for event in events or ():
         kind = event.get('kind')
-        if kind in ('message', 'decision'):
+        if kind in CONVERSATION_KINDS:
             index += 1
-        if kind == 'decision' and event.get('from') == 'user':
+        if kind in DECISION_KINDS and event.get('from') == 'user':
             decision, decision_index = event, index
             cancelled, reports = False, []
         elif kind == 'meta_update' and 'status' in event:
             status = event['status']
             if status == 'closed':
                 cancelled = True
-        elif kind == 'report':
+        elif kind in REPORT_KINDS:
             reports.append(event)
     if (status != 'open' or cancelled or decision is None
             or decision.get('review_policy') in ITERATIVE_POLICIES

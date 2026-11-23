@@ -37,11 +37,12 @@ import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 from traodoi_version import VERSION, window_title
-from traodoi_agents import (AI_AGENTS, ALL_ACTORS, ASSIGNEE_CHOICES, GROUP_CLI_CHOICES,
-    LEGACY_AI_AGENTS, PARTICIPANT_GROUP_CHOICES, active_participants, decision_roles,
+from traodoi_agents import (AI_AGENTS, ALL_ACTORS, ALL_REPORT_KINDS, ASSIGNEE_CHOICES,
+    CONVERSATION_KINDS, DECISION_KINDS, GROUP_CLI_CHOICES, LEGACY_AI_AGENTS, MESSAGE_KINDS,
+    PARTICIPANT_GROUP_CHOICES, REPORT_KINDS, decision_group, decision_kind_for, decision_roles,
     derive_reviewers, encode_event_assignee, format_group_label, is_assigned,
-    normalize_group, parse_assignees, peers as agent_peers, resolve_assignee_for_group,
-    thread_participants, uses_antigravity)
+    message_kind_for, normalize_group, parse_assignees, peers as agent_peers,
+    report_kind_for, resolve_assignee_for_group, thread_participants, uses_antigravity)
 from traodoi_review import ITERATIVE_GUIDANCE, ITERATIVE_POLICIES, iterative_pending, iterative_state, review_pending
 from traodoi_suffixes import SuffixControls, append_suffix
 from traodoi_owner import ASSIGNEES as OWNER_ASSIGNEES, PLANS as OWNER_PLANS, chat_payload, decision_payload, launch_mode_agents
@@ -267,7 +268,7 @@ def _display_line(value):
 
 
 def audit_discussion_label(event):
-    role={'audit_report':'NHẬN XÉT','audit_candidate':'ỨNG VIÊN','audit_confirm':'XÁC NHẬN'}.get(event.get('kind'))
+    role={'audit_report':'NHẬN XÉT','audit_report_v2':'NHẬN XÉT','audit_candidate':'ỨNG VIÊN','audit_confirm':'XÁC NHẬN'}.get(event.get('kind'))
     if not role:return None
     origin=event.get('origin')
     if not isinstance(origin,dict) or origin.get('kind')!='discussion':return None
@@ -277,7 +278,7 @@ def audit_discussion_label(event):
 
 
 def _print_message(message):
-    tag = audit_discussion_label(message) or ("CHOT" if message.get("kind") == "decision" else (
+    tag = audit_discussion_label(message) or ("CHOT" if message.get("kind") in DECISION_KINDS else (
         "DONG Y" if message.get("agree") else f"lượt {_display_line(message.get('round'))}")
     )
     print(f"\n--- {_display_line(message.get('from'))} | "
@@ -331,11 +332,11 @@ def discussion_request(state):
         if kind == "meta_update" and (message.get("status") == "closed"
                                       or message.get("debate_allowed") is False):
             active = None  # Only owner controls stop; reopen/allow do not re-grant.
-        if kind in ("message", "decision"):
+        if kind in CONVERSATION_KINDS:
             index += 1  # Reports and metadata never occupy message indices.
-        if message.get("kind") == "decision" and message.get("from") == "user":
+        if kind in DECISION_KINDS and message.get("from") == "user":
             active = None
-        if message.get("kind") != "message":
+        if kind not in MESSAGE_KINDS:
             continue
         if message.get("from") == "user":
             # Intent comes from the owner operation, never from text/quotes.
@@ -357,8 +358,7 @@ def _standing_active(state):
     if not policy["enabled"] or policy["blocked"]:
         return False
     boundary = max((i for i, event in enumerate(state.get("events", []))
-                    if (event.get("kind") == "decision" and event.get("from") == "user")
-                    or (event.get("kind") == "message" and event.get("from") == "user")
+                    if (event.get("kind") in CONVERSATION_KINDS and event.get("from") == "user")
                     or (event.get("kind") == "meta_update" and event.get("debate_allowed") is False)), default=-1)
     return any(event.get("scope") == "read_only" and event.get("autonomy_revision") == policy["revision"]
                for event in state.get("events", [])[boundary + 1:])
@@ -444,7 +444,7 @@ def context_banner(state):
         "  Lỗi hoặc thiếu receipt: không tự retry, không tự sửa snapshot từ cursor; báo chưa xác nhận giao.",
     ]
     decisions = [m for m in state.get("messages", [])
-                 if m.get("kind") == "decision" and m.get("from") == "user"]
+                 if m.get("kind") in DECISION_KINDS and m.get("from") == "user"]
     if decisions:
         lines.append("")
         lines.append("  Có quyết định của chủ dự án trong lịch sử; đọc lại không cấp quyền.")
@@ -548,7 +548,7 @@ def attention_for(agent, project, *, now=None):
                 message
                 for index, message in enumerate(state["messages"], start=1)
                 if index > seen
-                and message.get("kind") == "decision"
+                and message.get("kind") in DECISION_KINDS
                 and message.get("from") == "user"
                 and is_assigned(message, agent)
             )
@@ -786,12 +786,12 @@ def fold(events):
             if ev.get("status") == "closed":
                 # Reopening history does not reauthorize the previous exchange.
                 state["debate_allowed"] = False
-        elif kind in ("message", "decision"):
-            if kind == "decision" and ev.get("from") == "user":
+        elif kind in CONVERSATION_KINDS:
+            if kind in DECISION_KINDS and ev.get("from") == "user":
                 state["debate_allowed"] = False
             state["messages"].append(ev)
             state["timeline"].append(ev)
-        elif kind in ("report","audit_report"):
+        elif kind in ALL_REPORT_KINDS:
             state["reports"].append(ev)
             state["timeline"].append(ev)
         elif kind in ('audit_candidate','audit_confirm'):
@@ -817,7 +817,7 @@ def round_of(state, sender):
     return sum(
         1
         for m in state["messages"]
-        if m.get("kind") == "message"
+        if m.get("kind") in MESSAGE_KINDS
         and m.get("from") == sender
         and m.get("counts_round", True)
     )
@@ -828,7 +828,7 @@ def _reply_through(state, agent, *, include_ack=True):
     acknowledgements.extend(
         message.get("reply_through", 0)
         for message in state["messages"]
-        if message.get("kind") == "message"
+        if message.get("kind") in MESSAGE_KINDS
         and message.get("from") == agent
         and not message.get("diagnostic")
         and isinstance(message.get("reply_through"), int)
@@ -850,14 +850,14 @@ def reply_status(state, agent):
     decision_boundary = max(
         (
             index for index, message in enumerate(state["messages"], start=1)
-            if message.get("kind") == "decision" and message.get("from") == "user"
+            if message.get("kind") in DECISION_KINDS and message.get("from") == "user"
         ),
         default=0,
     )
     indexed = [
         (index, message)
         for index, message in enumerate(state["messages"], start=1)
-        if index > decision_boundary and message.get("kind") == "message"
+        if index > decision_boundary and message.get("kind") in MESSAGE_KINDS
     ]
     user_messages = [item for item in indexed if item[1].get("from") == "user"]
     self_messages = [item for item in indexed if item[1].get("from") == agent and not item[1].get("diagnostic")]
@@ -907,7 +907,7 @@ def _reply_debt_messages(state, agent, required, source):
     indexed = [
         (index, message)
         for index, message in enumerate(state["messages"], start=1)
-        if message.get("kind") == "message"
+        if message.get("kind") in MESSAGE_KINDS
     ]
     required_message = state["messages"][required - 1]
     if required_message.get("reply_protocol") == 2:
@@ -941,7 +941,7 @@ def actionable_for(state, agent, seen):
         return True
     return any(
         index > seen
-        and message.get("kind") == "decision"
+        and message.get("kind") in DECISION_KINDS
         and message.get("from") == "user"
         and is_assigned(message, agent)
         for index, message in enumerate(state["messages"], start=1)
@@ -950,7 +950,7 @@ def actionable_for(state, agent, seen):
 
 def counterpart(state, sender):
     others = {m.get("from") for m in state["messages"]
-              if m.get("kind") == "message"} - {sender, "user"}
+              if m.get("kind") in MESSAGE_KINDS} - {sender, "user"}
     if others:
         return sorted(others)[0]
     return "codex" if sender == "claude" else "claude"
@@ -959,7 +959,7 @@ def counterpart(state, sender):
 def peer_senders(state, sender):
     participants = thread_participants(state.get("events", ()))
     seen = {m.get("from") for m in state["messages"]
-            if m.get("kind") == "message"} - {sender, "user"}
+            if m.get("kind") in MESSAGE_KINDS} - {sender, "user"}
     return seen | set(agent_peers(sender, participants))
 
 
@@ -973,7 +973,7 @@ def _require_compose_available(state, agent, *, standing=False):
                 if m.get('from') == agent and m.get('compose_token')), default=-1)
     external = {'user'} | peer_senders(state, agent)
     if last >= 0 and not any(
-            (m.get('kind') == 'message' and m.get('from') in external)
+            (m.get('kind') in MESSAGE_KINDS and m.get('from') in external)
             or (standing and m.get('kind') == 'owner_activity' and m.get('agent') == agent)
             for m in events[last + 1:]):
         raise SystemExit('Đã dùng lượt chủ động; cần tin mới của chủ dự án hoặc đối tác trước lượt tiếp theo.')
@@ -986,7 +986,7 @@ def _record_owner_activity(state, agent, session, turn):
     # A recent but older transcript must not revive a turn already spent before
     # upgrading. The native envelope must follow the last proactive post.
     last = next((e for e in reversed(state['events'])
-                 if e.get('kind') == 'message' and e.get('from') == agent
+                 if e.get('kind') in MESSAGE_KINDS and e.get('from') == agent
                  and e.get('compose_token')), None)
     if last:
         try:
@@ -1050,9 +1050,9 @@ def _current_compose_grant(state, agent):
             continue
         for event in state['events'][index + 1:]:
             if (event.get('kind') == 'meta_update'
-                    or (event.get('kind') == 'decision' and event.get('from') == 'user')
+                    or (event.get('kind') in DECISION_KINDS and event.get('from') == 'user')
                     or (event.get('kind') == 'owner_activity' and event.get('agent') == agent)
-                    or (event.get('kind') == 'message' and event.get('from') == agent)):
+                    or (event.get('kind') in MESSAGE_KINDS and event.get('from') == agent)):
                 return None
         return grant
     return None
@@ -1528,12 +1528,7 @@ def cmd_new(args, *, replacing=()):
         if selected_group is None:
             raise SystemExit("Nhóm tham gia không hợp lệ; chọn 1 trong 4 nhóm (claude+codex, claude+antigravity, codex+antigravity, all).")
     else:
-        try:
-            from traodoi_bridge import _read_app
-            app_now = _read_app(RuntimePaths(Path(BUS)), project)
-        except (InvalidStateError, OSError, ValueError):
-            app_now = {}
-        selected_group = active_participants(app_now)
+        selected_group = LEGACY_AI_AGENTS
     participants_field = (
         {"participants": list(selected_group)}
         if raw_participants is not None or uses_antigravity(selected_group)
@@ -1556,7 +1551,7 @@ def cmd_new(args, *, replacing=()):
             resume_policy(BUS, project)
         _append(path, meta)
         _append(path, {
-            "kind": "message", "from": args.sender, "at": created,
+            "kind": message_kind_for(selected_group), "from": args.sender, "at": created,
             "round": 1, "agree": False, "text": body, "reply_protocol": 2,
             "owner_intent": "discussion" if getattr(args, "discussion", False) else "chat",
             **participants_field,
@@ -1640,7 +1635,7 @@ def cmd_post(args):
         )
 
     if not is_operator and any(
-            index > reply_through and message.get("kind") == "decision"
+            index > reply_through and message.get("kind") in DECISION_KINDS
             and message.get("from") == "user"
             for index, message in enumerate(state["messages"], 1)):
         raise SystemExit("Chủ dự án đã CHỐT sau snapshot này; bài chưa được ghi. "
@@ -1672,8 +1667,9 @@ def cmd_post(args):
     # Native owner activity has subsecond timestamps. Keep that precision for
     # proactive posts so a later turn in the same second remains distinguishable.
     at = _now(timespec="microseconds") if composing else _now()
+    effective_group = post_participants if post_participants is not None else thread_participants(events)
     record = {
-        "kind": "message", "from": args.sender, "at": at,
+        "kind": message_kind_for(effective_group), "from": args.sender, "at": at,
         "round": used + 1 if counts else used, "agree": bool(args.agree),
         "text": body, "head": _repo_context(state["project"])["head"],
         "counts_round": counts, "reply_protocol": 2, "consensus_protocol": 1,
@@ -1856,7 +1852,7 @@ def cmd_report(args):
             pending = review_pending(events, args.sender)
             if pending is None or pending["decision_index"] != decision_index:
                 raise SystemExit("Lượt review đã hết hoặc không thuộc agent/quyết định này; chạy join.")
-    if not is_review and (decision.get("kind") != "decision" or decision.get("from") != "user"
+    if not is_review and (decision.get("kind") not in DECISION_KINDS or decision.get("from") != "user"
             or not is_assigned(decision, args.sender)):
         raise SystemExit(
             "Báo cáo bị từ chối: quyết định không tồn tại hoặc không giao cho agent này."
@@ -1938,8 +1934,9 @@ def cmd_report(args):
             saved=False, ready=True), ensure_ascii=False))
         return 0
     at = _now()
+    report_group = decision_group(decision) or thread_participants(events)
     _append(_thread_path(args.thread), {
-        "kind": "audit_report" if audit_fields else "report", "from": args.sender, "at": at,
+        "kind": report_kind_for(report_group, audit=bool(audit_fields)), "from": args.sender, "at": at,
         "report_type": "review" if is_review else "execution",
         "decision_index": decision_index, "status": args.status,
         "text": body,
@@ -2000,26 +1997,7 @@ def cmd_decide(args):
         if selected_group is None:
             raise SystemExit("Nhóm tham gia không hợp lệ; chọn 1 trong 4 nhóm hợp lệ.")
     else:
-        frozen_group = thread_participants(events, fallback=None)
-        if frozen_group is not None:
-            selected_group = frozen_group
-        else:
-            try:
-                from traodoi_bridge import _read_app
-                app_now = _read_app(RuntimePaths(Path(BUS)), state["project"]) if state.get("project") else {}
-            except (InvalidStateError, OSError, ValueError):
-                app_now = {}
-            bound = tuple(agent for agent in AI_AGENTS if app_now.get(f"{agent}_session"))
-            if len(bound) >= 2:
-                selected_group = bound
-            else:
-                parsed_hint = parse_assignees(assignee)
-                if parsed_hint and len(parsed_hint) >= 2:
-                    selected_group = parsed_hint
-                elif parsed_hint == ("antigravity",) and len(bound) == 1 and bound[0] in ("claude", "codex"):
-                    selected_group = tuple(a for a in AI_AGENTS if a in (bound[0], "antigravity"))
-                else:
-                    selected_group = LEGACY_AI_AGENTS
+        selected_group = thread_participants(events, fallback=LEGACY_AI_AGENTS)
     resolved_assignees = resolve_assignee_for_group(assignee, selected_group)
     if resolved_assignees is None:
         raise SystemExit("Người được giao không thuộc nhóm tham gia đã chọn hoặc không hợp lệ.")
@@ -2042,7 +2020,7 @@ def cmd_decide(args):
             extra_roles["assignees"] = list(resolved_assignees)
             extra_roles["reviewers"] = list(resolved_reviewers)
     review_policy = ("iterative_v2" if has_agy else "iterative_v1") if iterative and resolved_assignees else None
-    _append(path, {"kind": "decision", "from": args.by, "at": at,
+    _append(path, {"kind": decision_kind_for(selected_group), "from": args.by, "at": at,
                    "text": body, "assignee": persisted_assignee,
                    **extra_roles,
                    **attachment_fields,
@@ -2297,7 +2275,7 @@ def pending_report_agents(state):
                 if iterative_pending(state["events"], agent)]
     latest = None
     for index, message in enumerate(state.get("messages", []), start=1):
-        if message.get("kind") == "decision" and message.get("from") == "user":
+        if message.get("kind") in DECISION_KINDS and message.get("from") == "user":
             latest = (index, message)
     if latest is None:
         return []
@@ -2731,7 +2709,7 @@ def _history_window(state, agent, seen, budget):
     unread = {index for index, message in messages if index > seen and message.get("from") != agent}
     required = {index for index in (discussion_request(state),) if index}
     decisions = [index for index, message in messages
-                 if message.get("kind") == "decision" and message.get("from") == "user"]
+                 if message.get("kind") in DECISION_KINDS and message.get("from") == "user"]
     required.update(decisions[-1:])
     reply = reply_status(state, agent)
     owed = reply["reply_through_required"]
@@ -2772,6 +2750,9 @@ def _render_read(args):
             state = fold(_read_events(thread_id))
             if state.get("project") != project:
                 continue
+            t_participants = thread_participants(state["events"])
+            if agent in AI_AGENTS and agent not in t_participants:
+                continue
             seen = int(cursor.get(thread_id, 0))
             fresh = [(i, m) for i, m in enumerate(state["messages"], start=1)
                      if getattr(args, "full", False)
@@ -2784,19 +2765,17 @@ def _render_read(args):
             reply = reply_status(state, agent)
             pending = review_pending(state["events"], agent)
             task = iterative_pending(state["events"], agent)
-            t_participants = thread_participants(state["events"])
-            fresh_reports = (
-                unread_reports(state["reports"], agent,
-                    int(cursor.get(report_cursor_key(thread_id), 0)), participants=t_participants)
-                if agent not in AI_AGENTS or agent in t_participants else []
+            fresh_reports = unread_reports(
+                state["reports"], agent,
+                int(cursor.get(report_cursor_key(thread_id), 0)), participants=t_participants,
             )
             if not fresh and not fresh_reports and not (
                     reply["user_reply_due"] or reply["debate_reply_allowed"] or pending or task):
                 if state['status'] != 'closed':
                     boundary = max((i for i, m in enumerate(state['messages'], 1)
-                                    if m.get('kind') == 'decision' and m.get('from') == 'user'), default=0)
+                                    if m.get('kind') in DECISION_KINDS and m.get('from') == 'user'), default=0)
                     agreement = max((i for i, m in enumerate(state['messages'], 1)
-                                     if i > boundary and m.get('kind') == 'message'
+                                     if i > boundary and m.get('kind') in MESSAGE_KINDS
                                      and m.get('from') in AI_AGENTS and m.get('agree')), default=0)
                     if agreement:
                         print(f'Đồng thuận #{agreement} chưa được chủ dự án CHỐT; muốn báo kết quả mới '
@@ -2828,7 +2807,7 @@ def _render_read(args):
                     print("TRAODOI_DISCUSSION_SCOPE=read_only")
                 assigned_decision = (
                     not args.peek and not getattr(args, "advisory", False) and index > seen
-                    and msg.get("kind") == "decision" and msg.get("from") == "user"
+                    and msg.get("kind") in DECISION_KINDS and msg.get("from") == "user"
                     and agent in AI_AGENTS
                     and is_assigned(msg, agent)
                     and (msg.get("review_policy") not in ITERATIVE_POLICIES or (
@@ -3956,7 +3935,7 @@ def cmd_show(args):
     print(f"  mo boi  : {_display_line(state['opener'])}  luc {_display_line(state['created_at'])}")
     print(f"  {round_limit_label(state)} | nguoi chot: {_display_line(state['decider'])}")
     for event in state["timeline"]:
-        if event.get("kind") == "report":
+        if event.get("kind") in REPORT_KINDS:
             _print_report(event)
         else:
             _print_message(event)
@@ -4003,10 +3982,10 @@ def cmd_watch(args):
             if len(events) > before:
                 for ev in events[before:]:
                     kind = ev.get("kind")
-                    if kind in ("message", "decision"):
+                    if kind in CONVERSATION_KINDS:
                         if ev.get("from") == agent:
                             continue
-                        tag = "CHOT" if kind == "decision" else "TIN MOI"
+                        tag = "CHOT" if kind in DECISION_KINDS else "TIN MOI"
                         first = (ev.get("text", "").splitlines() or [""])[0]
                         print(f"[{tag}] {_display_line(thread_id)} <- {_display_line(ev.get('from'))} "
                               f"| {_display_line(first[:105])}", flush=True)
@@ -4625,7 +4604,7 @@ def cmd_view(args):
     def event_kind_label(event):
         discussion_label=audit_discussion_label(event)
         if discussion_label:return discussion_label
-        if event.get("kind") in ("report","audit_report"):
+        if event.get("kind") in ALL_REPORT_KINDS:
             label = report_label(event)
             role = "REVIEW" if event.get("report_type") == "review" else "BÁO CÁO"
             tag = review_result_label(event) or f"{role} {label} · CHỐT #{event.get('decision_index')}"
@@ -4633,7 +4612,7 @@ def cmd_view(args):
                 tag += f" · VÒNG {'SỬA ' if 'audit_round' in event else ''}{event['cycle']}"
             if 'audit_round' in event:tag+=f" · LẦN RÀ {_display_line(event['audit_round'])}"
             return tag
-        return "CHỐT" if event.get("kind") == "decision" else (
+        return "CHỐT" if event.get("kind") in DECISION_KINDS else (
             "ĐỒNG Ý" if event.get("agree") else f"lượt {event.get('round')}")
 
     def event_attachment_lines(event):

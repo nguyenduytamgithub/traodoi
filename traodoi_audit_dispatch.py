@@ -9,7 +9,7 @@ import math
 import subprocess
 import time
 
-from traodoi_agents import AI_AGENTS
+from traodoi_agents import AI_AGENTS, CONVERSATION_KINDS, session_key, thread_participants
 from traodoi_audit import _digest,audit_state,audit_task,package_digest
 from traodoi_bridge import (InvalidStateError,_project_state_transaction,canonical_project,
     read_mapping,write_mapping_atomic,_read_app,_app_live,AuditWake,_compact_codex_wake)
@@ -34,7 +34,7 @@ class AuditDispatcher(LaunchDispatcher):
     def _owner_event(self,events,origin):
         index=0
         for event in events:
-            if event.get('kind') in ('message','decision'):
+            if event.get('kind') in CONVERSATION_KINDS:
                 index+=1
                 if index==origin['owner_index']:
                     if (event.get('from')=='user' and _digest(event)==origin['owner_digest']
@@ -491,10 +491,18 @@ class AuditDispatcher(LaunchDispatcher):
             if not wake:return False
             scope=copy.deepcopy(record.get('audit_scope')) if record else None
             attempt_id=record['request_id'] if record else None
+            events=self.core._read_events(wake.channel)
+            group=thread_participants(events)
+            if record and isinstance(record.get('agents'),dict):
+                group=tuple(a for a in AI_AGENTS if a in group or a in record['agents'])
+            primary_sessions={session_key(agent):app.get(session_key(agent)) for agent in group}
             queue_antigravity_audit_wake(
                 self.paths,project,wake.channel,session,wake.task_key,wake.bubble,
-                scope=scope,attempt_id=attempt_id,binding_revision=app.get('binding_revision',0),
+                scope=scope,attempt_id=attempt_id,
+                binding_revision=app.get('binding_revision',0),
+                antigravity_binding_revision=app.get('antigravity_binding_revision',0),
                 primary_session=app.get('antigravity_session'),
+                primary_sessions=primary_sessions,
             )
             if not sidecar_is_live(self.paths,project=project):
                 record=self.manager._read(project)

@@ -25,7 +25,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import unquote, urlparse
 
-from traodoi_agents import thread_participants
+from traodoi_agents import session_key, thread_participants
 from traodoi_audit import _digest, audit_state, audit_task
 from traodoi_bridge import (
     InvalidStateError,
@@ -498,7 +498,8 @@ def _audit_wake_file(paths: RuntimePaths, project, session: str, task_key: str) 
 def queue_antigravity_audit_wake(paths: RuntimePaths, project, thread: str, session: str,
                                  task_key: str, bubble: str, *, now: float | None = None,
                                  scope=None, attempt_id=None, binding_revision=None,
-                                 primary_session=None) -> bool:
+                                 antigravity_binding_revision=None,
+                                 primary_session=None, primary_sessions=None) -> bool:
     """Enqueue a deduplicated Deep Audit wake for the Antigravity Sidecar."""
     canonical = str(_project(project))
     with _project_state_transaction(paths, canonical):
@@ -506,6 +507,16 @@ def queue_antigravity_audit_wake(paths: RuntimePaths, project, thread: str, sess
         existing = read_mapping(path)
         if existing:
             return False
+        app = _read_app(paths, canonical)
+        if binding_revision is None and app:
+            binding_revision = app.get('binding_revision', 0)
+        if antigravity_binding_revision is None and app:
+            antigravity_binding_revision = app.get('antigravity_binding_revision', 0)
+        if primary_session is None and app and 'antigravity_session' in app:
+            primary_session = app.get('antigravity_session')
+        if primary_sessions is None and app:
+            group = thread_participants(_channel_events(paths, thread))
+            primary_sessions = {session_key(agent): app.get(session_key(agent)) for agent in group}
         record = {
             'version': 1,
             'project': canonical,
@@ -524,8 +535,12 @@ def queue_antigravity_audit_wake(paths: RuntimePaths, project, thread: str, sess
             record['attempt_id'] = attempt_id
         if binding_revision is not None:
             record['binding_revision'] = binding_revision
+        if antigravity_binding_revision is not None:
+            record['antigravity_binding_revision'] = antigravity_binding_revision
         if primary_session is not None:
             record['primary_session'] = primary_session
+        if primary_sessions is not None:
+            record['primary_sessions'] = dict(primary_sessions)
         write_mapping_atomic(path, record)
         return True
 
@@ -622,7 +637,7 @@ def _thread_is_closed(events: list[dict]) -> bool:
 
 
 def _validate_audit_wake_live(paths: RuntimePaths, item: dict, *, now: float | None = None) -> tuple[bool, str]:
-    """Re-verify app liveness, thread, STOP/close/rebind, scope, and recipient right before send."""
+    """Re-verify app liveness, thread, binding/session revisions, STOP/close, scope, and recipient right before send."""
     project = item.get('project')
     thread = item.get('thread')
     session = item.get('session')
@@ -634,8 +649,26 @@ def _validate_audit_wake_live(paths: RuntimePaths, item: dict, *, now: float | N
         return False, 'App TraoDoi không còn hoạt động cho dự án này; hủy audit wake cũ.'
     if app.get('channel') != thread:
         return False, 'App đang ở việc khác hoặc không mở việc audit này; hủy audit wake cũ.'
+    expected_rev = item.get('binding_revision')
+    if type(expected_rev) is not int or expected_rev < 0:
+        return False, 'Hàng đợi audit thiếu hoặc sai dấu vân tay binding_revision; hủy để không gửi nhầm.'
+    if app.get('binding_revision', 0) != expected_rev:
+        return False, 'Binding dự án đã thay đổi (binding_revision khác snapshot); hủy audit wake cũ.'
+    if 'antigravity_binding_revision' in item:
+        expected_agy_rev = item.get('antigravity_binding_revision')
+        if type(expected_agy_rev) is not int or expected_agy_rev < 0:
+            return False, 'Hàng đợi audit sai dấu vân tay antigravity_binding_revision; hủy để không gửi nhầm.'
+        if app.get('antigravity_binding_revision', 0) != expected_agy_rev:
+            return False, 'Phiên Antigravity đã kết nối lại (antigravity_binding_revision đổi); hủy audit wake cũ.'
     if item.get('primary_session') is not None and app.get('antigravity_session') != item['primary_session']:
         return False, 'Phiên Antigravity chính đã đổi kết nối; hủy audit wake cũ.'
+    if 'primary_sessions' in item:
+        expected_sessions = item.get('primary_sessions')
+        if not isinstance(expected_sessions, dict) or not expected_sessions:
+            return False, 'Hàng đợi audit sai snapshot primary_sessions; hủy để không gửi nhầm.'
+        for key, expected_sid in expected_sessions.items():
+            if app.get(key) != expected_sid:
+                return False, f'Phiên chính của thành viên trong nhóm đã đổi ({key}); hủy audit wake cũ.'
     events = _channel_events(paths, thread)
     if not events:
         return False, 'Không tìm thấy lịch sử việc audit; hủy audit wake cũ.'
