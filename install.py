@@ -483,6 +483,117 @@ _OWNED_ANTIGRAVITY_SIDECAR_KEYS = (_ANTIGRAVITY_SIDECAR_KEY, _ANTIGRAVITY_STANDA
 _ANTIGRAVITY_BACKUP_MANIFEST = "antigravity-plugin-backup.json"
 
 
+def _norm_path(value):
+    try:
+        return os.path.normcase(str(Path(value).resolve()))
+    except OSError:
+        return os.path.normcase(os.path.abspath(str(value)))
+
+
+def inspect_antigravity_sidecar_dir(sidecar_dir):
+    """Inspect a Sidecar directory and establish TraoDoi ownership by actual command/args/home.
+
+    Never trusts the directory name alone. Returns ``{"owned": True, "home": str, "project": str|None}``
+    only when ``sidecar.json`` invokes a TraoDoi executable/script with ``--home <home> agy-sidecar``.
+    """
+    sidecar_dir = Path(sidecar_dir)
+    spec_path = sidecar_dir / "sidecar.json"
+    if not spec_path.is_file():
+        return {"owned": False, "reason": "thiếu sidecar.json"}
+    try:
+        data = json.loads(spec_path.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeError, ValueError) as exc:
+        return {"owned": False, "unreadable": True, "reason": f"sidecar.json không đọc được ({exc})"}
+    if not isinstance(data, dict):
+        return {"owned": False, "reason": "sidecar.json không phải JSON object"}
+    cmd = data.get("command")
+    args = data.get("args")
+    if (not isinstance(cmd, str) or not cmd.strip()
+            or not isinstance(args, list) or not all(isinstance(a, str) for a in args)):
+        return {"owned": False, "reason": "thiếu command/args hợp lệ"}
+    if "agy-sidecar" not in args or "--home" not in args:
+        return {"owned": False, "reason": "không phải lệnh agy-sidecar của TraoDoi"}
+    try:
+        home_idx = args.index("--home")
+        raw_home = args[home_idx + 1]
+    except (ValueError, IndexError):
+        return {"owned": False, "reason": "thiếu giá trị --home"}
+    if not raw_home.strip():
+        return {"owned": False, "reason": "--home rỗng"}
+    is_py_traodoi = home_idx == 1 and Path(args[0]).name.lower() == "traodoi.py"
+    is_exe_traodoi = home_idx == 0 and Path(cmd).name.lower() in ("traodoi.exe", "traodoi")
+    if not (is_py_traodoi or is_exe_traodoi):
+        return {"owned": False, "reason": "executable/script không phải TraoDoi"}
+    raw_project = None
+    if "--project" in args:
+        try:
+            proj_idx = args.index("--project")
+            raw_project = args[proj_idx + 1]
+        except (ValueError, IndexError):
+            return {"owned": False, "reason": "thiếu giá trị --project"}
+        if not raw_project.strip():
+            return {"owned": False, "reason": "--project rỗng"}
+    norm_proj = None
+    if raw_project is not None:
+        try:
+            from traodoi_bridge import canonical_project
+            norm_proj = canonical_project(raw_project)
+        except Exception:
+            norm_proj = _norm_path(raw_project)
+    return {"owned": True, "home": _norm_path(raw_home), "project": norm_proj}
+
+
+def inspect_antigravity_plugin_dir(plugin_dir):
+    """Inspect a plugin directory and establish TraoDoi ownership by actual plugin/hook command/home."""
+    import shlex
+    plugin_dir = Path(plugin_dir)
+    pj_path = plugin_dir / "plugin.json"
+    hj_path = plugin_dir / "hooks.json"
+    if not pj_path.is_file() or not hj_path.is_file():
+        return {"owned": False, "reason": "thiếu plugin.json hoặc hooks.json của TraoDoi"}
+    try:
+        pj = json.loads(pj_path.read_text(encoding="utf-8-sig"))
+        hj = json.loads(hj_path.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeError, ValueError) as exc:
+        return {"owned": False, "reason": f"manifest/hooks không đọc được ({exc})"}
+    if not isinstance(pj, dict) or pj.get("name") != _ANTIGRAVITY_PLUGIN_NAME:
+        return {"owned": False, "reason": "plugin.json không mang tên traodoi"}
+    if not isinstance(hj, dict) or not isinstance(hj.get(_ANTIGRAVITY_PLUGIN_NAME), dict):
+        return {"owned": False, "reason": "hooks.json không có khối traodoi"}
+    homes = set()
+    for entries in hj[_ANTIGRAVITY_PLUGIN_NAME].values():
+        if not isinstance(entries, list):
+            return {"owned": False, "reason": "nhóm hook sai kiểu"}
+        for entry in entries:
+            if not isinstance(entry, dict) or not isinstance(entry.get("command"), str):
+                return {"owned": False, "reason": "mục hook không phải command hợp lệ"}
+            try:
+                raw_tokens = shlex.split(entry["command"], posix=(os.name != "nt"))
+            except ValueError:
+                return {"owned": False, "reason": "lệnh hook không phân tách được"}
+            tokens = [
+                t[1:-1] if len(t) >= 2 and t[0] == t[-1] and t[0] in ('"', "'") else t
+                for t in raw_tokens
+            ]
+            if "agy-hook" not in tokens or "--home" not in tokens:
+                return {"owned": False, "reason": "lệnh hook không thuộc TraoDoi agy-hook"}
+            try:
+                h_idx = tokens.index("--home")
+                raw_home = tokens[h_idx + 1]
+            except (ValueError, IndexError):
+                return {"owned": False, "reason": "lệnh hook thiếu --home"}
+            is_traodoi_cmd = (
+                (h_idx >= 2 and Path(tokens[h_idx - 1]).name.lower() == "traodoi.py")
+                or (h_idx == 1 and Path(tokens[0]).name.lower() in ("traodoi.exe", "traodoi"))
+            )
+            if not is_traodoi_cmd or not raw_home.strip():
+                return {"owned": False, "reason": "lệnh hook không trỏ TraoDoi"}
+            homes.add(_norm_path(raw_home))
+    if len(homes) != 1:
+        return {"owned": False, "reason": "không xác định được đúng 1 TRAODOI_HOME trong hooks.json"}
+    return {"owned": True, "home": next(iter(homes))}
+
+
 def antigravity_sidecar_spec(command, *, project=None):
     """Build the ``sidecar.json`` payload for the TraoDoi Antigravity Sidecar."""
     sidecar_args = [*command.prefix_args, "--home", str(command.home), "agy-sidecar"]
@@ -632,8 +743,12 @@ def merge_antigravity_config(raw, *, remove=False, enable_sidecar=False, restore
                 _fail("Cấu hình sidecars trong Antigravity config.json không phải object JSON",
                       "kiểm tra lại ~/.gemini/config/config.json")
             sc = sidecars.get(sidecar_key)
-            updated_sc = {**(sc if isinstance(sc, dict) else {}), "enabled": True}
-            if isinstance(sidecar_project_id, str) and sidecar_project_id.strip():
+            existing_sc = sc if isinstance(sc, dict) else {}
+            updated_sc = {**existing_sc, "enabled": True}
+            # Preserve platform-owned migrated identity (projectId/schemaVersion) on reinstall;
+            # only populate projectId when not already recorded by the platform.
+            if (isinstance(sidecar_project_id, str) and sidecar_project_id.strip()
+                    and not (isinstance(existing_sc.get("projectId"), str) and existing_sc["projectId"].strip())):
                 updated_sc["projectId"] = sidecar_project_id.strip()
             sidecars[sidecar_key] = updated_sc
     return (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
@@ -697,9 +812,45 @@ def install_antigravity_plugin(command, *, scope="project", project=None, config
         config_file = cfg_root / "config.json"
         config_touched = True
 
+    norm_cmd_home = _norm_path(command.home)
+    canonical_proj = None
+    if project is not None and scope == "project":
+        from traodoi_bridge import canonical_project
+        canonical_proj = canonical_project(project)
+
     plugin_existed = plugin_dir.exists()
+    if plugin_existed:
+        p_info = inspect_antigravity_plugin_dir(plugin_dir)
+        if not p_info["owned"]:
+            _fail(
+                f"Thư mục plugin hiện có không thuộc TraoDoi ({plugin_dir}: {p_info['reason']}); từ chối ghi đè",
+                "giữ nguyên plugin ngoại và không ghi đè cùng tên",
+            )
+        if p_info["home"] != norm_cmd_home:
+            _fail(
+                f"Plugin TraoDoi tại {plugin_dir} đang gắn với TRAODOI_HOME khác; từ chối ghi đè",
+                "gỡ/rollback plugin của môi trường cũ trước khi cài cho home khác",
+            )
+
     prev_plugin_backup = None
     sidecar_existed = bool(sidecar_dir is not None and sidecar_dir.exists())
+    if sidecar_existed and sidecar_dir is not None:
+        s_info = inspect_antigravity_sidecar_dir(sidecar_dir)
+        if not s_info["owned"]:
+            _fail(
+                f"Định nghĩa sidecar hiện có tại {sidecar_dir} không thuộc TraoDoi ({s_info['reason']}); từ chối ghi đè",
+                "giữ nguyên sidecar ngoại và không ghi đè cùng tên",
+            )
+        if s_info["home"] != norm_cmd_home:
+            _fail(
+                f"Standalone Sidecar {sidecar_dir} đang chạy cho TRAODOI_HOME khác; từ chối đổi mục tiêu âm thầm",
+                "rollback đăng ký Sidecar của home cũ trước khi đăng ký cho home mới",
+            )
+        if s_info["project"] != canonical_proj:
+            _fail(
+                f"Standalone Sidecar {sidecar_dir} đang đăng ký cho dự án khác ({s_info['project']}); từ chối đổi mục tiêu sang {canonical_proj}",
+                "rollback đăng ký Sidecar của dự án cũ trước khi cài cho dự án khác",
+            )
     prev_sidecar_backup = None
     manifest_path = None
     config_restore = None
@@ -754,6 +905,7 @@ def install_antigravity_plugin(command, *, scope="project", project=None, config
         "plugin_existed": plugin_existed,
         "previous_plugin_backup": str(prev_plugin_backup) if prev_plugin_backup else None,
         "sidecar_dir": str(sidecar_dir) if sidecar_dir is not None else None,
+        "sidecar_project": canonical_proj if standalone_sidecar else None,
         "sidecar_existed": sidecar_existed,
         "previous_sidecar_backup": str(prev_sidecar_backup) if prev_sidecar_backup else None,
         "config_file": str(config_file) if config_file else None,
@@ -966,6 +1118,40 @@ def rollback_antigravity_plugin(backup, *, home=None, allow_active_antigravity=F
             _fail(
                 f"Còn {'; '.join(reasons)}; chưa rollback plugin/hook",
                 "đóng công việc Antigravity trong TraoDoi 4.1.0 để hoàn trả guard rồi rollback lại",
+            )
+
+    norm_target_home = _norm_path(target_home) if isinstance(target_home, (str, os.PathLike)) and str(target_home).strip() else None
+
+    if plugin_dir.exists():
+        p_info = inspect_antigravity_plugin_dir(plugin_dir)
+        if not p_info["owned"]:
+            _fail(
+                f"Thư mục plugin tại {plugin_dir} không thuộc TraoDoi ({p_info['reason']}); từ chối xóa",
+                "giữ nguyên plugin ngoại và kiểm tra lại đường dẫn",
+            )
+        if norm_target_home and p_info["home"] != norm_target_home:
+            _fail(
+                f"Thư mục plugin tại {plugin_dir} thuộc TRAODOI_HOME khác; từ chối xóa",
+                "dùng đúng manifest/home sở hữu plugin này",
+            )
+
+    if sidecar_dir is not None and sidecar_dir.exists():
+        s_info = inspect_antigravity_sidecar_dir(sidecar_dir)
+        if not s_info["owned"]:
+            _fail(
+                f"Thư mục sidecar tại {sidecar_dir} không thuộc TraoDoi ({s_info['reason']}); từ chối xóa",
+                "giữ nguyên sidecar ngoại và kiểm tra lại đường dẫn",
+            )
+        if norm_target_home and s_info["home"] != norm_target_home:
+            _fail(
+                f"Standalone Sidecar tại {sidecar_dir} thuộc TRAODOI_HOME khác; từ chối xóa",
+                "dùng đúng manifest/home sở hữu Sidecar này",
+            )
+        expected_sc_proj = manifest.get("sidecar_project")
+        if expected_sc_proj is not None and s_info["project"] != expected_sc_proj:
+            _fail(
+                f"Standalone Sidecar tại {sidecar_dir} đang trỏ dự án khác ({s_info['project']} != {expected_sc_proj}); từ chối xóa",
+                "giữ nguyên Sidecar hiện tại và kiểm tra lại manifest backup",
             )
 
     config_file = None

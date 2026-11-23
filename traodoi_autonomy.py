@@ -401,30 +401,51 @@ def _known_projects_in_home(home) -> list[str]:
 
 
 def installed_antigravity_plugins(home, *, config_dir=None, projects=None) -> list[dict]:
-    """Detect installed TraoDoi Antigravity plugins and standalone sidecar registrations."""
+    """Detect TraoDoi-owned Antigravity plugins and standalone sidecar registrations for ``home``."""
+    from install import inspect_antigravity_plugin_dir, inspect_antigravity_sidecar_dir
+    try:
+        norm_home = os.path.normcase(str(Path(home).resolve()))
+    except OSError:
+        norm_home = os.path.normcase(os.path.abspath(str(home)))
     found = []
     if config_dir is not None:
         cfg_root = Path(config_dir)
         global_plugin = cfg_root / "plugins" / "traodoi"
+        gp_other_or_foreign = False
         if global_plugin.exists():
-            found.append({"scope": "global", "kind": "plugin_dir", "path": str(global_plugin)})
+            p_info = inspect_antigravity_plugin_dir(global_plugin)
+            if p_info["owned"] and p_info["home"] == norm_home:
+                found.append({"scope": "global", "kind": "plugin_dir", "path": str(global_plugin)})
+            else:
+                gp_other_or_foreign = True
         global_sidecar = cfg_root / "sidecars" / "traodoi-bridge"
+        gs_other_or_foreign = False
         if global_sidecar.exists():
-            found.append({"scope": "global", "kind": "sidecar_dir", "path": str(global_sidecar)})
+            s_info = inspect_antigravity_sidecar_dir(global_sidecar)
+            if s_info["owned"] and s_info["home"] == norm_home:
+                found.append({"scope": "global", "kind": "sidecar_dir", "path": str(global_sidecar)})
+            elif s_info.get("unreadable"):
+                found.append({"scope": "global", "kind": "sidecar_unreadable", "path": str(global_sidecar)})
+            else:
+                gs_other_or_foreign = True
         cfg_file = cfg_root / "config.json"
         if cfg_file.is_file():
             try:
                 cfg = json.loads(cfg_file.read_text(encoding="utf-8-sig"))
                 if isinstance(cfg, dict):
-                    if isinstance(cfg.get("plugins"), dict) and "traodoi" in cfg["plugins"]:
+                    if isinstance(cfg.get("plugins"), dict) and "traodoi" in cfg["plugins"] and not gp_other_or_foreign:
                         found.append({"scope": "global", "kind": "config_plugin_key", "path": str(cfg_file)})
                     if isinstance(cfg.get("sidecars"), dict):
-                        for sc_key in ("traodoi/traodoi-bridge", "traodoi-bridge"):
-                            if sc_key in cfg["sidecars"]:
-                                found.append({
-                                    "scope": "global", "kind": "config_sidecar_key",
-                                    "key": sc_key, "path": str(cfg_file),
-                                })
+                        if "traodoi/traodoi-bridge" in cfg["sidecars"] and not gp_other_or_foreign:
+                            found.append({
+                                "scope": "global", "kind": "config_sidecar_key",
+                                "key": "traodoi/traodoi-bridge", "path": str(cfg_file),
+                            })
+                        if "traodoi-bridge" in cfg["sidecars"] and not gs_other_or_foreign:
+                            found.append({
+                                "scope": "global", "kind": "config_sidecar_key",
+                                "key": "traodoi-bridge", "path": str(cfg_file),
+                            })
             except (OSError, UnicodeError, ValueError):
                 found.append({"scope": "global", "kind": "config_unreadable", "path": str(cfg_file)})
     all_projects = list(projects or ()) + _known_projects_in_home(home)
@@ -437,7 +458,9 @@ def installed_antigravity_plugins(home, *, config_dir=None, projects=None) -> li
                 continue
             seen_dirs.add(norm)
             if pdir.exists():
-                found.append({"scope": "project", "kind": "plugin_dir", "project": str(proj), "path": str(pdir)})
+                p_info = inspect_antigravity_plugin_dir(pdir)
+                if p_info["owned"] and p_info["home"] == norm_home:
+                    found.append({"scope": "project", "kind": "plugin_dir", "project": str(proj), "path": str(pdir)})
         except OSError:
             continue
     return found
