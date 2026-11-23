@@ -467,10 +467,12 @@ class LaunchDispatcher:
                         proof = verify_codex_desktop_context(project, ready['session_id'],
                             parent_session=dispatch['parent_session'], codex_home=codex_home, **arguments)
                     elif agent=='antigravity':
+                        result_data = self._read_result(dispatch['result_file'])
                         proof = verify_antigravity_desktop_context(project, ready['session_id'],
                             app_data_dir=antigravity_app_data,
-                            metadata=self._read_result(dispatch['result_file']).get('native_metadata'),
+                            metadata=result_data.get('native_metadata'),
                             metadata_fetcher=metadata_fetcher,
+                            expected_project_id=result_data.get('project_id'),
                             **arguments)
                     else:
                         proof = verify_claude_desktop_context(project, ready['session_id'],

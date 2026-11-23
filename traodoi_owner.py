@@ -540,10 +540,13 @@ class OwnerActions:
             if req['payload'].get('audit_review_policy'):
                 stamp['audit_review_policy']=req['payload']['audit_review_policy']
             if 'auto_start' in req['payload']:
-                # SPEC V6.5 A / 4.1.0: pin sessions + revisions for every selected member.
+                # SPEC V6.5 A / 4.1.0: pin sessions for every selected member; for groups
+                # including Antigravity also pin binding revisions on the owner event while
+                # keeping legacy 2-agent owner events 100% 4.0.10-compatible.
                 stamp['auto_start']=req['payload']['auto_start']
                 stamp['auto_start_pair']=self._primary_pair(req['project'], req_participants)
-                stamp['auto_start_revisions']=self._primary_revisions(req['project'], req_participants)
+                if 'antigravity' in req_participants:
+                    stamp['auto_start_revisions']=self._primary_revisions(req['project'], req_participants)
             if 'force_start' in req['payload']:
                 stamp['force_start']=req['payload']['force_start']
             token = _STAMP.set(stamp)

@@ -494,6 +494,7 @@ class AuditDispatcher(LaunchDispatcher):
             queue_antigravity_audit_wake(
                 self.paths,project,wake.channel,session,wake.task_key,wake.bubble,
                 scope=scope,attempt_id=attempt_id,binding_revision=app.get('binding_revision',0),
+                primary_session=app.get('antigravity_session'),
             )
             if not sidecar_is_live(self.paths,project=project):
                 record=self.manager._read(project)

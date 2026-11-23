@@ -297,12 +297,123 @@ def verify_codex_desktop_context(project, session, *, parent_session,
 
 
 _AGY_USER_REQUEST = re.compile(r'<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>', re.DOTALL)
+_AGY_FRAC_NS = re.compile(r'(\.\d{6})\d+')
+
+
+def _agy_parse_iso(raw):
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError('Thời gian native Antigravity không hợp lệ.')
+    cleaned = _AGY_FRAC_NS.sub(r'\1', raw.strip())
+    if cleaned.endswith('Z'):
+        cleaned = cleaned[:-1] + '+00:00'
+    dt = datetime.fromisoformat(cleaned)
+    if dt.tzinfo is None:
+        raise ValueError('Thời gian native Antigravity thiếu múi giờ.')
+    return dt
+
+
+def _agy_uri_to_path(uri):
+    if not isinstance(uri, str) or not uri.strip():
+        return None
+    if uri.startswith('file://'):
+        from urllib.parse import unquote, urlparse
+        parsed = urlparse(uri)
+        path = unquote(parsed.path or '')
+        if os.name == 'nt':
+            if parsed.netloc and parsed.netloc.lower() != 'localhost':
+                return '\\\\' + parsed.netloc + path.replace('/', '\\')
+            if re.match(r'^/[A-Za-z]:', path):
+                path = path[1:]
+        return path or None
+    return uri
+
+
+def _unwrap_antigravity_metadata(raw):
+    if not isinstance(raw, dict):
+        return None
+    cur = raw
+    if isinstance(cur.get('response'), dict):
+        cur = cur['response']
+    if isinstance(cur.get('conversationMetadata'), dict):
+        cur = cur['conversationMetadata']
+    if isinstance(cur.get('metadata'), dict):
+        cur = cur['metadata']
+    return cur if isinstance(cur, dict) else None
+
+
+def verify_antigravity_metadata_scope(project, session, metadata, *, expected_project_id=None,
+                                      config_dir=None, created_at=None, deadline=None):
+    """Verify native Antigravity conversation metadata matches project/workspace and scope.
+
+    Prompt text alone never proves project/workspace identity.
+    """
+    target_project = canonical_project(project)
+    meta = _unwrap_antigravity_metadata(metadata)
+    if not meta:
+        raise ValueError('Thiếu metadata native Antigravity để xác minh dự án/workspace.')
+    conv_id = meta.get('conversationId') or meta.get('conversation_id')
+    if conv_id is not None and conv_id != session:
+        raise ValueError('Metadata native Antigravity không khớp conversationId.')
+    depth = meta.get('nestingDepth')
+    if depth is not None and (type(depth) is not int or depth != 0):
+        raise ValueError('Phiên Antigravity là subagent lồng nhau; không nhận phiên độc lập.')
+    if meta.get('parentConversationId') or meta.get('parent_conversation_id'):
+        raise ValueError('Phiên Antigravity có parentConversationId; không nhận phiên độc lập.')
+    project_id = meta.get('projectId')
+    if not isinstance(project_id, str) or not project_id.strip():
+        raise ValueError('Metadata native Antigravity thiếu projectId.')
+    project_id = project_id.strip()
+    if expected_project_id is not None and project_id != expected_project_id:
+        raise ValueError('projectId native Antigravity không khớp dự án đã khóa.')
+    if config_dir is not None:
+        from traodoi_antigravity import resolve_antigravity_project_mapping
+        mapping = resolve_antigravity_project_mapping(target_project, config_dir=config_dir)
+        if mapping['status'] != 'unique' or mapping['project_id'] != project_id:
+            raise ValueError('projectId native Antigravity không khớp mapping dự án duy nhất.')
+
+    raw_paths = []
+    workspaces = meta.get('workspaces')
+    if isinstance(workspaces, list):
+        for item in workspaces:
+            if not isinstance(item, dict):
+                continue
+            uri = item.get('workspaceFolderAbsoluteUri') or item.get('folderUri') or item.get('uri')
+            local = _agy_uri_to_path(uri)
+            if local:
+                raw_paths.append(local)
+    workspace_uris = meta.get('workspaceUris')
+    if isinstance(workspace_uris, list):
+        for uri in workspace_uris:
+            local = _agy_uri_to_path(uri)
+            if local:
+                raw_paths.append(local)
+    for key in ('workspacePath', 'cwd'):
+        val = meta.get(key)
+        if isinstance(val, str) and val.strip():
+            raw_paths.append(val)
+    if not raw_paths:
+        raise ValueError('Metadata native Antigravity thiếu workspace để xác minh dự án.')
+    canonical_paths = set()
+    for local in raw_paths:
+        try:
+            canonical_paths.add(canonical_project(local))
+        except (InvalidStateError, OSError, ValueError) as exc:
+            raise ValueError('Workspace trong metadata native Antigravity không hợp lệ.') from exc
+    if canonical_paths != {target_project}:
+        raise ValueError('Workspace native Antigravity không khớp duy nhất thư mục dự án.')
+
+    meta_created = meta.get('createdAt')
+    if meta_created is not None and created_at is not None and deadline is not None:
+        meta_born = _agy_parse_iso(meta_created)
+        if not (created_at - 2) <= meta_born.timestamp() <= deadline:
+            raise ValueError('Thời điểm tạo trong metadata native Antigravity nằm ngoài thời hạn.')
+    return {'project_id': project_id, 'workspaces': sorted(canonical_paths)}
 
 
 def verify_antigravity_desktop_context(project, session, *, bootstrap_text,
         created_at, deadline, app_data_dir=None, software_input=None,
-        metadata=None, metadata_fetcher=None):
-    """Verify a fresh Antigravity conversation launched with the exact bootstrap."""
+        metadata=None, metadata_fetcher=None, expected_project_id=None, config_dir=None):
+    """Verify a fresh Antigravity conversation launched with the exact bootstrap and workspace."""
     if (not isinstance(session, str) or not _SESSION.fullmatch(session)
             or not isinstance(bootstrap_text, str) or not bootstrap_text.strip()
             or any(type(value) not in (int, float) or not math.isfinite(value)
@@ -310,6 +421,16 @@ def verify_antigravity_desktop_context(project, session, *, bootstrap_text,
         raise ValueError('Thiếu bootstrap nền hoặc thời hạn mở phiên Antigravity hợp lệ.')
     _check_software_input(software_input)
     project = canonical_project(project)
+    raw_metadata = metadata
+    if raw_metadata is None and callable(metadata_fetcher):
+        raw_metadata = metadata_fetcher(session)
+    scope_proof = verify_antigravity_metadata_scope(
+        project, session, raw_metadata,
+        expected_project_id=expected_project_id,
+        config_dir=config_dir,
+        created_at=created_at,
+        deadline=deadline,
+    )
     roots = []
     for raw in (app_data_dir, os.environ.get('ANTIGRAVITY_APP_DATA_DIR')):
         if raw:
@@ -337,8 +458,16 @@ def verify_antigravity_desktop_context(project, session, *, bootstrap_text,
             raise ValueError('Transcript native Antigravity không hợp lệ.')
         born, notified = None, False
         for row in rows:
-            if row.get('type') != 'USER_INPUT':
-                if born is None and row.get('type') == 'PLANNER_RESPONSE':
+            row_type = row.get('type')
+            if row_type == 'SYSTEM_MESSAGE':
+                content = row.get('content', '')
+                if (born is not None and software_input is not None and not notified
+                        and isinstance(content, str) and software_input in content):
+                    notified = True
+                    continue
+                raise ValueError('Phiên Antigravity có tin hệ thống ngoài phạm vi mở mới.')
+            if row_type != 'USER_INPUT':
+                if born is None and row_type == 'PLANNER_RESPONSE':
                     raise ValueError('Có ngữ cảnh trước bootstrap Antigravity; không nhận hội thoại cũ.')
                 continue
             content = row.get('content', '')
@@ -349,11 +478,8 @@ def verify_antigravity_desktop_context(project, session, *, bootstrap_text,
             if born is None:
                 if inner != bootstrap_text.strip():
                     raise ValueError('Bootstrap native Antigravity không khớp yêu cầu đã khóa.')
-                ts = row.get('created_at')
-                if not isinstance(ts, str):
-                    raise ValueError('Thời gian tạo phiên Antigravity không hợp lệ.')
-                born = datetime.fromisoformat(ts.replace('Z', '+00:00'))
-                if born.tzinfo is None or not (created_at - 2) <= born.timestamp() <= deadline:
+                born = _agy_parse_iso(row.get('created_at'))
+                if not (created_at - 2) <= born.timestamp() <= deadline:
                     raise ValueError('Phiên Antigravity nằm ngoài thời hạn mở mới.')
             else:
                 if software_input is not None and not notified and inner == software_input:
@@ -364,6 +490,13 @@ def verify_antigravity_desktop_context(project, session, *, bootstrap_text,
             raise ValueError('Chưa thấy bootstrap native Antigravity đúng yêu cầu.')
     except (OSError, UnicodeError, KeyError, TypeError, json.JSONDecodeError) as error:
         raise ValueError('Không đọc/xác minh được transcript native Antigravity mới.') from error
-    return dict(session_id=session, project=project, entrypoint='antigravity-desktop',
+    return dict(
+        session_id=session,
+        project=project,
+        project_id=scope_proof['project_id'],
+        workspace_verified=True,
+        entrypoint='antigravity-desktop',
         bootstrap_sha256=hashlib.sha256(bootstrap_text.encode('utf-8')).hexdigest(),
-        native_transcript_sha256=hashlib.sha256(raw).hexdigest(), native_created_at=born.timestamp())
+        native_transcript_sha256=hashlib.sha256(raw).hexdigest(),
+        native_created_at=born.timestamp(),
+    )

@@ -5916,6 +5916,7 @@ def cmd_agy_hook(args):
 def cmd_agy_sidecar(args):
     return run_antigravity_sidecar(
         RuntimePaths(Path(BUS)),
+        project=args.project,
         interval=args.interval,
         once=args.once,
         core=sys.modules[__name__],
@@ -6110,6 +6111,7 @@ def build_parser():
     ah.set_defaults(func=cmd_agy_hook)
 
     asc = sub.add_parser("agy-sidecar", help="Antigravity Sidecar wake/launch bridge (agentapi)")
+    asc.add_argument("--project", default=None)
     asc.add_argument("--interval", type=float, default=1.0)
     asc.add_argument("--once", action="store_true")
     asc.set_defaults(func=cmd_agy_sidecar)
