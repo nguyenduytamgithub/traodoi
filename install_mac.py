@@ -187,12 +187,23 @@ def link_desktop(link, launcher, printer=print):
 def verify_installed(paths, python):
     result = subprocess.run(
         [str(python), "-B", "-c",
-         "import traodoi, traodoi_keychain, traodoi_clipboard, traodoi_version; "
+         "import traodoi, traodoi_agents, traodoi_antigravity, traodoi_keychain, traodoi_clipboard, traodoi_version; "
          "print(traodoi_version.VERSION)"],
         cwd=paths["app"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
     if result.returncode != 0 or result.stdout.strip() != VERSION:
         _fail(f"Runtime vừa cài không chạy được ({result.stderr.strip()[-300:]})",
               "giữ backup, sửa lỗi rồi chạy lại")
+
+
+def install_antigravity_plugin(paths, *, python=PYTHON, scope="project", project=None,
+                               config_dir=None, backup_dir=None, enable_sidecar=False):
+    script = paths["app"] / "traodoi.py"
+    return core.install_antigravity_plugin(
+        core.command_spec(python, paths["home"], script),
+        scope=scope, project=project, config_dir=config_dir,
+        backup_dir=backup_dir, enable_sidecar=enable_sidecar,
+        command_note=POSIX_COMMAND_NOTE,
+    )
 
 
 def preflight(paths, *, python=PYTHON, python_probe=probe_python, codex_probe=None,

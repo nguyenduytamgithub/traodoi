@@ -5908,8 +5908,38 @@ def cmd_agy_hook(args):
         payload = json.loads(raw) if raw.strip() else {}
     except json.JSONDecodeError:
         payload = {}
-    result = handle_antigravity_hook(RuntimePaths(Path(BUS)), payload, core=sys.modules[__name__])
+    result = handle_antigravity_hook(
+        RuntimePaths(Path(BUS)), payload,
+        core=sys.modules[__name__],
+        command_prefix=getattr(args, "command_prefix", None),
+    )
     print(json.dumps(result or {}, ensure_ascii=False))
+    return 0
+
+
+def cmd_agy_plugin(args):
+    import install as installer
+    if args.rollback:
+        res = installer.rollback_antigravity_plugin(args.rollback)
+        print(json.dumps(res, ensure_ascii=False))
+        return 0
+    prefix = _reply_command_prefix(args)
+    executable = Path(prefix[0])
+    script = Path(prefix[1]) if len(prefix) > 1 else None
+    cmd = installer.command_spec(executable, Path(BUS), script)
+    note = installer.WINDOWS_COMMAND_NOTE if os.name == "nt" else (
+        "On macOS/POSIX, run the generated command unchanged once in your shell."
+    )
+    res = installer.install_antigravity_plugin(
+        cmd,
+        scope=args.scope,
+        project=args.project,
+        config_dir=args.config_dir,
+        backup_dir=args.backup_dir,
+        enable_sidecar=bool(args.enable_sidecar),
+        command_note=note,
+    )
+    print(json.dumps(res, ensure_ascii=False))
     return 0
 
 
@@ -6122,6 +6152,15 @@ def build_parser():
     al_agy.add_argument("--timeout", type=float, default=3600.0)
     al_agy.add_argument("--interval", type=float, default=2.0)
     al_agy.set_defaults(func=cmd_agy_listen)
+
+    ap_agy = sub.add_parser("agy-plugin", help="Install or roll back scoped Antigravity TraoDoi plugin")
+    ap_agy.add_argument("--scope", choices=("project", "global"), default="project")
+    ap_agy.add_argument("--project", default=None)
+    ap_agy.add_argument("--config-dir", default=None)
+    ap_agy.add_argument("--backup-dir", default=None)
+    ap_agy.add_argument("--enable-sidecar", action="store_true")
+    ap_agy.add_argument("--rollback", default=None, help="Path to antigravity-plugin-backup.json")
+    ap_agy.set_defaults(func=cmd_agy_plugin)
 
     resume = sub.add_parser('resume-listen', help=argparse.SUPPRESS)
     for name in ('project', 'session', 'nonce'):

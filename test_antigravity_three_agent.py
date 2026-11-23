@@ -1,0 +1,1135 @@
+"""Comprehensive isolated verification for TraoDoi 4.1.0 three-agent integration.
+
+Covers:
+- All 4 owner-selected groups (Claude+Codex, Claude+Antigravity, Codex+Antigravity,
+  All 3) across UI/OwnerActions, CLI, Telegram, ordinary Discussion, Discussion N,
+  CHỐT iterative review/rework, and CHỐT N.
+- Hardened C1-C8 fixes: participant freeze, AutoStart/launch fences, unique project
+  routing, native workspace/projectId READY verification, uncertain vs no_send,
+  per-project sidecar liveness, transactional single-claim audit wake queue with
+  live pre-send revalidation, turn-ID/timestamp PreInvocation dedup, and silent
+  no-app hooks.
+- Option A backwards compatibility against pinned legacy readers (f215bc9 & 2d9ecda).
+- Scoped Antigravity plugin install (project-first, no Stop hook) and surgical
+  rollback preserving unrelated keys and post-backup changes.
+
+All tests execute strictly in disposable temporary directories and never touch
+live ~/.traodoi or ~/.gemini/config.
+"""
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+from datetime import datetime, timedelta, timezone
+import hashlib
+import io
+import itertools
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch
+import zipfile
+
+import install as installer
+import traodoi
+import traodoi_agents as agents_mod
+import traodoi_antigravity as agy_mod
+import traodoi_audit as audit_mod
+import traodoi_audit_dispatch as audit_disp_mod
+import traodoi_bridge as bridge_mod
+import traodoi_launch as launch_mod
+import traodoi_launch_dispatch as launch_disp_mod
+import traodoi_launch_native as launch_native_mod
+import traodoi_owner as owner_mod
+import traodoi_prompt as prompt_mod
+import traodoi_review as review_mod
+import traodoi_telegram as telegram_mod
+import traodoi_telegram_state as telegram_state_mod
+
+
+ROOT = Path(__file__).resolve().parent
+LEGACY_SHAS = (
+    ("f215bc9", "f215bc9ee7db8c22f9c258210fb93077b9eae04b"),
+    ("2d9ecda", "2d9ecda4b9e845d298c2048bd122f46c7852a5f7"),
+)
+
+
+def _bind_traodoi_home(test_case: unittest.TestCase, home: Path) -> bridge_mod.RuntimePaths:
+    old_bus = traodoi.BUS
+    traodoi._set_bus(str(home))
+    test_case.addCleanup(traodoi._set_bus, old_bus)
+    return bridge_mod.RuntimePaths(home)
+
+
+def _new_thread_args(tid: str, project: Path, *, title: str = "Work", text: str = "Seed",
+                     discussion: bool = False, participants=None):
+    return argparse.Namespace(
+        id=tid, title=title, text=text, max_rounds=None,
+        decider=None, debate=False, project=str(project), sender="user",
+        from_gui=True, discussion=discussion, file=None, attachments=[],
+        participants=participants,
+    )
+
+
+def _make_project_config(config_dir: Path, project: Path, project_id: str, filename: str | None = None):
+    pdir = config_dir / "projects"
+    pdir.mkdir(parents=True, exist_ok=True)
+    uri = project.resolve().as_uri()
+    target = pdir / (filename or f"{project_id}.json")
+    target.write_text(
+        json.dumps({
+            "id": project_id,
+            "name": project.name,
+            "projectResources": {"resources": [{"gitFolder": {"folderUri": uri}}]},
+        }),
+        encoding="utf-8",
+    )
+    return target
+
+
+def _write_agy_transcript(app_data: Path, session: str, rows: list[dict]) -> Path:
+    tpath = app_data / "brain" / session / ".system_generated" / "logs" / "transcript.jsonl"
+    tpath.parent.mkdir(parents=True, exist_ok=True)
+    tpath.write_text(
+        "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows),
+        encoding="utf-8",
+    )
+    return tpath
+
+
+def _native_metadata_payload(project: Path, project_id: str, *, created_at: str | None = None,
+                             nesting_depth: int = 0, session: str | None = None) -> dict:
+    uri = project.resolve().as_uri()
+    encoded_uri = re.sub(r'^file:///([A-Za-z]):/', r'file:///\1%3A/', uri) if os.name == "nt" else uri
+    meta = {
+        "projectId": project_id,
+        "workspaces": [{"workspaceFolderAbsoluteUri": uri, "gitRootAbsoluteUri": uri}],
+        "workspaceUris": [encoded_uri],
+        "createdAt": created_at or (datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.123456789Z")),
+        "nestingDepth": nesting_depth,
+    }
+    if session:
+        meta["conversationId"] = session
+    return {"response": {"conversationMetadata": {"metadata": meta}}}
+
+
+def _seed_artifact(project: Path, name: str = "artifact.txt", body: str = "content-v1") -> tuple[Path, dict]:
+    fpath = project / name
+    fpath.write_text(body, encoding="utf-8")
+    digest = hashlib.sha256(fpath.read_bytes()).hexdigest()
+    spec = {
+        "kind": "file_manifest",
+        "root": str(project.resolve()),
+        "files": [{"path": name, "sha256": digest, "size": fpath.stat().st_size}],
+    }
+    return fpath, spec
+
+
+class FourGroupMatrixTests(unittest.TestCase):
+    """Test all 4 owner-selected groups across OwnerActions, CLI, N-reducers, and Telegram."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.home = self.root / "home"
+        self.project = self.root / "repo"
+        self.project.mkdir()
+        self.paths = _bind_traodoi_home(self, self.home)
+        bridge_mod.touch_app(self.paths, self.project, "", pid=os.getpid())
+        for agent in agents_mod.AI_AGENTS:
+            bridge_mod.bind_session(self.paths, agent, self.project, f"{agent}-primary")
+        self.owner = owner_mod.OwnerActions(traodoi)
+
+    def _fresh_project_home(self, label: str):
+        sub_home = self.root / f"home-{label}"
+        paths = _bind_traodoi_home(self, sub_home)
+        bridge_mod.touch_app(paths, self.project, "", pid=os.getpid())
+        for agent in agents_mod.AI_AGENTS:
+            bridge_mod.bind_session(paths, agent, self.project, f"{agent}-primary")
+        return paths, owner_mod.OwnerActions(traodoi)
+
+    def test_all_four_groups_freeze_participants_and_isolate_excluded_agent(self):
+        for idx, group in enumerate(agents_mod.VALID_PARTICIPANT_GROUPS):
+            with self.subTest(group=group):
+                paths, owner = self._fresh_project_home(f"freeze-{idx}")
+                req = owner.prepare(
+                    self.project, None, "new",
+                    body=f"Group {idx} seed discussion",
+                    discussion=True, participants=group,
+                )
+                self.assertEqual(list(group), req["payload"]["participants"])
+                res = owner.execute(req, confirmation=req["confirmation"])
+                self.assertEqual("saved", res["status"])
+                created_tid = res["thread"]
+                bridge_mod.touch_app(paths, self.project, created_tid, pid=os.getpid())
+
+                events = traodoi._read_events(created_tid)
+                self.assertEqual(group, agents_mod.thread_participants(events))
+
+                # Excluded agent (if any) must NEVER have unread messages or wake obligation.
+                excluded = [a for a in agents_mod.AI_AGENTS if a not in group]
+                for agent in group:
+                    self.assertGreater(bridge_mod._unread_upto(paths, agent, created_tid), 0)
+                for agent in excluded:
+                    self.assertEqual(0, bridge_mod._unread_upto(paths, agent, created_tid))
+
+                # Rebinding or adding sessions must NOT change the running work's group.
+                for agent in agents_mod.AI_AGENTS:
+                    bridge_mod.bind_session(paths, agent, self.project, f"{agent}-rebound-{idx}")
+                self.assertEqual(group, agents_mod.thread_participants(traodoi._read_events(created_tid)))
+
+    def test_assignee_aliases_ui_group_and_invalid_rejected(self):
+        # Legacy 'both' == Claude+Codex, 'all' == all 3, 'Cả nhóm'/'group' == exact chosen group.
+        self.assertEqual(("claude", "codex"), agents_mod.resolve_assignee_for_group("both", ("claude", "codex")))
+        self.assertIsNone(agents_mod.resolve_assignee_for_group("both", ("claude", "antigravity")))
+        self.assertEqual(agents_mod.AI_AGENTS, agents_mod.resolve_assignee_for_group("all", agents_mod.AI_AGENTS))
+        self.assertIsNone(agents_mod.resolve_assignee_for_group("all", ("codex", "antigravity")))
+        for group in agents_mod.VALID_PARTICIPANT_GROUPS:
+            self.assertEqual(group, agents_mod.resolve_assignee_for_group("group", group))
+            self.assertEqual(group, agents_mod.resolve_assignee_for_group("Cả nhóm", group))
+            self.assertEqual((), agents_mod.resolve_assignee_for_group("none", group))
+        # Duplicates / unknown / out-of-group are rejected.
+        self.assertIsNone(agents_mod.resolve_assignee_for_group("claude+claude", ("claude", "codex")))
+        self.assertIsNone(agents_mod.resolve_assignee_for_group("unknown", ("claude", "codex")))
+        self.assertIsNone(agents_mod.resolve_assignee_for_group("codex", ("claude", "antigravity")))
+
+    def test_all_four_groups_chot_iterative_roles_single_multi_and_none(self):
+        valid_plan = owner_mod.PLANS[0]
+        labels = {"claude": "Claude", "codex": "Codex", "antigravity": "Antigravity"}
+        for idx, group in enumerate(agents_mod.VALID_PARTICIPANT_GROUPS):
+            with self.subTest(group=group):
+                paths, owner = self._fresh_project_home(f"chot-{idx}")
+                tid = f"chot-{idx}"
+                traodoi.cmd_new(_new_thread_args(tid, self.project, participants=list(group)))
+                bridge_mod.touch_app(paths, self.project, tid, pid=os.getpid())
+
+                # 1. Single executor -> remaining members review.
+                solo = group[0]
+                req = owner.prepare(
+                    self.project, tid, "decision", body="Solo execution",
+                    plan=valid_plan, assignee=labels[solo], participants=group,
+                )
+                self.assertEqual("saved", owner.execute(req, confirmation=req["confirmation"])["status"])
+                st = review_mod.iterative_state(traodoi._read_events(tid))
+                self.assertEqual((solo,), st["assignees"])
+                self.assertEqual(tuple(a for a in group if a != solo), st["reviewers"])
+
+                # 2. Multi-executor ('Cả nhóm') -> entire group reviews combined artifact.
+                req_all = owner.prepare(
+                    self.project, tid, "decision", body="Group execution",
+                    plan=valid_plan, assignee="Cả nhóm", participants=group,
+                )
+                self.assertEqual("saved", owner.execute(req_all, confirmation=req_all["confirmation"])["status"])
+                st_all = review_mod.iterative_state(traodoi._read_events(tid))
+                self.assertEqual(group, st_all["assignees"])
+                self.assertEqual(group, st_all["reviewers"])
+
+                # 3. 'Chưa giao - chỉ ghi nhận' -> no execution authority or iterative executors.
+                req_none = owner.prepare(
+                    self.project, tid, "decision", body="Record only",
+                    plan=valid_plan, assignee="Chưa giao - chỉ ghi nhận", participants=group,
+                )
+                self.assertEqual("saved", owner.execute(req_none, confirmation=req_none["confirmation"])["status"])
+                self.assertIsNone(review_mod.iterative_state(traodoi._read_events(tid)))
+
+                # 4. Out-of-group assignee must be rejected clearly.
+                excluded = [a for a in agents_mod.AI_AGENTS if a not in group]
+                for outsider in excluded:
+                    with self.assertRaises(ValueError):
+                        owner.prepare(
+                            self.project, tid, "decision", body="Invalid outsider",
+                            plan=valid_plan, assignee=labels[outsider], participants=group,
+                        )
+
+    def test_discussion_n_and_chot_n_reducers_for_all_four_groups(self):
+        valid_plan = owner_mod.PLANS[0]
+        for idx, group in enumerate(agents_mod.VALID_PARTICIPANT_GROUPS):
+            with self.subTest(group=group):
+                paths, owner = self._fresh_project_home(f"disc-n-{idx}")
+                tid = f"n-round-{idx}"
+                traodoi.cmd_new(_new_thread_args(tid, self.project, participants=list(group)))
+                bridge_mod.touch_app(paths, self.project, tid, pid=os.getpid())
+
+                # --- Discussion N ---
+                req = owner.prepare(
+                    self.project, tid, "discussion", body="Deep N check",
+                    audit_level=2, participants=group,
+                )
+                self.assertEqual("saved", owner.execute(req, confirmation=req["confirmation"])["status"])
+                events = traodoi._read_events(tid)
+                st0 = audit_mod.audit_state(events, "discussion")
+                self.assertEqual(group, st0["participants"])
+                self.assertEqual("preparing", st0["phase"])
+
+                pkg1 = {"request": st0["request"], "spec": st0["request"], "artifacts": {}}
+                dig1 = audit_mod.package_digest(pkg1)
+                ctxs = {
+                    a: {"session_id": f"{a}-r1", "bootstrap_sha256": "a" * 64, "native_transcript_sha256": "b" * 64}
+                    for a in group
+                }
+                events.append({
+                    "kind": "audit_round", "from": "app", "origin": st0["origin"],
+                    "audit_round": 1, "cycle": 1, "attempt_id": "att-r1",
+                    "package": pkg1, "input_digest": dig1, "contexts": ctxs,
+                })
+                # Missing member blocks comparing phase; first member's private input has NO peer findings.
+                st_scan = audit_mod.audit_state(events, "discussion")
+                self.assertEqual("scanning", st_scan["phase"])
+                self.assertNotIn("peer_findings", audit_mod.private_input(st_scan, group[0]))
+                for member in group[:-1]:
+                    events.append({
+                        "kind": "audit_report", "from": member, "origin": st0["origin"],
+                        "audit_round": 1, "cycle": 1, "attempt_id": "att-r1",
+                        "session_id": f"{member}-r1", "input_digest": dig1,
+                        "verdict": "clean", "text": f"{member} findings",
+                    })
+                self.assertEqual("scanning", audit_mod.audit_state(events, "discussion")["phase"])
+
+                # Last member submits -> enters comparing.
+                last = group[-1]
+                events.append({
+                    "kind": "audit_report", "from": last, "origin": st0["origin"],
+                    "audit_round": 1, "cycle": 1, "attempt_id": "att-r1",
+                    "session_id": f"{last}-r1", "input_digest": dig1,
+                    "verdict": "clean", "text": f"{last} findings",
+                })
+                st_cmp = audit_mod.audit_state(events, "discussion")
+                self.assertEqual("comparing", st_cmp["phase"])
+
+                # Dispute does NOT count as accepted round; opens exchange_revision 1.
+                events.append({
+                    "kind": "audit_confirm", "from": group[0], "origin": st0["origin"],
+                    "audit_round": 1, "cycle": 1, "attempt_id": "att-r1",
+                    "session_id": f"{group[0]}-r1", "candidate_digest": dig1,
+                    "exchange_revision": 0, "status": "disputed", "text": "Need revision",
+                })
+                for member in group[1:]:
+                    events.append({
+                        "kind": "audit_confirm", "from": member, "origin": st0["origin"],
+                        "audit_round": 1, "cycle": 1, "attempt_id": "att-r1",
+                        "session_id": f"{member}-r1", "candidate_digest": dig1,
+                        "exchange_revision": 0, "status": "accepted", "text": "Agree",
+                    })
+                st_after_dispute = audit_mod.audit_state(events, "discussion")
+                self.assertEqual("comparing", st_after_dispute["phase"])
+                self.assertEqual(0, len(st_after_dispute["history"]))
+                self.assertEqual(1, st_after_dispute["exchange_revision"])
+
+                # Candidate replacement opens exchange_revision 2 -> requires ALL group members to accept.
+                pkg2 = {"request": st0["request"], "spec": st0["request"] + " v2", "artifacts": {}}
+                dig2 = audit_mod.package_digest(pkg2)
+                events.append({
+                    "kind": "audit_candidate", "from": "app", "origin": st0["origin"],
+                    "audit_round": 1, "cycle": 1, "attempt_id": "att-r1",
+                    "exchange_revision": 1, "proposed_by": group[0],
+                    "candidate_digest": dig2, "package": pkg2, "text": "Updated candidate",
+                })
+                for member in group[:-1]:
+                    events.append({
+                        "kind": "audit_confirm", "from": member, "origin": st0["origin"],
+                        "audit_round": 1, "cycle": 1, "attempt_id": "att-r1",
+                        "session_id": f"{member}-r1", "candidate_digest": dig2,
+                        "exchange_revision": 2, "status": "accepted", "text": "Accept v2",
+                    })
+                self.assertEqual("comparing", audit_mod.audit_state(events, "discussion")["phase"])
+                events.append({
+                    "kind": "audit_confirm", "from": last, "origin": st0["origin"],
+                    "audit_round": 1, "cycle": 1, "attempt_id": "att-r1",
+                    "session_id": f"{last}-r1", "candidate_digest": dig2,
+                    "exchange_revision": 2, "status": "accepted", "text": "Accept v2",
+                })
+                st_r1_done = audit_mod.audit_state(events, "discussion")
+                self.assertEqual("preparing", st_r1_done["phase"])
+                self.assertEqual(1, len(st_r1_done["history"]))
+                self.assertEqual("accepted", st_r1_done["history"][0]["result"])
+
+                # --- CHỐT N (level=2, 1 executor, changes_requested opens repair, 2 PASS completes) ---
+                cpaths, cowner = self._fresh_project_home(f"chot-n-{idx}")
+                tid_c = f"chot-n-{idx}"
+                traodoi.cmd_new(_new_thread_args(tid_c, self.project, participants=list(group)))
+                bridge_mod.touch_app(cpaths, self.project, tid_c, pid=os.getpid())
+                solo = group[0]
+                labels = {"claude": "Claude", "codex": "Codex", "antigravity": "Antigravity"}
+                reviewers = tuple(a for a in group if a != solo)
+                req_c = cowner.prepare(
+                    self.project, tid_c, "decision", body="Build & audit N",
+                    plan=valid_plan, assignee=labels[solo], audit_level=2, participants=group,
+                )
+                self.assertEqual("saved", cowner.execute(req_c, confirmation=req_c["confirmation"])["status"])
+                cevents = traodoi._read_events(tid_c)
+                cst = audit_mod.audit_state(cevents, "review")
+                self.assertEqual(reviewers, cst["participants"])
+                self.assertEqual("execution", cst["phase"])
+
+                _, art1 = _seed_artifact(self.project, f"f-{idx}.txt", "v1")
+                cevents.append({
+                    "kind": "report", "report_type": "execution", "from": solo,
+                    "decision_index": cst["origin"]["owner_index"], "cycle": 1,
+                    "status": "done", "artifacts": {solo: art1}, "text": "Done c1",
+                })
+                cst = audit_mod.audit_state(cevents, "review")
+                self.assertEqual("preparing", cst["phase"])
+
+                # Round 1: changes_requested -> opens repair cycle 2 (does NOT count as passed round).
+                rpkg1 = {"request": cst["request"], "spec": cst["request"], "artifacts": {solo: art1}}
+                rdig1 = audit_mod.package_digest(rpkg1)
+                rctxs1 = {
+                    a: {"session_id": f"{a}-cr1", "bootstrap_sha256": "c" * 64, "native_transcript_sha256": "d" * 64}
+                    for a in reviewers
+                }
+                cevents.append({
+                    "kind": "audit_round", "from": "app", "origin": cst["origin"],
+                    "audit_round": 1, "cycle": 1, "attempt_id": "c-att-1",
+                    "package": rpkg1, "input_digest": rdig1, "contexts": rctxs1,
+                })
+                for r_idx, rev in enumerate(reviewers):
+                    cevents.append({
+                        "kind": "audit_report", "from": rev, "origin": cst["origin"],
+                        "audit_round": 1, "cycle": 1, "attempt_id": "c-att-1",
+                        "session_id": f"{rev}-cr1", "input_digest": rdig1,
+                        "verdict": "changes_requested" if r_idx == 0 else "pass",
+                        "text": "Fix defect" if r_idx == 0 else "Ok",
+                    })
+                cst_rework = audit_mod.audit_state(cevents, "review")
+                self.assertEqual("execution", cst_rework["phase"])
+                self.assertEqual(2, cst_rework["cycle"])
+                self.assertEqual(0, audit_mod.passed_rounds(cst_rework))
+
+                # Repair cycle 2 + 2 consecutive PASS rounds -> complete.
+                _, art2 = _seed_artifact(self.project, f"f-{idx}.txt", "v2-fixed")
+                cevents.append({
+                    "kind": "report", "report_type": "execution", "from": solo,
+                    "decision_index": cst["origin"]["owner_index"], "cycle": 2,
+                    "status": "done", "artifacts": {solo: art2}, "text": "Fixed c2",
+                })
+                rpkg2 = {"request": cst["request"], "spec": cst["request"], "artifacts": {solo: art2}}
+                rdig2 = audit_mod.package_digest(rpkg2)
+                for rnd in (2, 3):
+                    rctxs = {
+                        a: {"session_id": f"{a}-cr{rnd}", "bootstrap_sha256": "e" * 64, "native_transcript_sha256": "f" * 64}
+                        for a in reviewers
+                    }
+                    cevents.append({
+                        "kind": "audit_round", "from": "app", "origin": cst["origin"],
+                        "audit_round": rnd, "cycle": 2, "attempt_id": f"c-att-{rnd}",
+                        "package": rpkg2, "input_digest": rdig2, "contexts": rctxs,
+                    })
+                    for rev in reviewers:
+                        cevents.append({
+                            "kind": "audit_report", "from": rev, "origin": cst["origin"],
+                            "audit_round": rnd, "cycle": 2, "attempt_id": f"c-att-{rnd}",
+                            "session_id": f"{rev}-cr{rnd}", "input_digest": rdig2,
+                            "verdict": "pass", "text": f"PASS r{rnd}",
+                        })
+                cst_final = audit_mod.audit_state(cevents, "review")
+                self.assertEqual("complete", cst_final["phase"])
+                self.assertEqual(2, audit_mod.passed_rounds(cst_final))
+
+    def test_missing_session_in_chosen_group_stops_locally_without_demanding_outsider(self):
+        # Bind ONLY Claude (Antigravity missing, Codex unbound and outside chosen group).
+        sub_home = self.root / "missing-home"
+        sub_paths = _bind_traodoi_home(self, sub_home)
+        bridge_mod.touch_app(sub_paths, self.project, "", pid=os.getpid())
+        bridge_mod.bind_session(sub_paths, "claude", self.project, "c-only")
+        traodoi.cmd_new(_new_thread_args("miss-1", self.project, participants=["claude", "antigravity"]))
+        bridge_mod.touch_app(sub_paths, self.project, "miss-1", pid=os.getpid())
+        owner = owner_mod.OwnerActions(traodoi)
+        req = owner.prepare(
+            self.project, "miss-1", "discussion", body="Need Claude+AGY",
+            audit_level=2, participants=("claude", "antigravity"),
+        )
+        owner.execute(req, confirmation=req["confirmation"])
+        from traodoi_audit_ui import AuditWorkflow
+        wf = AuditWorkflow(traodoi)
+        tick = wf.tick(self.project)
+        self.assertIsNotNone(tick)
+        rendered = json.dumps(tick, ensure_ascii=False).lower()
+        self.assertIn("antigravity", rendered)
+        self.assertNotIn("codex", rendered)
+
+    def test_telegram_group_selection_and_assignee_filtering(self):
+        import test_telegram_actions as tg_fixtures
+        fx = tg_fixtures.ControllerFixture()
+        fx.setUp()
+        self.addCleanup(fx.tearDown)
+        paths = bridge_mod.RuntimePaths(Path(traodoi.BUS))
+        bridge_mod.bind_session(paths, "antigravity", fx.project, "agy-tg-primary")
+        fx.select()
+        fx.button("Thảo luận")
+        fx.text("Kiểm tra chéo Codex + Antigravity")
+        fx.button("Xem trước")
+        fx.button("Đổi nhóm")
+        fx.button("Codex + Antigravity")
+        fx.button("Xác nhận")
+        jobs = fx.jobs()
+        self.assertEqual(1, len(jobs))
+        req = jobs[0]["payload"]["request"]
+        self.assertEqual(["codex", "antigravity"], req["payload"]["participants"])
+
+
+class TransportReadyAndRoutingTests(unittest.TestCase):
+    """Verify C2, C3, C4: AutoStart/launch fences, unique mapping, native READY, uncertain vs no_send."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.home = self.root / "home"
+        self.project = self.root / "repo"
+        self.project.mkdir()
+        self.paths = _bind_traodoi_home(self, self.home)
+        bridge_mod.touch_app(self.paths, self.project, "", pid=os.getpid())
+        for agent in agents_mod.AI_AGENTS:
+            bridge_mod.bind_session(self.paths, agent, self.project, f"{agent}-old")
+        self.fake_exe = self.root / "fake-agentapi.exe"
+        self.fake_exe.write_bytes(b"fixture")
+        self.owner = owner_mod.OwnerActions(traodoi)
+
+    def _start_agy_launch(self):
+        agy_mod.touch_sidecar(self.paths, project=self.project, agentapi_ready=True)
+        req = self.owner.prepare(self.project, None, "new", body="Launch AGY", launch_mode="antigravity")
+        wf = launch_disp_mod.DesktopLaunchWorkflow(traodoi)
+        wf.start(req, confirmation=req["confirmation"])
+        return wf, req
+
+    def test_c2_autostart_and_launch_grant_revoke_on_antigravity_rebind_or_revision(self):
+        traodoi.cmd_new(_new_thread_args("c2-work", self.project, participants=list(agents_mod.AI_AGENTS)))
+        bridge_mod.touch_app(self.paths, self.project, "c2-work", pid=os.getpid())
+        req = self.owner.prepare(
+            self.project, "c2-work", "discussion", body="3-agent auto",
+            audit_level="N", auto_start=True, participants=agents_mod.AI_AGENTS,
+        )
+        self.owner.execute(req, confirmation=req["confirmation"])
+        events = traodoi._read_events("c2-work")
+        app0 = bridge_mod._read_app(self.paths, self.project)
+        self.assertIsNotNone(audit_mod.autostart_grant(events, "discussion", app0))
+
+        # Rebinding Antigravity immediately invalidates autostart_grant.
+        bridge_mod.bind_session(self.paths, "antigravity", self.project, "agy-rebound")
+        app1 = bridge_mod._read_app(self.paths, self.project)
+        self.assertIsNone(audit_mod.autostart_grant(events, "discussion", app1))
+
+        # New Work launch_grant also pins Antigravity session & revision.
+        lreq = self.owner.prepare(
+            self.project, None, "new", body="Launch both+agy",
+            launch_mode="claude+antigravity", launch_auto_start=True,
+            participants=("claude", "antigravity"),
+        )
+        g0 = launch_mod.launch_grant(lreq, app1)
+        self.assertIsNotNone(g0)
+        self.assertEqual("agy-rebound", g0["pair"]["antigravity_session"])
+        bridge_mod.bind_session(self.paths, "antigravity", self.project, "agy-rebound-2")
+        app2 = bridge_mod._read_app(self.paths, self.project)
+        self.assertNotEqual(g0, launch_mod.launch_grant(lreq, app2))
+
+    def test_c3_missing_and_ambiguous_project_mapping_never_calls_agentapi(self):
+        for kind in ("missing", "ambiguous"):
+            with self.subTest(kind=kind):
+                sub_home = self.root / f"home-{kind}"
+                self.paths = _bind_traodoi_home(self, sub_home)
+                bridge_mod.touch_app(self.paths, self.project, "", pid=os.getpid())
+                for a in agents_mod.AI_AGENTS:
+                    bridge_mod.bind_session(self.paths, a, self.project, f"{a}-old")
+                self.owner = owner_mod.OwnerActions(traodoi)
+                cfg = self.root / f"cfg-{kind}"
+                if kind == "ambiguous":
+                    _make_project_config(cfg, self.project, "proj-1", "p1.json")
+                    _make_project_config(cfg, self.project, "proj-2", "p2.json")
+                wf, _ = self._start_agy_launch()
+                calls = []
+                def runner(command, **kwargs):
+                    calls.append(command)
+                    raise AssertionError("Runner must never be invoked when mapping is missing/ambiguous")
+                agy_mod.process_sidecar_once(
+                    self.paths, runner=runner,
+                    env={"ANTIGRAVITY_AGENTAPI_EXE": str(self.fake_exe), "ANTIGRAVITY_PROJECT_ID": "inherited-other"},
+                    config_dir=cfg, core=traodoi,
+                )
+                self.assertEqual(0, len(calls))
+                rec = wf.dispatch.manager._read(self.project)
+                item = rec["agents"]["antigravity"]
+                receipt = json.loads(Path(item["dispatch"]["result_file"]).read_text(encoding="utf-8"))
+                self.assertEqual("failed", item["status"])
+                self.assertTrue(receipt["no_send"])
+
+    def test_c4_uncertain_outcomes_never_marked_no_send_or_auto_retried(self):
+        wrong_project = self.root / "other-repo"
+        wrong_project.mkdir()
+        scenarios = ("timeout", "oserror", "nonzero_with_id", "nonzero_no_id", "zero_no_id", "wrong_workspace_meta")
+        for scen in scenarios:
+            with self.subTest(scenario=scen):
+                sub_home = self.root / f"home-{scen}"
+                self.paths = _bind_traodoi_home(self, sub_home)
+                bridge_mod.touch_app(self.paths, self.project, "", pid=os.getpid())
+                for a in agents_mod.AI_AGENTS:
+                    bridge_mod.bind_session(self.paths, a, self.project, f"{a}-old")
+                self.owner = owner_mod.OwnerActions(traodoi)
+                cfg = self.root / f"cfg-{scen}"
+                _make_project_config(cfg, self.project, "proj-unique")
+                wf, req = self._start_agy_launch()
+                cid = "11111111-2222-3333-4444-555555555555"
+
+                def runner(command, **kwargs):
+                    subcmd = command[2]
+                    if subcmd == "new-conversation":
+                        self.assertEqual("proj-unique", kwargs["env"]["ANTIGRAVITY_PROJECT_ID"])
+                        if scen == "timeout":
+                            raise subprocess.TimeoutExpired(command, timeout=45)
+                        if scen == "oserror":
+                            raise OSError("broken pipe after spawn")
+                        if scen == "nonzero_with_id":
+                            return subprocess.CompletedProcess(
+                                command, 1,
+                                stdout=json.dumps({"response": {"newConversation": {"conversationId": cid}}}),
+                                stderr="dropped",
+                            )
+                        if scen == "nonzero_no_id":
+                            return subprocess.CompletedProcess(command, 1, stdout="", stderr="rpc failed")
+                        if scen == "zero_no_id":
+                            return subprocess.CompletedProcess(command, 0, stdout="{}", stderr="")
+                        return subprocess.CompletedProcess(
+                            command, 0,
+                            stdout=json.dumps({"response": {"newConversation": {"conversationId": cid}}}),
+                            stderr="",
+                        )
+                    if subcmd == "get-conversation-metadata":
+                        return subprocess.CompletedProcess(
+                            command, 0,
+                            stdout=json.dumps(_native_metadata_payload(wrong_project, "proj-unique", session=cid)),
+                            stderr="",
+                        )
+                    raise AssertionError(f"Unexpected subcommand: {subcmd}")
+
+                agy_mod.process_sidecar_once(
+                    self.paths, runner=runner,
+                    env={"ANTIGRAVITY_AGENTAPI_EXE": str(self.fake_exe), "ANTIGRAVITY_PROJECT_ID": "wrong-env"},
+                    config_dir=cfg, core=traodoi,
+                )
+                rec = wf.dispatch.manager._read(self.project)
+                item = rec["agents"]["antigravity"]
+                receipt = json.loads(Path(item["dispatch"]["result_file"]).read_text(encoding="utf-8"))
+                self.assertEqual("uncertain", item["status"])
+                self.assertIs(False, receipt.get("no_send"))
+                with self.assertRaises(ValueError):
+                    wf.dispatch.manager.retry(self.project, req["action_id"], "antigravity")
+
+    def test_happy_path_verified_launch_and_ready_rejects_spoofed_workspace(self):
+        cfg = self.root / "cfg-ok"
+        _make_project_config(cfg, self.project, "proj-ok")
+        wf, req = self._start_agy_launch()
+        cid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        app_data = self.root / "agy-data"
+
+        def runner(command, **kwargs):
+            subcmd = command[2]
+            if subcmd == "new-conversation":
+                return subprocess.CompletedProcess(
+                    command, 0,
+                    stdout=json.dumps({"response": {"newConversation": {"conversationId": cid}}}),
+                    stderr="",
+                )
+            if subcmd == "get-conversation-metadata":
+                return subprocess.CompletedProcess(
+                    command, 0,
+                    stdout=json.dumps(_native_metadata_payload(self.project, "proj-ok", session=cid)),
+                    stderr="",
+                )
+            raise AssertionError(f"Unexpected: {subcmd}")
+
+        stats = agy_mod.process_sidecar_once(
+            self.paths, runner=runner,
+            env={"ANTIGRAVITY_AGENTAPI_EXE": str(self.fake_exe)},
+            config_dir=cfg, core=traodoi,
+        )
+        self.assertEqual(1, stats["launches_started"])
+        rec = wf.dispatch.manager._read(self.project)
+        dispatch = rec["agents"]["antigravity"]["dispatch"]
+        self.assertEqual("created", dispatch["state"])
+        bootstrap = bridge_mod.read_mapping(dispatch["bootstrap_file"])["text"]
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.987654321Z")
+        _write_agy_transcript(app_data, cid, [
+            {"type": "USER_INPUT", "source": "USER_EXPLICIT", "step_index": 0, "created_at": now_iso,
+             "content": f"<USER_REQUEST>\n{bootstrap}\n</USER_REQUEST>"},
+            {"type": "PLANNER_RESPONSE", "source": "MODEL", "step_index": 1, "created_at": now_iso,
+             "content": "READY_OK"},
+        ])
+
+        # Verify READY without metadata fails closed.
+        with self.assertRaises(ValueError):
+            launch_native_mod.verify_antigravity_desktop_context(
+                str(self.project), cid, bootstrap_text=bootstrap,
+                created_at=dispatch["claimed_at"], deadline=rec["deadline"],
+                app_data_dir=app_data,
+            )
+        # Verify nested subagent metadata fails closed.
+        with self.assertRaises(ValueError):
+            launch_native_mod.verify_antigravity_desktop_context(
+                str(self.project), cid, bootstrap_text=bootstrap,
+                created_at=dispatch["claimed_at"], deadline=rec["deadline"],
+                app_data_dir=app_data,
+                metadata=_native_metadata_payload(self.project, "proj-ok", nesting_depth=1, session=cid),
+            )
+
+        # Write matching READY file and collect -> transitions cleanly to 'ready'.
+        ready_payload = {
+            "request_id": rec["request_id"],
+            "project": bridge_mod.canonical_project(self.project),
+            "work_id": rec["work_id"],
+            "binding_revision": rec["binding_revision"],
+            "agent": "antigravity",
+            "attempt_id": rec["agents"]["antigravity"]["attempt_id"],
+            "session_id": cid,
+            "bootstrap_received": True,
+        }
+        bridge_mod.write_mapping_atomic(dispatch["ready_file"], ready_payload)
+        collected = wf.dispatch.collect(self.project, rec["request_id"], antigravity_app_data=app_data)
+        self.assertEqual("ready", collected["agents"]["antigravity"]["status"])
+        self.assertTrue(collected["agents"]["antigravity"]["dispatch"]["native_proof"]["workspace_verified"])
+        self.assertEqual("proj-ok", collected["agents"]["antigravity"]["dispatch"]["native_proof"]["project_id"])
+
+
+class SidecarAndAuditQueueTests(unittest.TestCase):
+    """Verify C5: per-project liveness, single-claim live race, STOP/close/rebind, crash recovery, error logging."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.home = self.root / "home"
+        self.project_a = self.root / "repo-a"
+        self.project_b = self.root / "repo-b"
+        self.project_a.mkdir()
+        self.project_b.mkdir()
+        self.paths = _bind_traodoi_home(self, self.home)
+        self.fake_exe = self.root / "fake-agentapi.exe"
+        self.fake_exe.write_bytes(b"fixture")
+
+    def _setup_live_scanning_audit(self, tid: str = "audit-live"):
+        bridge_mod.touch_app(self.paths, self.project_a, "", pid=os.getpid())
+        bridge_mod.bind_session(self.paths, "claude", self.project_a, "c-prim")
+        bridge_mod.bind_session(self.paths, "antigravity", self.project_a, "a-prim")
+        traodoi.cmd_new(_new_thread_args(tid, self.project_a, participants=["claude", "antigravity"]))
+        bridge_mod.touch_app(self.paths, self.project_a, tid, pid=os.getpid())
+        owner = owner_mod.OwnerActions(traodoi)
+        req = owner.prepare(
+            self.project_a, tid, "discussion", body="Live audit wake",
+            audit_level=2, participants=("claude", "antigravity"),
+        )
+        owner.execute(req, confirmation=req["confirmation"])
+        events = traodoi._read_events(tid)
+        st = audit_mod.audit_state(events, "discussion")
+        pkg = {"request": st["request"], "spec": st["request"], "artifacts": {}}
+        dig = audit_mod.package_digest(pkg)
+        ctxs = {
+            "claude": {"session_id": "c-child-1", "bootstrap_sha256": "a" * 64, "native_transcript_sha256": "b" * 64},
+            "antigravity": {"session_id": "a-child-1", "bootstrap_sha256": "c" * 64, "native_transcript_sha256": "d" * 64},
+        }
+        traodoi._append(traodoi._thread_path(tid), {
+            "kind": "audit_round", "from": "app", "origin": st["origin"],
+            "audit_round": 1, "cycle": 1, "attempt_id": "att-live-1",
+            "package": pkg, "input_digest": dig, "contexts": ctxs,
+        })
+        st_live = audit_mod.audit_state(traodoi._read_events(tid), "discussion")
+        task = audit_mod.audit_task(st_live, "antigravity", "a-child-1")
+        scope = {"origin": st["origin"], "audit_round": 1, "cycle": 1, "input_digest": dig}
+        agy_mod.queue_antigravity_audit_wake(
+            self.paths, self.project_a, tid, "a-child-1", task["task_key"], "[TRAODOI_WAKE] audit-read",
+            scope=scope, attempt_id="att-live-1", primary_session="a-prim",
+        )
+        return tid, st["origin"], task
+
+    def test_per_project_sidecar_liveness_isolation(self):
+        agy_mod.touch_sidecar(self.paths, project=self.project_a, agentapi_ready=True)
+        self.assertTrue(agy_mod.sidecar_is_live(self.paths, project=self.project_a))
+        self.assertFalse(agy_mod.sidecar_is_live(self.paths, project=self.project_b))
+        self.assertFalse(agy_mod.sidecar_is_live(self.paths, project=None))
+
+    def test_two_sidecars_concurrent_claim_on_valid_live_audit_sends_strictly_once(self):
+        self._setup_live_scanning_audit()
+        sent = []
+        lock = threading.Lock()
+        barrier = threading.Barrier(2, timeout=5)
+        orig_read = agy_mod.read_mapping
+
+        def racing_read(path):
+            val = orig_read(path)
+            if Path(path).parent.name == "antigravity_audit_wakes" and val.get("state") == "pending":
+                barrier.wait()
+            return val
+
+        def runner(command, **kwargs):
+            with lock:
+                sent.append(command)
+            return subprocess.CompletedProcess(command, 0, stdout="ok", stderr="")
+
+        with patch.object(agy_mod, "read_mapping", side_effect=racing_read):
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                futs = [
+                    pool.submit(
+                        agy_mod.process_sidecar_once, self.paths,
+                        runner=runner, env={"ANTIGRAVITY_AGENTAPI_EXE": str(self.fake_exe)},
+                    )
+                    for _ in range(2)
+                ]
+                results = [f.result(timeout=10) for f in futs]
+        self.assertEqual(1, len(sent))
+        self.assertEqual(1, sum(r["audits_sent"] for r in results))
+
+    def test_audit_wake_cancelled_on_stop_close_rebind_and_never_replayed_after_sending_crash(self):
+        for cause in ("stop", "close", "rebind", "crash_sending"):
+            with self.subTest(cause=cause):
+                sub_home = self.root / f"q-{cause}"
+                self.paths = _bind_traodoi_home(self, sub_home)
+                tid, origin, task = self._setup_live_scanning_audit(f"t-{cause}")
+                wfile = agy_mod._audit_wake_file(self.paths, self.project_a, "a-child-1", task["task_key"])
+                if cause == "stop":
+                    traodoi._append(traodoi._thread_path(tid), {
+                        "kind": "audit_stop", "from": "user", "origin": origin,
+                    })
+                elif cause == "close":
+                    traodoi._append(traodoi._thread_path(tid), {
+                        "kind": "meta_update", "from": "user", "status": "closed",
+                    })
+                elif cause == "rebind":
+                    bridge_mod.bind_session(self.paths, "antigravity", self.project_a, "a-prim-new")
+                elif cause == "crash_sending":
+                    rec = bridge_mod.read_mapping(wfile)
+                    rec["state"] = "sending"
+                    bridge_mod.write_mapping_atomic(wfile, rec)
+
+                sent = []
+                def runner(command, **kwargs):
+                    sent.append(command)
+                    return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+                agy_mod.process_sidecar_once(
+                    self.paths, runner=runner,
+                    env={"ANTIGRAVITY_AGENTAPI_EXE": str(self.fake_exe)},
+                )
+                self.assertEqual(0, len(sent))
+                final = bridge_mod.read_mapping(wfile)
+                if cause == "crash_sending":
+                    self.assertEqual("sending", final["state"])
+                else:
+                    self.assertEqual("cancelled", final["state"])
+
+    def test_sidecar_logs_errors_and_never_swallows_run_sidecar_failure(self):
+        with patch.object(agy_mod, "process_sidecar_once", side_effect=RuntimeError("boom-sidecar")):
+            rc = agy_mod.run_sidecar(self.paths, once=True)
+        self.assertEqual(1, rc)
+        log = self.home / "antigravity_sidecars" / "errors.log"
+        self.assertTrue(log.is_file())
+        self.assertIn("boom-sidecar", log.read_text(encoding="utf-8"))
+
+
+class HookHardeningTests(unittest.TestCase):
+    """Verify C6 & C8: turn-ID/timestamp dedup, SYSTEM_MESSAGE wake immunity, no-app silence, Stop drop."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.home = self.root / "home"
+        self.project = self.root / "repo"
+        self.project.mkdir()
+        self.paths = _bind_traodoi_home(self, self.home)
+
+    def test_c6_stale_repeated_wake_stop_and_nonexistent_cwd(self):
+        traodoi.cmd_new(_new_thread_args("hk", self.project))
+        bridge_mod.touch_app(self.paths, self.project, "hk", pid=os.getpid())
+        bridge_mod.bind_session(self.paths, "antigravity", self.project, "s-new-manual")
+
+        # 1. Stale turn (2 min old) cannot hijack newer manual bind.
+        old_ts = (datetime.now(timezone.utc) - timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        t_old = self.root / "old.jsonl"
+        t_old.write_text(json.dumps({
+            "type": "USER_INPUT", "source": "USER_EXPLICIT",
+            "content": "Old prompt", "step_index": 1, "created_at": old_ts,
+        }) + "\n", encoding="utf-8")
+        before = bridge_mod._read_app(self.paths, self.project)
+        r_stale = agy_mod.handle_hook(self.paths, {
+            "hookEventName": "PreInvocation", "cwd": str(self.project),
+            "conversationId": "s-old", "transcriptPath": str(t_old), "lastUserInput": "Old prompt",
+        }, core=traodoi)
+        self.assertEqual({}, r_stale)
+        self.assertEqual("s-new-manual", bridge_mod._read_app(self.paths, self.project)["antigravity_session"])
+        self.assertEqual(before["binding_revision"], bridge_mod._read_app(self.paths, self.project)["binding_revision"])
+
+        # 2. Fresh human turn binds ONCE; repeated PreInvocation of SAME turn does NOT bump revision again.
+        time.sleep(0.02)
+        fresh_ts = (datetime.now(timezone.utc) + timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%S.500000Z")
+        t_fresh = self.root / "fresh.jsonl"
+        t_fresh.write_text(json.dumps({
+            "type": "USER_INPUT", "source": "USER_EXPLICIT",
+            "content": "<USER_REQUEST>\nTake over\n</USER_REQUEST>", "step_index": 2, "created_at": fresh_ts,
+        }) + "\n", encoding="utf-8")
+        payload = {
+            "hookEventName": "PreInvocation", "cwd": str(self.project),
+            "conversationId": "s-fresh", "transcriptPath": str(t_fresh), "lastUserInput": "Take over",
+        }
+        r1 = agy_mod.handle_hook(self.paths, payload, core=traodoi)
+        self.assertTrue(r1.get("injectSteps"))
+        rev1 = bridge_mod._read_app(self.paths, self.project)["binding_revision"]
+        self.assertEqual("s-fresh", bridge_mod._read_app(self.paths, self.project)["antigravity_session"])
+
+        r2 = agy_mod.handle_hook(self.paths, payload, core=traodoi)
+        self.assertEqual({}, r2)
+        self.assertEqual(rev1, bridge_mod._read_app(self.paths, self.project)["binding_revision"])
+
+        # 3. SYSTEM_MESSAGE wake appended AFTER earlier USER_EXPLICIT must classify as 'background'.
+        t_wake = self.root / "wake.jsonl"
+        t_wake.write_text(
+            json.dumps({"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "Human",
+                        "step_index": 0, "created_at": fresh_ts}) + "\n"
+            + json.dumps({"type": "SYSTEM_MESSAGE", "source": "SYSTEM", "content": "[TRAODOI_WAKE] wake",
+                          "step_index": 1, "created_at": fresh_ts}) + "\n",
+            encoding="utf-8",
+        )
+        origin, turn = prompt_mod.antigravity_prompt_origin({
+            "conversationId": "s-wake", "transcriptPath": str(t_wake),
+        })
+        self.assertEqual(("background", None), (origin, turn))
+
+        # 4. Stop event & nonexistent cwd return {} immediately without error.
+        self.assertEqual({}, agy_mod.handle_hook(self.paths, {
+            "hookEventName": "Stop", "cwd": str(self.project), "conversationId": "s-fresh",
+        }, core=traodoi))
+        self.assertEqual({}, agy_mod.handle_hook(self.paths, {
+            "hookEventName": "SessionStart", "cwd": str(self.root / "does-not-exist"), "conversationId": "s-x",
+        }, core=traodoi))
+
+    def test_c8_non_traodoi_project_hooks_are_silent_and_write_free(self):
+        unrelated = self.root / "unrelated-repo"
+        unrelated.mkdir()
+        fresh_home = self.root / "clean-home"
+        paths = bridge_mod.RuntimePaths(fresh_home)
+        for event in ("SessionStart", "PreInvocation", "Stop"):
+            t0 = time.perf_counter()
+            resp = agy_mod.handle_hook(paths, {
+                "hookEventName": event, "cwd": str(unrelated), "conversationId": "unrel-1",
+            })
+            elapsed = time.perf_counter() - t0
+            self.assertEqual({}, resp)
+            self.assertLess(elapsed, 0.5)
+        self.assertFalse(fresh_home.exists())
+
+
+class LegacyReaderOptionACompatTests(unittest.TestCase):
+    """Verify Option A schema compatibility with real pinned readers f215bc9 & 2d9ecda."""
+
+    @staticmethod
+    def _extract_legacy(sha: str, dest: Path) -> bool:
+        try:
+            archive = subprocess.check_output(
+                ["git", "-C", str(ROOT), "archive", "--format=zip", sha],
+                stderr=subprocess.DEVNULL,
+            )
+        except (OSError, subprocess.CalledProcessError):
+            return False
+        dest.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(io.BytesIO(archive)) as zf:
+            zf.extractall(dest)
+        return True
+
+    def test_mixed_2agent_and_3agent_home_keeps_legacy_readers_healthy_without_downgrade(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        home = root / "home"
+        proj2 = root / "proj-2agent"
+        proj3 = root / "proj-3agent"
+        proj2.mkdir()
+        proj3.mkdir()
+        paths = _bind_traodoi_home(self, home)
+
+        # Project 1: pure 2-agent (Claude+Codex) with Discussion N + CHỐT N + launch.
+        bridge_mod.touch_app(paths, proj2, "", pid=os.getpid())
+        bridge_mod.bind_session(paths, "claude", proj2, "c2")
+        bridge_mod.bind_session(paths, "codex", proj2, "x2")
+        traodoi.cmd_new(_new_thread_args("w2", proj2, participants=["claude", "codex"]))
+        bridge_mod.touch_app(paths, proj2, "w2", pid=os.getpid())
+        owner = owner_mod.OwnerActions(traodoi)
+        r2d = owner.prepare(proj2, "w2", "discussion", body="2-agent N", audit_level=2, participants=("claude", "codex"))
+        owner.execute(r2d, confirmation=r2d["confirmation"])
+        r2c = owner.prepare(proj2, "w2", "decision", body="2-agent CHOT", plan=owner_mod.PLANS[0], assignee="Codex",
+                            audit_level=2, participants=("claude", "codex"))
+        owner.execute(r2c, confirmation=r2c["confirmation"])
+
+        # Project 2: 3-agent (All 3) with Antigravity binding + Discussion N + CHỐT N + launches_v2.
+        bridge_mod.touch_app(paths, proj3, "", pid=os.getpid())
+        for a in agents_mod.AI_AGENTS:
+            bridge_mod.bind_session(paths, a, proj3, f"{a}3")
+        traodoi.cmd_new(_new_thread_args("w3", proj3, participants=list(agents_mod.AI_AGENTS)))
+        bridge_mod.touch_app(paths, proj3, "w3", pid=os.getpid())
+        r3d = owner.prepare(proj3, "w3", "discussion", body="3-agent N", audit_level=2, participants=agents_mod.AI_AGENTS)
+        owner.execute(r3d, confirmation=r3d["confirmation"])
+        r3c = owner.prepare(proj3, "w3", "decision", body="3-agent CHOT", plan=owner_mod.PLANS[0], assignee="Codex",
+                            audit_level=2, participants=agents_mod.AI_AGENTS)
+        owner.execute(r3c, confirmation=r3c["confirmation"])
+        agy_mod.touch_sidecar(paths, project=proj3, agentapi_ready=True)
+        r3l = owner.prepare(proj3, None, "new", body="3-agent launch", launch_mode="antigravity")
+        launch_disp_mod.DesktopLaunchWorkflow(traodoi).start(r3l, confirmation=r3l["confirmation"])
+
+        # Also test ordinary 3-agent CHỐT (level 1) on a separate project proj3s.
+        proj3s = root / "proj-3agent-simple"
+        proj3s.mkdir()
+        bridge_mod.touch_app(paths, proj3s, "", pid=os.getpid())
+        for a in agents_mod.AI_AGENTS:
+            bridge_mod.bind_session(paths, a, proj3s, f"{a}3s")
+        traodoi.cmd_new(_new_thread_args("w3s", proj3s, participants=list(agents_mod.AI_AGENTS)))
+        bridge_mod.touch_app(paths, proj3s, "w3s", pid=os.getpid())
+        r3s = owner.prepare(proj3s, "w3s", "decision", body="3-agent CHOT L1", plan=owner_mod.PLANS[0],
+                            assignee="Codex", audit_level=1, participants=agents_mod.AI_AGENTS)
+        owner.execute(r3s, confirmation=r3s["confirmation"])
+
+        # Inspect raw on-disk schemas: NO antigravity keys leaked into bindings.json or apps/*.json!
+        raw_bindings = json.loads(paths.bindings_file.read_text(encoding="utf-8"))
+        for sessions in raw_bindings["projects"].values():
+            self.assertEqual({"claude_session", "codex_session"}, set(sessions))
+        for proj in (proj2, proj3, proj3s):
+            raw_app = json.loads(paths.app_file(proj).read_text(encoding="utf-8"))
+            self.assertNotIn("antigravity_session", raw_app)
+            self.assertNotIn("antigravity_binding_revision", raw_app)
+
+        # Run real legacy readers in clean isolated subprocesses (-I -B).
+        probe_script = root / "legacy_probe.py"
+        probe_script.write_text(
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "import traodoi_bridge as b, traodoi_audit as a, traodoi_review as r, traodoi_launch as l\n"
+            "home, p2, p3 = Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4])\n"
+            "paths = b.RuntimePaths(home)\n"
+            "ev2 = [json.loads(x) for x in (home/'threads'/'w2.jsonl').read_text(encoding='utf-8').splitlines() if x.strip()]\n"
+            "ev3 = [json.loads(x) for x in (home/'threads'/'w3.jsonl').read_text(encoding='utf-8').splitlines() if x.strip()]\n"
+            "ev3s = [json.loads(x) for x in (home/'threads'/'w3s.jsonl').read_text(encoding='utf-8').splitlines() if x.strip()]\n"
+            "it3 = r.iterative_state(ev3)\n"
+            "it3s = r.iterative_state(ev3s)\n"
+            "out = {\n"
+            "  'bindings_ok': isinstance(b._read_bindings(paths), dict),\n"
+            "  'app2_ok': b._read_app(paths, p2).get('claude_session') == 'c2',\n"
+            "  'app3_ok': b._read_app(paths, p3).get('claude_session') == 'claude3',\n"
+            "  'launch3_legacy_empty': not l.LaunchManager(paths)._read(p3),\n"
+            "  'w2_disc': a.audit_state(ev2, 'discussion') is not None,\n"
+            "  'w2_rev': a.audit_state(ev2, 'review') is not None,\n"
+            "  'w2_iter': r.iterative_state(ev2) is not None,\n"
+            "  'w3_disc_refused': a.audit_state(ev3, 'discussion') is None,\n"
+            "  'w3_rev_refused': a.audit_state(ev3, 'review') is None,\n"
+            "  'w3_iter_refused_locally': (it3 is None or (it3.get('phase') == 'needs_user' and not it3.get('assignees') and not it3.get('reviewers') and bool(it3.get('audit_error')))),\n"
+            "  'w3_level1_iter_none': it3s is None,\n"
+            "}\n"
+            "print(json.dumps(out))\n",
+            encoding="utf-8",
+        )
+        extracted_any = False
+        for label, sha in LEGACY_SHAS:
+            dest = root / f"legacy-{label}"
+            if not self._extract_legacy(sha, dest):
+                continue
+            extracted_any = True
+            proc = subprocess.run(
+                [sys.executable, "-X", "utf8", "-I", "-B", str(probe_script),
+                 str(dest), str(home), str(proj2), str(proj3)],
+                capture_output=True, text=True, encoding="utf-8", timeout=20,
+            )
+            self.assertEqual(0, proc.returncode, f"{label} failed: {proc.stderr}")
+            data = json.loads(proc.stdout)
+            for key, ok in data.items():
+                self.assertTrue(ok, f"Legacy reader {label} failed check {key}: {data}")
+        if not extracted_any:
+            self.skipTest("Git archive of pinned legacy commits not available in standalone copy")
+
+
+class AntigravityPluginInstallRollbackTests(unittest.TestCase):
+    """Verify scoped plugin install (project-first, no Stop hook) and surgical rollback."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.project = self.root / "project-test"
+        self.project.mkdir()
+        self.home = self.root / "traodoi-home"
+        self.config_dir = self.root / "gemini-config"
+        self.config_dir.mkdir()
+        self.backup_dir = self.root / "backups"
+        self.cmd = installer.command_spec(Path(sys.executable), self.home, ROOT / "traodoi.py")
+
+    def test_project_scope_install_and_rollback_leaves_global_config_untouched(self):
+        global_cfg = self.config_dir / "config.json"
+        original_global = json.dumps({"userSettings": {"theme": "dark"}}, indent=2) + "\n"
+        global_cfg.write_text(original_global, encoding="utf-8")
+
+        manifest = installer.install_antigravity_plugin(
+            self.cmd, scope="project", project=self.project, backup_dir=self.backup_dir,
+        )
+        pdir = self.project / ".agents" / "plugins" / "traodoi"
+        self.assertTrue((pdir / "plugin.json").is_file())
+        self.assertTrue((pdir / "hooks.json").is_file())
+        self.assertTrue((pdir / "sidecars" / "traodoi-bridge" / "sidecar.json").is_file())
+        self.assertTrue((pdir / "rules" / "AGENTS.md").is_file())
+
+        hooks = json.loads((pdir / "hooks.json").read_text(encoding="utf-8"))["traodoi"]
+        self.assertEqual({"SessionStart", "PreInvocation"}, set(hooks))
+        self.assertNotIn("Stop", hooks)
+
+        sidecar = json.loads((pdir / "sidecars" / "traodoi-bridge" / "sidecar.json").read_text(encoding="utf-8"))
+        self.assertIn("--project", sidecar["args"])
+        self.assertEqual(original_global, global_cfg.read_text(encoding="utf-8"))
+
+        # Rollback removes only the project plugin.
+        installer.rollback_antigravity_plugin(manifest["backup_manifest"])
+        self.assertFalse(pdir.exists())
+        self.assertEqual(original_global, global_cfg.read_text(encoding="utf-8"))
+
+    def test_global_scope_surgical_rollback_preserves_unrelated_and_post_backup_changes(self):
+        cfg_file = self.config_dir / "config.json"
+        cfg_file.write_text(
+            json.dumps({
+                "plugins": {"swarm": {"enabled": True}},
+                "sidecars": {"swarm/swarm_board": {"projectId": "p-swarm"}},
+                "userSettings": {"model": "pro"},
+            }, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        manifest = installer.install_antigravity_plugin(
+            self.cmd, scope="global", config_dir=self.config_dir,
+            backup_dir=self.backup_dir, enable_sidecar=True,
+        )
+        after_install = json.loads(cfg_file.read_text(encoding="utf-8"))
+        self.assertEqual({"enabled": True}, after_install["plugins"]["traodoi"])
+        self.assertEqual({"enabled": True}, after_install["sidecars"]["traodoi/traodoi-bridge"])
+        self.assertEqual({"enabled": True}, after_install["plugins"]["swarm"])
+
+        # Simulate POST-BACKUP changes to config.json AND TraoDoi home data!
+        after_install["plugins"]["other-new-plugin"] = {"enabled": True}
+        after_install["userSettings"]["newOption"] = "keep-me"
+        after_install["sidecars"]["other/worker"] = {"projectId": "p-other"}
+        cfg_file.write_text(json.dumps(after_install, indent=2) + "\n", encoding="utf-8")
+        post_msg = self.home / "threads" / "post-backup-msg.jsonl"
+        post_msg.parent.mkdir(parents=True, exist_ok=True)
+        post_msg.write_text('{"kind":"message","text":"after backup"}\n', encoding="utf-8")
+
+        # Surgical rollback restores ONLY TraoDoi keys and plugin dir.
+        installer.rollback_antigravity_plugin(manifest["backup_manifest"])
+        self.assertFalse((self.config_dir / "plugins" / "traodoi").exists())
+        after_rb = json.loads(cfg_file.read_text(encoding="utf-8"))
+        self.assertNotIn("traodoi", after_rb["plugins"])
+        self.assertNotIn("traodoi/traodoi-bridge", after_rb["sidecars"])
+        self.assertEqual({"enabled": True}, after_rb["plugins"]["swarm"])
+        self.assertEqual({"enabled": True}, after_rb["plugins"]["other-new-plugin"])
+        self.assertEqual("keep-me", after_rb["userSettings"]["newOption"])
+        self.assertEqual({"projectId": "p-other"}, after_rb["sidecars"]["other/worker"])
+        self.assertTrue(post_msg.is_file())
+
+
+if __name__ == "__main__":
+    unittest.main()

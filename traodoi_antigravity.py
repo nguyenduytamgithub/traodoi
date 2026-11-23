@@ -1194,7 +1194,7 @@ def _record_handled_turn(paths: RuntimePaths, project, session: str, turn_id: st
         )
 
 
-def handle_hook(paths: RuntimePaths, payload: dict, *, core=None) -> dict:
+def handle_hook(paths: RuntimePaths, payload: dict, *, core=None, command_prefix=None) -> dict:
     """Process one Antigravity hooks.json event (SessionStart / PreInvocation).
 
     Silent and write-free whenever the workspace has no live TraoDoi app.
@@ -1230,7 +1230,7 @@ def handle_hook(paths: RuntimePaths, payload: dict, *, core=None) -> dict:
             import traodoi as core_mod
             core = core_mod
         join_cmd = core._shell_command([
-            *core._reply_command_prefix(SimpleNamespace()),
+            *core._reply_command_prefix(SimpleNamespace(command_prefix=command_prefix)),
             '--home', str(paths.home), 'join', '--as', 'antigravity',
             '--project', canonical_project(project), '--session', session,
         ])
@@ -1297,7 +1297,7 @@ def handle_hook(paths: RuntimePaths, payload: dict, *, core=None) -> dict:
 
     if changed:
         join_cmd = core._shell_command([
-            *core._reply_command_prefix(SimpleNamespace()),
+            *core._reply_command_prefix(SimpleNamespace(command_prefix=command_prefix)),
             '--home', str(paths.home), 'join', '--as', 'antigravity',
             '--project', canonical_project(project), '--session', session,
         ])

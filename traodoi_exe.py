@@ -315,6 +315,8 @@ def _run_traodoi(argv):
             argv, output_writer=_stderr_delivery,
             command_prefix=command_prefix,
         )
+    if command_name in ("agy-hook", "agy-listen"):
+        return traodoi.main(argv, command_prefix=command_prefix)
     if command_name != "hook":
         return traodoi.main(argv)
 

@@ -13,7 +13,7 @@ import re
 import sys
 from xml.sax.saxutils import unescape
 
-from traodoi_bridge import canonical_project
+from traodoi_bridge import InvalidStateError, canonical_project
 
 
 _SESSION = re.compile(r'[A-Za-z0-9_-]{1,128}')

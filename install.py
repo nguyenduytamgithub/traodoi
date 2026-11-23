@@ -476,6 +476,279 @@ def merge_codex(raw, python_exe, script, home, *, remove=False):
     )
 
 
+_ANTIGRAVITY_PLUGIN_NAME = "traodoi"
+_ANTIGRAVITY_SIDECAR_KEY = "traodoi/traodoi-bridge"
+_ANTIGRAVITY_BACKUP_MANIFEST = "antigravity-plugin-backup.json"
+
+
+def antigravity_plugin_files(command, *, project=None, command_note=WINDOWS_COMMAND_NOTE):
+    """Build files for the TraoDoi Antigravity plugin (project-scoped or global).
+
+    hooks.json registers ONLY SessionStart and PreInvocation (Stop is intentionally
+    omitted because Antigravity hooks are synchronous and Stop has no bridge role).
+    """
+    hook_cmd = _command_base(command) + " agy-hook"
+    join_base = _command_base(command) + ' join --as antigravity --project "<project>" --session "<conversation_id>"'
+    plugin_json = {
+        "name": _ANTIGRAVITY_PLUGIN_NAME,
+        "displayName": f"{DISPLAY_NAME} (TraoDoi)",
+        "description": "Kênh trao đổi cục bộ 3 bên (Claude, Codex, Antigravity) với tự đánh thức qua Sidecar và Hooks.",
+        "version": VERSION,
+    }
+    hooks_json = {
+        _ANTIGRAVITY_PLUGIN_NAME: {
+            "SessionStart": [{"type": "command", "command": hook_cmd, "timeout": 15}],
+            "PreInvocation": [{"type": "command", "command": hook_cmd, "timeout": 15}],
+        }
+    }
+    sidecar_args = [*command.prefix_args, "--home", str(command.home), "agy-sidecar"]
+    if project is not None:
+        from traodoi_bridge import canonical_project
+        sidecar_args.extend(["--project", canonical_project(project)])
+    sidecar_json = {
+        "command": str(command.executable),
+        "args": sidecar_args,
+        "restart_policy": "always",
+        "display_name": "TraoDoi Bridge",
+        "description": "Tự đánh thức phiên Antigravity và mở phiên mới cho TraoDoi qua agentapi.",
+    }
+    rules_md = (
+        "# TraoDoi (ClaudeGPT) — Quy tắc giao thức cho Antigravity\n\n"
+        "Khi người dùng hoặc thông báo `[TRAODOI_WAKE]` yêu cầu trao đổi trong TraoDoi:\n"
+        f"- Lệnh join chuẩn: `{join_base}` (khi nhận `[TRAODOI_WAKE]`, đọc tệp hướng dẫn UTF-8 "
+        "nêu trong thông báo trước, rồi chạy đúng lệnh `join` một lần, KHÔNG thêm `--bind`/`--auto-bind`).\n"
+        f"- {command_note}\n"
+        "- Luôn trả lời hữu hình trong TraoDoi bằng `TRAODOI_REPLY_FILE` và đúng `TRAODOI_POST_COMMAND` sinh sẵn "
+        "khi `USER_REPLY_DUE=YES`; chỉ dùng `TRAODOI_ACK_COMMAND` khi `USER_REPLY_DUE=NO` và không cần trả lời peer.\n"
+        "- Chế độ `THẢO LUẬN` là chỉ đọc (`read_only`), không giới hạn lượt đến khi chủ dừng/CHỐT/đóng việc.\n"
+        "- Chỉ `TRAODOI_DECISION` / `TRAODOI_REWORK` ở cột 0 sinh trực tiếp từ lượt đọc mới cấp quyền thực thi; "
+        "review dùng đúng `TRAODOI_REVIEW*_COMMAND` và JSON `evidence_v1`.\n"
+        "- Không tự gửi lại khi lỗi hoặc chưa rõ kết quả; không sửa mốc `--reply-through` hay `--cycle`.\n"
+    )
+    return {
+        "plugin.json": (json.dumps(plugin_json, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
+        "hooks.json": (json.dumps(hooks_json, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
+        "sidecars/traodoi-bridge/sidecar.json": (json.dumps(sidecar_json, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
+        "rules/AGENTS.md": rules_md.encode("utf-8"),
+    }
+
+
+def merge_antigravity_config(raw, *, remove=False, enable_sidecar=False, restore=None):
+    """Modify ONLY TraoDoi keys in ~/.gemini/config/config.json, preserving all other keys.
+
+    When ``restore`` is provided, it must be a dict captured at backup time with
+    ``plugins_existed``, ``previous_plugin``, ``sidecar_touched``, ``sidecars_existed``,
+    and ``previous_sidecar`` so rollback restores only TraoDoi keys without clobbering
+    post-backup changes to other keys, plugins, permissions, or projects.
+    """
+    data = _json_object(raw, "Antigravity config.json")
+    if restore is not None:
+        plugins = data.get("plugins")
+        if plugins is not None and not isinstance(plugins, dict):
+            _fail("Cấu hình plugins trong Antigravity config.json không phải object JSON",
+                  "kiểm tra lại ~/.gemini/config/config.json")
+        if isinstance(plugins, dict):
+            prev_plugin = restore.get("previous_plugin")
+            if prev_plugin and prev_plugin.get("present"):
+                plugins[_ANTIGRAVITY_PLUGIN_NAME] = prev_plugin["value"]
+            else:
+                plugins.pop(_ANTIGRAVITY_PLUGIN_NAME, None)
+                if not plugins and not restore.get("plugins_existed"):
+                    data.pop("plugins", None)
+        if restore.get("sidecar_touched"):
+            sidecars = data.get("sidecars")
+            if sidecars is not None and not isinstance(sidecars, dict):
+                _fail("Cấu hình sidecars trong Antigravity config.json không phải object JSON",
+                      "kiểm tra lại ~/.gemini/config/config.json")
+            if isinstance(sidecars, dict):
+                prev_sidecar = restore.get("previous_sidecar")
+                if prev_sidecar and prev_sidecar.get("present"):
+                    sidecars[_ANTIGRAVITY_SIDECAR_KEY] = prev_sidecar["value"]
+                else:
+                    sidecars.pop(_ANTIGRAVITY_SIDECAR_KEY, None)
+                    if not sidecars and not restore.get("sidecars_existed"):
+                        data.pop("sidecars", None)
+        return (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+
+    plugins = data.get("plugins")
+    if plugins is None and not remove:
+        plugins = {}
+        data["plugins"] = plugins
+    if plugins is not None and not isinstance(plugins, dict):
+        _fail("Cấu hình plugins trong Antigravity config.json không phải object JSON",
+              "kiểm tra lại ~/.gemini/config/config.json")
+    if remove:
+        if isinstance(plugins, dict):
+            plugins.pop(_ANTIGRAVITY_PLUGIN_NAME, None)
+        sidecars = data.get("sidecars")
+        if sidecars is not None and not isinstance(sidecars, dict):
+            _fail("Cấu hình sidecars trong Antigravity config.json không phải object JSON",
+                  "kiểm tra lại ~/.gemini/config/config.json")
+        if isinstance(sidecars, dict):
+            sidecars.pop(_ANTIGRAVITY_SIDECAR_KEY, None)
+    else:
+        entry = plugins.get(_ANTIGRAVITY_PLUGIN_NAME)
+        plugins[_ANTIGRAVITY_PLUGIN_NAME] = {**(entry if isinstance(entry, dict) else {}), "enabled": True}
+        if enable_sidecar:
+            sidecars = data.get("sidecars")
+            if sidecars is None:
+                sidecars = {}
+                data["sidecars"] = sidecars
+            if not isinstance(sidecars, dict):
+                _fail("Cấu hình sidecars trong Antigravity config.json không phải object JSON",
+                      "kiểm tra lại ~/.gemini/config/config.json")
+            sc = sidecars.get(_ANTIGRAVITY_SIDECAR_KEY)
+            sidecars[_ANTIGRAVITY_SIDECAR_KEY] = {**(sc if isinstance(sc, dict) else {}), "enabled": True}
+    return (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+
+
+def _snapshot_tree(src, dst):
+    if dst.exists():
+        shutil.rmtree(dst)
+    shutil.copytree(src, dst)
+
+
+def install_antigravity_plugin(command, *, scope="project", project=None, config_dir=None,
+                               backup_dir=None, enable_sidecar=False,
+                               command_note=WINDOWS_COMMAND_NOTE):
+    """Install the TraoDoi Antigravity plugin with scoped backup for surgical rollback.
+
+    Prefers ``scope="project"`` (``<project>/.agents/plugins/traodoi/``), which needs
+    no edits to global ``~/.gemini/config/config.json``. ``scope="global"`` edits only
+    TraoDoi keys in ``config.json`` and saves a scoped rollback manifest so rollback
+    never overwrites post-backup changes or unrelated settings/projects.
+    """
+    if scope not in ("project", "global"):
+        _fail(f"Phạm vi plugin Antigravity không hợp lệ: {scope}", "chọn 'project' hoặc 'global'")
+    if scope == "project":
+        if not project or not Path(project).is_dir():
+            _fail("Cần thư mục project hợp lệ cho phạm vi plugin project",
+                  "truyền --project trỏ tới thư mục dự án TEST")
+        plugin_dir = Path(project).resolve() / ".agents" / "plugins" / _ANTIGRAVITY_PLUGIN_NAME
+        config_file = None
+        config_touched = False
+    else:
+        cfg_root = Path(config_dir or (Path.home() / ".gemini" / "config")).resolve()
+        if not cfg_root.is_dir():
+            _fail(f"Không tìm thấy thư mục cấu hình Antigravity: {cfg_root}",
+                  "mở Antigravity ít nhất một lần hoặc dùng phạm vi project")
+        plugin_dir = cfg_root / "plugins" / _ANTIGRAVITY_PLUGIN_NAME
+        config_file = cfg_root / "config.json"
+        config_touched = True
+
+    plugin_existed = plugin_dir.exists()
+    prev_plugin_backup = None
+    manifest_path = None
+    config_restore = None
+    before_config = _current_bytes(config_file) if config_file is not None else None
+
+    if config_touched:
+        existing_cfg = _json_object(before_config, "Antigravity config.json")
+        plugins_map = existing_cfg.get("plugins")
+        if plugins_map is not None and not isinstance(plugins_map, dict):
+            _fail("Cấu hình plugins trong Antigravity config.json không phải object JSON",
+                  "kiểm tra lại ~/.gemini/config/config.json")
+        sidecars_map = existing_cfg.get("sidecars")
+        if sidecars_map is not None and not isinstance(sidecars_map, dict):
+            _fail("Cấu hình sidecars trong Antigravity config.json không phải object JSON",
+                  "kiểm tra lại ~/.gemini/config/config.json")
+        config_restore = {
+            "config_existed": before_config is not None,
+            "plugins_existed": "plugins" in existing_cfg,
+            "previous_plugin": (
+                {"present": True, "value": plugins_map[_ANTIGRAVITY_PLUGIN_NAME]}
+                if isinstance(plugins_map, dict) and _ANTIGRAVITY_PLUGIN_NAME in plugins_map
+                else {"present": False}
+            ),
+            "sidecar_touched": bool(enable_sidecar),
+            "sidecars_existed": "sidecars" in existing_cfg,
+            "previous_sidecar": (
+                {"present": True, "value": sidecars_map[_ANTIGRAVITY_SIDECAR_KEY]}
+                if isinstance(sidecars_map, dict) and _ANTIGRAVITY_SIDECAR_KEY in sidecars_map
+                else {"present": False}
+            ),
+        }
+
+    if backup_dir is not None:
+        bdir = Path(backup_dir).resolve()
+        bdir.mkdir(parents=True, exist_ok=True)
+        if plugin_existed:
+            prev_plugin_backup = bdir / "previous-traodoi-plugin"
+            _snapshot_tree(plugin_dir, prev_plugin_backup)
+        if before_config is not None:
+            (bdir / "gemini-config.snapshot.json").write_bytes(before_config)
+
+    manifest = {
+        "schema": 1,
+        "scope": scope,
+        "plugin_dir": str(plugin_dir),
+        "plugin_existed": plugin_existed,
+        "previous_plugin_backup": str(prev_plugin_backup) if prev_plugin_backup else None,
+        "config_file": str(config_file) if config_file else None,
+        "config_touched": config_touched,
+        "config_restore": config_restore,
+    }
+    if backup_dir is not None:
+        manifest_path = Path(backup_dir).resolve() / _ANTIGRAVITY_BACKUP_MANIFEST
+        _atomic_write(manifest_path, (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+        manifest["backup_manifest"] = str(manifest_path)
+
+    files = antigravity_plugin_files(command, project=project if scope == "project" else None,
+                                     command_note=command_note)
+    after_config = (
+        merge_antigravity_config(before_config, remove=False, enable_sidecar=enable_sidecar)
+        if config_touched else None
+    )
+    if plugin_dir.exists():
+        shutil.rmtree(plugin_dir)
+    for rel, content in files.items():
+        _atomic_write(plugin_dir / rel, content)
+    if config_touched and config_file is not None and after_config is not None:
+        _write_if_unchanged(config_file, before_config, after_config)
+    return manifest
+
+
+def rollback_antigravity_plugin(backup):
+    """Surgically roll back ONLY the TraoDoi Antigravity plugin and TraoDoi config keys.
+
+    Re-reads the current ``config.json`` on disk so unrelated keys and any changes
+    made after the backup timestamp are preserved intact.
+    """
+    if isinstance(backup, (str, os.PathLike)):
+        path = Path(backup)
+        if path.is_dir():
+            path = path / _ANTIGRAVITY_BACKUP_MANIFEST
+        manifest = _json_object(_current_bytes(path), "Antigravity plugin backup manifest")
+    elif isinstance(backup, dict):
+        manifest = backup
+    else:
+        _fail("Thiếu manifest backup plugin Antigravity hợp lệ", "truyền đường dẫn antigravity-plugin-backup.json")
+    if manifest.get("schema") != 1 or manifest.get("scope") not in ("project", "global"):
+        _fail("Manifest backup plugin Antigravity sai schema", "kiểm tra lại tệp backup")
+    plugin_dir = Path(manifest["plugin_dir"])
+    if plugin_dir.name != _ANTIGRAVITY_PLUGIN_NAME or plugin_dir.parent.name != "plugins":
+        _fail(f"Đường dẫn plugin trong backup không an toàn: {plugin_dir}", "không tự xóa thư mục ngoài plugins/traodoi")
+
+    if plugin_dir.exists():
+        shutil.rmtree(plugin_dir)
+    if manifest.get("plugin_existed") and manifest.get("previous_plugin_backup"):
+        prev = Path(manifest["previous_plugin_backup"])
+        if prev.is_dir():
+            _snapshot_tree(prev, plugin_dir)
+
+    if manifest.get("config_touched") and manifest.get("config_file"):
+        config_file = Path(manifest["config_file"])
+        current = _current_bytes(config_file)
+        if current is not None:
+            restore = manifest.get("config_restore") or {}
+            restored = merge_antigravity_config(current, restore=restore)
+            if not restore.get("config_existed") and _json_object(restored, "Antigravity config.json") == {}:
+                config_file.unlink(missing_ok=True)
+            else:
+                _write_if_unchanged(config_file, current, restored)
+    return {"rolled_back": True, "scope": manifest["scope"], "plugin_dir": str(plugin_dir)}
+
+
 def _tk_ok():
     try:
         import tkinter  # noqa: F401
