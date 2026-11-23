@@ -4,6 +4,7 @@ import json
 import hashlib
 import os
 from pathlib import Path, PureWindowsPath
+import re
 import shutil
 import subprocess
 import sys
@@ -480,6 +481,8 @@ _ANTIGRAVITY_PLUGIN_NAME = "traodoi"
 _ANTIGRAVITY_SIDECAR_KEY = "traodoi/traodoi-bridge"
 _ANTIGRAVITY_STANDALONE_SIDECAR_ID = "traodoi-bridge"
 _OWNED_ANTIGRAVITY_SIDECAR_KEYS = (_ANTIGRAVITY_SIDECAR_KEY, _ANTIGRAVITY_STANDALONE_SIDECAR_ID)
+_OWNED_STANDALONE_SIDECAR_RE = re.compile(r"^traodoi-bridge(?:-[0-9a-f]{12})?$")
+_OWNED_SIDECAR_KEY_RE = re.compile(r"^(?:traodoi/traodoi-bridge|traodoi-bridge(?:-[0-9a-f]{12})?)$")
 _ANTIGRAVITY_BACKUP_MANIFEST = "antigravity-plugin-backup.json"
 
 
@@ -488,6 +491,21 @@ def _norm_path(value):
         return os.path.normcase(str(Path(value).resolve()))
     except OSError:
         return os.path.normcase(os.path.abspath(str(value)))
+
+
+def is_owned_standalone_sidecar_id(value):
+    return isinstance(value, str) and bool(_OWNED_STANDALONE_SIDECAR_RE.match(value))
+
+
+def is_owned_antigravity_sidecar_key(value):
+    return isinstance(value, str) and bool(_OWNED_SIDECAR_KEY_RE.match(value))
+
+
+def standalone_sidecar_id(home, project):
+    """Return deterministic lowercase standalone Sidecar ID scoped to ``(home, project)``."""
+    from traodoi_bridge import _project
+    payload = f"{_norm_path(home)}\n{str(_project(project))}".encode("utf-8")
+    return f"{_ANTIGRAVITY_STANDALONE_SIDECAR_ID}-{hashlib.sha256(payload).hexdigest()[:12]}"
 
 
 def inspect_antigravity_sidecar_dir(sidecar_dir):
@@ -597,14 +615,19 @@ def inspect_antigravity_plugin_dir(plugin_dir):
 def antigravity_sidecar_spec(command, *, project=None):
     """Build the ``sidecar.json`` payload for the TraoDoi Antigravity Sidecar."""
     sidecar_args = [*command.prefix_args, "--home", str(command.home), "agy-sidecar"]
+    display_name = "TraoDoi Bridge"
     if project is not None:
         from traodoi_bridge import canonical_project
-        sidecar_args.extend(["--project", canonical_project(project)])
+        canon = canonical_project(project)
+        sidecar_args.extend(["--project", canon])
+        label = Path(project).resolve().name or Path(canon).name
+        if label:
+            display_name = f"TraoDoi Bridge ({label})"
     return {
         "command": str(command.executable),
         "args": sidecar_args,
         "restart_policy": "always",
-        "display_name": "TraoDoi Bridge",
+        "display_name": display_name,
         "description": "Tự đánh thức phiên Antigravity và mở phiên mới cho TraoDoi qua agentapi.",
     }
 
@@ -665,14 +688,15 @@ def merge_antigravity_config(raw, *, remove=False, enable_sidecar=False, restore
 
     Supports both global-plugin registration (``touch_plugin=True``, ``sidecar_key="traodoi/traodoi-bridge"``)
     and standalone global Sidecar registration paired with a project-scoped plugin
-    (``touch_plugin=False``, ``sidecar_key="traodoi-bridge"``), without writing global
-    plugin entries, global rules, ``schemaVersion``, or permission changes.
+    (``touch_plugin=False``, deterministic ``sidecar_key="traodoi-bridge-<12-hex>"`` or legacy
+    ``"traodoi-bridge"``), without writing global plugin entries, global rules, ``schemaVersion``,
+    or permission changes.
 
     When ``restore`` is provided, re-reads current disk bytes and restores ONLY the
     owned TraoDoi keys captured at backup time so post-backup changes to foreign keys,
     permissions, or other plugins/sidecars are preserved intact.
     """
-    if sidecar_key not in _OWNED_ANTIGRAVITY_SIDECAR_KEYS:
+    if not is_owned_antigravity_sidecar_key(sidecar_key):
         _fail(f"Khóa sidecar TraoDoi không hợp lệ: {sidecar_key}",
               "chỉ được thao tác trên khóa sidecar thuộc TraoDoi")
     data = _json_object(raw, "Antigravity config.json")
@@ -693,7 +717,7 @@ def merge_antigravity_config(raw, *, remove=False, enable_sidecar=False, restore
                         data.pop("plugins", None)
         if restore.get("sidecar_touched"):
             restore_key = restore.get("sidecar_key") or _ANTIGRAVITY_SIDECAR_KEY
-            if restore_key not in _OWNED_ANTIGRAVITY_SIDECAR_KEYS:
+            if not is_owned_antigravity_sidecar_key(restore_key):
                 _fail(f"Khóa sidecar trong backup không thuộc TraoDoi: {restore_key}",
                       "giữ nguyên config.json và kiểm tra tệp backup")
             sidecars = data.get("sidecars")
@@ -769,9 +793,12 @@ def install_antigravity_plugin(command, *, scope="project", project=None, config
       with zero global config edits.
     - ``scope="project", enable_sidecar=True``: keeps hooks/rules strictly project-scoped under
       ``<project>/.agents/plugins/traodoi/`` (no global plugin or global always-on rules) and registers
-      a standalone global Sidecar at ``<config_dir>/sidecars/traodoi-bridge/sidecar.json`` plus only
-      the owned ``sidecars["traodoi-bridge"]`` key in ``config.json`` (matching Antigravity's
-      documented global Sidecar discovery root).
+      a deterministic per-(home, project) standalone global Sidecar at
+      ``<config_dir>/sidecars/traodoi-bridge-<12-hex>/sidecar.json`` plus only its owned
+      ``sidecars[<id>]`` key in ``config.json`` (matching Antigravity's documented global Sidecar
+      discovery root). If a legacy singleton ``sidecars/traodoi-bridge`` already exists and is owned
+      by TraoDoi for the exact same ``(home, project)``, reuses it in-place to preserve platform-migrated
+      identity during transition without spawning a duplicate Sidecar or touching foreign/other-project entries.
     - ``scope="global"``: installs under ``<config_dir>/plugins/traodoi/`` and touches only owned
       TraoDoi keys in ``config.json``.
     """
@@ -780,21 +807,41 @@ def install_antigravity_plugin(command, *, scope="project", project=None, config
 
     standalone_sidecar = scope == "project" and bool(enable_sidecar)
     sidecar_dir = None
-    sidecar_key = _ANTIGRAVITY_STANDALONE_SIDECAR_ID if standalone_sidecar else _ANTIGRAVITY_SIDECAR_KEY
+    sidecar_key = _ANTIGRAVITY_SIDECAR_KEY
     touch_plugin = scope == "global"
     resolved_project_id = sidecar_project_id
+    norm_cmd_home = _norm_path(command.home)
+    canonical_proj = None
 
     if scope == "project":
         if not project or not Path(project).is_dir():
             _fail("Cần thư mục project hợp lệ cho phạm vi plugin project",
                   "truyền --project trỏ tới thư mục dự án TEST")
+        from traodoi_bridge import canonical_project
+        canonical_proj = canonical_project(project)
         plugin_dir = Path(project).resolve() / ".agents" / "plugins" / _ANTIGRAVITY_PLUGIN_NAME
         if standalone_sidecar:
             cfg_root = Path(config_dir or (Path.home() / ".gemini" / "config")).resolve()
             if not cfg_root.is_dir():
                 _fail(f"Không tìm thấy thư mục cấu hình Antigravity: {cfg_root}",
                       "mở Antigravity ít nhất một lần hoặc tắt --enable-sidecar")
-            sidecar_dir = cfg_root / "sidecars" / _ANTIGRAVITY_STANDALONE_SIDECAR_ID
+            legacy_dir = cfg_root / "sidecars" / _ANTIGRAVITY_STANDALONE_SIDECAR_ID
+            per_proj_id = standalone_sidecar_id(command.home, project)
+            per_proj_dir = cfg_root / "sidecars" / per_proj_id
+            use_legacy = False
+            if legacy_dir.exists():
+                legacy_info = inspect_antigravity_sidecar_dir(legacy_dir)
+                if legacy_info["owned"] and legacy_info["home"] == norm_cmd_home and legacy_info["project"] == canonical_proj:
+                    if per_proj_dir.exists():
+                        per_info = inspect_antigravity_sidecar_dir(per_proj_dir)
+                        if per_info["owned"] and per_info["home"] == norm_cmd_home and per_info["project"] == canonical_proj:
+                            _fail(
+                                f"Phát hiện đồng thời hai standalone Sidecar TraoDoi ({legacy_dir.name} và {per_proj_dir.name}) cho cùng dự án {canonical_proj}",
+                                "rollback bớt một đăng ký trước khi cài lại để tránh chạy trùng Sidecar",
+                            )
+                    use_legacy = True
+            sidecar_key = _ANTIGRAVITY_STANDALONE_SIDECAR_ID if use_legacy else per_proj_id
+            sidecar_dir = legacy_dir if use_legacy else per_proj_dir
             config_file = cfg_root / "config.json"
             config_touched = True
             if resolved_project_id is None:
@@ -811,12 +858,6 @@ def install_antigravity_plugin(command, *, scope="project", project=None, config
         plugin_dir = cfg_root / "plugins" / _ANTIGRAVITY_PLUGIN_NAME
         config_file = cfg_root / "config.json"
         config_touched = True
-
-    norm_cmd_home = _norm_path(command.home)
-    canonical_proj = None
-    if project is not None and scope == "project":
-        from traodoi_bridge import canonical_project
-        canonical_proj = canonical_project(project)
 
     plugin_existed = plugin_dir.exists()
     if plugin_existed:
@@ -904,6 +945,7 @@ def install_antigravity_plugin(command, *, scope="project", project=None, config
         "plugin_dir": str(plugin_dir),
         "plugin_existed": plugin_existed,
         "previous_plugin_backup": str(prev_plugin_backup) if prev_plugin_backup else None,
+        "sidecar_id": sidecar_key if standalone_sidecar else None,
         "sidecar_dir": str(sidecar_dir) if sidecar_dir is not None else None,
         "sidecar_project": canonical_proj if standalone_sidecar else None,
         "sidecar_existed": sidecar_existed,
@@ -1071,9 +1113,13 @@ def rollback_antigravity_plugin(backup, *, home=None, allow_active_antigravity=F
         if not isinstance(raw_sidecar_dir, str) or not raw_sidecar_dir.strip():
             _fail("Manifest backup plugin Antigravity có sidecar_dir sai kiểu", "kiểm tra lại tệp backup")
         sidecar_dir = Path(raw_sidecar_dir)
-        if sidecar_dir.name != _ANTIGRAVITY_STANDALONE_SIDECAR_ID or sidecar_dir.parent.name != "sidecars":
+        if not is_owned_standalone_sidecar_id(sidecar_dir.name) or sidecar_dir.parent.name != "sidecars":
             _fail(f"Đường dẫn sidecar trong backup không an toàn: {sidecar_dir}",
-                  "không tự xóa thư mục ngoài sidecars/traodoi-bridge")
+                  "không tự xóa thư mục ngoài sidecars/traodoi-bridge*")
+        manifest_sc_id = manifest.get("sidecar_id")
+        if manifest_sc_id is not None and manifest_sc_id != sidecar_dir.name:
+            _fail(f"ID sidecar ({manifest_sc_id}) không khớp thư mục sidecar ({sidecar_dir.name}) trong manifest backup",
+                  "giữ nguyên plugin/sidecar/config hiện tại và kiểm tra tệp backup")
         if manifest.get("sidecar_existed"):
             raw_prev_sc = manifest.get("previous_sidecar_backup")
             if not isinstance(raw_prev_sc, str) or not raw_prev_sc.strip() or not Path(raw_prev_sc).is_dir():
@@ -1088,8 +1134,11 @@ def rollback_antigravity_plugin(backup, *, home=None, allow_active_antigravity=F
         restore_check = manifest["config_restore"]
         if restore_check.get("sidecar_touched"):
             rk = restore_check.get("sidecar_key") or _ANTIGRAVITY_SIDECAR_KEY
-            if rk not in _OWNED_ANTIGRAVITY_SIDECAR_KEYS:
+            if not is_owned_antigravity_sidecar_key(rk):
                 _fail(f"Khóa sidecar trong backup không thuộc TraoDoi: {rk}",
+                      "giữ nguyên plugin/sidecar/config hiện tại và kiểm tra tệp backup")
+            if sidecar_dir is not None and rk != sidecar_dir.name:
+                _fail(f"Khóa sidecar ({rk}) không khớp thư mục sidecar ({sidecar_dir.name}) trong manifest backup",
                       "giữ nguyên plugin/sidecar/config hiện tại và kiểm tra tệp backup")
 
     if not allow_active_antigravity:

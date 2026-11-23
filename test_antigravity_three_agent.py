@@ -2937,32 +2937,52 @@ class AntigravityPluginInstallRollbackTests(unittest.TestCase):
         self.assertFalse(pdir.exists())
 
     def test_project_plugin_with_standalone_global_sidecar_install_rollback_and_r5_gate(self):
-        """Project-scoped hooks/rules + standalone global sidecar/traodoi-bridge: no global rules/plugin shadow, surgical rollback & R5 detection."""
+        """Per-(home, project) standalone global Sidecar: P+Q coexistence, per-project heartbeats, foreign/migration protection, rollback & R5 gate."""
         import traodoi_autonomy as auto_mod
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
         home = root / "home-sa"
+        home_2 = root / "home-other"
         proj = root / "TraoDoi-410-TEST-SA"
+        proj_q = root / "Other-Project-Q"
+        proj_h2 = root / "Project-Home2"
         cfg_dir = root / "user" / ".gemini" / "config"
         settings = root / "user" / ".claude" / "settings.json"
-        for d in (home, proj, cfg_dir / "projects", settings.parent):
+        for d in (home, home_2, proj, proj_q, proj_h2, cfg_dir / "projects", settings.parent):
             d.mkdir(parents=True, exist_ok=True)
-        uri = proj.resolve().as_uri()
-        if os.name == "nt" and len(uri) >= 10 and uri[9] == ":":
-            uri = uri[:8] + uri[8].lower() + "%3A" + uri[10:]
+
+        def _folder_uri(folder: Path) -> str:
+            u = folder.resolve().as_uri()
+            if os.name == "nt" and len(u) >= 10 and u[9] == ":":
+                u = u[:8] + u[8].lower() + "%3A" + u[10:]
+            return u
+
         human_id = "e9e45992-0f70-46dc-99a4-09d2e37575b5"
         managed_id = "c66222c6-74cd-44f3-9201-507754bfa782"
+        human_q_id = "11111111-2222-3333-4444-555555555555"
+        sid_p = installer.standalone_sidecar_id(home, proj)
+        sid_q = installer.standalone_sidecar_id(home, proj_q)
+        sid_h2 = installer.standalone_sidecar_id(home_2, proj_h2)
+        self.assertEqual(3, len({sid_p, sid_q, sid_h2}))
+        self.assertTrue(installer.is_owned_standalone_sidecar_id(sid_p))
+        self.assertTrue(sid_p.startswith("traodoi-bridge-"))
+
         human_file = cfg_dir / "projects" / f"{human_id}.json"
         managed_file = cfg_dir / "projects" / f"{managed_id}.json"
+        human_q_file = cfg_dir / "projects" / f"{human_q_id}.json"
         human_file.write_text(json.dumps({
             "id": human_id, "name": "TEST",
-            "projectResources": {"resources": [{"folderUri": uri}]},
+            "projectResources": {"resources": [{"folderUri": _folder_uri(proj)}]},
         }), encoding="utf-8")
         managed_file.write_text(json.dumps({
-            "id": managed_id, "name": "traodoi-bridge",
-            "projectResources": {"resources": [{"folderUri": uri}]},
-            "sidecar": {"sidecarId": "traodoi-bridge"},
+            "id": managed_id, "name": sid_p,
+            "projectResources": {"resources": [{"folderUri": _folder_uri(proj)}]},
+            "sidecar": {"sidecarId": sid_p},
+        }), encoding="utf-8")
+        human_q_file.write_text(json.dumps({
+            "id": human_q_id, "name": "Q",
+            "projectResources": {"resources": [{"folderUri": _folder_uri(proj_q)}]},
         }), encoding="utf-8")
         human_before = human_file.read_bytes()
         managed_before = managed_file.read_bytes()
@@ -2975,14 +2995,16 @@ class AntigravityPluginInstallRollbackTests(unittest.TestCase):
         }, indent=2) + "\n", encoding="utf-8")
 
         cmd = installer.command_spec(Path(sys.executable), home, ROOT / "traodoi.py")
+        cmd_h2 = installer.command_spec(Path(sys.executable), home_2, ROOT / "traodoi.py")
         manifest = installer.install_antigravity_plugin(
             cmd, scope="project", project=proj, config_dir=cfg_dir,
             backup_dir=root / "bk-sa", enable_sidecar=True,
         )
+        self.assertEqual(sid_p, manifest["sidecar_id"])
 
         # 1. Project plugin holds ONLY hooks/rules/plugin.json; NO global plugins/traodoi and NO global plugins["traodoi"] key!
         pdir = proj / ".agents" / "plugins" / "traodoi"
-        sdir = cfg_dir / "sidecars" / "traodoi-bridge"
+        sdir = cfg_dir / "sidecars" / sid_p
         self.assertTrue((pdir / "plugin.json").is_file())
         self.assertTrue((pdir / "hooks.json").is_file())
         self.assertTrue((pdir / "rules" / "AGENTS.md").is_file())
@@ -2990,22 +3012,23 @@ class AntigravityPluginInstallRollbackTests(unittest.TestCase):
         self.assertFalse((cfg_dir / "plugins" / "traodoi").exists())
         self.assertTrue((sdir / "sidecar.json").is_file())
         sc_spec = json.loads((sdir / "sidecar.json").read_text(encoding="utf-8"))
+        self.assertEqual(f"TraoDoi Bridge ({proj.name})", sc_spec["display_name"])
         self.assertIn("--project", sc_spec["args"])
         self.assertIn(bridge_mod.canonical_project(proj), sc_spec["args"])
 
         after_cfg = json.loads(cfg_file.read_text(encoding="utf-8"))
         self.assertEqual({"swarm": {"enabled": True}}, after_cfg["plugins"])
         self.assertNotIn("traodoi", after_cfg["plugins"])
-        self.assertEqual({"enabled": True, "projectId": human_id}, after_cfg["sidecars"]["traodoi-bridge"])
-        self.assertNotIn("schemaVersion", after_cfg["sidecars"]["traodoi-bridge"])
+        self.assertEqual({"enabled": True, "projectId": human_id}, after_cfg["sidecars"][sid_p])
+        self.assertNotIn("schemaVersion", after_cfg["sidecars"][sid_p])
         self.assertEqual("621bb4bb-392a-455d-9fc7-d048e9f9206b", after_cfg["sidecars"]["swarm/swarm_board"]["projectId"])
         self.assertEqual({"theme": "dark"}, after_cfg["userSettings"])
 
-        # 2. R5 downgrade detector catches standalone sidecar dir + config key (even independently of project plugin).
+        # 2. R5 downgrade detector catches deterministic standalone sidecar dir + config key.
         detected = auto_mod.installed_antigravity_plugins(home, config_dir=cfg_dir, projects=[proj])
-        kinds = {(d["scope"], d["kind"], d.get("key")) for d in detected}
-        self.assertIn(("global", "sidecar_dir", None), kinds)
-        self.assertIn(("global", "config_sidecar_key", "traodoi-bridge"), kinds)
+        kinds = {(d["scope"], d["kind"], d.get("key") or d.get("id")) for d in detected}
+        self.assertIn(("global", "sidecar_dir", sid_p), kinds)
+        self.assertIn(("global", "config_sidecar_key", sid_p), kinds)
         self.assertIn(("project", "plugin_dir", None), kinds)
 
         old_rt = root / "old-409"
@@ -3019,8 +3042,8 @@ class AntigravityPluginInstallRollbackTests(unittest.TestCase):
                 home=home, config_dir=cfg_dir,
             )
 
-        # 3. Simulate platform migrating sidecars["traodoi-bridge"] to managed_id + schemaVersion AND adding a post-backup foreign key.
-        after_cfg["sidecars"]["traodoi-bridge"] = {"enabled": True, "projectId": managed_id, "schemaVersion": 1}
+        # 3. Simulate platform migrating sidecars[sid_p] to managed_id + schemaVersion AND adding a post-backup foreign key.
+        after_cfg["sidecars"][sid_p] = {"enabled": True, "projectId": managed_id, "schemaVersion": 1}
         after_cfg["userSettings"]["postBackupPref"] = True
         after_cfg["sidecars"]["other-foreign"] = {"enabled": True}
         cfg_file.write_text(json.dumps(after_cfg, indent=2) + "\n", encoding="utf-8")
@@ -3033,40 +3056,75 @@ class AntigravityPluginInstallRollbackTests(unittest.TestCase):
         reinstalled_cfg = json.loads(cfg_file.read_text(encoding="utf-8"))
         self.assertEqual(
             {"enabled": True, "projectId": managed_id, "schemaVersion": 1},
-            reinstalled_cfg["sidecars"]["traodoi-bridge"],
+            reinstalled_cfg["sidecars"][sid_p],
         )
         self.assertEqual({"theme": "dark", "postBackupPref": True}, reinstalled_cfg["userSettings"])
         self.assertTrue(reinstall_man["sidecar_existed"])
         self.assertTrue(Path(reinstall_man["previous_sidecar_backup"]).is_dir())
 
-        # 3c. Singleton isolation: installing standalone Sidecar for DIFFERENT project Q or DIFFERENT home H2 MUST refuse
-        #     without modifying P's running sidecar.json or config.json!
-        proj_q = root / "Other-Project-Q"
-        proj_q.mkdir()
-        home_2 = root / "home-other"
-        home_2.mkdir()
-        sc_before = (sdir / "sidecar.json").read_bytes()
-        cfg_before = cfg_file.read_bytes()
+        # 3c. Per-project coexistence (P + Q in same home, plus home_2 in separate project):
+        #     installing Q registers distinct sid_q WITHOUT touching P's sidecar.json or migrated config entry!
+        p_sc_before = (sdir / "sidecar.json").read_bytes()
+        man_q = installer.install_antigravity_plugin(
+            cmd, scope="project", project=proj_q, config_dir=cfg_dir,
+            backup_dir=root / "bk-q", enable_sidecar=True,
+        )
+        self.assertEqual(sid_q, man_q["sidecar_id"])
+        self.assertEqual(p_sc_before, (sdir / "sidecar.json").read_bytes())
+        sdir_q = cfg_dir / "sidecars" / sid_q
+        self.assertTrue((sdir_q / "sidecar.json").is_file())
+        q_spec = json.loads((sdir_q / "sidecar.json").read_text(encoding="utf-8"))
+        self.assertIn(bridge_mod.canonical_project(proj_q), q_spec["args"])
+        both_cfg = json.loads(cfg_file.read_text(encoding="utf-8"))
+        self.assertEqual({"enabled": True, "projectId": managed_id, "schemaVersion": 1}, both_cfg["sidecars"][sid_p])
+        self.assertEqual({"enabled": True, "projectId": human_q_id}, both_cfg["sidecars"][sid_q])
+
+        # Home isolation: home_2 trying to overwrite P's plugin dir MUST refuse; home_2 on proj_h2 gets its own sid_h2
+        # without being reported as a blocker for `home` (and vice versa).
         with self.assertRaises(installer.InstallError):
             installer.install_antigravity_plugin(
-                cmd, scope="project", project=proj_q, config_dir=cfg_dir,
-                backup_dir=root / "bk-q", enable_sidecar=True,
+                cmd_h2, scope="project", project=proj, config_dir=cfg_dir,
+                backup_dir=root / "bk-h2-conflict", enable_sidecar=True,
             )
-        with self.assertRaises(installer.InstallError):
-            installer.install_antigravity_plugin(
-                installer.command_spec(Path(sys.executable), home_2, ROOT / "traodoi.py"),
-                scope="project", project=proj, config_dir=cfg_dir,
-                backup_dir=root / "bk-h2", enable_sidecar=True,
-            )
-        self.assertEqual(sc_before, (sdir / "sidecar.json").read_bytes())
-        self.assertEqual(cfg_before, cfg_file.read_bytes())
+        man_h2 = installer.install_antigravity_plugin(
+            cmd_h2, scope="project", project=proj_h2, config_dir=cfg_dir,
+            backup_dir=root / "bk-h2", enable_sidecar=True,
+        )
+        self.assertEqual(sid_h2, man_h2["sidecar_id"])
+        det_home1 = auto_mod.installed_antigravity_plugins(home, config_dir=cfg_dir, projects=[proj, proj_q])
+        det_home1_keys = {d.get("key") or d.get("id") for d in det_home1 if d["scope"] == "global"}
+        self.assertEqual({sid_p, sid_q}, det_home1_keys)
+        det_home2 = auto_mod.installed_antigravity_plugins(home_2, config_dir=cfg_dir, projects=[proj_h2])
+        det_home2_keys = {d.get("key") or d.get("id") for d in det_home2 if d["scope"] == "global"}
+        self.assertEqual({sid_h2}, det_home2_keys)
+
+        # Both P and Q maintain independent per-project heartbeats under the same home.
+        paths = _bind_traodoi_home(self, home)
+        agy_mod.process_sidecar_once(paths, project=proj, env={}, config_dir=cfg_dir, core=traodoi)
+        agy_mod.process_sidecar_once(paths, project=proj_q, env={}, config_dir=cfg_dir, core=traodoi)
+        hb_p = bridge_mod.read_mapping(paths.antigravity_sidecar_file(proj))
+        hb_q = bridge_mod.read_mapping(paths.antigravity_sidecar_file(proj_q))
+        self.assertEqual(bridge_mod.canonical_project(proj), hb_p["project"])
+        self.assertEqual(bridge_mod.canonical_project(proj_q), hb_q["project"])
+        self.assertNotEqual(paths.antigravity_sidecar_file(proj), paths.antigravity_sidecar_file(proj_q))
+
+        # Roll back Q and home_2 independently -> P stays completely intact and STILL blocks R5 downgrade!
+        installer.rollback_antigravity_plugin(man_q["backup_manifest"], home=home)
+        installer.rollback_antigravity_plugin(man_h2["backup_manifest"], home=home_2)
+        self.assertFalse(sdir_q.exists())
+        self.assertFalse((proj_q / ".agents" / "plugins" / "traodoi").exists())
+        self.assertEqual(p_sc_before, (sdir / "sidecar.json").read_bytes())
+        after_q_rb = json.loads(cfg_file.read_text(encoding="utf-8"))
+        self.assertNotIn(sid_q, after_q_rb["sidecars"])
+        self.assertNotIn(sid_h2, after_q_rb["sidecars"])
+        self.assertEqual({"enabled": True, "projectId": managed_id, "schemaVersion": 1}, after_q_rb["sidecars"][sid_p])
 
         # 3d. Even if project plugin dir is removed alone, standalone Sidecar STILL blocks R5 downgrade!
         shutil.rmtree(pdir)
         detected_after_plugin_gone = auto_mod.installed_antigravity_plugins(home, config_dir=cfg_dir, projects=[proj])
-        kinds_after = {(d["scope"], d["kind"], d.get("key")) for d in detected_after_plugin_gone}
-        self.assertIn(("global", "sidecar_dir", None), kinds_after)
-        self.assertIn(("global", "config_sidecar_key", "traodoi-bridge"), kinds_after)
+        kinds_after = {(d["scope"], d["kind"], d.get("key") or d.get("id")) for d in detected_after_plugin_gone}
+        self.assertIn(("global", "sidecar_dir", sid_p), kinds_after)
+        self.assertIn(("global", "config_sidecar_key", sid_p), kinds_after)
         with self.assertRaises(installer.InstallError):
             installer.restore_claude_hooks(
                 settings, installer.command_spec(Path(sys.executable), home, old_rt / "traodoi.py"),
@@ -3078,10 +3136,10 @@ class AntigravityPluginInstallRollbackTests(unittest.TestCase):
             backup_dir=root / "bk-sa-restore-pdir", enable_sidecar=True,
         )
 
-        # 3e. Foreign definition using the same sidecars/traodoi-bridge or plugins/traodoi name MUST NOT be overwritten or deleted!
+        # 3e. Foreign definition colliding with exact target sidecars/<sid_q> or plugins/traodoi MUST NOT be overwritten or deleted!
         cfg_foreign = root / "cfg-foreign"
-        (cfg_foreign / "sidecars" / "traodoi-bridge").mkdir(parents=True)
-        foreign_sc = cfg_foreign / "sidecars" / "traodoi-bridge" / "sidecar.json"
+        (cfg_foreign / "sidecars" / sid_q).mkdir(parents=True)
+        foreign_sc = cfg_foreign / "sidecars" / sid_q / "sidecar.json"
         foreign_sc_bytes = json.dumps({"command": "node", "args": ["foreign-worker.mjs"]}).encode("utf-8")
         foreign_sc.write_bytes(foreign_sc_bytes)
         with self.assertRaises(installer.InstallError):
@@ -3090,8 +3148,12 @@ class AntigravityPluginInstallRollbackTests(unittest.TestCase):
                 backup_dir=root / "bk-for", enable_sidecar=True,
             )
         self.assertEqual(foreign_sc_bytes, foreign_sc.read_bytes())
-        # Foreign sidecar dir is ALSO refused by rollback_antigravity_plugin!
-        fake_rb_man = dict(manifest, sidecar_dir=str(cfg_foreign / "sidecars" / "traodoi-bridge"))
+        # Foreign replacement at rollback target is ALSO refused by rollback_antigravity_plugin!
+        fake_rb_man = dict(
+            man_q,
+            sidecar_dir=str(cfg_foreign / "sidecars" / sid_q),
+            config_file=str(cfg_foreign / "config.json"),
+        )
         with self.assertRaises(installer.InstallError):
             installer.rollback_antigravity_plugin(fake_rb_man, home=home, allow_active_antigravity=True)
         self.assertEqual(foreign_sc_bytes, foreign_sc.read_bytes())
@@ -3105,7 +3167,7 @@ class AntigravityPluginInstallRollbackTests(unittest.TestCase):
             installer.install_antigravity_plugin(cmd, scope="project", project=proj_q, backup_dir=root / "bk-fp")
         self.assertEqual(foreign_pj_bytes, foreign_pj.read_bytes())
 
-        # Tampered manifest trying to target a foreign sidecar dir or foreign sidecar key MUST be refused!
+        # Tampered manifest targeting foreign dir, foreign key, or cross-project key mismatch MUST refuse BEFORE deleting anything!
         bad_dir_man = dict(manifest, sidecar_dir=str(cfg_dir / "sidecars" / "other-foreign"))
         with self.assertRaises(installer.InstallError):
             installer.rollback_antigravity_plugin(bad_dir_man, home=home)
@@ -3113,11 +3175,14 @@ class AntigravityPluginInstallRollbackTests(unittest.TestCase):
         bad_key_man = dict(manifest, config_restore=bad_key_restore)
         with self.assertRaises(installer.InstallError):
             installer.rollback_antigravity_plugin(bad_key_man, home=home)
+        cross_key_restore = dict(manifest["config_restore"], sidecar_key=sid_q)
+        cross_key_man = dict(manifest, config_restore=cross_key_restore)
+        with self.assertRaises(installer.InstallError):
+            installer.rollback_antigravity_plugin(cross_key_man, home=home)
         self.assertTrue(sdir.is_dir())
 
         # 4. Active AGY work blocks rollback; after close, surgical rollback cleans plugin + standalone sidecar + ONLY owned key,
         #    preserving swarm, postBackupPref, other-foreign, AND leaving native projects/*.json bytes untouched!
-        paths = _bind_traodoi_home(self, home)
         bridge_mod.touch_app(paths, proj, "", pid=os.getpid())
         for a in agents_mod.AI_AGENTS:
             bridge_mod.bind_session(paths, a, proj, f"{a}-sa")
@@ -3136,20 +3201,184 @@ class AntigravityPluginInstallRollbackTests(unittest.TestCase):
         self.assertFalse(sdir.exists())
 
         restored_cfg = json.loads(cfg_file.read_text(encoding="utf-8"))
-        self.assertNotIn("traodoi-bridge", restored_cfg["sidecars"])
+        self.assertNotIn(sid_p, restored_cfg["sidecars"])
         self.assertEqual("621bb4bb-392a-455d-9fc7-d048e9f9206b", restored_cfg["sidecars"]["swarm/swarm_board"]["projectId"])
         self.assertEqual({"enabled": True}, restored_cfg["sidecars"]["other-foreign"])
         self.assertEqual({"swarm": {"enabled": True}}, restored_cfg["plugins"])
         self.assertEqual({"theme": "dark", "postBackupPref": True}, restored_cfg["userSettings"])
         self.assertEqual(human_before, human_file.read_bytes())
         self.assertEqual(managed_before, managed_file.read_bytes())
-        self.assertEqual([], auto_mod.installed_antigravity_plugins(home, config_dir=cfg_dir, projects=[proj]))
+        self.assertEqual([], auto_mod.installed_antigravity_plugins(home, config_dir=cfg_dir, projects=[proj, proj_q]))
         # Now restore_claude_hooks to 4.0.9 succeeds cleanly!
         res_hook = installer.restore_claude_hooks(
             settings, installer.command_spec(Path(sys.executable), home, old_rt / "traodoi.py"),
             home=home, config_dir=cfg_dir,
         )
         self.assertTrue(res_hook["restored"])
+
+    def test_legacy_singleton_sidecar_transition_coexistence_and_foreign_preservation(self):
+        """Measured legacy singleton sidecars/traodoi-bridge is reused in-place for same (home, P), never retargeted by Q, and never overwritten if foreign."""
+        import traodoi_autonomy as auto_mod
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        home = root / "home-leg"
+        proj_p = root / "TraoDoi-410-TEST-Leg"
+        proj_q = root / "Project-Q-Leg"
+        cfg_dir = root / "cfg-leg"
+        for d in (home, proj_p, proj_q, cfg_dir / "projects"):
+            d.mkdir(parents=True, exist_ok=True)
+
+        def _folder_uri(folder: Path) -> str:
+            u = folder.resolve().as_uri()
+            if os.name == "nt" and len(u) >= 10 and u[9] == ":":
+                u = u[:8] + u[8].lower() + "%3A" + u[10:]
+            return u
+
+        human_p = "e9e45992-0f70-46dc-99a4-09d2e37575b5"
+        managed_leg = "c66222c6-74cd-44f3-9201-507754bfa782"
+        managed_new = "d77333d7-85de-55a4-a312-618865c0a893"
+        sid_p = installer.standalone_sidecar_id(home, proj_p)
+        sid_q = installer.standalone_sidecar_id(home, proj_q)
+
+        # Native projects: human P + BOTH legacy managed project AND per-project managed project -> forward STILL resolves uniquely to human_p!
+        (cfg_dir / "projects" / f"{human_p}.json").write_text(json.dumps({
+            "id": human_p, "name": "TEST",
+            "projectResources": {"resources": [{"folderUri": _folder_uri(proj_p)}]},
+        }), encoding="utf-8")
+        managed_leg_file = cfg_dir / "projects" / f"{managed_leg}.json"
+        managed_leg_file.write_text(json.dumps({
+            "id": managed_leg, "name": "traodoi-bridge",
+            "projectResources": {"resources": [{"folderUri": _folder_uri(proj_p)}]},
+            "sidecar": {"sidecarId": "traodoi-bridge"},
+        }), encoding="utf-8")
+        (cfg_dir / "projects" / f"{managed_new}.json").write_text(json.dumps({
+            "id": managed_new, "name": sid_p,
+            "projectResources": {"resources": [{"folderUri": _folder_uri(proj_p)}]},
+            "sidecar": {"sidecarId": sid_p},
+        }), encoding="utf-8")
+        managed_leg_bytes = managed_leg_file.read_bytes()
+        self.assertEqual(
+            {"status": "unique", "project_id": human_p, "matches": [human_p]},
+            agy_mod.resolve_antigravity_project_mapping(proj_p, config_dir=cfg_dir),
+        )
+
+        # Seed existing live legacy singleton sidecars/traodoi-bridge owned by (home, proj_p) with platform-migrated config.json.
+        cmd = installer.command_spec(Path(sys.executable), home, ROOT / "traodoi.py")
+        legacy_dir = cfg_dir / "sidecars" / "traodoi-bridge"
+        legacy_dir.mkdir(parents=True)
+        (legacy_dir / "sidecar.json").write_text(
+            json.dumps(installer.antigravity_sidecar_spec(cmd, project=proj_p), indent=2) + "\n",
+            encoding="utf-8",
+        )
+        cfg_file = cfg_dir / "config.json"
+        cfg_file.write_text(json.dumps({
+            "sidecars": {
+                "swarm/swarm_board": {"enabled": True, "projectId": "keep-swarm"},
+                "traodoi-bridge": {"enabled": True, "projectId": managed_leg, "schemaVersion": 1},
+            },
+        }, indent=2) + "\n", encoding="utf-8")
+
+        # 1. Reinstalling (home, proj_p) reuses legacy "traodoi-bridge" in-place, creates NO duplicate per-project sidecar,
+        #    and preserves platform-migrated projectId + schemaVersion!
+        man_p = installer.install_antigravity_plugin(
+            cmd, scope="project", project=proj_p, config_dir=cfg_dir,
+            backup_dir=root / "bk-p-leg", enable_sidecar=True,
+        )
+        self.assertEqual("traodoi-bridge", man_p["sidecar_id"])
+        self.assertFalse((cfg_dir / "sidecars" / sid_p).exists())
+        cfg_after_p = json.loads(cfg_file.read_text(encoding="utf-8"))
+        self.assertEqual(
+            {"enabled": True, "projectId": managed_leg, "schemaVersion": 1},
+            cfg_after_p["sidecars"]["traodoi-bridge"],
+        )
+        self.assertNotIn(sid_p, cfg_after_p["sidecars"])
+
+        # 2. Installing Q in the SAME home leaves P's legacy "traodoi-bridge" 100% untouched and registers Q under sid_q!
+        leg_before_q = (legacy_dir / "sidecar.json").read_bytes()
+        man_q = installer.install_antigravity_plugin(
+            cmd, scope="project", project=proj_q, config_dir=cfg_dir,
+            backup_dir=root / "bk-q-leg", enable_sidecar=True,
+        )
+        self.assertEqual(sid_q, man_q["sidecar_id"])
+        self.assertEqual(leg_before_q, (legacy_dir / "sidecar.json").read_bytes())
+        cfg_both = json.loads(cfg_file.read_text(encoding="utf-8"))
+        self.assertEqual(
+            {"enabled": True, "projectId": managed_leg, "schemaVersion": 1},
+            cfg_both["sidecars"]["traodoi-bridge"],
+        )
+        self.assertEqual({"enabled": True}, cfg_both["sidecars"][sid_q])
+
+        # 3. R5 detector detects BOTH legacy "traodoi-bridge" AND Q's per-project sid_q!
+        det = auto_mod.installed_antigravity_plugins(home, config_dir=cfg_dir, projects=[proj_p, proj_q])
+        det_ids = {(d["kind"], d.get("key") or d.get("id")) for d in det if d["scope"] == "global"}
+        self.assertIn(("sidecar_dir", "traodoi-bridge"), det_ids)
+        self.assertIn(("config_sidecar_key", "traodoi-bridge"), det_ids)
+        self.assertIn(("sidecar_dir", sid_q), det_ids)
+        self.assertIn(("config_sidecar_key", sid_q), det_ids)
+
+        # 4. If both legacy "traodoi-bridge" AND per-project sid_p exist for the same (home, P), refuse duplicate Sidecar!
+        dup_dir = cfg_dir / "sidecars" / sid_p
+        dup_dir.mkdir(parents=True)
+        (dup_dir / "sidecar.json").write_text(
+            json.dumps(installer.antigravity_sidecar_spec(cmd, project=proj_p), indent=2) + "\n",
+            encoding="utf-8",
+        )
+        with self.assertRaises(installer.InstallError):
+            installer.install_antigravity_plugin(
+                cmd, scope="project", project=proj_p, config_dir=cfg_dir,
+                backup_dir=root / "bk-dup", enable_sidecar=True,
+            )
+        shutil.rmtree(dup_dir)
+
+        # 5. Roll back Q -> legacy P untouched; roll back P via fresh-install-style legacy manifest -> removes legacy cleanly
+        #    while preserving native managed_leg project JSON!
+        installer.rollback_antigravity_plugin(man_q["backup_manifest"], home=home)
+        self.assertFalse((cfg_dir / "sidecars" / sid_q).exists())
+        self.assertEqual(leg_before_q, (legacy_dir / "sidecar.json").read_bytes())
+        fresh_leg_man = dict(
+            man_p,
+            sidecar_existed=False,
+            previous_sidecar_backup=None,
+            config_restore={**man_p["config_restore"], "previous_sidecar": {"present": False}},
+        )
+        # Replacing legacy sidecar.json with a foreign tool MUST refuse rollback without deleting it!
+        foreign_bytes = json.dumps({"command": "foreign.exe", "args": ["--keep"]}).encode("utf-8")
+        (legacy_dir / "sidecar.json").write_bytes(foreign_bytes)
+        with self.assertRaises(installer.InstallError):
+            installer.rollback_antigravity_plugin(fresh_leg_man, home=home)
+        self.assertEqual(foreign_bytes, (legacy_dir / "sidecar.json").read_bytes())
+        # Restore genuine TraoDoi legacy spec -> rollback succeeds cleanly and leaves native managed_leg JSON untouched.
+        (legacy_dir / "sidecar.json").write_bytes(leg_before_q)
+        installer.rollback_antigravity_plugin(fresh_leg_man, home=home)
+        self.assertFalse(legacy_dir.exists())
+        self.assertEqual(managed_leg_bytes, managed_leg_file.read_bytes())
+        self.assertEqual([], auto_mod.installed_antigravity_plugins(home, config_dir=cfg_dir, projects=[proj_p, proj_q]))
+
+        # 6. Foreign tool using legacy "traodoi-bridge" name is NEVER touched when TraoDoi installs (home, proj_p)
+        #    under its deterministic sid_p, and is NEVER falsely reported as a TraoDoi R5 blocker!
+        cfg_for_leg = root / "cfg-foreign-legacy"
+        (cfg_for_leg / "sidecars" / "traodoi-bridge").mkdir(parents=True)
+        for_sc = cfg_for_leg / "sidecars" / "traodoi-bridge" / "sidecar.json"
+        for_sc.write_bytes(foreign_bytes)
+        for_cfg = cfg_for_leg / "config.json"
+        for_cfg.write_text(json.dumps({"sidecars": {"traodoi-bridge": {"enabled": True, "foreign": 1}}}) + "\n", encoding="utf-8")
+        man_for = installer.install_antigravity_plugin(
+            cmd, scope="project", project=proj_p, config_dir=cfg_for_leg,
+            backup_dir=root / "bk-for-leg", enable_sidecar=True,
+        )
+        self.assertEqual(sid_p, man_for["sidecar_id"])
+        self.assertEqual(foreign_bytes, for_sc.read_bytes())
+        for_cfg_after = json.loads(for_cfg.read_text(encoding="utf-8"))
+        self.assertEqual({"enabled": True, "foreign": 1}, for_cfg_after["sidecars"]["traodoi-bridge"])
+        self.assertEqual({"enabled": True}, for_cfg_after["sidecars"][sid_p])
+        det_for = auto_mod.installed_antigravity_plugins(home, config_dir=cfg_for_leg, projects=[proj_p])
+        det_for_keys = {d.get("key") or d.get("id") for d in det_for if d["scope"] == "global"}
+        self.assertEqual({sid_p}, det_for_keys)
+        installer.rollback_antigravity_plugin(man_for["backup_manifest"], home=home)
+        self.assertEqual(foreign_bytes, for_sc.read_bytes())
+        self.assertEqual({"enabled": True, "foreign": 1}, json.loads(for_cfg.read_text(encoding="utf-8"))["sidecars"]["traodoi-bridge"])
+        self.assertEqual([], auto_mod.installed_antigravity_plugins(home, config_dir=cfg_for_leg, projects=[proj_p]))
 
 
 if __name__ == "__main__":

@@ -402,7 +402,11 @@ def _known_projects_in_home(home) -> list[str]:
 
 def installed_antigravity_plugins(home, *, config_dir=None, projects=None) -> list[dict]:
     """Detect TraoDoi-owned Antigravity plugins and standalone sidecar registrations for ``home``."""
-    from install import inspect_antigravity_plugin_dir, inspect_antigravity_sidecar_dir
+    from install import (
+        inspect_antigravity_plugin_dir,
+        inspect_antigravity_sidecar_dir,
+        is_owned_standalone_sidecar_id,
+    )
     try:
         norm_home = os.path.normcase(str(Path(home).resolve()))
     except OSError:
@@ -418,16 +422,24 @@ def installed_antigravity_plugins(home, *, config_dir=None, projects=None) -> li
                 found.append({"scope": "global", "kind": "plugin_dir", "path": str(global_plugin)})
             else:
                 gp_other_or_foreign = True
-        global_sidecar = cfg_root / "sidecars" / "traodoi-bridge"
-        gs_other_or_foreign = False
-        if global_sidecar.exists():
-            s_info = inspect_antigravity_sidecar_dir(global_sidecar)
-            if s_info["owned"] and s_info["home"] == norm_home:
-                found.append({"scope": "global", "kind": "sidecar_dir", "path": str(global_sidecar)})
-            elif s_info.get("unreadable"):
-                found.append({"scope": "global", "kind": "sidecar_unreadable", "path": str(global_sidecar)})
-            else:
-                gs_other_or_foreign = True
+        ignored_sidecar_keys = set()
+        sidecars_root = cfg_root / "sidecars"
+        if sidecars_root.is_dir():
+            try:
+                entries = sorted(sidecars_root.iterdir(), key=lambda p: p.name)
+            except OSError:
+                found.append({"scope": "global", "kind": "sidecars_dir_unreadable", "path": str(sidecars_root)})
+                entries = []
+            for entry in entries:
+                if not is_owned_standalone_sidecar_id(entry.name):
+                    continue
+                s_info = inspect_antigravity_sidecar_dir(entry)
+                if s_info["owned"] and s_info["home"] == norm_home:
+                    found.append({"scope": "global", "kind": "sidecar_dir", "id": entry.name, "path": str(entry)})
+                elif s_info.get("unreadable"):
+                    found.append({"scope": "global", "kind": "sidecar_unreadable", "id": entry.name, "path": str(entry)})
+                elif (entry / "sidecar.json").is_file():
+                    ignored_sidecar_keys.add(entry.name)
         cfg_file = cfg_root / "config.json"
         if cfg_file.is_file():
             try:
@@ -441,11 +453,12 @@ def installed_antigravity_plugins(home, *, config_dir=None, projects=None) -> li
                                 "scope": "global", "kind": "config_sidecar_key",
                                 "key": "traodoi/traodoi-bridge", "path": str(cfg_file),
                             })
-                        if "traodoi-bridge" in cfg["sidecars"] and not gs_other_or_foreign:
-                            found.append({
-                                "scope": "global", "kind": "config_sidecar_key",
-                                "key": "traodoi-bridge", "path": str(cfg_file),
-                            })
+                        for sc_key in sorted(cfg["sidecars"]):
+                            if is_owned_standalone_sidecar_id(sc_key) and sc_key not in ignored_sidecar_keys:
+                                found.append({
+                                    "scope": "global", "kind": "config_sidecar_key",
+                                    "key": sc_key, "path": str(cfg_file),
+                                })
             except (OSError, UnicodeError, ValueError):
                 found.append({"scope": "global", "kind": "config_unreadable", "path": str(cfg_file)})
     all_projects = list(projects or ()) + _known_projects_in_home(home)
