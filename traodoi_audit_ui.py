@@ -204,18 +204,20 @@ def _can_reopen(state,status):
 
 def _notification_problem(state,record):
     if not record or record.get('purpose')!='audit' or state['audit_stopped']:return None
-    item=record['agents'].get('codex',{})
-    error=(item.get('dispatch') or {}).get('audit_queue_error')
-    if not error:return None
-    if not isinstance(error,dict):raise ValueError('Biên nhận lỗi đánh thức audit bị hỏng.')
     if (state['origin']!=record['audit_scope']['origin'] or state['cycle']!=record['audit_scope']['cycle']):return None
-    if state['phase']=='preparing' and state['audit_round']+1==record['audit_scope']['audit_round']:
-        task=AuditDispatcher._first_task(record,'codex',item.get('session'))
-    else:task=audit_task(state,'codex',item.get('session'))
-    if not task or error.get('task_key')!=task['task_key']:return None
-    if set(error)!={'task_key','message'} or not isinstance(error['message'],str) or not error['message'].strip():
-        raise ValueError('Biên nhận lỗi đánh thức audit không hợp lệ; không suy diễn đã đọc.')
-    return error['message']
+    for agent in ('codex','antigravity'):
+        item=record['agents'].get(agent,{})
+        error=(item.get('dispatch') or {}).get('audit_queue_error')
+        if not error:continue
+        if not isinstance(error,dict):raise ValueError('Biên nhận lỗi đánh thức audit bị hỏng.')
+        if state['phase']=='preparing' and state['audit_round']+1==record['audit_scope']['audit_round']:
+            task=AuditDispatcher._first_task(record,agent,item.get('session'))
+        else:task=audit_task(state,agent,item.get('session'))
+        if not task or error.get('task_key')!=task['task_key']:continue
+        if set(error)!={'task_key','message'} or not isinstance(error['message'],str) or not error['message'].strip():
+            raise ValueError('Biên nhận lỗi đánh thức audit không hợp lệ; không suy diễn đã đọc.')
+        return error['message']
+    return None
 
 
 def discussion_result(core,thread):
@@ -401,8 +403,16 @@ class AuditWorkflow:
                         if current and current['status'] not in ('cancelled','published','activated','expired') and (
                                 current.get('purpose')!='audit' or current['audit_scope']['origin']!=state['origin']):
                             status='busy'
-                        elif any(not app.get(agent+'_session') for agent in state['participants']):
+                        elif any(
+                            not app.get(agent+'_session')
+                            and not (agent=='antigravity' and __import__('traodoi_antigravity').sidecar_is_live(self.paths, project=project))
+                            for agent in state['participants']
+                        ):
+                            missing=[agent for agent in state['participants']
+                                if not app.get(agent+'_session')
+                                and not (agent=='antigravity' and __import__('traodoi_antigravity').sidecar_is_live(self.paths, project=project))]
                             status='needs_connection'
+                            message='Thiếu kết nối trong nhóm đã chọn: '+', '.join(m.title() for m in missing)
                         else:
                             record=self.dispatch.prepare(project,thread,kind)
                             if record['status'] in ('pending','ready','uncertain') and time.time()<record['deadline']:
@@ -425,6 +435,9 @@ class AuditWorkflow:
                         item=record['agents'].get('codex',{})
                         if item.get('status')=='ready' and self.dispatch.current_task(project,'codex',item['session']):
                             self.recipient_notifier(project,item['session'])
+                        agy_item=record['agents'].get('antigravity',{})
+                        if agy_item.get('status')=='ready' and self.dispatch.current_task(project,'antigravity',agy_item['session']):
+                            self.dispatch.queue_antigravity_recipient(project,agy_item['session'])
                         record=self.dispatch.manager._read(project)
                         problem=_notification_problem(state,record)
                         if problem:status,message='notification_failed',problem

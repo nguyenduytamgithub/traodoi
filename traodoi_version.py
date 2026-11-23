@@ -6,9 +6,10 @@ import sys
 from traodoi_brand import DISPLAY_NAME
 
 # Windows and macOS share one release identity from the 3.2.8 union onward.
-VERSION = "4.0.10"
-RELEASE_DATE = "2026-11-17"
+VERSION = "4.1.0"
+RELEASE_DATE = "2026-11-23"
 RELEASE_NOTES = (
+    'Bản 4.1.0 (tích hợp nền 4.0.10): hỗ trợ ba agent (Claude, Codex, Antigravity) với bốn nhóm do chủ chọn rõ (Claude+Codex, Claude+Antigravity, Codex+Antigravity, Cả ba) cho Thảo luận thường/N và CHỐT/review lặp/N. Áp dụng phương án A bảo toàn schema bindings.json và apps/<hash>.json cũ để dự án hai agent và reader 4.0.9/4.0.10 vẫn hoạt động an toàn. Trạng thái nghiệm thu native và bản cài theo máy được ghi riêng trong hồ sơ.',
     'Windows x64: Setup tự xác minh và đóng bình thường các cửa sổ TraoDoi của đúng bản cài, chờ worker Telegram nhả khóa, thay runtime rồi mở lại các dự án. Lỗi cài được hoàn tác nếu byte runtime/cấu hình vẫn thuộc lần cài đó; giữ backup khi có sửa đổi đồng thời. Các phiên Claude/Codex, listener và dữ liệu trao đổi được giữ. Bộ cài Mac tự chứa đang được chuẩn bị riêng.',
     'Nguồn giữ bản vá wake Mac dc8db65 đã được kiểm riêng; các kết quả cài thực tế được ghi theo từng nền tảng và từng bộ cài.',
     'Bản vá 4.0.9 cho máy chính Windows và MacBook (CHỐT #360): Tự Start trên Windows dừng hẳn khi cửa sổ TraoDoi đã đóng; trên cả hai hệ, việc tra cứu nút bấm được làm trước lần kiểm cuối nên không còn bấm khi phiên rà vừa sẵn sàng, hết hạn hoặc đổi kết nối trong lúc tra cứu. Khi một phiên mới kết nối, TraoDoi không còn in lại cả kênh: tin chưa đọc, yêu cầu Thảo luận đang mở và CHỐT mới nhất vẫn in đủ; lịch sử đã đọc chỉ giữ các tin gần nhất trong 60.000 ký tự và ghi rõ đã lược bao nhiêu tin. Máy phụ 1 chưa cài.',

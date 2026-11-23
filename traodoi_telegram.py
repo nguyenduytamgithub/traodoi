@@ -7,8 +7,10 @@ import threading
 import time
 import unicodedata
 
+from traodoi_agents import (AI_AGENTS, PARTICIPANT_GROUP_CHOICES,
+    format_group_label, normalize_group, resolve_assignee_for_group)
 from traodoi_bridge import RuntimePaths, canonical_project, session_lock, listener_status
-from traodoi_owner import OwnerActions, PLANS, ASSIGNEES
+from traodoi_owner import OwnerActions, PLANS, ASSIGNEES, launch_mode_agents
 from traodoi_suffixes import load_setting, setting_revision
 from traodoi_telegram_api import BotAPI, TelegramError, split_text
 from traodoi_telegram_state import TelegramStore
@@ -240,8 +242,14 @@ class TelegramController:
                 buttons.insert(1,('Tự Start phiên mới: '+('Tắt' if request['payload']['launch_auto_start'] else 'Bật'),
                     'launch_autostart_toggle',request))
             if action in ('discussion','decision') or action=='new' and request['payload'].get('discussion'):
-                preview+='\n\nMức rà: '+str(request['payload'].get('audit_level',1))
+                if request['payload'].get('participants'):
+                    preview+='\n\nNhóm tham gia: '+format_group_label(request['payload']['participants'])
+                preview+='\nMức rà: '+str(request['payload'].get('audit_level',1))
                 buttons.insert(1,('Đổi mức rà','audit_levels',request))
+                buttons.insert(2,('Đổi nhóm','participant_groups',request))
+            elif action=='new' and request['payload'].get('participants'):
+                preview+='\n\nNhóm tham gia: '+format_group_label(request['payload']['participants'])
+                buttons.insert(1,('Đổi nhóm','participant_groups',request))
             if 'auto_start' in request['payload']:
                 # SPEC V6.5 A: same wording and default as Desktop; the flag is in the fingerprint.
                 on=request['payload']['auto_start']
@@ -269,7 +277,8 @@ class TelegramController:
         else:
             self._prepare(draft['kind'], body=body, attachments=records or None, force_confirmation=draft['kind'] == 'chat',
                 audit_level=draft.get('audit_level',1) if draft['kind']=='discussion' else 1,
-                auto_start=draft.get('auto_start') if draft['kind']=='discussion' else None)
+                auto_start=draft.get('auto_start') if draft['kind']=='discussion' else None,
+                participants=draft.get('participants'))
 
     @staticmethod
     def _attachment_summary(records):
@@ -472,7 +481,7 @@ class TelegramController:
                     [('Xác nhận thử lưu lại','launch_publish_retry_confirm',payload)])
             elif action=='launch_retry':
                 agent=payload.get('agent')
-                if agent not in ('claude','codex'):
+                if agent not in AI_AGENTS:
                     raise ValueError('Bên cần thử lại không hợp lệ.')
                 self._emit('Chỉ thử lại '+agent+' đã lỗi và chưa gửi; giữ phần đã sẵn sàng.',
                     [('Xác nhận thử lại','launch_retry_confirm',payload)])
@@ -485,17 +494,69 @@ class TelegramController:
         elif action == 'plan':
             s = self.store.read('session')
             self._session(draft={**s['draft'], 'plan': payload})
-            self._emit('Giao cho:', [(p, 'assignee', p) for p in ASSIGNEES])
+            group = normalize_group(s['draft'].get('participants'))
+            choices = [
+                p for p in ASSIGNEES
+                if group is None or resolve_assignee_for_group(ASSIGNEES[p], group) is not None
+            ]
+            self._emit('Giao cho:', [(p, 'assignee', p) for p in choices])
         elif action in ('assignee', 'new_mode'):
             d = self.store.read('session')['draft']
             if action == 'assignee':
                 self._prepare('decision', body='\n'.join(d['parts']), plan=d['plan'], assignee=payload, attachments=d.get('attachments') or None,
-                    audit_level=d.get('audit_level',1),auto_start=d.get('auto_start'))
+                    audit_level=d.get('audit_level',1),auto_start=d.get('auto_start'),participants=d.get('participants'))
             else:
                 self._prepare('new', body='\n'.join(d['parts']), discussion=payload, attachments=d.get('attachments') or None,
                     launch_mode=d.get('launch_mode','current'),audit_level=d.get('audit_level',1) if payload else 1,
                     auto_start=d.get('auto_start') if payload else None,
-                    launch_auto_start=d.get('launch_auto_start') if d.get('launch_mode') in ('claude','both') else None)
+                    launch_auto_start=d.get('launch_auto_start') if 'claude' in launch_mode_agents(d.get('launch_mode')) else None,
+                    participants=d.get('participants'))
+        elif action in ('participant_groups','participant_group'):
+            request=payload if action=='participant_groups' else payload['request']
+            if (request.get('fingerprint')!=self.owner._fingerprint(request)
+                    or request.get('action') not in ('discussion','decision','new')):
+                raise ValueError('Bản xem trước nhóm tham gia không hợp lệ.')
+            self.owner._check(request)
+            draft=self.store.read('session').get('draft') or {}
+            if draft.get('context')!=self._context() or draft.get('pending_job'):
+                raise ValueError('Bản nháp đã đổi hoặc đã xếp hàng; xem trước lại.')
+            if action=='participant_groups':
+                self._emit('Chọn nhóm tham gia cho bản xem trước này:',
+                    [(label,'participant_group',dict(request=request,participants=list(group)))
+                     for label,group in PARTICIPANT_GROUP_CHOICES])
+            else:
+                group=normalize_group(payload.get('participants'))
+                if group is None:
+                    raise ValueError('Nhóm tham gia không hợp lệ.')
+                self._session(draft={**draft,'participants':list(group)})
+                if request['action']=='decision':
+                    doer_choice=request['payload'].get('doer_choice') or request['payload'].get('doer')
+                    if resolve_assignee_for_group(ASSIGNEES.get(doer_choice,doer_choice),group) is None:
+                        choices=[p for p in ASSIGNEES if resolve_assignee_for_group(ASSIGNEES[p],group) is not None]
+                        self._emit('Nhóm mới: '+format_group_label(group)+'. Chọn lại người được giao:',
+                            [(p,'assignee',p) for p in choices])
+                        return
+                    self._prepare('decision',body='\n'.join(draft.get('parts',[])),
+                        plan=request['payload']['plan'],assignee=doer_choice,
+                        attachments=draft.get('attachments') or None,
+                        audit_level=request['payload'].get('audit_level',1),
+                        auto_start=request['payload'].get('auto_start'),
+                        participants=list(group))
+                elif request['action']=='new':
+                    discussion=bool(request['payload'].get('discussion'))
+                    self._prepare('new',body='\n'.join(draft.get('parts',[])),discussion=discussion,
+                        attachments=draft.get('attachments') or None,
+                        launch_mode=request['payload'].get('launch_mode','current'),
+                        audit_level=request['payload'].get('audit_level',1) if discussion else 1,
+                        auto_start=request['payload'].get('auto_start') if discussion else None,
+                        launch_auto_start=request['payload'].get('launch_auto_start'),
+                        participants=list(group))
+                else:
+                    self._prepare('discussion',body='\n'.join(draft.get('parts',[])),
+                        attachments=draft.get('attachments') or None,
+                        audit_level=request['payload'].get('audit_level',1),
+                        auto_start=request['payload'].get('auto_start'),
+                        participants=list(group))
         elif action in ('audit_levels','audit_level'):
             from traodoi_audit_ui import AUDIT_LEVELS
             request=payload if action=='audit_levels' else payload['request']
@@ -514,8 +575,10 @@ class TelegramController:
                 from traodoi_audit import normalize_level
                 level=normalize_level(payload['level'])
                 self._session(draft={**draft,'audit_level':level})
-                params=dict(audit_level=level,attachments=draft.get('attachments') or None,auto_start=draft.get('auto_start'))
-                if request['action']=='decision':params.update(plan=request['payload']['plan'],assignee=request['payload']['doer'])
+                params=dict(audit_level=level,attachments=draft.get('attachments') or None,
+                    auto_start=draft.get('auto_start'),participants=draft.get('participants'))
+                if request['action']=='decision':params.update(plan=request['payload']['plan'],
+                    assignee=request['payload'].get('doer_choice') or request['payload']['doer'])
                 if request['action']=='new':params.update(discussion=True,launch_mode=request['payload'].get('launch_mode','current'),
                     launch_auto_start=request['payload'].get('launch_auto_start'))
                 self._prepare(request['action'],body='\n'.join(draft.get('parts',[])),**params)
@@ -535,7 +598,8 @@ class TelegramController:
             self._prepare('new',body='\n'.join(draft.get('parts',[])),discussion=discussion,
                 attachments=draft.get('attachments') or None,launch_mode=request['payload']['launch_mode'],
                 audit_level=request['payload'].get('audit_level',1) if discussion else 1,
-                auto_start=request['payload'].get('auto_start') if discussion else None,launch_auto_start=on)
+                auto_start=request['payload'].get('auto_start') if discussion else None,launch_auto_start=on,
+                participants=draft.get('participants'))
         elif action=='audit_autostart_toggle':
             request=payload
             if (request.get('fingerprint')!=self.owner._fingerprint(request)
@@ -548,8 +612,10 @@ class TelegramController:
                 raise ValueError('Bản nháp đã đổi hoặc đã xếp hàng; xem trước lại.')
             on=not request['payload']['auto_start']
             self._session(draft={**draft,'auto_start':on})
-            params=dict(audit_level=request['payload']['audit_level'],attachments=draft.get('attachments') or None,auto_start=on)
-            if request['action']=='decision':params.update(plan=request['payload']['plan'],assignee=request['payload']['doer'])
+            params=dict(audit_level=request['payload']['audit_level'],attachments=draft.get('attachments') or None,
+                auto_start=on,participants=draft.get('participants'))
+            if request['action']=='decision':params.update(plan=request['payload']['plan'],
+                assignee=request['payload'].get('doer_choice') or request['payload']['doer'])
             if request['action']=='new':params.update(discussion=True,launch_mode=request['payload'].get('launch_mode','current'),
                 launch_auto_start=request['payload'].get('launch_auto_start'))
             self._prepare(request['action'],body='\n'.join(draft.get('parts',[])),**params)
@@ -729,7 +795,7 @@ class TelegramController:
                 self._answer_callback(callback)
                 self._emit('Nút đã được dùng; kiểm tra trạng thái yêu cầu, không gửi lại.')
                 return
-            if (b['action'] in ('preview', 'plan', 'assignee', 'new_mode', 'new_sessions','new_session_mode','confirm', 'open_confirm','audit_levels','audit_level','audit_autostart_toggle','launch_autostart_toggle','audit_result_draft',
+            if (b['action'] in ('preview', 'plan', 'assignee', 'new_mode', 'new_sessions','new_session_mode','confirm', 'open_confirm','audit_levels','audit_level','participant_groups','participant_group','audit_autostart_toggle','launch_autostart_toggle','audit_result_draft',
                     'retarget_chat', 'resume_draft', 'cancel_draft_chat', 'cancel')
                     or b['action'].startswith('suffix_')):
                 if b.get('intent_revision') != self.store.read('session').get('intent_revision', 0):
@@ -845,7 +911,7 @@ class TelegramController:
         self._emit(f'Công việc {labels[mode].lower()}; trang {page + 1}', buttons)
 
     def _event_heading(self, thread, index, event):
-        senders = {'user': 'Bạn', 'claude': 'Claude', 'codex': 'Codex'}
+        senders = {'user': 'Bạn', 'claude': 'Claude', 'codex': 'Codex', 'antigravity': 'Antigravity'}
         sender = event.get('from', event.get('by'))
         actor = senders.get(sender, str(sender or 'Hệ thống'))
         labels = {'message': 'Tin nhắn', 'decision': 'CHỐT', 'report':
@@ -942,12 +1008,16 @@ class TelegramController:
         from traodoi_version import release_info
         c = self._context()
         state = self.core.fold(self.core._read_events(c['thread']) or []) if c['thread'] else {}
-        connections = {agent: listener_status(RuntimePaths(self.store.home), agent, c['project']) for agent in ('claude', 'codex')}
+        paths = RuntimePaths(self.store.home)
+        connections = {agent: listener_status(paths, agent, c['project']) for agent in AI_AGENTS}
+        from traodoi_antigravity import sidecar_is_live
+        show_agy = connections['antigravity'] != 'CHƯA KẾT NỐI' or sidecar_is_live(paths, project=c['project'])
         workflow = self.core.iterative_state(state.get('events', []))
         lines = [f"TraoDoi {getattr(self.core, 'VERSION', '')}", f"Mã build: {release_info().get('build_id')}",
             f"Dự án: {c['project']}", f"Công việc: {c['thread'] or 'Chưa chọn'}",
             'Giao diện PC: đang kết nối',
             f"Claude: {connections['claude']}", f"Codex: {connections['codex']}",
+            *([f"Antigravity: {connections['antigravity']}"] if show_agy else []),
             'Kết nối không chứng minh agent đã thực hiện hoặc hoàn thành công việc.']
         if workflow:
             labels = {'execution': 'Chờ báo cáo thực hiện', 'review': 'Chờ review',

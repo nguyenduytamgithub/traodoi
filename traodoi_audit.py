@@ -10,13 +10,23 @@ import hashlib
 import json
 import re
 
-_AGENTS=('claude','codex')
+from traodoi_agents import (AI_AGENTS, LEGACY_AI_AGENTS, decision_group,
+    decision_roles, normalize_group, session_key)
+
+_AGENTS=AI_AGENTS
 # SPEC V6.5 H: owner Discussion scopes stamped with this policy keep one round open as an
-# exchange until both auditors accept one digest. Scopes without the field are 4.0.1 legacy.
+# exchange until all auditors accept one digest. Scopes without the field are 4.0.1 legacy.
+# exchange_v2 carries explicit participants including Antigravity so legacy readers refuse it locally.
 EXCHANGE_POLICY='exchange_v1'
+EXCHANGE_POLICY_V2='exchange_v2'
+EXCHANGE_POLICIES=frozenset((EXCHANGE_POLICY,EXCHANGE_POLICY_V2))
 # SPEC 4.0.5 V2 C: deep CHỐT review levels 2/3 stamped with this policy count only rounds that
 # end in PASS; changes_requested repairs inside the round. Scopes without the field keep 4.0.4.
+# pass_rounds_v2 carries explicit participants including Antigravity so legacy readers refuse it locally.
 REVIEW_PASS_POLICY='pass_rounds_v1'
+REVIEW_PASS_POLICY_V2='pass_rounds_v2'
+REVIEW_PASS_POLICIES=frozenset((REVIEW_PASS_POLICY,REVIEW_PASS_POLICY_V2))
+ITERATIVE_POLICIES=frozenset(('iterative_v1','iterative_v2'))
 _SHA=re.compile(r'[0-9a-f]{64}\Z')
 _ID=re.compile(r'[A-Za-z0-9_-]{1,128}\Z')
 
@@ -62,11 +72,12 @@ def _owner_of(events,origin):
 
 
 def autostart_grant(events,kind,app):
-    """SPEC V6.5 A: the owner's auto-Start grant for the current scope, or None (manual).
+    """SPEC V6.5 A / 4.1.0: the owner's auto-Start grant for the current scope, or None (manual).
 
-    The scope is the work (this thread), the origin and the primary pair confirmed with
-    it; it is not tied to a cycle. Stop, close/terminal, a new origin, the owner's off
-    switch or a changed primary pair revoke it; a same-SID binding refresh keeps it.
+    Pins sessions (and revisions when recorded) of every selected member in the
+    confirmed group. Stop, close/terminal, a new origin, the owner's off switch,
+    any member session change, or a pinned revision bump revoke it. Legacy 2-agent
+    events without auto_start_revisions preserve same-SID refresh compatibility.
     Peer text, autonomy or wakes can never create it.
     """
     state=audit_state(events,kind)
@@ -74,14 +85,28 @@ def autostart_grant(events,kind,app):
     owner=_owner_of(events,state['origin'])
     if not owner or owner.get('from')!='user' or owner.get('auto_start') is not True:return None
     pair=owner.get('auto_start_pair')
-    if (not isinstance(pair,dict) or set(pair)!={'claude_session','codex_session'} or not isinstance(app,dict)
+    group=state.get('group') or state['participants']
+    expected_keys={session_key(agent) for agent in group}
+    if (not isinstance(pair,dict) or set(pair)!=expected_keys or not isinstance(app,dict)
             or any(app.get(key)!=value for key,value in pair.items())):
         return None
+    revisions=owner.get('auto_start_revisions')
+    if revisions is not None:
+        if not isinstance(revisions,dict) or not revisions:
+            return None
+        for key,expected in revisions.items():
+            if key not in ('binding_revision','antigravity_binding_revision') or type(expected) is not int or expected<0:
+                return None
+            if app.get(key,0)!=expected:
+                return None
     if any(event.get('kind')=='audit_autostart' and event.get('from')=='user' and event.get('on') is False
             and _origin(state,event) for event in events):
         return None
     # CHỐT #327 (G): "Bấm ngay" belongs to this same owner event, so every revocation above covers it.
-    return dict(origin=copy.deepcopy(state['origin']),pair=dict(pair),force=owner.get('force_start') is True)
+    grant=dict(origin=copy.deepcopy(state['origin']),pair=dict(pair),force=owner.get('force_start') is True)
+    if revisions is not None:
+        grant['revisions']=dict(revisions)
+    return grant
 
 
 def _new(event,index,kind,closed):
@@ -91,25 +116,37 @@ def _new(event,index,kind,closed):
         return None
     try:owner_digest=_digest(event)
     except (ValueError,TypeError):return None
-    assignee=event.get('assignee')
     if kind=='review':
-        if event.get('review_policy')!='iterative_v1' or assignee not in (*_AGENTS,'both'):
+        if event.get('review_policy') not in ITERATIVE_POLICIES:
             return None
-        assignees=_AGENTS if assignee=='both' else (assignee,)
-        participants=_AGENTS if assignee=='both' else ('claude' if assignee=='codex' else 'codex',)
-        # Only an absent key is legacy; a present key must be exactly the policy on level 2/3.
+        assignees,participants=decision_roles(event)
+        if not assignees or not participants:
+            return None
+        group=decision_group(event)
+        if group is None:
+            return None
+        # Only an absent key is legacy; a present key must be a valid policy on level 2/3.
         # null, other values or the key on level N are refused, never guessed.
         policy=event['audit_review_policy'] if 'audit_review_policy' in event else None
-        if 'audit_review_policy' in event and (policy!=REVIEW_PASS_POLICY or level not in (2,3)):
+        if 'audit_review_policy' in event and (policy not in REVIEW_PASS_POLICIES or level not in (2,3)):
             return None
     else:
-        assignees,participants=(),_AGENTS
+        assignees=()
         policy=event.get('discussion_policy')
-        if policy not in (None,EXCHANGE_POLICY):
+        if policy not in (None,*EXCHANGE_POLICIES):
             return None  # An unknown policy is refused, never guessed as legacy or exchange.
+        if 'participants' in event:
+            participants=normalize_group(event['participants'])
+            if participants is None:
+                return None
+        else:
+            if policy==EXCHANGE_POLICY_V2:
+                return None
+            participants=LEGACY_AI_AGENTS
+        group=participants
     return dict(kind=kind,level=level,origin=dict(kind=kind,owner_index=index,
         owner_action_id=event['owner_action_id'],owner_digest=owner_digest),
-        request=event.get('text',''),participants=participants,assignees=assignees,
+        request=event.get('text',''),participants=participants,group=group,assignees=assignees,
         audit_round=0,cycle=1,phase='cancelled' if closed else 'execution' if kind=='review' else 'preparing',
         executions={},artifacts={},findings={},confirmations={},contexts={},used_sessions=[],
         pass_streak=0,pass_digest=None,accepted_digest=None,candidate_digest=None,
@@ -118,7 +155,7 @@ def _new(event,index,kind,closed):
 
 
 def _exchange(state):
-    return state.get('policy')==EXCHANGE_POLICY
+    return state.get('policy') in EXCHANGE_POLICIES
 
 
 def passed_rounds(state):
@@ -129,9 +166,9 @@ def passed_rounds(state):
 def _room(state):
     if state['level']=='N':return True
     if _exchange(state):
-        # Only rounds both auditors agreed on count against levels 2/3.
+        # Only rounds all auditors agreed on count against levels 2/3.
         return sum(1 for item in state['history'] if item['result']=='accepted')<state['level']
-    if state.get('policy')==REVIEW_PASS_POLICY:
+    if state.get('policy') in REVIEW_PASS_POLICIES:
         return passed_rounds(state)<state['level']
     return state['audit_round']<state['level']
 

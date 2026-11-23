@@ -7,15 +7,18 @@ import re
 import subprocess
 import time
 
+from traodoi_agents import AI_AGENTS
 from traodoi_bridge import (InvalidStateError, _project_state_transaction, _read_app, canonical_project,
     read_mapping, write_mapping_atomic)
 from traodoi_launch import LaunchManager, LaunchExpired
-from traodoi_launch_native import (CLAUDE_CARD_BACKGROUND, verify_claude_desktop_context,
-    verify_codex_desktop_context)
-from traodoi_owner import digest
+from traodoi_launch_native import (CLAUDE_CARD_BACKGROUND, verify_antigravity_desktop_context,
+    verify_claude_desktop_context, verify_codex_desktop_context)
+from traodoi_owner import LAUNCH_MODE_AGENTS, digest, launch_mode_agents
 
 DESKTOP_LAUNCH_MODES=(('Phiên hiện tại','current'),('Claude mới','claude'),
-                      ('Codex mới','codex'),('Cả hai mới','both'))
+                      ('Codex mới','codex'),('Antigravity mới','antigravity'),
+                      ('Cả hai mới','both'),('Claude + Antigravity mới','claude+antigravity'),
+                      ('Codex + Antigravity mới','codex+antigravity'),('Cả ba mới','all'))
 
 # SPEC 4.0.3 M2: same wording on Desktop and Telegram; shown only for modes that open Claude.
 LAUNCH_AUTO_START_TEXT=('Cho phép TraoDoi tự bấm Start thẻ phiên Claude mới của việc này '
@@ -38,13 +41,13 @@ class LaunchAutoStartChoice:
         return dict(DESKTOP_LAUNCH_MODES).get(self.mode_var.get(),'current')
 
     def _show(self):
-        if self.windows and self._mode() in ('claude','both'):
+        if self.windows and 'claude' in launch_mode_agents(self._mode()):
             self.box.pack(side='left',padx=(4,0),**({'after':self.after} if self.after else {}))
         else:
             self.box.pack_forget()
 
     def value(self):
-        return bool(self.auto.get()) if self.windows and self._mode() in ('claude','both') else None
+        return bool(self.auto.get()) if self.windows and 'claude' in launch_mode_agents(self._mode()) else None
 
     def set(self,on):
         self.auto.set(bool(on))
@@ -96,7 +99,8 @@ class LaunchDispatcher:
                 or request.get('project') != record['project']
                 or request.get('thread') != record['work_id']
                 or request.get('action') != 'new'
-                or request.get('payload', {}).get('launch_mode') not in ('claude','codex','both')):
+                or request.get('payload', {}).get('launch_mode') not in LAUNCH_MODE_AGENTS
+                or request.get('payload', {}).get('launch_mode') == 'current'):
             raise InvalidStateError('Thiếu yêu cầu mở Desktop đã được chủ xác nhận.')
         if check:
             self.owner._check(request)
@@ -123,10 +127,17 @@ class LaunchDispatcher:
         return {key:record[key] for key in ('request_id','project','work_id','binding_revision')} | {
             'agent':agent, 'attempt_id':attempt_id}
 
+    @staticmethod
+    def _previous_session(record, agent):
+        if agent == 'antigravity':
+            agy_prev = record.get('antigravity_previous')
+            return agy_prev.get('antigravity_session') if isinstance(agy_prev, dict) else None
+        return record['previous'].get(agent + '_session')
+
     def _files(self, project, request_id, agent, attempt_id):
         # Derive every path locally. Never accept a child-supplied read/write path.
-        self.manager.request_file(project, request_id)
-        directory = self.manager._directory(project)/'dispatch'/digest([request_id,agent,attempt_id])
+        req_path = self.manager.request_file(project, request_id)
+        directory = req_path.parent.parent / 'dispatch' / digest([request_id,agent,attempt_id])
         return {kind+'_file':str(directory/(kind+'.json')) for kind in ('bootstrap','result','ready')}
 
     def _dispatch(self, record, agent, item):
@@ -134,9 +145,14 @@ class LaunchDispatcher:
         if value is None:
             return None
         files = self._files(record['project'], record['request_id'], agent, item['attempt_id'])
+        expected_parent = self._previous_session(record, agent)
+        parent_ok = (
+            value.get('parent_session') == expected_parent
+            or (agent == 'antigravity' and expected_parent is None and value.get('parent_session') == '__sidecar__')
+        )
         if (not isinstance(value, dict) or value.get('attempt_id') != item['attempt_id']
                 or value.get('state') not in ('claimed','created','failed','uncertain')
-                or value.get('parent_session') != record['previous'][agent+'_session']
+                or not parent_ok
                 or any(value.get(key) != path for key,path in files.items())
                 or not isinstance(value.get('bootstrap_sha256'), str)
                 or not re.fullmatch(r'[0-9a-f]{64}',value['bootstrap_sha256'])
@@ -148,7 +164,7 @@ class LaunchDispatcher:
 
     def _offer_snapshot(self, project, agent, parent_session, *, check_owner):
         """The identity plus the one record that passed every offer check."""
-        if agent not in ('claude', 'codex'):
+        if agent not in AI_AGENTS:
             return None
         record = self.manager._read(project)
         if (not record or record.get('purpose', 'new') != self.purpose
@@ -162,8 +178,12 @@ class LaunchDispatcher:
         except ValueError:
             return None
         item = record['agents'].get(agent)
-        if (not item or item['status'] != 'pending' or not parent_session
-                or record['previous'][agent + '_session'] != parent_session
+        expected_parent = self._previous_session(record, agent)
+        parent_matches = (
+            (bool(parent_session) and expected_parent == parent_session)
+            or (agent == 'antigravity' and expected_parent is None and parent_session == '__sidecar__')
+        )
+        if (not item or item['status'] != 'pending' or not parent_matches
                 or self._dispatch(record, agent, item) is not None):
             return None
         return self._identity(record, agent, item['attempt_id']), record
@@ -249,8 +269,12 @@ class LaunchDispatcher:
         with _project_state_transaction(self.paths, project):
             record = self._current(project, request_id)
             item = self.manager._agent(record, agent, attempt_id)
-            if (item['status'] != 'pending' or not parent_session
-                    or record['previous'][agent+'_session'] != parent_session
+            expected_parent = self._previous_session(record, agent)
+            parent_matches = (
+                (bool(parent_session) and expected_parent == parent_session)
+                or (agent == 'antigravity' and expected_parent is None and parent_session == '__sidecar__')
+            )
+            if (item['status'] != 'pending' or not parent_matches
                     or self._dispatch(record, agent, item) is not None):
                 raise ValueError('Lượt mở không thuộc phiên hiện tại hoặc đã được nhận; không gửi lại.')
             identity = self._identity(record, agent, attempt_id)
@@ -404,7 +428,7 @@ class LaunchDispatcher:
     def _proof_to_store(self,record,agent,proof):
         return proof
 
-    def collect(self, project, request_id, *, codex_home=None, claude_home=None):
+    def collect(self, project, request_id, *, codex_home=None, claude_home=None, antigravity_app_data=None, metadata_fetcher=None):
         with _project_state_transaction(self.paths, project):
             # Collection is identity-only. Claim and final publication still do
             # the complete owner/control/attachment validation at their boundary.
@@ -442,6 +466,12 @@ class LaunchDispatcher:
                     if agent=='codex':
                         proof = verify_codex_desktop_context(project, ready['session_id'],
                             parent_session=dispatch['parent_session'], codex_home=codex_home, **arguments)
+                    elif agent=='antigravity':
+                        proof = verify_antigravity_desktop_context(project, ready['session_id'],
+                            app_data_dir=antigravity_app_data,
+                            metadata=self._read_result(dispatch['result_file']).get('native_metadata'),
+                            metadata_fetcher=metadata_fetcher,
+                            **arguments)
                     else:
                         proof = verify_claude_desktop_context(project, ready['session_id'],
                             claude_home=claude_home, **arguments)
@@ -561,7 +591,8 @@ class DesktopLaunchWorkflow:
 
     def _validate(self,req,*,check=True):
         if (req.get('action')!='new' or req.get('fingerprint')!=self.owner._fingerprint(req)
-                or req.get('payload',{}).get('launch_mode') not in ('claude','codex','both')):
+                or req.get('payload',{}).get('launch_mode') not in LAUNCH_MODE_AGENTS
+                or req.get('payload',{}).get('launch_mode')=='current'):
             raise ValueError('Không phải bản xem trước mở Desktop đã khóa.')
         record=self.manager.read(req['project'],req['action_id'])
         if self.dispatch._request(record,check=check)!=req:
@@ -580,11 +611,18 @@ class DesktopLaunchWorkflow:
 
     def _notify(self,req):
         from traodoi_bridge import _project_state_transaction
+        from traodoi_antigravity import sidecar_is_live
         with _project_state_transaction(self.paths,req['project']):
             record=self._validate(req,check=False)
             self.manager._check_snapshot(req['project'],record)
             for agent,item in record['agents'].items():
-                if item['status']=='pending' and not record['previous'][agent+'_session']:
+                if item['status']!='pending':
+                    continue
+                if agent=='antigravity':
+                    if not sidecar_is_live(self.paths,project=req['project']) and not self.dispatch._previous_session(record,'antigravity'):
+                        record=self.manager.fail(req['project'],req['action_id'],agent,item['attempt_id'],
+                            'Chưa có Antigravity Sidecar hoạt động cho dự án này; chưa gọi mở/gửi.')
+                elif not record['previous'].get(agent+'_session'):
                     record=self.manager.fail(req['project'],req['action_id'],agent,item['attempt_id'],
                         'Chưa có phiên '+agent+' Desktop kết nối để nhận yêu cầu; chưa gọi mở/gửi.')
             codex=record['agents'].get('codex',{})

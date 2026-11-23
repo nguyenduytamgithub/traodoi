@@ -13,20 +13,20 @@ READ_DEFAULT, COMPOSE_DEFAULT = 14, 13
 SIZE_MIN, SIZE_MAX = 10, 28
 FOLD_OVER, FOLD_KEEP = 30, 12
 THEMES = ('system', 'light', 'dark')
-ROLE_LABELS = {'claude': 'CLAUDE', 'codex': 'CODEX', 'user': 'BẠN'}
+ROLE_LABELS = {'claude': 'CLAUDE', 'codex': 'CODEX', 'antigravity': 'ANTIGRAVITY', 'user': 'BẠN'}
 
 _PALETTES = {
     'light': {
         'bg': '#ffffff', 'fg': '#1f2328', 'panel': '#f3f5f7', 'muted': '#59636e',
         'border': '#c9d1d9', 'focus': '#1a6fb5', 'select': '#cce5ff',
-        'claude': '#1a5fa8', 'codex': '#a8540f', 'user': '#157a3a', 'other': '#59636e',
+        'claude': '#1a5fa8', 'codex': '#a8540f', 'antigravity': '#7b3fe4', 'user': '#157a3a', 'other': '#59636e',
         'warn': '#b00020', 'code_bg': '#f2f4f7', 'code_fg': '#1f2328', 'link': '#0b62c4',
         'badge_fg': '#ffffff', 'new_bg': '#1a6fb5',
     },
     'dark': {
         'bg': '#16181d', 'fg': '#e6e8eb', 'panel': '#1f2329', 'muted': '#9aa4af',
         'border': '#3a414b', 'focus': '#5aa2f0', 'select': '#26476b',
-        'claude': '#6cb0ff', 'codex': '#f0a35e', 'user': '#5fd08a', 'other': '#9aa4af',
+        'claude': '#6cb0ff', 'codex': '#f0a35e', 'antigravity': '#b589ff', 'user': '#5fd08a', 'other': '#9aa4af',
         'warn': '#ff6b7f', 'code_bg': '#22262d', 'code_fg': '#e6e8eb', 'link': '#7fb8ff',
         'badge_fg': '#0d0f12', 'new_bg': '#3d8be0',
     },

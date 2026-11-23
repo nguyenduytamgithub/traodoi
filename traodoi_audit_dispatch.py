@@ -9,6 +9,7 @@ import math
 import subprocess
 import time
 
+from traodoi_agents import AI_AGENTS
 from traodoi_audit import _digest,audit_state,audit_task,package_digest
 from traodoi_bridge import (InvalidStateError,_project_state_transaction,canonical_project,
     read_mapping,write_mapping_atomic,_read_app,_app_live,AuditWake,_compact_codex_wake)
@@ -328,7 +329,7 @@ class AuditDispatcher(LaunchDispatcher):
         Recognition alone grants no input/review. Even a finished or stopped
         auditor must not fall through to normal channel history on a later join.
         """
-        if agent not in ('claude','codex') or not session or not self.paths.home.exists():return None
+        if agent not in AI_AGENTS or not session or not self.paths.home.exists():return None
         with _project_state_transaction(self.paths,project):
             record=self.manager._read(project)
             pending=None
@@ -392,6 +393,9 @@ class AuditDispatcher(LaunchDispatcher):
             'lệnh gốc một lần. Nếu audit-read đã bắt đầu hoặc kết quả chưa rõ thì không tự gửi lại.\n')
         if native:instructions+=self.core._audit_powershell_guidance()+'TRAODOI_AUDIT_READ_POWERSHELL_COMMAND='+native+'\n'
         instructions+='TRAODOI_AUDIT_READ_COMMAND='+command+'\n'
+        if task['agent']=='antigravity':
+            from traodoi_antigravity import compact_antigravity_wake
+            return compact_antigravity_wake(self.paths,instructions,operation='audit-read')
         return _compact_codex_wake(self.paths,instructions,operation='audit-read')
 
     def _notification(self,project,thread,task):
@@ -477,6 +481,29 @@ class AuditDispatcher(LaunchDispatcher):
                 self.manager._save(project,record)
                 return False  # Persisted notification prevents an automatic retry.
             return True  # Queue invocation only; not native input/read/delivery proof.
+
+    def queue_antigravity_recipient(self,project,session):
+        from traodoi_antigravity import queue_antigravity_audit_wake, sidecar_is_live
+        with _project_state_transaction(self.paths,project):
+            record=self.manager._read(project)
+            app=_read_app(self.paths,project)
+            wake=self.take_wake(project,'antigravity',session)
+            if not wake:return False
+            scope=copy.deepcopy(record.get('audit_scope')) if record else None
+            attempt_id=record['request_id'] if record else None
+            queue_antigravity_audit_wake(
+                self.paths,project,wake.channel,session,wake.task_key,wake.bubble,
+                scope=scope,attempt_id=attempt_id,binding_revision=app.get('binding_revision',0),
+            )
+            if not sidecar_is_live(self.paths,project=project):
+                record=self.manager._read(project)
+                if record and 'antigravity' in record.get('agents',{}) and record['agents']['antigravity'].get('dispatch'):
+                    record['agents']['antigravity']['dispatch']['audit_queue_error']=dict(
+                        task_key=wake.task_key,
+                        message='Antigravity Sidecar chưa chạy cho dự án này để đánh thức phiên rà; chưa có biên nhận đọc.')
+                    self.manager._save(project,record)
+                return False
+            return True
 
     def claude_child_wait(self,project,session,*,token=None):
         try:

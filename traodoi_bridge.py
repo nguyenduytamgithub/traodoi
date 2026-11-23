@@ -18,6 +18,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from traodoi_agents import AI_AGENTS, peers as agent_peers, thread_participants
 from traodoi_review import ITERATIVE_GUIDANCE, iterative_pending, review_pending
 
 
@@ -91,6 +92,38 @@ class RuntimePaths:
         key = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
         return self.home / "claude_rearms" / f"{key}.json"
 
+    def antigravity_binding_file(self, project) -> Path:
+        canonical = str(_project(project))
+        key = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        return self.home / "antigravity_bindings" / f"{key}.json"
+
+    def antigravity_handover_file(self, project) -> Path:
+        canonical = str(_project(project))
+        key = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        return self.home / "antigravity_handovers" / f"{key}.json"
+
+    def antigravity_hook_state_file(self, project) -> Path:
+        canonical = str(_project(project))
+        key = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        return self.home / "antigravity_hook_state" / f"{key}.json"
+
+    def antigravity_wake_file(self, project) -> Path:
+        canonical = str(_project(project))
+        key = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        return self.home / "antigravity_wakes" / f"{key}.json"
+
+    def antigravity_sidecar_file(self, project=None) -> Path:
+        if project is None:
+            return self.home / "antigravity_sidecars" / "_global.json"
+        canonical = str(_project(project))
+        key = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        return self.home / "antigravity_sidecars" / f"{key}.json"
+
+    def antigravity_listener_file(self, project, session) -> Path:
+        identity = canonical_project(project) + chr(0) + session
+        key = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+        return self.home / "antigravity_listeners" / f"{key}.json"
+
     @classmethod
     def resolve(cls) -> RuntimePaths:
         override = os.environ.get("TRAODOI_HOME")
@@ -101,8 +134,10 @@ class RuntimePaths:
 
 _APP_FIELDS = {"pid", "heartbeat_at", "project", "channel",
                "claude_session", "codex_session"}
+_APP_PERSIST_FIELDS = _APP_FIELDS | {"binding_revision", "incident_pending"}
 _BINDINGS_FIELDS = {"version", "last_project", "projects"}
 _SESSION_FIELDS = {"claude_session", "codex_session"}
+_AGY_BINDING_FIELDS = {"version", "project", "antigravity_session", "antigravity_binding_revision", "updated_at"}
 _STATE_THREAD_LOCKS_GUARD = threading.Lock()
 _STATE_THREAD_LOCKS = {}
 _STATE_TRANSACTION_DEPTH = threading.local()
@@ -218,15 +253,22 @@ def session_project(paths, agent, project, session, *, for_bind=False, for_diagn
         if owned != original:
             return owned
     common = _git_common_dir(original)
-    if agent not in {"claude", "codex"} or not session:
+    if agent not in AI_AGENTS or not session:
         return original
     if not common:
         return _non_git_session_project(paths, original, agent, session, bindings,
             for_bind=for_bind, for_diagnostic=for_diagnostic)
     candidates = []
     for candidate, sessions in bindings.items():
-        if candidate == original or (not (for_bind or for_diagnostic) and sessions.get(f"{agent}_session") != session):
+        if candidate == original:
             continue
+        if not (for_bind or for_diagnostic):
+            if agent == "antigravity":
+                agy_ext = _read_antigravity_binding(paths, candidate)
+                if agy_ext.get("antigravity_session") != session:
+                    continue
+            elif sessions.get(f"{agent}_session") != session:
+                continue
         try:
             candidate = _current_project(candidate)
             eligible = (_app_live(_read_app(paths, candidate)) if for_bind or for_diagnostic else
@@ -270,6 +312,48 @@ def _remember_binding(paths, project, claude_session, codex_session, *, select=T
 def remembered_project(paths):
     project = _read_bindings(paths)["last_project"]
     return canonical_project(project) if project else None
+def _read_antigravity_binding(paths, canonical):
+    """Read Option A per-project Antigravity binding extension without touching legacy schemas."""
+    path = paths.antigravity_binding_file(canonical)
+    if not path.exists():
+        return {}
+    data = read_mapping(path)
+    if not data:
+        return {}
+    session = data.get("antigravity_session")
+    rev = data.get("antigravity_binding_revision")
+    updated = data.get("updated_at")
+    invalid = (
+        set(data) != _AGY_BINDING_FIELDS
+        or data.get("version") != 1 or isinstance(data.get("version"), bool)
+        or not isinstance(data.get("project"), str) or str(_project(data.get("project"))) != canonical
+        or (session is not None and (not isinstance(session, str) or not session))
+        or type(rev) is not int or rev < 0
+        or isinstance(updated, bool) or not isinstance(updated, (int, float))
+    )
+    if invalid:
+        raise InvalidStateError(f"Invalid Antigravity project binding: {path}")
+    return data
+
+
+def _write_antigravity_binding(paths, canonical, session, revision, *, now=None):
+    payload = {
+        "version": 1,
+        "project": canonical,
+        "antigravity_session": session,
+        "antigravity_binding_revision": int(revision),
+        "updated_at": time.time() if now is None else now,
+    }
+    write_mapping_atomic(paths.antigravity_binding_file(canonical), payload)
+    return payload
+
+
+def _write_app_file(paths, canonical, state):
+    """Persist ONLY legacy-compatible fields to apps/<hash>.json (Option A)."""
+    persisted = {key: state[key] for key in _APP_PERSIST_FIELDS if key in state}
+    write_mapping_atomic(paths.app_file(canonical), persisted)
+
+
 def _read_app(paths, project=None):
     canonical = (str(_project(project)) if project is not None
                  else remembered_project(paths))
@@ -290,6 +374,12 @@ def _read_app(paths, project=None):
         or not isinstance(state.get("channel"), str))
     if invalid:
         raise InvalidStateError(f"Invalid project app state: {path}")
+    if state:
+        ext = _read_antigravity_binding(paths, canonical)
+        if ext:
+            state = dict(state)
+            state["antigravity_session"] = ext["antigravity_session"]
+            state["antigravity_binding_revision"] = ext["antigravity_binding_revision"]
     return state
 def _app_live(state, now=None):
     return bool(state) and (time.time() if now is None else now) - state["heartbeat_at"] <= 30
@@ -363,13 +453,18 @@ def touch_app(paths, project, channel, *, pid=None, now=None, select=False):
                  **({"binding_revision": current["binding_revision"]} if "binding_revision" in current else {}),
                  **({"incident_pending": pending} if retain_pending else {})}
         _remember_binding(paths, canonical, state["claude_session"], state["codex_session"], select=select)
-        write_mapping_atomic(paths.app_file(canonical), state)
+        _write_app_file(paths, canonical, state)
+        if "antigravity_session" in current:
+            state = dict(state)
+            state["antigravity_session"] = current["antigravity_session"]
+            state["antigravity_binding_revision"] = current.get("antigravity_binding_revision", 0)
     return state
 
 
 def bind_session(paths, agent, project, session, *, now=None, return_changed=False,
-                 require_existing=False, trace=None, expected_owner=..., submitted_ns=None):
-    if agent not in {"claude", "codex"} or not session:
+                 require_existing=False, trace=None, expected_owner=..., submitted_ns=None,
+                 turn_id=None):
+    if agent not in AI_AGENTS or not session:
         return (None, False) if return_changed else None
     canonical = str(_project(project))
     with _project_state_transaction(paths, canonical):
@@ -378,12 +473,19 @@ def bind_session(paths, agent, project, session, *, now=None, return_changed=Fal
             _notify_hook_trace(trace, "unbound", reason="heartbeat_stale" if state else "app_missing")
             return (None, False) if return_changed else None
         session_key = f"{agent}_session"
-        handover_file = paths.home / 'prompt_handovers' / paths.app_file(canonical).name
+        handover_file = (
+            paths.antigravity_handover_file(canonical)
+            if agent == "antigravity"
+            else paths.home / 'prompt_handovers' / paths.app_file(canonical).name
+        )
         owner_matches = expected_owner is ... or state.get(session_key) == expected_owner
         if submitted_ns is not None:
-            if agent != 'claude' or type(submitted_ns) is not int or submitted_ns <= 0:
+            if agent not in ('claude', 'antigravity') or type(submitted_ns) is not int or submitted_ns <= 0:
                 return (None, False) if return_changed else None
             previous = read_mapping(handover_file)
+            if (agent == 'antigravity' and turn_id is not None
+                    and previous.get('session') == session and previous.get('turn_id') == turn_id):
+                return (None, False) if return_changed else None
             if (previous.get('session') == state.get(session_key)
                     and type(previous.get('submitted_ns')) is int):
                 if submitted_ns <= previous['submitted_ns']:
@@ -412,8 +514,17 @@ def bind_session(paths, agent, project, session, *, now=None, return_changed=Fal
             else:
                 # Fence even same-session reconnects and owner A -> B -> A.
                 write_mapping_atomic(handover_file, dict(session=session, submitted_ns=time.time_ns(), kind='manual'))
+        elif agent == 'antigravity':
+            next_agy_rev = state.get("antigravity_binding_revision", 0) + 1
+            _write_antigravity_binding(paths, canonical, session, next_agy_rev, now=now)
+            if submitted_ns is not None:
+                write_mapping_atomic(handover_file, dict(
+                    session=session, submitted_ns=submitted_ns, kind='human', turn_id=turn_id))
+            else:
+                write_mapping_atomic(handover_file, dict(
+                    session=session, submitted_ns=time.time_ns(), kind='manual', turn_id=None))
         _remember_binding(paths, canonical, state.get("claude_session"), state.get("codex_session"))
-        write_mapping_atomic(paths.app_file(canonical), state)
+        _write_app_file(paths, canonical, state)
         channel = state["channel"]
     return (channel, changed) if return_changed else channel
 def bound_channel(paths, agent, project, session, *, now=None, trace=None):
@@ -435,12 +546,17 @@ def bound_channel(paths, agent, project, session, *, now=None, trace=None):
 
 def owned_channel(paths, agent, project, session):
     """Remembered listener scope, even offline; never authorizes delivery or bind."""
-    if agent not in {"claude", "codex"} or not session:
+    if agent not in AI_AGENTS or not session:
         return None
     canonical = _current_project(project)
-    sessions = _read_bindings(paths)["projects"].get(canonical, {})
-    if sessions.get(f"{agent}_session") != session:
-        return None
+    if agent == "antigravity":
+        ext = _read_antigravity_binding(paths, canonical)
+        if ext.get("antigravity_session") != session:
+            return None
+    else:
+        sessions = _read_bindings(paths)["projects"].get(canonical, {})
+        if sessions.get(f"{agent}_session") != session:
+            return None
     state = _read_app(paths, canonical)
     if state and state.get(f"{agent}_session") != session:
         return None
@@ -477,8 +593,12 @@ def channel_message_count(paths, channel):
     return sum(event.get("kind") in {"message", "decision", "report", "audit_report"}
                for event in _channel_events(paths, channel))
 def unread_info(paths, agent, channel, *, now=None):
+    all_events = _channel_events(paths, channel)
+    participants = thread_participants(all_events)
+    if agent in AI_AGENTS and agent not in participants:
+        return 0, 0, None
     seen = _cursor_position(paths, agent, channel)
-    events = _messages(paths, channel)
+    events = [event for event in all_events if event.get("kind") in {"message", "decision"}]
     unread = [event for i, event in enumerate(events, 1)
               if i > seen and event.get("from") != agent]
     if not unread:
@@ -498,10 +618,10 @@ def report_cursor_key(channel):
     # ':' cannot occur in a Windows thread filename; keep message indices intact.
     return f"report:{channel}"
 
-def unread_reports(reports, agent, seen):
-    other = {"claude": "codex", "codex": "claude"}.get(agent)
+def unread_reports(reports, agent, seen, *, participants=None):
+    others = set(agent_peers(agent, participants or AI_AGENTS))
     return [report for index, report in enumerate(reports, 1)
-            if other and index > seen and report.get("from") == other
+            if others and index > seen and report.get("from") in others
             and report.get("status") in {"needs_user", "done"}]
 
 def listener_status(paths, agent, project=None, *, baseline=None, wake_error=False,
@@ -532,13 +652,16 @@ def _unread_upto(paths, agent, channel):
     # Inspect and freeze one event snapshot, including reports arriving without
     # a new message or a review offer. Reports never become decision authority.
     events = _channel_events(paths, channel)
+    participants = thread_participants(events)
+    if agent in AI_AGENTS and agent not in participants:
+        return 0
     messages = [event for event in events if event.get("kind") in {"message", "decision"}]
     reports = [event for event in events if event.get("kind") in {"report","audit_report"}]
     seen = _cursor_position(paths, agent, channel)
     report_seen = _cursor_position(paths, agent, report_cursor_key(channel)) if reports else 0
     unread = [message for index, message in enumerate(messages, 1)
               if index > seen and message.get("from") != agent]
-    unread.extend(unread_reports(reports, agent, report_seen))
+    unread.extend(unread_reports(reports, agent, report_seen, participants=participants))
     pending = review_pending(events, agent)
     if pending:
         unread.append(pending["report"])

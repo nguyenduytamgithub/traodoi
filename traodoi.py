@@ -37,11 +37,19 @@ import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 from traodoi_version import VERSION, window_title
-from traodoi_review import ITERATIVE_GUIDANCE, iterative_pending, iterative_state, review_pending
+from traodoi_agents import (AI_AGENTS, ALL_ACTORS, ASSIGNEE_CHOICES, GROUP_CLI_CHOICES,
+    LEGACY_AI_AGENTS, PARTICIPANT_GROUP_CHOICES, active_participants, decision_roles,
+    derive_reviewers, encode_event_assignee, format_group_label, is_assigned,
+    normalize_group, parse_assignees, peers as agent_peers, resolve_assignee_for_group,
+    thread_participants, uses_antigravity)
+from traodoi_review import ITERATIVE_GUIDANCE, ITERATIVE_POLICIES, iterative_pending, iterative_state, review_pending
 from traodoi_suffixes import SuffixControls, append_suffix
-from traodoi_owner import chat_payload, decision_payload
+from traodoi_owner import ASSIGNEES as OWNER_ASSIGNEES, PLANS as OWNER_PLANS, chat_payload, decision_payload, launch_mode_agents
+from traodoi_antigravity import (antigravity_queue_error, handle_hook as handle_antigravity_hook,
+    queue_antigravity_once, run_listener as run_antigravity_listener,
+    run_sidecar as run_antigravity_sidecar, sidecar_is_live)
 from traodoi_bridge import (ClaudeRearm, ClaudeWake, InvalidStateError, QueueResult, RuntimePaths,
-    save_claude_rearm, take_claude_rearm, consumed_revision,
+    _write_app_file, save_claude_rearm, take_claude_rearm, consumed_revision,
     acknowledge_project_focus, active_channel, app_is_live, bind_session, bound_channel, canonical_project,
     channel_message_count, claude_wake_baseline, cleanup_project_focus_acks,
     clear_project_window_owner,
@@ -61,7 +69,7 @@ PRESENCE = os.path.join(BUS, "presence")
 CONFIG_PATH = os.path.join(BUS, "config.json")
 EVENTS = os.path.join(BUS, "events.log")
 
-AGENTS = ("claude", "codex", "user")
+AGENTS = ALL_ACTORS
 DEFAULTS = {"decider": "user"}
 THREAD_WRITE_TIMEOUT = 5.0
 # How agents must run TRAODOI_*_COMMAND values; see _shell_command.
@@ -542,7 +550,7 @@ def attention_for(agent, project, *, now=None):
                 if index > seen
                 and message.get("kind") == "decision"
                 and message.get("from") == "user"
-                and message.get("assignee") in (agent, "both")
+                and is_assigned(message, agent)
             )
             continue
         reply = reply_status(state, agent)
@@ -634,7 +642,8 @@ def semantic_nudge(agent, project, *, now=None):
 def presence_line(project=None):
     """Mot dong tom tat ai dang lam gi - dung cho o xem."""
     parts = []
-    for agent in ("claude", "codex"):
+    agents = AI_AGENTS if (project and get_presence("antigravity", project).get("state")) else ("claude", "codex")
+    for agent in agents:
         info = get_presence(agent, project)
         state = str(info.get("state") or "idle")
         if state == "thinking":
@@ -755,7 +764,7 @@ def fold(events):
         "messages": [],
         "reports": [],
         "timeline": [],
-        "reply_acks": {"claude": 0, "codex": 0},
+        "reply_acks": {agent: 0 for agent in AI_AGENTS},
     }
     for ev in events or []:
         kind = ev.get("kind")
@@ -787,7 +796,7 @@ def fold(events):
             state["timeline"].append(ev)
         elif kind in ('audit_candidate','audit_confirm'):
             state['timeline'].append(ev)
-        elif kind == "reply_ack" and ev.get("from") in ("claude", "codex"):
+        elif kind == "reply_ack" and ev.get("from") in AI_AGENTS:
             through = ev.get("reply_through")
             if (isinstance(through, int) and not isinstance(through, bool)
                     and through >= 0):
@@ -831,6 +840,13 @@ def _reply_through(state, agent, *, include_ack=True):
 
 def reply_status(state, agent):
     """Quyen tra loi hien tai, tinh tu toan bo lich su thay vi cursor doc."""
+    participants = thread_participants(state.get("events", ()))
+    if agent in AI_AGENTS and agent not in participants:
+        return {
+            "user_reply_due": False,
+            "debate_reply_allowed": False,
+            "reply_through_required": None,
+        }
     decision_boundary = max(
         (
             index for index, message in enumerate(state["messages"], start=1)
@@ -927,7 +943,7 @@ def actionable_for(state, agent, seen):
         index > seen
         and message.get("kind") == "decision"
         and message.get("from") == "user"
-        and message.get("assignee") in (agent, "both")
+        and is_assigned(message, agent)
         for index, message in enumerate(state["messages"], start=1)
     )
 
@@ -940,6 +956,13 @@ def counterpart(state, sender):
     return "codex" if sender == "claude" else "claude"
 
 
+def peer_senders(state, sender):
+    participants = thread_participants(state.get("events", ()))
+    seen = {m.get("from") for m in state["messages"]
+            if m.get("kind") == "message"} - {sender, "user"}
+    return seen | set(agent_peers(sender, participants))
+
+
 def _require_compose_available(state, agent, *, standing=False):
     """Proactive turns are owner-scoped and reset only by an external message."""
     if not (standing or discussion_active(state) or (
@@ -948,8 +971,9 @@ def _require_compose_available(state, agent, *, standing=False):
     events = state['events']
     last = max((i for i, m in enumerate(events)
                 if m.get('from') == agent and m.get('compose_token')), default=-1)
+    external = {'user'} | peer_senders(state, agent)
     if last >= 0 and not any(
-            (m.get('kind') == 'message' and m.get('from') in ('user', counterpart(state, agent)))
+            (m.get('kind') == 'message' and m.get('from') in external)
             or (standing and m.get('kind') == 'owner_activity' and m.get('agent') == agent)
             for m in events[last + 1:]):
         raise SystemExit('Đã dùng lượt chủ động; cần tin mới của chủ dự án hoặc đối tác trước lượt tiếp theo.')
@@ -1052,7 +1076,9 @@ def _validate_compose_post(state, args):
         if (not app_is_live(paths, grant['project']) or app.get('channel') != args.thread
                 or app.get('binding_revision', 0) != grant['binding_revision']
                 or app.get('claude_session') != grant['recipient_claude']
-                or app.get('codex_session') != grant['recipient_codex']):
+                or app.get('codex_session') != grant['recipient_codex']
+                or ('recipient_antigravity' in grant
+                    and app.get('antigravity_session') != grant['recipient_antigravity'])):
             raise SystemExit('Recipient binding changed; bài chưa được ghi.')
         _require_compose_available(state, args.sender, standing=True)
     else:
@@ -1082,7 +1108,8 @@ def cmd_compose(args):
         diagnostic = app.get(args.agent + '_session') != args.session
         if diagnostic and not standing:
             raise SystemExit('Phiên chưa kết nối; diagnostic requires project autonomy ON.')
-        if standing and not (app.get('claude_session') and app.get('codex_session')):
+        bound_count = sum(1 for a in AI_AGENTS if app.get(a + '_session'))
+        if standing and bound_count < 2:
             raise SystemExit('Thiếu phiên nhận tin chính; chưa cấp lượt chủ động.')
         thread = active_channel(paths, args.agent, project, args.session)
         if standing:
@@ -1107,17 +1134,23 @@ def cmd_compose(args):
             if app.get('channel') != thread:
                 app['channel'] = thread
                 app['incident_pending'] = thread
-                write_mapping_atomic(paths.app_file(project), app)
+                _write_app_file(paths, project, app)
         if not thread:
             raise SystemExit('Không xin được lượt chủ động: app/phiên/dự án chưa kết nối đúng.')
         with _thread_write_transaction(thread):
             state = fold(_read_events(thread))
             if state['project'] != project:
                 raise SystemExit('Dự án đã thay đổi; chưa cấp lượt chủ động.')
+            if not diagnostic and args.agent not in thread_participants(state.get('events', ())):
+                raise SystemExit('Agent không thuộc nhóm tham gia của công việc này.')
             if standing and args.agent == 'codex':
                 from traodoi_prompt import codex_owner_turn
                 _record_owner_activity(state, args.agent, args.session,
                                        codex_owner_turn(project, args.session, paths=paths))
+            elif standing and args.agent == 'antigravity':
+                from traodoi_prompt import antigravity_owner_turn
+                _record_owner_activity(state, args.agent, args.session,
+                                       antigravity_owner_turn(project, args.session, paths=paths))
             _require_compose_available(state, args.agent, standing=standing)
             reply = reply_status(state, args.agent)
             if not diagnostic and (reply['user_reply_due'] or reply['debate_reply_allowed']):
@@ -1133,6 +1166,8 @@ def cmd_compose(args):
                 if standing:
                     grant.update(autonomy_revision=policy['revision'], binding_revision=app.get('binding_revision', 0),
                         recipient_claude=app.get('claude_session'), recipient_codex=app.get('codex_session'),
+                        **({'recipient_antigravity': app.get('antigravity_session')}
+                           if app.get('antigravity_session') is not None else {}),
                         diagnostic=diagnostic)
                 _append(_thread_path(thread), grant)
             body_file = _body_file(thread, args.agent, 'compose', snapshot, grant['token'])
@@ -1487,12 +1522,30 @@ def cmd_new(args, *, replacing=()):
     if args.sender != "user" and decider != "user":
         raise SystemExit("Chi chu du an moi duoc dat agent lam nguoi chot.")
     created = _now()
+    raw_participants = getattr(args, "participants", None)
+    if raw_participants is not None:
+        selected_group = normalize_group(raw_participants)
+        if selected_group is None:
+            raise SystemExit("Nhóm tham gia không hợp lệ; chọn 1 trong 4 nhóm (claude+codex, claude+antigravity, codex+antigravity, all).")
+    else:
+        try:
+            from traodoi_bridge import _read_app
+            app_now = _read_app(RuntimePaths(Path(BUS)), project)
+        except (InvalidStateError, OSError, ValueError):
+            app_now = {}
+        selected_group = active_participants(app_now)
+    participants_field = (
+        {"participants": list(selected_group)}
+        if raw_participants is not None or uses_antigravity(selected_group)
+        else {}
+    )
     meta = {
         "kind": "meta", "id": thread_id, "title": _display_line(args.title),
         "decider": decider,
         "opener": args.sender, "created_at": created,
         "project": project, "context": _repo_context(project),
         "debate_allowed": bool(getattr(args, "debate", False)),
+        **participants_field,
     }
     attachment_fields = _attachment_fields(args)
     with _replace_active_work(project, thread_id, replacing, new=True,
@@ -1506,6 +1559,7 @@ def cmd_new(args, *, replacing=()):
             "kind": "message", "from": args.sender, "at": created,
             "round": 1, "agree": False, "text": body, "reply_protocol": 2,
             "owner_intent": "discussion" if getattr(args, "discussion", False) else "chat",
+            **participants_field,
             **attachment_fields,
         })
         _log_event(f"NEW  {thread_id}  <- {args.sender}: {args.title}")
@@ -1536,10 +1590,20 @@ def cmd_post(args):
     if not state["project"]:
         raise SystemExit("Thread chưa có project; hãy chạy migrate trước.")
     is_operator = args.sender == "user"
+    if not is_operator and args.sender in AI_AGENTS and args.sender not in thread_participants(state.get("events", ())):
+        raise SystemExit("Agent không thuộc nhóm tham gia của công việc này.")
     if not is_operator and not getattr(args, 'compose_token', None):
         _require_reply_session(state, args.sender, getattr(args, 'session', None))
     if getattr(args, "discussion", False) and not is_operator:
         raise SystemExit("Chỉ chủ dự án được giao nhiệm vụ Thảo luận.")
+    raw_participants = getattr(args, "participants", None)
+    post_participants = None
+    if raw_participants is not None:
+        if not is_operator:
+            raise SystemExit("Chỉ chủ dự án được chọn nhóm tham gia.")
+        post_participants = normalize_group(raw_participants)
+        if post_participants is None:
+            raise SystemExit("Nhóm tham gia không hợp lệ; chọn 1 trong 4 nhóm hợp lệ.")
     # Chu du an la nguoi dieu phoi: duoc noi bat cu luc nao, khong tinh vong,
     # khong bi khoa khi thread dang cho chot. Chi thread da DONG moi cam han.
     if state["status"] == "closed":
@@ -1629,6 +1693,8 @@ def cmd_post(args):
         from traodoi_autonomy import resume_policy
         resume_policy(BUS, state["project"])
         record["owner_intent"] = "discussion" if getattr(args, "discussion", False) else "chat"
+        if post_participants is not None:
+            record["participants"] = list(post_participants)
     _append(_thread_path(args.thread), record)
     if not (compose_grant and compose_grant.get("diagnostic")):
         set_presence(args.sender, "idle", project=state['project'])
@@ -1728,8 +1794,8 @@ def _report_not_saved(args, stage):
 @_locked_thread_command
 def cmd_report(args):
     """Append a one-way result for exactly one assigned owner decision."""
-    if args.sender not in ("claude", "codex"):
-        raise SystemExit("Chỉ Claude hoặc Codex được gửi báo cáo agent.")
+    if args.sender not in AI_AGENTS:
+        raise SystemExit("Chỉ Claude, Codex hoặc Antigravity được gửi báo cáo agent.")
     events = _read_events(args.thread)
     if events is None:
         raise SystemExit(f"Không tìm thấy thread: {args.thread}")
@@ -1746,7 +1812,7 @@ def cmd_report(args):
     decision = state["messages"][decision_index - 1]
     cycle = getattr(args, "cycle", None)
     verdict = getattr(args, "verdict", None)
-    iterative = decision.get("review_policy") == "iterative_v1"
+    iterative = decision.get("review_policy") in ITERATIVE_POLICIES
     report_type = "review" if is_review else "execution"
     audit_fields={}
     audit_args=('audit_round','audit_attempt','audit_origin','audit_input_digest','session')
@@ -1790,9 +1856,8 @@ def cmd_report(args):
             pending = review_pending(events, args.sender)
             if pending is None or pending["decision_index"] != decision_index:
                 raise SystemExit("Lượt review đã hết hoặc không thuộc agent/quyết định này; chạy join.")
-    assigned = decision.get("assignee")
     if not is_review and (decision.get("kind") != "decision" or decision.get("from") != "user"
-            or assigned not in (args.sender, "both")):
+            or not is_assigned(decision, args.sender)):
         raise SystemExit(
             "Báo cáo bị từ chối: quyết định không tồn tại hoặc không giao cho agent này."
         )
@@ -1905,8 +1970,8 @@ def cmd_report(args):
 @_locked_thread_command
 def cmd_decide(args):
     assignee = getattr(args, "assignee", None)
-    if assignee not in ("codex", "claude", "both", "none"):
-        raise SystemExit("CHỐT cần --assignee codex, claude, both hoặc none.")
+    if assignee is None or (assignee not in ASSIGNEE_CHOICES and assignee not in ("group", "scoped:claude", "scoped:codex")):
+        raise SystemExit("CHỐT cần --assignee hợp lệ (codex, claude, antigravity, both, all, tổ hợp hoặc none).")
     iterative = getattr(args, "review_until_done", False)
     contract = getattr(args, "review_contract", None)
     if contract and (not iterative or args.by != "user"):
@@ -1929,6 +1994,38 @@ def cmd_decide(args):
     body = _text_from_args(args)
     if not body:
         raise SystemExit('CHỐT cần nội dung xác định phạm vi; tệp đính kèm không thay thế quyết định.')
+    raw_participants = getattr(args, "participants", None)
+    if raw_participants is not None:
+        selected_group = normalize_group(raw_participants)
+        if selected_group is None:
+            raise SystemExit("Nhóm tham gia không hợp lệ; chọn 1 trong 4 nhóm hợp lệ.")
+    else:
+        frozen_group = thread_participants(events, fallback=None)
+        if frozen_group is not None:
+            selected_group = frozen_group
+        else:
+            try:
+                from traodoi_bridge import _read_app
+                app_now = _read_app(RuntimePaths(Path(BUS)), state["project"]) if state.get("project") else {}
+            except (InvalidStateError, OSError, ValueError):
+                app_now = {}
+            bound = tuple(agent for agent in AI_AGENTS if app_now.get(f"{agent}_session"))
+            if len(bound) >= 2:
+                selected_group = bound
+            else:
+                parsed_hint = parse_assignees(assignee)
+                if parsed_hint and len(parsed_hint) >= 2:
+                    selected_group = parsed_hint
+                elif parsed_hint == ("antigravity",) and len(bound) == 1 and bound[0] in ("claude", "codex"):
+                    selected_group = tuple(a for a in AI_AGENTS if a in (bound[0], "antigravity"))
+                else:
+                    selected_group = LEGACY_AI_AGENTS
+    resolved_assignees = resolve_assignee_for_group(assignee, selected_group)
+    if resolved_assignees is None:
+        raise SystemExit("Người được giao không thuộc nhóm tham gia đã chọn hoặc không hợp lệ.")
+    resolved_reviewers = derive_reviewers(resolved_assignees, selected_group)
+    has_agy = uses_antigravity(selected_group)
+    persisted_assignee = encode_event_assignee(resolved_assignees, selected_group)
     attachment_fields = _attachment_fields(args)
     if args.by == "user":
         from traodoi_autonomy import resume_policy
@@ -1938,11 +2035,19 @@ def cmd_decide(args):
     if iterative and state["status"] == "awaiting_decision":
         _append(path, {"kind": "meta_update", "at": at, "status": "open",
                        "reason": "chủ dự án giao thực hiện và review"})
+    extra_roles = {}
+    if args.by == "user" and (has_agy or raw_participants is not None):
+        extra_roles["participants"] = list(selected_group)
+        if resolved_assignees:
+            extra_roles["assignees"] = list(resolved_assignees)
+            extra_roles["reviewers"] = list(resolved_reviewers)
+    review_policy = ("iterative_v2" if has_agy else "iterative_v1") if iterative and resolved_assignees else None
     _append(path, {"kind": "decision", "from": args.by, "at": at,
-                   "text": body, "assignee": assignee,
+                   "text": body, "assignee": persisted_assignee,
+                   **extra_roles,
                    **attachment_fields,
-                   **({"review_policy": "iterative_v1"} if iterative and assignee != "none" else {}),
-                   **({"review_contract": contract} if contract and assignee != "none" else {})})
+                   **({"review_policy": review_policy} if review_policy else {}),
+                   **({"review_contract": contract} if contract and resolved_assignees else {})})
     if not iterative and state["status"] == "awaiting_decision":
         _append(path, {"kind": "meta_update", "at": at, "status": "open",
                        "reason": f"đã chốt bởi {args.by}, tiếp tục trao đổi"})
@@ -2188,7 +2293,7 @@ def pending_report_agents(state):
     if workflow:
         if workflow["phase"] == "needs_user":
             return [workflow["trigger"]["from"]]
-        return [agent for agent in ("claude", "codex")
+        return [agent for agent in AI_AGENTS
                 if iterative_pending(state["events"], agent)]
     latest = None
     for index, message in enumerate(state.get("messages", []), start=1):
@@ -2197,12 +2302,7 @@ def pending_report_agents(state):
     if latest is None:
         return []
     decision_index, decision = latest
-    assignee = decision.get("assignee")
-    required = {
-        "claude": ["claude"],
-        "codex": ["codex"],
-        "both": ["claude", "codex"],
-    }.get(assignee, [])
+    required = list(decision_roles(decision)[0] or ())
     done = {
         report.get("from")
         for report in state.get("reports", [])
@@ -2684,8 +2784,12 @@ def _render_read(args):
             reply = reply_status(state, agent)
             pending = review_pending(state["events"], agent)
             task = iterative_pending(state["events"], agent)
-            fresh_reports = unread_reports(state["reports"], agent,
-                int(cursor.get(report_cursor_key(thread_id), 0)))
+            t_participants = thread_participants(state["events"])
+            fresh_reports = (
+                unread_reports(state["reports"], agent,
+                    int(cursor.get(report_cursor_key(thread_id), 0)), participants=t_participants)
+                if agent not in AI_AGENTS or agent in t_participants else []
+            )
             if not fresh and not fresh_reports and not (
                     reply["user_reply_due"] or reply["debate_reply_allowed"] or pending or task):
                 if state['status'] != 'closed':
@@ -2693,7 +2797,7 @@ def _render_read(args):
                                     if m.get('kind') == 'decision' and m.get('from') == 'user'), default=0)
                     agreement = max((i for i, m in enumerate(state['messages'], 1)
                                      if i > boundary and m.get('kind') == 'message'
-                                     and m.get('from') in ('claude', 'codex') and m.get('agree')), default=0)
+                                     and m.get('from') in AI_AGENTS and m.get('agree')), default=0)
                     if agreement:
                         print(f'Đồng thuận #{agreement} chưa được chủ dự án CHỐT; muốn báo kết quả mới '
                               'hãy xin lượt chủ động bằng compose nếu còn được phép trao đổi, hoặc chờ CHỐT.')
@@ -2718,20 +2822,20 @@ def _render_read(args):
             for index, msg in fresh:
                 if (not args.peek and not getattr(args, "advisory", False)
                         and index > seen and index == active_discussion
-                        and agent in ("codex", "claude")
+                        and agent in AI_AGENTS and agent in t_participants
                         and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", thread_id)):
                     print(f"TRAODOI_DISCUSSION={thread_id}:{index}")
                     print("TRAODOI_DISCUSSION_SCOPE=read_only")
                 assigned_decision = (
                     not args.peek and not getattr(args, "advisory", False) and index > seen
                     and msg.get("kind") == "decision" and msg.get("from") == "user"
-                    and agent in ("codex", "claude")
-                    and msg.get("assignee") in (agent, "both")
-                    and (msg.get("review_policy") != "iterative_v1" or (
+                    and agent in AI_AGENTS
+                    and is_assigned(msg, agent)
+                    and (msg.get("review_policy") not in ITERATIVE_POLICIES or (
                         task and task["decision_index"] == index and task["cycle"] == 1
                         and task["role"] == "execution"))
                 )
-                if assigned_decision and msg.get("review_policy") == "iterative_v1":
+                if assigned_decision and msg.get("review_policy") in ITERATIVE_POLICIES:
                     if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", thread_id):
                         print(f"TRAODOI_DECISION={thread_id}:{index}")
                 elif assigned_decision:
@@ -2834,7 +2938,7 @@ def _deliver_read(args):
 def cmd_read(args):
     """Read agent messages; consume only for the exact live app session."""
     read_args = argparse.Namespace(**vars(args))
-    if read_args.agent in ("claude", "codex") and not read_args.peek:
+    if read_args.agent in AI_AGENTS and not read_args.peek:
         thread_id = None
         session = getattr(read_args, "session", None)
         if session:
@@ -3962,7 +4066,7 @@ def cmd_next(args):
     du an khong phai huych tung luot.
     """
     agent = args.agent
-    if agent in ('claude', 'codex'):
+    if agent in AI_AGENTS:
         session = getattr(args, 'session', None)
         try:
             verified = session and active_channel(RuntimePaths(Path(BUS)), agent, args.project, session)
@@ -4041,7 +4145,7 @@ def activate_view_project(paths, state, project, *, pid=None):
     app_state = touch_app(paths, project, "", pid=pid, select=True)
     state.update(project=app_state["project"], ids=[], current=None, sig=None,
                  pending_new=False, queued={}, baselines={})
-    for agent in ("claude", "codex"):
+    for agent in AI_AGENTS:
         set_presence(agent, "idle", project=app_state['project'])
     return app_state
 
@@ -4556,6 +4660,15 @@ def cmd_view(args):
         tk.Radiobutton(mode_row, text=mode_label, value=mode_value, variable=mode_var,
                        indicatoron=False, padx=12, font=("Segoe UI", 10, "bold"),
                        command=lambda: show_mode()).pack(side="left", padx=(0, 4))
+    group_var = tk.StringVar(value="Claude + Codex")
+    state_ref["participants"] = list(LEGACY_AI_AGENTS)
+    def _sync_group_selection(*_args):
+        state_ref["participants"] = list(dict(PARTICIPANT_GROUP_CHOICES).get(group_var.get(), LEGACY_AI_AGENTS))
+    group_var.trace_add("write", _sync_group_selection)
+    tk.Label(mode_row, text="Nhóm:").pack(side="left", padx=(8, 4))
+    group_selector = ttk.Combobox(mode_row, textvariable=group_var, state="readonly",
+        values=[label for label, _ in PARTICIPANT_GROUP_CHOICES], width=19)
+    group_selector.pack(side="left")
     mode_hint = tk.Label(mode_row, anchor="w", justify="left", font=("Segoe UI", 9))
     mode_hint.pack(side="left", fill="x", expand=True, padx=(8, 0))
     mode_hint.bind("<Configure>", lambda event: mode_hint.configure(
@@ -4661,8 +4774,10 @@ def cmd_view(args):
             audit_level=discussion_audit.level() if discussion else 1,
             auto_start=discussion_audit.auto_start() if discussion else None,
             force_start=discussion_audit.force_start() if discussion else None,
-            launch_auto_start=launch_auto.value() if mode in ('claude','both') else None)
-        warning='Phiên: '+desktop_mode.get()+launch_auto_start_line(req)+'\n\n'+req['payload']['text'][:400]
+            launch_auto_start=launch_auto.value() if 'claude' in launch_mode_agents(mode) else None,
+            participants=state_ref.get('participants'))
+        warning=('Nhóm: '+format_group_label(req['payload']['participants'])+'\nPhiên: '+desktop_mode.get()
+            +launch_auto_start_line(req)+'\n\n'+req['payload']['text'][:400])
         if req['payload'].get('audit_level',1)!=1:warning+='\nMức rà Thảo luận: '+str(req['payload']['audit_level'])
         if 'auto_start' in req['payload']:warning+=auto_start_line(req)+force_start_line(req)
         if req['replacing']:
@@ -4699,7 +4814,7 @@ def cmd_view(args):
 
     tk.Button(desktop_panel,text='Hủy mở phiên',command=cancel_desktop_new).pack(side='left')
     desktop_retry={agent:tk.Button(desktop_panel,text='Thử lại '+agent.title(),
-        command=lambda agent=agent:retry_desktop_new(agent)) for agent in ('claude','codex')}
+        command=lambda agent=agent:retry_desktop_new(agent)) for agent in AI_AGENTS}
     for button in desktop_retry.values():
         button.pack(side='left',padx=(6,0))
     desktop_publish_retry=tk.Button(desktop_panel,text='Thử lưu việc lại',command=retry_desktop_publication)
@@ -4765,9 +4880,10 @@ def cmd_view(args):
                 owner=OwnerActions(sys.modules[__name__])
                 req=owner.prepare(state_ref['project'],state_ref['current'],'discussion',body=body_text,
                     attachments=chat_attachments.records(),audit_level=discussion_audit.level(),
-                    auto_start=discussion_audit.auto_start(),force_start=discussion_audit.force_start())
+                    auto_start=discussion_audit.auto_start(),force_start=discussion_audit.force_start(),
+                    participants=state_ref.get('participants'))
                 if not messagebox.askyesno('Gửi Thảo luận độc lập?',
-                        'Mức rà: '+str(req['payload']['audit_level'])+auto_start_line(req)+force_start_line(req)+
+                        'Nhóm: '+format_group_label(req['payload']['participants'])+'\nMức rà: '+str(req['payload']['audit_level'])+auto_start_line(req)+force_start_line(req)+
                         '\n\nGửi Thảo luận với nội dung và tệp đã chọn?\nToàn văn nằm trong ô soạn.',parent=root,default='no'):
                     return 'break'
                 answer=owner.execute(req,confirmation=req['confirmation'])
@@ -4809,6 +4925,7 @@ def cmd_view(args):
             cmd_post(argparse.Namespace(
                 thread=thread_id, sender="user", agree=False,
                 text=payload, file=None, discussion=discussion,
+                participants=state_ref.get('participants') if discussion else None,
                 attachments=chat_attachments.records()))
             chat_msg.configure(fg=colors["user"])
             chat_msg_var.set("Đã gửi. Hai agent sẽ thấy ở lượt đọc kế tiếp.")
@@ -4885,14 +5002,15 @@ def cmd_view(args):
              font=("Segoe UI", 11, "bold")).pack(side="left")
     plan = ttk.Combobox(
         pick, width=22, state="readonly",
-        values=["Codex", "Claude", "Kết hợp cả hai", "Tôi tự quyết"])
+        values=["Codex", "Claude", "Antigravity", "Kết hợp cả hai", "Kết hợp cả ba", "Tôi tự quyết"])
     plan.set("Codex")
     plan.pack(side="left", padx=(6, 18))
     tk.Label(pick, text="GIAO CHO:",
              font=("Segoe UI", 12, "bold")).pack(side="left")
     doer = ttk.Combobox(
-        pick, width=20, state="readonly",
-        values=["Codex", "Claude", "Cả hai", "Chưa giao - chỉ ghi nhận"])
+        pick, width=22, state="readonly",
+        values=["Codex", "Claude", "Antigravity", "Cả hai", "Claude + Antigravity",
+                "Codex + Antigravity", "Cả ba", "Cả nhóm", "Chưa giao - chỉ ghi nhận"])
     doer.set("Codex")
     doer.pack(side="left", padx=6)
 
@@ -5081,9 +5199,11 @@ def cmd_view(args):
                 owner=OwnerActions(sys.modules[__name__])
                 req=owner.prepare(state_ref['project'],thread_id,'decision',body=body_text,plan=plan.get(),
                     assignee=doer.get(),attachments=decision_attachments.records(),audit_level=review_audit.level(),
-                    auto_start=review_audit.auto_start(),force_start=review_audit.force_start())
+                    auto_start=review_audit.auto_start(),force_start=review_audit.force_start(),
+                    participants=state_ref.get('participants'))
                 if not messagebox.askyesno('Xác nhận CHỐT và mức rà?',
-                        'Mức rà CHỐT: '+str(req['payload']['audit_level'])+auto_start_line(req)+force_start_line(req)+
+                        'Nhóm: '+format_group_label(req['payload']['participants'])+
+                        '\nMức rà CHỐT: '+str(req['payload']['audit_level'])+auto_start_line(req)+force_start_line(req)+
                         '\nPhương án: '+req['payload']['plan']+'\nGiao cho: '+req['payload']['doer']+
                         '\n\nLưu CHỐT với nội dung và tệp đã chọn?\nToàn văn nằm trong ô soạn.',parent=root,default='no'):
                     return
@@ -5097,8 +5217,8 @@ def cmd_view(args):
             cmd_decide(argparse.Namespace(
                 thread=thread_id, by="user", text=full, file=None, review_until_done=True, review_contract="evidence_v1",
                 attachments=decision_attachments.records(),
-                assignee={"Codex": "codex", "Claude": "claude", "Cả hai": "both",
-                          "Chưa giao - chỉ ghi nhận": "none"}.get(doer.get())))
+                participants=state_ref.get('participants'),
+                assignee=OWNER_ASSIGNEES.get(doer.get())))
             entry.delete("1.0", "end")
             decision_attachments.clear()
             state_ref["current"] = thread_id   # giu lai de xem quyet dinh
@@ -5488,7 +5608,7 @@ def cmd_view(args):
                 request_id=focus_request["request_id"],
             )
         alerts = []
-        for agent in ("codex", "claude"):
+        for agent in ("codex", "claude", "antigravity"):
             alert = semantic_nudge(agent, state_ref["project"])
             if alert:
                 alerts.append(alert)
@@ -5577,7 +5697,7 @@ def cmd_view(args):
             root.after(max(1000, int(args.interval) * 1000), safe_refresh)
             return
         baselines = {}
-        for agent in ("claude", "codex"):
+        for agent in AI_AGENTS:
             session = app_state.get(f"{agent}_session")
             key = (agent, session, thread_id)
             if session and thread_id and key not in state_ref["baselines"]:
@@ -5587,6 +5707,7 @@ def cmd_view(args):
                     state_ref["baselines"][key] = 0
             baselines[agent] = state_ref["baselines"].get(key)
         wake_error = False
+        agy_wake_error = False
         if thread_id:
             queue_key = (thread_id, app_state.get('codex_session'))
             prior = state_ref["queued"].get(queue_key, QueueResult(0, 0, "IDLE"))
@@ -5599,12 +5720,32 @@ def cmd_view(args):
             state_ref["queued"][queue_key] = queued
             if queued.status == "WAKE_ERROR":
                 wake_error = codex_queue_error(bridge_paths, state_ref["project"]) or True
+            if app_state.get('antigravity_session'):
+                agy_key = ('antigravity', thread_id, app_state.get('antigravity_session'))
+                agy_prior = state_ref["queued"].get(agy_key, QueueResult(0, 0, "IDLE"))
+                agy_queued = queue_antigravity_once(
+                    bridge_paths, state_ref["project"],
+                    after=agy_prior.queued, attempted=agy_prior.attempted,
+                    join_command=_shell_command([*_reply_command_prefix(args), '--home', BUS, 'join',
+                        '--as', 'antigravity', '--project', state_ref['project'],
+                        '--session', app_state.get('antigravity_session') or '']))
+                state_ref["queued"][agy_key] = agy_queued
+                agy_err = antigravity_queue_error(bridge_paths, state_ref["project"])
+                if agy_queued.status == "WAKE_ERROR" or agy_err:
+                    agy_wake_error = agy_err or True
+        agy_status = ""
+        if app_state.get("antigravity_session") or sidecar_is_live(bridge_paths, project=state_ref["project"]):
+            agy_label = listener_status(
+                bridge_paths, "antigravity", state_ref["project"],
+                baseline=baselines["antigravity"], wake_error=agy_wake_error)
+            agy_status = "  |  ANTIGRAVITY: " + agy_label
         status_var.set(f"Dự án: {Path(state_ref['project']).name} — "
             f"{state_ref['project']}  |  CLAUDE: " + listener_status(bridge_paths, "claude",
             state_ref["project"], baseline=baselines["claude"])
             + " · " + claude_listener_observation(bridge_paths, state_ref["project"])
             + "  |  CODEX: " + listener_status(
-            bridge_paths, "codex", state_ref["project"], baseline=baselines["codex"], wake_error=wake_error))
+            bridge_paths, "codex", state_ref["project"], baseline=baselines["codex"], wake_error=wake_error)
+            + agy_status)
         if thread_id:
             st = fold(_read_events(thread_id))
             # Chu ky noi dung: chi ve lai khi that su co gi doi. Truoc day ve
@@ -5613,7 +5754,7 @@ def cmd_view(args):
             sig = (
                 thread_id, len(st["messages"]), len(st["reports"]), st["status"],
                 st.get("debate_allowed"), discussion_request(st), bool(state_ref.get("pending_new")),
-                tuple(get_presence(a, state_ref['project']).get("state") for a in ("claude", "codex")),
+                tuple(get_presence(a, state_ref['project']).get("state") for a in AI_AGENTS),
             )
             if sig == state_ref.get("sig"):
                 root.after(max(1000, int(args.interval) * 1000), safe_refresh)
@@ -5655,7 +5796,7 @@ def cmd_view(args):
                 footer.append(">>> Hai agent CHƯA được phép phản biện nhau; chúng chỉ trả lời bạn. <<<")
             if st["status"] == "awaiting_decision" and not discussion_active(st):
                 footer.append(">>> ĐANG CHỜ NGƯỜI CHỐT <<<")
-            for agent in ("claude", "codex"):
+            for agent in AI_AGENTS:
                 info = get_presence(agent, state_ref['project'])
                 if (info.get("state") == "thinking"
                         and info.get("thread") == thread_id):
@@ -5761,13 +5902,49 @@ def _log_event(line):
         pass
 
 
+def cmd_agy_hook(args):
+    raw = sys.stdin.read()
+    try:
+        payload = json.loads(raw) if raw.strip() else {}
+    except json.JSONDecodeError:
+        payload = {}
+    result = handle_antigravity_hook(RuntimePaths(Path(BUS)), payload, core=sys.modules[__name__])
+    print(json.dumps(result or {}, ensure_ascii=False))
+    return 0
+
+
+def cmd_agy_sidecar(args):
+    return run_antigravity_sidecar(
+        RuntimePaths(Path(BUS)),
+        interval=args.interval,
+        once=args.once,
+        core=sys.modules[__name__],
+    )
+
+
+def cmd_agy_listen(args):
+    join_cmd = _shell_command([
+        *_reply_command_prefix(args), '--home', BUS, 'join',
+        '--as', 'antigravity', '--project', canonical_project(args.project),
+        '--session', args.session,
+    ])
+    return run_antigravity_listener(
+        RuntimePaths(Path(BUS)),
+        args.project,
+        args.session,
+        timeout=args.timeout,
+        interval=args.interval,
+        join_command=join_cmd,
+    )
+
+
 # ---------------------------------------------------------------- main
 
 
 def build_parser():
     p = argparse.ArgumentParser(
         prog="traodoi",
-        description="Kenh trao doi giua Claude, Codex va nguoi van hanh.",
+        description="Kenh trao doi giua Claude, Codex, Antigravity va nguoi van hanh.",
     )
     p.add_argument("--home", default=BUS, help="Thu muc runtime TraoDoi")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -5788,6 +5965,7 @@ def build_parser():
     n.add_argument("--debate", action="store_true",
                    help="Cho phep hai agent phan bien nhau ngay tu dau")
     n.add_argument("--discussion", action="store_true", help="Nhiệm vụ điều tra chỉ đọc của chủ dự án")
+    n.add_argument("--participants", help="Nhóm tham gia (claude+codex, claude+antigravity, codex+antigravity, all)")
     add_body(n)
     n.set_defaults(func=cmd_new)
 
@@ -5803,13 +5981,14 @@ def build_parser():
     o.add_argument('--session', help='Phiên nguồn đã được cấp lệnh trả lời')
     o.add_argument("--compose-token", help=argparse.SUPPRESS)
     o.add_argument("--discussion", action="store_true", help="Nhiệm vụ điều tra chỉ đọc của chủ dự án")
+    o.add_argument("--participants", help="Nhóm tham gia (claude+codex, claude+antigravity, codex+antigravity, all)")
     add_body(o)
     o.set_defaults(func=cmd_post)
 
     a = sub.add_parser("ack", help="Xác nhận đã đọc mà không gửi tin")
     a.add_argument("thread")
     a.add_argument(
-        "--from", dest="sender", required=True, choices=("claude", "codex"),
+        "--from", dest="sender", required=True, choices=AI_AGENTS,
     )
     a.add_argument("--reply-through", type=int, required=True)
     a.add_argument('--session', help='Phiên nguồn đã được cấp lệnh xác nhận')
@@ -5817,7 +5996,7 @@ def build_parser():
 
     ad=sub.add_parser('audit-read',help='Đọc gói review độc lập đúng phiên')
     ad.add_argument('thread')
-    ad.add_argument('--as',dest='agent',required=True,choices=('claude','codex'))
+    ad.add_argument('--as',dest='agent',required=True,choices=AI_AGENTS)
     ad.add_argument('--project',required=True)
     ad.add_argument('--scope',choices=('review','discussion'),default='review')
     ad.add_argument('--session',required=True)
@@ -5826,7 +6005,7 @@ def build_parser():
 
     discussion=sub.add_parser('audit-discussion',help='Nộp nhận xét/ứng viên/xác nhận đúng gói Thảo luận')
     discussion.add_argument('thread')
-    discussion.add_argument('--as',dest='agent',required=True,choices=('claude','codex'))
+    discussion.add_argument('--as',dest='agent',required=True,choices=AI_AGENTS)
     discussion.add_argument('--project',required=True)
     discussion.add_argument('--session',required=True)
     discussion.add_argument('--task-key',required=True)
@@ -5841,7 +6020,7 @@ def build_parser():
     rp = sub.add_parser("report", help="Báo cáo một chiều cho quyết định được giao")
     rp.add_argument("thread")
     rp.add_argument(
-        "--from", dest="sender", required=True, choices=("claude", "codex"),
+        "--from", dest="sender", required=True, choices=AI_AGENTS,
     )
     rp.add_argument("--decision-index", type=int, required=True)
     rp.add_argument("--status", required=True, choices=("done", "needs_user"))
@@ -5863,7 +6042,8 @@ def build_parser():
     d = sub.add_parser("decide", help="Ghi quyết định; không tự đóng việc")
     d.add_argument("thread")
     d.add_argument("--by", default="user", choices=AGENTS)
-    d.add_argument("--assignee", required=True, choices=("codex", "claude", "both", "none"))
+    d.add_argument("--assignee", required=True, choices=(*ASSIGNEE_CHOICES, "group"))
+    d.add_argument("--participants", help="Nhóm tham gia (claude+codex, claude+antigravity, codex+antigravity, all)")
     d.add_argument("--review-contract", choices=("evidence_v1",))
     d.add_argument("--review-until-done", action="store_true", help="Giao thực hiện và review đến khi đạt")
     add_body(d)
@@ -5893,7 +6073,7 @@ def build_parser():
     r.set_defaults(func=cmd_read)
 
     j = sub.add_parser("join", help="Doc tin cua dung phien dang duoc app noi")
-    j.add_argument("--as", dest="agent", required=True, choices=("claude", "codex"))
+    j.add_argument("--as", dest="agent", required=True, choices=AI_AGENTS)
     for name in ("project", "session"): j.add_argument("--" + name, required=True)
     binding = j.add_mutually_exclusive_group()
     binding.add_argument("--bind", action="store_true", help="Kết nối chủ động; báo lỗi nếu app chưa mở")
@@ -5902,7 +6082,7 @@ def build_parser():
 
     for operation in ('desktop-claim','desktop-finish'):
         launch=sub.add_parser(operation,help='Nhận/lưu kết quả mở Desktop đã được chủ xác nhận')
-        launch.add_argument('--as',dest='agent',required=True,choices=('claude','codex'))
+        launch.add_argument('--as',dest='agent',required=True,choices=AI_AGENTS)
         for name in ('project','session','request-id','attempt-id'):
             launch.add_argument('--'+name,required=True)
         launch.set_defaults(func=cmd_desktop_launch)
@@ -5916,7 +6096,7 @@ def build_parser():
     autonomy.set_defaults(func=cmd_autonomy)
 
     compose = sub.add_parser('compose', help='Xin một lượt chủ động có snapshot khi có bằng chứng mới')
-    compose.add_argument('--as', dest='agent', required=True, choices=('claude', 'codex'))
+    compose.add_argument('--as', dest='agent', required=True, choices=AI_AGENTS)
     for name in ('project', 'session'):
         compose.add_argument('--' + name, required=True)
     compose.set_defaults(func=cmd_compose)
@@ -5925,6 +6105,21 @@ def build_parser():
     h.add_argument("--listen", action="store_true")
     h.add_argument("--timeout", type=float, default=32390)
     h.set_defaults(func=cmd_hook)
+
+    ah = sub.add_parser("agy-hook", help="Antigravity SessionStart/PreInvocation hook")
+    ah.set_defaults(func=cmd_agy_hook)
+
+    asc = sub.add_parser("agy-sidecar", help="Antigravity Sidecar wake/launch bridge (agentapi)")
+    asc.add_argument("--interval", type=float, default=1.0)
+    asc.add_argument("--once", action="store_true")
+    asc.set_defaults(func=cmd_agy_sidecar)
+
+    al_agy = sub.add_parser("agy-listen", help="Fallback Antigravity background wake watcher")
+    al_agy.add_argument("--project", required=True)
+    al_agy.add_argument("--session", required=True)
+    al_agy.add_argument("--timeout", type=float, default=3600.0)
+    al_agy.add_argument("--interval", type=float, default=2.0)
+    al_agy.set_defaults(func=cmd_agy_listen)
 
     resume = sub.add_parser('resume-listen', help=argparse.SUPPRESS)
     for name in ('project', 'session', 'nonce'):

@@ -1,5 +1,13 @@
 # Thay đổi phiên bản
 
+## 4.1.0 — 2026-11-23 (ba agent trên nền 4.0.10)
+
+- Tích hợp hỗ trợ ba agent (`claude`, `codex`, `antigravity`) trên nền `4.0.10` (`2d9ecda`), giữ toàn bộ sửa bộ cài Windows/Mac và `traodoi_codex_queue` của 4.0.10.
+- Chủ chọn rõ 1 trong 4 nhóm (`Claude+Codex`, `Claude+Antigravity`, `Codex+Antigravity`, `Cả ba`) trên UI/CLI/Telegram; nhóm được lưu vào preview/fingerprint và đóng băng trên owner event. Agent ngoài nhóm không có quyền, nghĩa vụ hay wake.
+- Áp dụng phương án A bảo toàn nguyên byte schema `bindings.json` và `apps/<hash>.json`; phiên/revision Antigravity và bản ghi mở phiên có Antigravity tách sang phần mở rộng theo dự án dưới cùng khóa project. Reader 4.0.9/4.0.10 tiếp tục chạy dự án hai agent và từ chối/bỏ qua cục bộ công việc có Antigravity mà không hạ về hai agent.
+- Bổ sung hàng rào hook/binding/AutoStart (dedup theo `step_index+created_at`, im lặng ở dự án không mở TraoDoi), định tuyến `new-conversation` đúng `projectId` duy nhất, xác minh workspace native cho READY, phân loại `uncertain` khi timeout/lỗi sau gọi API, sidecar liveness theo dự án và claim audit wake trong transaction.
+- Nghiệm thu native và bản cài trên Windows MAIN, macOS, Windows PHỤ1 theo các gate riêng; nguồn chưa là bằng chứng đã cài.
+
 ## 4.0.10 — 2026-11-17 (bộ cài Windows x64)
 
 - Setup tự đối chiếu project, owner, PID, image, tài khoản, phiên desktop và thời điểm sinh; đóng view bằng WM_CLOSE rồi chờ worker Telegram nhả khóa trong tối đa 75 giây. Giữ nguyên Claude/Codex và hook/listener.

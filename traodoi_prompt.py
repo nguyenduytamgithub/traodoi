@@ -222,3 +222,107 @@ def claude_prompt_origin(payload):
         if attempt < 5:
             time.sleep(0.1)
     return 'unknown'
+
+
+_AGY_USER_REQUEST = re.compile(r'<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>', re.DOTALL)
+
+
+def _antigravity_request_text(content):
+    if not isinstance(content, str):
+        return ''
+    match = _AGY_USER_REQUEST.search(content)
+    return match.group(1) if match else content
+
+
+def _antigravity_transcript_candidates(session, *, app_data_dir=None):
+    if not isinstance(session, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', session):
+        return []
+    roots = []
+    for raw in (app_data_dir, os.environ.get('ANTIGRAVITY_APP_DATA_DIR')):
+        if raw:
+            roots.append(Path(raw).expanduser())
+    home = Path.home() / '.gemini'
+    for name in ('antigravity', 'antigravity-ide', 'antigravity-cli'):
+        roots.append(home / name)
+    seen, found = set(), []
+    for root in roots:
+        candidate = root / 'brain' / session / '.system_generated' / 'logs' / 'transcript.jsonl'
+        key = str(candidate).casefold() if os.name == 'nt' else str(candidate)
+        if key not in seen and candidate.is_file():
+            seen.add(key)
+            found.append(candidate)
+    return found
+
+
+def antigravity_prompt_origin(payload):
+    """Classify an Antigravity PreInvocation prompt from its local transcript.
+
+    Returns ``(origin, turn)`` where origin is ``'human'``, ``'background'``,
+    or ``'unknown'``. Only ``source == 'USER_EXPLICIT'`` with a non-background
+    USER_INPUT row qualifies as a direct human turn.
+    """
+    session = payload.get('conversationId') or payload.get('session_id')
+    filename = payload.get('transcriptPath') or payload.get('transcript_path')
+    if not isinstance(session, str) or not session:
+        return 'unknown', None
+    if payload.get('parentConversationId'):
+        return 'background', None
+    last_input = payload.get('lastUserInput')
+    if isinstance(last_input, str) and _background_prompt(last_input):
+        return 'background', None
+    if not isinstance(filename, str) or not filename:
+        candidates = _antigravity_transcript_candidates(session)
+        filename = str(candidates[0]) if len(candidates) == 1 else ''
+    if not filename:
+        return 'unknown', None
+    for attempt in range(4):
+        try:
+            with Path(filename).open('rb') as stream:
+                stream.seek(0, 2)
+                start = max(0, stream.tell() - 1024 * 1024)
+                stream.seek(start)
+                if start:
+                    stream.readline()
+                lines = stream.read().splitlines()
+            for line in reversed(lines):
+                try:
+                    row = json.loads(line)
+                except (ValueError, UnicodeError):
+                    continue
+                if not isinstance(row, dict) or row.get('type') != 'USER_INPUT':
+                    continue
+                source = row.get('source')
+                text = _antigravity_request_text(row.get('content', ''))
+                if source != 'USER_EXPLICIT' or not text.strip() or _background_prompt(text):
+                    return 'background', None
+                if isinstance(last_input, str) and last_input.strip() and text.strip() != last_input.strip():
+                    # Transcript may still be flushing the newer turn; retry rather than trusting an older row.
+                    break
+                created_raw = row.get('created_at')
+                step_index = row.get('step_index')
+                if not isinstance(created_raw, str) or type(step_index) is not int:
+                    return 'unknown', None
+                created = datetime.fromisoformat(created_raw.replace('Z', '+00:00'))
+                if not -5 <= (datetime.now(timezone.utc) - created).total_seconds() <= 3600:
+                    return 'unknown', None
+                return 'human', {'id': f'step:{step_index}:{created_raw}', 'at': created.isoformat()}
+        except (OSError, ValueError):
+            pass
+        if attempt < 3:
+            time.sleep(0.05)
+    return 'unknown', None
+
+
+def antigravity_owner_turn(project, session, *, paths=None, app_data_dir=None):
+    """Read the latest verified direct human turn for Antigravity compose renewal."""
+    env_session = os.environ.get('ANTIGRAVITY_CONVERSATION_ID')
+    if env_session and env_session != session:
+        return None
+    candidates = _antigravity_transcript_candidates(session, app_data_dir=app_data_dir)
+    if len(candidates) != 1:
+        return None
+    origin, turn = antigravity_prompt_origin({
+        'conversationId': session,
+        'transcriptPath': str(candidates[0]),
+    })
+    return turn if origin == 'human' else None

@@ -15,6 +15,7 @@ from pathlib import Path, PurePosixPath
 import re
 import subprocess
 
+from traodoi_agents import AI_AGENTS
 from traodoi_attachments import AttachmentError, MAX_ATTACHMENTS, MAX_TOTAL_BYTES, _record
 
 
@@ -23,7 +24,7 @@ class ReviewContractError(ValueError):
 
 
 LEVELS = ('nguon', 'co_lap', 'runtime', 'da_cai')
-_AGENTS = frozenset(('claude', 'codex'))
+_AGENTS = frozenset(AI_AGENTS)
 _SHA256 = re.compile(r'[0-9a-f]{64}\Z')
 _COMMIT = re.compile(r'(?:[0-9a-f]{40}|[0-9a-f]{64})\Z')
 _LABELS = dict(zip(LEVELS, ('nguồn', 'cô lập', 'runtime', 'đã cài')))
@@ -122,7 +123,7 @@ def _artifacts(value, *, allow_empty=False):
     if not isinstance(value, dict) or (not value and not allow_empty):
         raise ReviewContractError('Artifacts must be a nonempty executor map')
     if any(agent not in _AGENTS for agent in value):
-        raise ReviewContractError('Artifact executor must be claude or codex')
+        raise ReviewContractError('Artifact executor must be claude, codex or antigravity')
     return {agent: normalize_artifact(value[agent]) for agent in sorted(value)}
 
 

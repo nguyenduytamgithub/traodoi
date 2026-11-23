@@ -1,7 +1,9 @@
 """Read-only eligibility and event-derived state for counterpart review."""
 
+from traodoi_agents import AI_AGENTS, decision_roles
 
-_AGENTS = ('claude', 'codex')
+_AGENTS = AI_AGENTS
+ITERATIVE_POLICIES = frozenset(('iterative_v1', 'iterative_v2'))
 
 # Shared by consuming joins/Claude hooks and Codex wake notifications.
 ITERATIVE_GUIDANCE = """CHẾ ĐỘ REVIEW ĐẾN KHI ĐẠT (chỉ khi có TRAODOI_TASK):
@@ -77,8 +79,8 @@ def iterative_state(events):
         # Missing/corrupt independent-round identity cannot become an ordinary
         # one-review decision. Require an explicit corrected owner scope instead.
         index,decision=latest
-        assignee=decision.get('assignee')
-        assigned=('claude','codex') if assignee=='both' else (assignee,) if assignee in ('claude','codex') else ()
+        assigned,_=decision_roles(decision)
+        assigned=assigned or ()
         return dict(decision=decision,decision_index=index,cycle=1,phase='needs_user',
             assignees=assigned,reviewers=(),executions={},reviews={},feedback=[],trigger=decision,
             audit_error='Thiếu/hỏng định danh audit hoặc hợp đồng artifact; cần CHỐT đúng phạm vi mới.')
@@ -98,13 +100,10 @@ def iterative_state(events):
         if kind in ('message', 'decision'):
             index += 1
         if kind == 'decision' and event.get('from') == 'user':
-            assignee = event.get('assignee')
-            if event.get('review_policy') != 'iterative_v1' or assignee not in (*_AGENTS, 'both'):
+            assignees, reviewers = decision_roles(event)
+            if event.get('review_policy') not in ITERATIVE_POLICIES or not assignees or not reviewers:
                 state = None
                 continue
-            assignees = _AGENTS if assignee == 'both' else (assignee,)
-            reviewers = _AGENTS if assignee == 'both' else (
-                'codex' if assignee == 'claude' else 'claude',)
             state = {'decision': event, 'decision_index': index, 'cycle': 1,
                      'phase': 'execution', 'assignees': assignees,
                      'reviewers': reviewers, 'executions': {}, 'reviews': {},
@@ -198,7 +197,8 @@ def review_pending(events, agent):
         elif kind == 'report':
             reports.append(event)
     if (status != 'open' or cancelled or decision is None
-            or decision.get('review_policy') == 'iterative_v1'
+            or decision.get('review_policy') in ITERATIVE_POLICIES
+            or 'antigravity' in (decision.get('participants') or ())
             or decision.get('assignee') not in (executor, 'both')):
         return None
     reports = [report for report in reports

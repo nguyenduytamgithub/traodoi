@@ -10,12 +10,15 @@ import re
 import secrets
 import time
 
+from traodoi_agents import AI_AGENTS, LEGACY_AI_AGENTS, normalize_group, session_key
 from traodoi_bridge import (InvalidStateError, _app_live, _project,
-    _project_state_transaction, _read_app, _read_bindings, _remember_binding,
-    _state_transaction, read_mapping, write_mapping_atomic)
+    _project_state_transaction, _read_antigravity_binding, _read_app,
+    _read_bindings, _remember_binding, _state_transaction,
+    _write_antigravity_binding, _write_app_file, read_mapping,
+    write_mapping_atomic)
 
 
-_AGENTS = {'claude', 'codex'}
+_AGENTS = set(AI_AGENTS)
 _OPEN = {'pending', 'ready', 'failed', 'uncertain', 'publishing'}
 # SPEC V6.5 C: only these preparation states may become terminal 'expired' past the deadline.
 # 'publishing' stays for the journal recovery (binding may be half moved); activated/published never expire.
@@ -39,20 +42,38 @@ def _audit_scope_valid(value):
 
 
 def launch_grant(req, app=None):
-    """SPEC 4.0.3 M2: the owner's auto-Start grant for exactly one confirmed New Work request.
+    """SPEC 4.0.3 M2 / 4.1.0: owner's auto-Start grant for one confirmed New Work request.
 
-    None unless the owner left "Tự Start" on for a mode that opens a Claude session. It names
-    this request and the primary pair at confirmation (or, with app, the pair now), so it can
-    never match an audit grant or another request.
+    None unless the owner left "Tự Start" on for a mode that opens a Claude session.
+    Pins sessions and revisions for every selected member in the group so any
+    binding change or newer verified input immediately invalidates the old grant.
     """
     req = req or {}
     payload = req.get('payload', {})
+    mode = payload.get('launch_mode')
+    claude_modes = ('claude', 'both', 'claude+codex', 'claude+antigravity', 'all')
     if (req.get('action') != 'new' or payload.get('launch_auto_start') is not True
-            or payload.get('launch_mode') not in ('claude', 'both')):
+            or mode not in claude_modes):
         return None
     source = app if app is not None else req.get('launch_snapshot', {})
-    return {'kind': 'new', 'action_id': req['action_id'], 'owner_action_hash': req['fingerprint'],
-        'pair': {'claude_session': source.get('claude_session'), 'codex_session': source.get('codex_session')}}
+    participants = normalize_group(payload.get('participants')) if 'participants' in payload else None
+    if participants is None:
+        participants = (
+            AI_AGENTS if mode == 'all'
+            else ('claude', 'antigravity') if mode == 'claude+antigravity'
+            else LEGACY_AI_AGENTS
+        )
+    pair = {session_key(agent): source.get(session_key(agent)) for agent in participants}
+    revisions = {'binding_revision': source.get('binding_revision', 0)}
+    if 'antigravity' in participants:
+        revisions['antigravity_binding_revision'] = source.get('antigravity_binding_revision', 0)
+    return {
+        'kind': 'new',
+        'action_id': req['action_id'],
+        'owner_action_hash': req['fingerprint'],
+        'pair': pair,
+        'revisions': revisions,
+    }
 
 
 def _identifier(value):
@@ -85,19 +106,46 @@ class LaunchManager:
     def __init__(self, paths):
         self.paths = paths
 
-    def _directory(self, project):
+    def _directory(self, project, *, v2=False):
         key = hashlib.sha256(str(_project(project)).encode('utf-8')).hexdigest()
-        return self.paths.home / 'launches' / key
+        return self.paths.home / ('launches_v2' if v2 else 'launches') / key
 
-    def request_file(self, project, request_id):
+    def _request_file_in(self, project, request_id, *, v2=False):
         request_id = _identifier(request_id)
         key = hashlib.sha256(request_id.encode('utf-8')).hexdigest()
-        return self._directory(project) / 'requests' / (key + '.json')
+        return self._directory(project, v2=v2) / 'requests' / (key + '.json')
 
-    def _active_file(self, project):
-        return self._directory(project) / 'active.json'
+    def request_file(self, project, request_id):
+        v2_path = self._request_file_in(project, request_id, v2=True)
+        if v2_path.exists():
+            return v2_path
+        return self._request_file_in(project, request_id, v2=False)
+
+    def _active_file(self, project, *, v2=False):
+        return self._directory(project, v2=v2) / 'active.json'
+
+    @staticmethod
+    def _is_v2_record(record):
+        return isinstance(record, dict) and 'antigravity' in (record.get('agents') or {})
+
+    @staticmethod
+    def _previous_sessions(record):
+        prev = [record['previous']['claude_session'], record['previous']['codex_session']]
+        agy_prev = record.get('antigravity_previous')
+        if isinstance(agy_prev, dict):
+            prev.append(agy_prev.get('antigravity_session'))
+        return tuple(s for s in prev if s)
 
     def _validate(self, record, project, request_id):
+        agy_prev = record.get('antigravity_previous')
+        agy_prev_valid = (
+            'antigravity_previous' not in record
+            or (isinstance(agy_prev, dict)
+                and set(agy_prev) == {'antigravity_session', 'antigravity_binding_revision'}
+                and (agy_prev['antigravity_session'] is None or isinstance(agy_prev['antigravity_session'], str))
+                and type(agy_prev['antigravity_binding_revision']) is int
+                and agy_prev['antigravity_binding_revision'] >= 0)
+        )
         valid = (type(record.get('version')) is int and record['version'] == 1
             and record.get('project') == str(_project(project))
             and record.get('request_id') == request_id
@@ -110,6 +158,7 @@ class LaunchManager:
             and set(record['previous']) == {'channel', 'claude_session', 'codex_session'}
             and isinstance(record['previous']['channel'], str)
             and all(value is None or isinstance(value, str) for value in record['previous'].values())
+            and agy_prev_valid
             and type(record.get('deadline')) in (int, float) and math.isfinite(record['deadline'])
             and isinstance(record.get('agents'), dict) and bool(record['agents'])
             and not set(record['agents']) - _AGENTS
@@ -120,6 +169,7 @@ class LaunchManager:
                 (_audit_scope_valid(record.get('audit_scope')) and record['work_id']==record['previous']['channel'])))
         if valid:
             ready_sessions = set()
+            previous_sessions = self._previous_sessions(record)
             for item in record['agents'].values():
                 if (not isinstance(item, dict)
                         or not isinstance(item.get('attempt_id'), str)
@@ -133,8 +183,7 @@ class LaunchManager:
                     break
                 if item['status'] == 'ready':
                     session = item['session']
-                    if (session in ready_sessions or session in
-                            (record['previous']['claude_session'], record['previous']['codex_session'])):
+                    if session in ready_sessions or session in previous_sessions:
                         valid = False
                         break
                     ready_sessions.add(session)
@@ -160,14 +209,30 @@ class LaunchManager:
         return (isinstance(value, str) and bool(value.strip()) and len(value) <= 256
                 and not any(ord(char) < 32 for char in value))
 
+    def _read_active_from(self, project, *, v2=False):
+        active = read_mapping(self._active_file(project, v2=v2))
+        if not active:
+            return {}
+        if set(active) != {'request_id'}:
+            raise InvalidStateError('Con trỏ chuẩn bị phiên Desktop không hợp lệ.')
+        request_id = active['request_id']
+        try:
+            path = self._request_file_in(project, request_id, v2=v2)
+        except ValueError as error:
+            raise InvalidStateError('Con trỏ chuẩn bị phiên Desktop không hợp lệ.') from error
+        return self._validate(read_mapping(path), project, request_id)
+
     def _read(self, project, request_id=None):
         if request_id is None:
-            active = read_mapping(self._active_file(project))
-            if not active:
-                return {}
-            if set(active) != {'request_id'}:
-                raise InvalidStateError('Con trỏ chuẩn bị phiên Desktop không hợp lệ.')
-            request_id = active['request_id']
+            r1 = self._read_active_from(project, v2=False)
+            r2 = self._read_active_from(project, v2=True)
+            if r1 and r2:
+                if r1['status'] in _OPEN and r2['status'] not in _OPEN:
+                    return r1
+                if r2['status'] in _OPEN and r1['status'] not in _OPEN:
+                    return r2
+                return r2 if r2.get('created_at', 0) >= r1.get('created_at', 0) else r1
+            return r2 or r1
         try:
             path = self.request_file(project, request_id)
         except ValueError as error:
@@ -185,7 +250,7 @@ class LaunchManager:
         if (not isinstance(agents, (list, tuple)) or not agents
                 or any(not isinstance(agent, str) or agent not in _AGENTS for agent in agents)
                 or len(set(agents)) != len(agents)):
-            raise ValueError('Chọn đúng Claude, Codex hoặc cả hai.')
+            raise ValueError('Chọn đúng Claude, Codex, Antigravity hoặc tổ hợp hợp lệ.')
         if not isinstance(owner_action_hash, str) or not re.fullmatch(r'[0-9a-f]{64}', owner_action_hash):
             raise ValueError('Thiếu dấu vân tay thao tác của chủ.')
         if (purpose not in ('new','audit') or (purpose=='new' and audit_scope is not None)
@@ -195,20 +260,25 @@ class LaunchManager:
         if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0:
             raise ValueError('Thời hạn chuẩn bị không hợp lệ.')
         deadline = _clock(stamp + timeout)
+        use_v2 = 'antigravity' in agents
         with _project_state_transaction(self.paths, project) as canonical:
+            for flag in (False, True):
+                existing = self._read_active_from(project, v2=flag)
+                if existing and _due(existing, stamp):
+                    self._expire_locked(project, existing, stamp)
             active = self._read(project)
-            if active and _due(active, stamp):
-                active = self._expire_locked(project, active, stamp)
             if active and active['request_id'] == request_id:
                 if (active['work_id'] != work_id or set(active['agents']) != set(agents)
                         or active['owner_action_hash'] != owner_action_hash
                         or active.get('purpose','new')!=purpose or active.get('audit_scope')!=audit_scope):
                     raise ValueError('Mã yêu cầu đã dùng với nội dung khác.')
                 return active  # A repeat does not launch again or renew a deadline.
-            if active and active['status'] in _OPEN:
-                raise ValueError('Đang chuẩn bị phiên khác; giữ nháp hoặc hủy yêu cầu cũ trước.')
-            path = self.request_file(project, request_id)
-            if path.exists():
+            for flag in (False, True):
+                other = self._read_active_from(project, v2=flag)
+                if other and other['status'] in _OPEN:
+                    raise ValueError('Đang chuẩn bị phiên khác; giữ nháp hoặc hủy yêu cầu cũ trước.')
+            if (self._request_file_in(project, request_id, v2=False).exists()
+                    or self._request_file_in(project, request_id, v2=True).exists()):
                 raise ValueError('Không tái sử dụng mã yêu cầu cũ.')
             app = _read_app(self.paths, project)
             if not _app_live(app, stamp):
@@ -221,12 +291,18 @@ class LaunchManager:
                 previous={key: app[key] for key in ('channel', 'claude_session', 'codex_session')},
                 agents={agent: dict(attempt_id=secrets.token_hex(16), status='pending',
                     session=None, attempts=[]) for agent in agents})
+            if use_v2 or 'antigravity_session' in app:
+                record['antigravity_previous'] = {
+                    'antigravity_session': app.get('antigravity_session'),
+                    'antigravity_binding_revision': app.get('antigravity_binding_revision', 0),
+                }
             if purpose=='audit':record.update(purpose='audit',audit_scope=copy.deepcopy(audit_scope))
             if grant is not None:
                 # SPEC V6.5 A: the grant in force when this request was prepared.
                 record['grant']=copy.deepcopy(grant)
+            path = self._request_file_in(project, request_id, v2=use_v2)
             write_mapping_atomic(path, record)
-            write_mapping_atomic(self._active_file(project), {'request_id': request_id})
+            write_mapping_atomic(self._active_file(project, v2=use_v2), {'request_id': request_id})
             return record
 
     def _current(self, project, request_id):
@@ -249,6 +325,11 @@ class LaunchManager:
                 or app.get('binding_revision', 0) != record['binding_revision']
                 or any(app.get(key) != value for key, value in record['previous'].items())):
             raise ValueError('Dự án/việc/kết nối đã thay đổi; cần xem trước lại.')
+        agy_prev = record.get('antigravity_previous')
+        if isinstance(agy_prev, dict):
+            if (app.get('antigravity_session') != agy_prev['antigravity_session']
+                    or app.get('antigravity_binding_revision', 0) != agy_prev['antigravity_binding_revision']):
+                raise ValueError('Dự án/việc/kết nối đã thay đổi; cần xem trước lại.')
 
     @staticmethod
     def _agent(record, agent, attempt_id=None):
@@ -260,7 +341,8 @@ class LaunchManager:
     def _save(self, project, record):
         if record['status'] not in {'cancelled', 'publishing', 'published','activated','expired'}:
             record['status'] = _status(record['agents'])
-        write_mapping_atomic(self.request_file(project, record['request_id']), record)
+        path = self._request_file_in(project, record['request_id'], v2=self._is_v2_record(record))
+        write_mapping_atomic(path, record)
         return record
 
     def _expire_locked(self, project, record, stamp):
@@ -273,10 +355,11 @@ class LaunchManager:
         """SPEC V6.5 C: persist expiry of the active preparation once its deadline passed."""
         stamp = _clock(now)
         with _project_state_transaction(self.paths, project):
-            record = self._read(project)
-            if record and _due(record, stamp):
-                record = self._expire_locked(project, record, stamp)
-            return record
+            for flag in (False, True):
+                candidate = self._read_active_from(project, v2=flag)
+                if candidate and _due(candidate, stamp):
+                    self._expire_locked(project, candidate, stamp)
+            return self._read(project)
 
     def ready(self, project, request_id, agent, session, attempt_id, *, work_id,
               binding_revision, now=None, reconcile=False):
@@ -289,7 +372,7 @@ class LaunchManager:
             if (record['work_id'] != work_id or type(binding_revision) is not int
                     or record['binding_revision'] != binding_revision
                     or not self._session(session)
-                    or session in (record['previous']['claude_session'], record['previous']['codex_session'])):
+                    or session in self._previous_sessions(record)):
                 raise ValueError('Biên nhận không khớp việc, revision hoặc phiên mới.')
             if item['status'] == 'ready':
                 if item['session'] != session:
@@ -376,6 +459,8 @@ class LaunchPublication:
         self.after_app.pop('incident_pending', None)
         for agent, receipt in self.record['agents'].items():
             self.after_app[agent+'_session'] = receipt['session']
+            if agent == 'antigravity':
+                self.after_app['antigravity_binding_revision'] = self.before_app.get('antigravity_binding_revision', 0) + 1
         self.started = False
 
     def snapshot(self):
@@ -417,6 +502,8 @@ class LaunchPublication:
         after.pop('incident_pending',None)
         for agent,item in request['agents'].items():
             after[agent+'_session'] = item['session']
+            if agent == 'antigravity':
+                after['antigravity_binding_revision'] = obj.before_app.get('antigravity_binding_revision', 0) + 1
         if after != obj.after_app:
             raise ValueError('Snapshot kết nối sau giao dịch không khớp biên nhận.')
         obj.started = True
@@ -431,8 +518,19 @@ class LaunchPublication:
         self.manager._check_snapshot(self.project, self.record)
         _remember_binding(self.paths, self.project, self.after_app['claude_session'],
                           self.after_app['codex_session'], select=False)
-        # One atomic project file replaces the channel and both selected owners.
-        write_mapping_atomic(self.paths.app_file(self.project), self.after_app)
+        if 'antigravity' in self.record['agents']:
+            _write_antigravity_binding(
+                self.paths, self.project,
+                self.after_app['antigravity_session'],
+                self.after_app['antigravity_binding_revision'],
+            )
+            write_mapping_atomic(
+                self.paths.antigravity_handover_file(self.project),
+                dict(session=self.after_app['antigravity_session'],
+                     submitted_ns=time.time_ns(), kind='manual', turn_id=None),
+            )
+        # Option A: write only legacy-compatible fields to apps/<hash>.json.
+        _write_app_file(self.paths, self.project, self.after_app)
         self.record.update(status='published',
                            published_binding_revision=self.after_app['binding_revision'])
         self.manager._save(self.project, self.record)
@@ -441,15 +539,27 @@ class LaunchPublication:
         if not self.started:
             return
         current = _read_app(self.paths, self.project)
-        keys = ('channel', 'claude_session', 'codex_session', 'binding_revision')
-        if not any(all(current.get(key, 0 if key == 'binding_revision' else None)
-                       == expected.get(key, 0 if key == 'binding_revision' else None)
+        keys = ['channel', 'claude_session', 'codex_session', 'binding_revision']
+        if 'antigravity' in self.record['agents'] or 'antigravity_session' in self.before_app:
+            keys.extend(('antigravity_session', 'antigravity_binding_revision'))
+        if not any(all(current.get(key, 0 if key in ('binding_revision', 'antigravity_binding_revision') else None)
+                       == expected.get(key, 0 if key in ('binding_revision', 'antigravity_binding_revision') else None)
                        for key in keys) for expected in (self.before_app, self.after_app)):
             raise OSError('Kết nối đã đổi ngoài giao dịch; giữ nhật ký phục hồi, không ghi đè.')
         restored = dict(self.before_app)
         if preserve_liveness:
             restored.update({key:current[key] for key in ('pid','heartbeat_at')})
-        write_mapping_atomic(self.paths.app_file(self.project), restored)
+        _write_app_file(self.paths, self.project, restored)
+        if 'antigravity' in self.record['agents']:
+            agy_file = self.paths.antigravity_binding_file(self.project)
+            if 'antigravity_session' in self.before_app:
+                _write_antigravity_binding(
+                    self.paths, self.project,
+                    self.before_app['antigravity_session'],
+                    self.before_app.get('antigravity_binding_revision', 0),
+                )
+            else:
+                agy_file.unlink(missing_ok=True)
         with _state_transaction(self.paths, 'bindings'):
             bindings = _read_bindings(self.paths)
             desired = {key:self.after_app[key] for key in ('claude_session','codex_session')}

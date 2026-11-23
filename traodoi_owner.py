@@ -14,12 +14,41 @@ import secrets
 import sys
 from types import SimpleNamespace
 
+from traodoi_agents import (AI_AGENTS, LEGACY_AI_AGENTS, active_participants,
+    derive_reviewers, encode_event_assignee, normalize_group, parse_assignees,
+    resolve_assignee_for_group, session_key, thread_participants, uses_antigravity)
 from traodoi_bridge import canonical_project, read_mapping, write_mapping_atomic, InvalidStateError
 from traodoi_suffixes import append_suffix, load_setting
 
-PLANS = ('Codex', 'Claude', 'Kết hợp cả hai', 'Tôi tự quyết')
-ASSIGNEES = {'Codex': 'codex', 'Claude': 'claude', 'Cả hai': 'both',
-             'Chưa giao - chỉ ghi nhận': 'none'}
+PLANS = ('Codex', 'Claude', 'Antigravity', 'Kết hợp cả hai', 'Kết hợp cả ba', 'Tôi tự quyết')
+ASSIGNEES = {
+    'Codex': 'codex',
+    'Claude': 'claude',
+    'Antigravity': 'antigravity',
+    'Cả hai': 'both',
+    'Claude + Antigravity': 'claude+antigravity',
+    'Codex + Antigravity': 'codex+antigravity',
+    'Cả ba': 'all',
+    'Cả nhóm': 'group',
+    'Chưa giao - chỉ ghi nhận': 'none',
+}
+LAUNCH_MODE_AGENTS = {
+    'current': (),
+    'claude': ('claude',),
+    'codex': ('codex',),
+    'antigravity': ('antigravity',),
+    'both': ('claude', 'codex'),
+    'claude+codex': ('claude', 'codex'),
+    'claude+antigravity': ('claude', 'antigravity'),
+    'codex+antigravity': ('codex', 'antigravity'),
+    'all': ('claude', 'codex', 'antigravity'),
+}
+
+
+def launch_mode_agents(mode):
+    return list(LAUNCH_MODE_AGENTS.get(mode, ()))
+
+
 ACTIONS = frozenset(('chat', 'discussion', 'decision', 'new', 'close', 'reopen', 'allow', 'extend', 'autonomy','audit_stop',
     'audit_reopen', 'audit_autostart'))
 _STAMP = ContextVar('traodoi_owner_action', default=None)
@@ -84,13 +113,45 @@ class OwnerActions:
             raise ValueError('Công việc thuộc dự án khác; hãy chọn lại.')
         return state
 
+    def _resolve_participants(self, project, action, *, state=None, participants=None,
+                              launch_mode='current', assignee=None):
+        if participants is not None:
+            group = normalize_group(participants)
+            if group is None:
+                raise ValueError('Nhóm tham gia không hợp lệ; chọn đúng 1 trong 4 nhóm hợp lệ.')
+            return group
+        if action == 'new':
+            launch_agents = tuple(launch_mode_agents(launch_mode))
+            if len(launch_agents) >= 2:
+                return launch_agents
+        if state is not None:
+            frozen = thread_participants(state.get('events'), fallback=None)
+            if frozen is not None:
+                return frozen
+        try:
+            from traodoi_bridge import RuntimePaths, _read_app
+            app = _read_app(RuntimePaths(Path(self.core.BUS)), project)
+        except (InvalidStateError, OSError, ValueError):
+            app = {}
+        bound = tuple(agent for agent in AI_AGENTS if app.get(session_key(agent)))
+        if len(bound) >= 2:
+            return bound
+        if action == 'decision' and assignee is not None:
+            token = ASSIGNEES.get(assignee, assignee)
+            parsed = parse_assignees(token)
+            if parsed and len(parsed) >= 2:
+                return parsed
+            if parsed == ('antigravity',) and len(bound) == 1 and bound[0] in ('claude', 'codex'):
+                return tuple(agent for agent in AI_AGENTS if agent in (bound[0], 'antigravity'))
+        return LEGACY_AI_AGENTS
+
     def prepare(self, project, thread, action, *, body='', plan='Codex', assignee='Codex',
                 on=True, discussion=False, action_id=None, attachments=None, launch_mode='current',
                 launch_source='local',audit_level=1,audit_scope=None,auto_start=None,
-                launch_auto_start=None,force_start=None):
+                launch_auto_start=None,force_start=None,participants=None):
         if action not in ACTIONS:
             raise ValueError('Thao tác không được hỗ trợ.')
-        if launch_mode not in ('current', 'claude', 'codex', 'both'):
+        if launch_mode not in LAUNCH_MODE_AGENTS:
             raise ValueError('Lựa chọn phiên Desktop không hợp lệ.')
         if launch_source not in ('local','telegram'):
             raise ValueError('Nguồn yêu cầu mở phiên không hợp lệ.')
@@ -102,6 +163,7 @@ class OwnerActions:
             raise ValueError('Mã thao tác không hợp lệ.')
         req = dict(action_id=action_id, action=action, project=project, thread=thread,
                    payload={}, expected={}, confirmation='', requires_confirmation=False)
+        state = None
         if action == 'autonomy':
             from traodoi_autonomy import read_policy
             if type(on) is not bool:
@@ -116,11 +178,32 @@ class OwnerActions:
             req['expected'][thread] = control_revision(state['events'])
             if action == 'reopen':
                 self._capture_replacing(req)
+        selected_participants = None
+        if action in ('chat', 'discussion', 'new', 'decision'):
+            selected_participants = self._resolve_participants(
+                project, action, state=state, participants=participants,
+                launch_mode=launch_mode, assignee=assignee if action == 'decision' else None,
+            )
+            if action == 'new' and launch_mode != 'current' and participants is not None:
+                if any(agent not in selected_participants for agent in launch_mode_agents(launch_mode)):
+                    raise ValueError('Phiên mở mới nằm ngoài nhóm tham gia đã chọn.')
+        elif participants is not None:
+            raise ValueError('Thao tác này không nhận lựa chọn nhóm tham gia.')
         kind = ('discussion' if action == 'discussion' or (action == 'new' and discussion)
                 else 'decision' if action == 'decision' else None)
         from traodoi_audit import normalize_level
         audit_level=normalize_level(audit_level)
-        if audit_level!=1 and (kind is None or kind=='decision' and ASSIGNEES.get(assignee) not in ('claude','codex','both')):
+        resolved_assignees = ()
+        resolved_reviewers = ()
+        if action == 'decision':
+            if plan not in PLANS or assignee not in ASSIGNEES:
+                raise ValueError('Phương án hoặc người được giao (assignee) không hợp lệ.')
+            assignee_token = ASSIGNEES[assignee]
+            resolved_assignees = resolve_assignee_for_group(assignee_token, selected_participants)
+            if resolved_assignees is None:
+                raise ValueError('Người được giao không thuộc nhóm tham gia đã chọn.')
+            resolved_reviewers = derive_reviewers(resolved_assignees, selected_participants)
+        if audit_level!=1 and (kind is None or (kind=='decision' and not resolved_assignees)):
             raise ValueError('Mức rà sâu chỉ dành cho Thảo luận hoặc CHỐT giao agent.')
         setting = load_setting(self.core.BUS, kind, self.core.DISCUSSION_REQUIREMENTS) if kind else None
         if kind:
@@ -133,10 +216,24 @@ class OwnerActions:
             body = 'Tệp đính kèm'
         if action in ('chat', 'discussion', 'new'):
             req['payload'] = dict(text=chat_payload(body, discussion=kind == 'discussion', setting=setting),
-                                  discussion=kind == 'discussion', title=body[:48])
+                                  discussion=kind == 'discussion', title=body[:48],
+                                  participants=list(selected_participants))
         elif action == 'decision':
-            req['payload'] = dict(text=decision_payload(body, plan, assignee, setting),
-                                  assignee=ASSIGNEES[assignee], plan=plan, doer=assignee)
+            doer_display = assignee
+            if assignee == 'Cả nhóm':
+                from traodoi_agents import format_group_label
+                doer_display = format_group_label(selected_participants) or assignee
+            event_assignee = encode_event_assignee(resolved_assignees, selected_participants)
+            req['payload'] = dict(
+                text=decision_payload(body, plan, assignee, setting),
+                assignee=event_assignee,
+                assignees=list(resolved_assignees),
+                reviewers=list(resolved_reviewers),
+                participants=list(selected_participants),
+                plan=plan,
+                doer=doer_display,
+                doer_choice=assignee,
+            )
             req['requires_confirmation'] = True
         elif action in ('allow', 'autonomy'):
             if type(on) is not bool:
@@ -174,14 +271,15 @@ class OwnerActions:
             req['requires_confirmation']=True
         if audit_level!=1:
             req['payload']['audit_level']=audit_level
+            has_agy = uses_antigravity(selected_participants)
             if kind=='discussion':
-                # SPEC V6.5 H: new deep Discussions run each round as an exchange until agreement.
-                from traodoi_audit import EXCHANGE_POLICY
-                req['payload']['discussion_policy']=EXCHANGE_POLICY
+                # SPEC V6.5 H / 4.1.0 Option A: exchange_v2 prevents legacy readers from downgrading AGY groups.
+                from traodoi_audit import EXCHANGE_POLICY, EXCHANGE_POLICY_V2
+                req['payload']['discussion_policy']=EXCHANGE_POLICY_V2 if has_agy else EXCHANGE_POLICY
             elif kind=='decision' and audit_level in (2,3):
-                # SPEC 4.0.5 V2 C: new deep reviews 2/3 count only rounds that end in PASS.
-                from traodoi_audit import REVIEW_PASS_POLICY
-                req['payload']['audit_review_policy']=REVIEW_PASS_POLICY
+                # SPEC 4.0.5 V2 C / 4.1.0 Option A: pass_rounds_v2 prevents legacy readers from downgrading AGY groups.
+                from traodoi_audit import REVIEW_PASS_POLICY, REVIEW_PASS_POLICY_V2
+                req['payload']['audit_review_policy']=REVIEW_PASS_POLICY_V2 if has_agy else REVIEW_PASS_POLICY
             if sys.platform in ('win32', 'darwin'):
                 # SPEC V6.5 A: new operations default to ON; the flag is in the fingerprint.
                 if auto_start is not None and type(auto_start) is not bool:
@@ -202,12 +300,17 @@ class OwnerActions:
                 app = _read_app(paths, project)
                 if not _app_live(app):
                     raise ValueError('Cửa sổ dự án chưa sẵn sàng; giữ bản nháp và kết nối cũ.')
-                req['launch_snapshot'] = {key: app.get(key, 0 if key == 'binding_revision' else None)
-                    for key in ('channel', 'claude_session', 'codex_session', 'binding_revision')}
+                snap_keys = ['channel', 'claude_session', 'codex_session', 'binding_revision']
+                if uses_antigravity(selected_participants) or 'antigravity' in launch_mode_agents(launch_mode) or 'antigravity_session' in app:
+                    snap_keys.extend(('antigravity_session', 'antigravity_binding_revision'))
+                req['launch_snapshot'] = {
+                    key: app.get(key, 0 if key in ('binding_revision', 'antigravity_binding_revision') else None)
+                    for key in snap_keys
+                }
             req['payload']['launch_mode'] = launch_mode
             req['payload']['draft_text'] = body
             req['payload']['launch_source'] = launch_source
-            if launch_mode in ('claude', 'both') and sys.platform in ('win32', 'darwin'):
+            if 'claude' in launch_mode_agents(launch_mode) and sys.platform in ('win32', 'darwin'):
                 # SPEC 4.0.3 M2: New Work's own auto-Start flag, apart from the audit
                 # auto_start. New operations default to ON; it is in the fingerprint.
                 if launch_auto_start is not None and type(launch_auto_start) is not bool:
@@ -218,10 +321,22 @@ class OwnerActions:
         req['fingerprint'] = self._fingerprint(req)
         return req
 
-    def _primary_pair(self, project):
+    def _primary_pair(self, project, participants=None):
         from traodoi_bridge import RuntimePaths, _read_app
         app = _read_app(RuntimePaths(Path(self.core.BUS)), project)
-        return {'claude_session': app.get('claude_session'), 'codex_session': app.get('codex_session')}
+        group = normalize_group(participants) if participants is not None else LEGACY_AI_AGENTS
+        if group is None:
+            group = LEGACY_AI_AGENTS
+        return {session_key(agent): app.get(session_key(agent)) for agent in group}
+
+    def _primary_revisions(self, project, participants=None):
+        from traodoi_bridge import RuntimePaths, _read_app
+        app = _read_app(RuntimePaths(Path(self.core.BUS)), project)
+        group = normalize_group(participants) if participants is not None else LEGACY_AI_AGENTS
+        revs = {'binding_revision': app.get('binding_revision', 0)}
+        if group and uses_antigravity(group):
+            revs['antigravity_binding_revision'] = app.get('antigravity_binding_revision', 0)
+        return revs
 
     @staticmethod
     def _fingerprint(req):
@@ -259,8 +374,10 @@ class OwnerActions:
         if 'launch_snapshot' in req:
             from traodoi_bridge import RuntimePaths, _app_live, _read_app
             app = _read_app(RuntimePaths(Path(self.core.BUS)), req['project'])
-            current = {key: app.get(key, 0 if key == 'binding_revision' else None)
-                       for key in req['launch_snapshot']}
+            current = {
+                key: app.get(key, 0 if key in ('binding_revision', 'antigravity_binding_revision') else None)
+                for key in req['launch_snapshot']
+            }
             if not _app_live(app) or current != req['launch_snapshot']:
                 raise ValueError('Dự án/việc/kết nối đã thay đổi; giữ nháp và xem trước lại.')
 
@@ -278,7 +395,7 @@ class OwnerActions:
             if not stored:
                 write_mapping_atomic(action_file, {'request': req})
             mode = req['payload']['launch_mode']
-            agents = ['claude', 'codex'] if mode == 'both' else [mode]
+            agents = launch_mode_agents(mode)
             manager = LaunchManager(paths)
             # SPEC 4.0.3 M2: the grant of exactly this confirmation, or none when OFF.
             record = manager.prepare(req['project'], req['action_id'],
@@ -413,6 +530,9 @@ class OwnerActions:
                 return result('uncertain', 'Không đọc được trạng thái thao tác; chưa gửi lại.')
             write_mapping_atomic(journal, {'fingerprint': req['fingerprint'], 'state': 'applying'})
             stamp={'owner_action_id': req['action_id'], 'owner_action_hash': req['fingerprint']}
+            req_participants = req['payload'].get('participants')
+            if req_participants and req['action'] in ('discussion', 'new', 'decision'):
+                stamp['participants'] = list(req_participants)
             if req['payload'].get('audit_level',1)!=1:
                 stamp['audit_level']=req['payload']['audit_level']
             if req['payload'].get('discussion_policy'):
@@ -420,9 +540,10 @@ class OwnerActions:
             if req['payload'].get('audit_review_policy'):
                 stamp['audit_review_policy']=req['payload']['audit_review_policy']
             if 'auto_start' in req['payload']:
-                # SPEC V6.5 A: the grant binds to the primary pair at the owner's confirmation.
+                # SPEC V6.5 A / 4.1.0: pin sessions + revisions for every selected member.
                 stamp['auto_start']=req['payload']['auto_start']
-                stamp['auto_start_pair']=self._primary_pair(req['project'])
+                stamp['auto_start_pair']=self._primary_pair(req['project'], req_participants)
+                stamp['auto_start_revisions']=self._primary_revisions(req['project'], req_participants)
             if 'force_start' in req['payload']:
                 stamp['force_start']=req['payload']['force_start']
             token = _STAMP.set(stamp)
@@ -459,10 +580,12 @@ class OwnerActions:
                         message='Đã lưu quyền chủ động theo dự án.')
         if action in ('chat', 'discussion'):
             args.text, args.agree, args.discussion = p['text'], False, p['discussion']
+            args.participants = p.get('participants')
             c.cmd_post(args)
         elif action == 'decision':
             args.text, args.assignee, args.review_until_done = p['text'], p['assignee'], True
             args.review_contract = 'evidence_v1'
+            args.participants = p.get('participants')
             c.cmd_decide(args)
         elif action == 'audit_stop':
             args.scope,args.origin=p['scope'],p['origin']
@@ -478,6 +601,7 @@ class OwnerActions:
             args.max_rounds = args.decider = None
             args.debate, args.project, args.from_gui = False, req['project'], True
             args.discussion = p['discussion']
+            args.participants = p.get('participants')
             if launch:
                 args._launch = dict(request_id=req['action_id'], owner_action_hash=req['fingerprint'])
             c.cmd_new(args, replacing=req['replacing'])

@@ -294,3 +294,76 @@ def verify_codex_desktop_context(project, session, *, parent_session,
         'bootstrap_sha256': hashlib.sha256(bootstrap_text.encode('utf-8')).hexdigest(),
         'native_created_at': born.timestamp(), 'originator': meta['originator'],
         'thread_source': meta['thread_source']}
+
+
+_AGY_USER_REQUEST = re.compile(r'<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>', re.DOTALL)
+
+
+def verify_antigravity_desktop_context(project, session, *, bootstrap_text,
+        created_at, deadline, app_data_dir=None, software_input=None,
+        metadata=None, metadata_fetcher=None):
+    """Verify a fresh Antigravity conversation launched with the exact bootstrap."""
+    if (not isinstance(session, str) or not _SESSION.fullmatch(session)
+            or not isinstance(bootstrap_text, str) or not bootstrap_text.strip()
+            or any(type(value) not in (int, float) or not math.isfinite(value)
+                   for value in (created_at, deadline)) or created_at >= deadline):
+        raise ValueError('Thiếu bootstrap nền hoặc thời hạn mở phiên Antigravity hợp lệ.')
+    _check_software_input(software_input)
+    project = canonical_project(project)
+    roots = []
+    for raw in (app_data_dir, os.environ.get('ANTIGRAVITY_APP_DATA_DIR')):
+        if raw:
+            roots.append(Path(raw).expanduser())
+    gemini = Path.home() / '.gemini'
+    for name in ('antigravity', 'antigravity-ide', 'antigravity-cli'):
+        roots.append(gemini / name)
+    candidates = []
+    seen = set()
+    for root in roots:
+        candidate = root / 'brain' / session / '.system_generated' / 'logs' / 'transcript.jsonl'
+        key = str(candidate).casefold() if os.name == 'nt' else str(candidate)
+        if key not in seen and candidate.is_file():
+            seen.add(key)
+            candidates.append(candidate)
+    if len(candidates) != 1:
+        raise ValueError('Chưa xác định được duy nhất transcript native Antigravity mới.')
+    try:
+        with candidates[0].open('rb') as stream:
+            raw = stream.read(_MAX_NATIVE_BYTES + 1)
+        if len(raw) > _MAX_NATIVE_BYTES:
+            raise ValueError('Transcript vượt giới hạn kiểm chứng phiên Antigravity mới.')
+        rows = [json.loads(line) for line in raw.splitlines() if line.strip()]
+        if not rows or any(not isinstance(row, dict) for row in rows):
+            raise ValueError('Transcript native Antigravity không hợp lệ.')
+        born, notified = None, False
+        for row in rows:
+            if row.get('type') != 'USER_INPUT':
+                if born is None and row.get('type') == 'PLANNER_RESPONSE':
+                    raise ValueError('Có ngữ cảnh trước bootstrap Antigravity; không nhận hội thoại cũ.')
+                continue
+            content = row.get('content', '')
+            if not isinstance(content, str):
+                raise ValueError('Nội dung USER_INPUT Antigravity không hợp lệ.')
+            match = _AGY_USER_REQUEST.search(content)
+            inner = match.group(1) if match else content.strip()
+            if born is None:
+                if inner != bootstrap_text.strip():
+                    raise ValueError('Bootstrap native Antigravity không khớp yêu cầu đã khóa.')
+                ts = row.get('created_at')
+                if not isinstance(ts, str):
+                    raise ValueError('Thời gian tạo phiên Antigravity không hợp lệ.')
+                born = datetime.fromisoformat(ts.replace('Z', '+00:00'))
+                if born.tzinfo is None or not (created_at - 2) <= born.timestamp() <= deadline:
+                    raise ValueError('Phiên Antigravity nằm ngoài thời hạn mở mới.')
+            else:
+                if software_input is not None and not notified and inner == software_input:
+                    notified = True
+                    continue
+                raise ValueError('Phiên Antigravity đã có lời chủ khác; không còn ngữ cảnh độc lập.')
+        if born is None:
+            raise ValueError('Chưa thấy bootstrap native Antigravity đúng yêu cầu.')
+    except (OSError, UnicodeError, KeyError, TypeError, json.JSONDecodeError) as error:
+        raise ValueError('Không đọc/xác minh được transcript native Antigravity mới.') from error
+    return dict(session_id=session, project=project, entrypoint='antigravity-desktop',
+        bootstrap_sha256=hashlib.sha256(bootstrap_text.encode('utf-8')).hexdigest(),
+        native_transcript_sha256=hashlib.sha256(raw).hexdigest(), native_created_at=born.timestamp())
