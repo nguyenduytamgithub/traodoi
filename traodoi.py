@@ -6005,6 +6005,7 @@ def cmd_agy_plugin(args):
         config_dir=args.config_dir,
         backup_dir=args.backup_dir,
         enable_sidecar=bool(args.enable_sidecar),
+        sidecar_project_id=getattr(args, "sidecar_project_id", None),
         command_note=note,
     )
     print(json.dumps(res, ensure_ascii=False))
@@ -6227,6 +6228,7 @@ def build_parser():
     ap_agy.add_argument("--config-dir", default=None)
     ap_agy.add_argument("--backup-dir", default=None)
     ap_agy.add_argument("--enable-sidecar", action="store_true")
+    ap_agy.add_argument("--sidecar-project-id", default=None)
     ap_agy.add_argument("--rollback", default=None, help="Path to antigravity-plugin-backup.json")
     ap_agy.set_defaults(func=cmd_agy_plugin)
 

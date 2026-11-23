@@ -401,13 +401,16 @@ def _known_projects_in_home(home) -> list[str]:
 
 
 def installed_antigravity_plugins(home, *, config_dir=None, projects=None) -> list[dict]:
-    """Detect installed TraoDoi Antigravity plugins (global config_dir and project scopes)."""
+    """Detect installed TraoDoi Antigravity plugins and standalone sidecar registrations."""
     found = []
     if config_dir is not None:
         cfg_root = Path(config_dir)
         global_plugin = cfg_root / "plugins" / "traodoi"
         if global_plugin.exists():
             found.append({"scope": "global", "kind": "plugin_dir", "path": str(global_plugin)})
+        global_sidecar = cfg_root / "sidecars" / "traodoi-bridge"
+        if global_sidecar.exists():
+            found.append({"scope": "global", "kind": "sidecar_dir", "path": str(global_sidecar)})
         cfg_file = cfg_root / "config.json"
         if cfg_file.is_file():
             try:
@@ -415,8 +418,13 @@ def installed_antigravity_plugins(home, *, config_dir=None, projects=None) -> li
                 if isinstance(cfg, dict):
                     if isinstance(cfg.get("plugins"), dict) and "traodoi" in cfg["plugins"]:
                         found.append({"scope": "global", "kind": "config_plugin_key", "path": str(cfg_file)})
-                    if isinstance(cfg.get("sidecars"), dict) and "traodoi/traodoi-bridge" in cfg["sidecars"]:
-                        found.append({"scope": "global", "kind": "config_sidecar_key", "path": str(cfg_file)})
+                    if isinstance(cfg.get("sidecars"), dict):
+                        for sc_key in ("traodoi/traodoi-bridge", "traodoi-bridge"):
+                            if sc_key in cfg["sidecars"]:
+                                found.append({
+                                    "scope": "global", "kind": "config_sidecar_key",
+                                    "key": sc_key, "path": str(cfg_file),
+                                })
             except (OSError, UnicodeError, ValueError):
                 found.append({"scope": "global", "kind": "config_unreadable", "path": str(cfg_file)})
     all_projects = list(projects or ()) + _known_projects_in_home(home)

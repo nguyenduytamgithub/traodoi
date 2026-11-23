@@ -87,6 +87,21 @@ def _file_uri_to_path(uri: str) -> str | None:
     return path or None
 
 
+def _is_managed_sidecar_project(data: dict) -> bool:
+    """Return True ONLY for a valid platform-managed Sidecar automation project record.
+
+    Antigravity creates a managed project with ``"sidecar": {"sidecarId": "<id>"}``
+    for each enabled sidecar. Malformed ``"sidecar"`` values (non-dict or empty
+    ``sidecarId``) return False so they cannot silently bypass ambiguity checks.
+    """
+    sidecar = data.get('sidecar')
+    return (
+        isinstance(sidecar, dict)
+        and isinstance(sidecar.get('sidecarId'), str)
+        and bool(sidecar['sidecarId'].strip())
+    )
+
+
 def _resource_uris(item: dict) -> list[str]:
     """Extract folder/workspace URIs from direct native ``folderUri`` or nested resource blocks."""
     uris: list[str] = []
@@ -104,8 +119,11 @@ def _resource_uris(item: dict) -> list[str]:
 
 
 def resolve_antigravity_project_mapping(project, *, config_dir=None) -> dict:
-    """Resolve a local workspace path to a UNIQUE Antigravity projectId.
+    """Resolve a local workspace path to a UNIQUE human Antigravity projectId.
 
+    Excludes valid platform-managed Sidecar automation projects
+    (``sidecar.sidecarId`` non-empty string) while failing closed on two genuine
+    human workspace projects or malformed ``sidecar`` records.
     Returns ``{'status': 'unique'|'missing'|'ambiguous', 'project_id': str|None, 'matches': list[str]}``.
     Never guesses or falls back to an inherited environment project ID.
     """
@@ -122,6 +140,8 @@ def resolve_antigravity_project_mapping(project, *, config_dir=None) -> dict:
             continue
         pid = data.get('id')
         if not isinstance(pid, str) or not pid.strip():
+            continue
+        if _is_managed_sidecar_project(data):
             continue
         pid = pid.strip()
         pr = data.get('projectResources')
