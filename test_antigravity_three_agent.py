@@ -688,6 +688,114 @@ class TransportReadyAndRoutingTests(unittest.TestCase):
                 self.assertEqual("failed", item["status"])
                 self.assertTrue(receipt["no_send"])
 
+    def test_native_direct_folder_uri_mapping_bidirectional_and_ambiguity_controls(self):
+        """Native direct resource folderUri resolves both ways while preserving nested, ambiguity & no-fallback fences."""
+        non_git = self.root / "TraoDoi-410-TEST-NonGit"
+        other_dir = self.root / "Other-Folder"
+        non_git.mkdir()
+        other_dir.mkdir()
+        canon_ng = bridge_mod.canonical_project(non_git)
+
+        def encode_native_uri(path: Path) -> str:
+            uri = path.resolve().as_uri()
+            if os.name == "nt" and len(uri) >= 10 and uri[9] == ":":
+                # Match actual Windows Antigravity native config encoding (file:///c%3A/...).
+                uri = uri[:8] + uri[8].lower() + "%3A" + uri[10:]
+            return uri
+
+        native_uri = encode_native_uri(non_git)
+        other_uri = encode_native_uri(other_dir)
+        missing_uri = encode_native_uri(self.root / "Does-Not-Exist")
+
+        # 1. Exact native direct folderUri shape resolves uniquely forward & reverse.
+        cfg_direct = self.root / "cfg-direct"
+        (cfg_direct / "projects").mkdir(parents=True, exist_ok=True)
+        (cfg_direct / "projects" / "e9e45992.json").write_text(json.dumps({
+            "id": "e9e45992-0f70-46dc-99a4-09d2e37575b5",
+            "name": "TraoDoi-410-TEST",
+            "projectResources": {"resources": [{"folderUri": native_uri}]},
+            "permissionGrants": {"v2Migrated": True},
+            "settings": {},
+            "isWorkspaceOnly": False,
+        }), encoding="utf-8")
+        self.assertEqual(
+            {"status": "unique", "project_id": "e9e45992-0f70-46dc-99a4-09d2e37575b5",
+             "matches": ["e9e45992-0f70-46dc-99a4-09d2e37575b5"]},
+            agy_mod.resolve_antigravity_project_mapping(non_git, config_dir=cfg_direct),
+        )
+        self.assertEqual(
+            canon_ng,
+            agy_mod.find_project_for_antigravity_project_id("e9e45992-0f70-46dc-99a4-09d2e37575b5", config_dir=cfg_direct),
+        )
+
+        # 2. Nested gitFolder / folder / workspace shapes still resolve cleanly.
+        for key in ("gitFolder", "folder", "workspace"):
+            cfg_nested = self.root / f"cfg-nested-{key}"
+            (cfg_nested / "projects").mkdir(parents=True, exist_ok=True)
+            (cfg_nested / "projects" / "p.json").write_text(json.dumps({
+                "id": f"pid-{key}",
+                "projectResources": {"resources": [{key: {"folderUri": native_uri}}]},
+            }), encoding="utf-8")
+            self.assertEqual(f"pid-{key}", agy_mod.find_antigravity_project_id(non_git, config_dir=cfg_nested))
+            self.assertEqual(canon_ng, agy_mod.find_project_for_antigravity_project_id(f"pid-{key}", config_dir=cfg_nested))
+
+        # 3. Direct + nested duplicate for same project remains unique; two projects (direct+direct or direct+nested) are ambiguous.
+        cfg_mixed_ambig = self.root / "cfg-mixed-ambig"
+        (cfg_mixed_ambig / "projects").mkdir(parents=True, exist_ok=True)
+        (cfg_mixed_ambig / "projects" / "a.json").write_text(json.dumps({
+            "id": "pid-direct",
+            "projectResources": {"resources": [{"folderUri": native_uri}, {"folder": {"folderUri": native_uri}}]},
+        }), encoding="utf-8")
+        self.assertEqual("pid-direct", agy_mod.find_antigravity_project_id(non_git, config_dir=cfg_mixed_ambig))
+        self.assertEqual(canon_ng, agy_mod.find_project_for_antigravity_project_id("pid-direct", config_dir=cfg_mixed_ambig))
+        (cfg_mixed_ambig / "projects" / "b.json").write_text(json.dumps({
+            "id": "pid-nested",
+            "projectResources": {"resources": [{"gitFolder": {"folderUri": native_uri}}]},
+        }), encoding="utf-8")
+        amb = agy_mod.resolve_antigravity_project_mapping(non_git, config_dir=cfg_mixed_ambig)
+        self.assertEqual("ambiguous", amb["status"])
+        self.assertIsNone(amb["project_id"])
+        self.assertEqual(["pid-direct", "pid-nested"], amb["matches"])
+        self.assertIsNone(agy_mod.find_antigravity_project_id(non_git, config_dir=cfg_mixed_ambig))
+
+        # 4. Reverse ambiguity (one projectId with two different existing direct folders) returns None; non-existent folder ignored.
+        cfg_rev = self.root / "cfg-rev"
+        (cfg_rev / "projects").mkdir(parents=True, exist_ok=True)
+        (cfg_rev / "projects" / "multi.json").write_text(json.dumps({
+            "id": "pid-multi",
+            "projectResources": {"resources": [{"folderUri": native_uri}, {"folderUri": other_uri}]},
+        }), encoding="utf-8")
+        self.assertIsNone(agy_mod.find_project_for_antigravity_project_id("pid-multi", config_dir=cfg_rev))
+        (cfg_rev / "projects" / "ghost.json").write_text(json.dumps({
+            "id": "pid-ghost",
+            "projectResources": {"resources": [{"folderUri": missing_uri}]},
+        }), encoding="utf-8")
+        self.assertIsNone(agy_mod.find_project_for_antigravity_project_id("pid-ghost", config_dir=cfg_rev))
+
+        # 5. Ambiguous direct folderUri never falls back to inherited ANTIGRAVITY_PROJECT_ID during sidecar dispatch.
+        sub_home = self.root / "home-direct-ambig"
+        self.paths = _bind_traodoi_home(self, sub_home)
+        bridge_mod.touch_app(self.paths, non_git, "", pid=os.getpid())
+        for a in agents_mod.AI_AGENTS:
+            bridge_mod.bind_session(self.paths, a, non_git, f"{a}-ng")
+        self.owner = owner_mod.OwnerActions(traodoi)
+        agy_mod.touch_sidecar(self.paths, project=non_git, agentapi_ready=True)
+        wf = launch_disp_mod.DesktopLaunchWorkflow(traodoi)
+        req = self.owner.prepare(
+            non_git, None, "new", body="Ambiguous direct mapping",
+            participants=("claude", "antigravity"), launch_mode="antigravity",
+        )
+        wf.start(req, confirmation=req["confirmation"])
+        calls = []
+        agy_mod.process_sidecar_once(
+            self.paths, runner=lambda cmd, **kw: calls.append(cmd),
+            env={"ANTIGRAVITY_AGENTAPI_EXE": str(self.fake_exe), "ANTIGRAVITY_PROJECT_ID": "e9e45992-0f70-46dc-99a4-09d2e37575b5"},
+            config_dir=cfg_mixed_ambig, core=traodoi,
+        )
+        self.assertEqual(0, len(calls))
+        rec = wf.dispatch.manager._read(non_git)
+        self.assertEqual("failed", rec["agents"]["antigravity"]["status"])
+
     def test_c4_uncertain_outcomes_never_marked_no_send_or_auto_retried(self):
         wrong_project = self.root / "other-repo"
         wrong_project.mkdir()

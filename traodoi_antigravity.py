@@ -87,6 +87,22 @@ def _file_uri_to_path(uri: str) -> str | None:
     return path or None
 
 
+def _resource_uris(item: dict) -> list[str]:
+    """Extract folder/workspace URIs from direct native ``folderUri`` or nested resource blocks."""
+    uris: list[str] = []
+    direct = item.get('folderUri')
+    if isinstance(direct, str) and direct:
+        uris.append(direct)
+    for key in ('gitFolder', 'folder', 'workspace'):
+        block = item.get(key)
+        if not isinstance(block, dict):
+            continue
+        uri = block.get('folderUri') or block.get('uri')
+        if isinstance(uri, str) and uri:
+            uris.append(uri)
+    return uris
+
+
 def resolve_antigravity_project_mapping(project, *, config_dir=None) -> dict:
     """Resolve a local workspace path to a UNIQUE Antigravity projectId.
 
@@ -108,16 +124,15 @@ def resolve_antigravity_project_mapping(project, *, config_dir=None) -> dict:
         if not isinstance(pid, str) or not pid.strip():
             continue
         pid = pid.strip()
-        resources = (data.get('projectResources') or {}).get('resources') or []
+        pr = data.get('projectResources')
+        resources = pr.get('resources') if isinstance(pr, dict) else None
+        if not isinstance(resources, list):
+            continue
         matched = False
         for item in resources:
             if not isinstance(item, dict):
                 continue
-            for key in ('gitFolder', 'folder', 'workspace'):
-                block = item.get(key)
-                if not isinstance(block, dict):
-                    continue
-                uri = block.get('folderUri') or block.get('uri')
+            for uri in _resource_uris(item):
                 local = _file_uri_to_path(uri)
                 if not local:
                     continue
@@ -161,15 +176,14 @@ def find_project_for_antigravity_project_id(project_id: str | None, *, config_di
             continue
         if data.get('id') != target_id:
             continue
-        resources = (data.get('projectResources') or {}).get('resources') or []
+        pr = data.get('projectResources')
+        resources = pr.get('resources') if isinstance(pr, dict) else None
+        if not isinstance(resources, list):
+            continue
         for item in resources:
             if not isinstance(item, dict):
                 continue
-            for key in ('gitFolder', 'folder', 'workspace'):
-                block = item.get(key)
-                if not isinstance(block, dict):
-                    continue
-                uri = block.get('folderUri') or block.get('uri')
+            for uri in _resource_uris(item):
                 local = _file_uri_to_path(uri)
                 if not local:
                     continue
