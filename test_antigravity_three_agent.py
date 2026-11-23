@@ -1702,6 +1702,175 @@ class LegacyReaderOptionACompatTests(unittest.TestCase):
                     self.assertFalse(legacy_pol["blocked"])
                     self.assertFalse(auto_mod._policy_v2_path(str(home), bridge_mod.canonical_project(proj)).exists())
 
+    def test_r5_legacy_policy_cross_writer_cannot_defeat_fence_or_lose_off_stop(self):
+        """R5: legacy resume_policy cannot unlock compose on active v2 work; legacy OFF/STOP always win."""
+        import traodoi_autonomy as auto_mod
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        extracted = []
+        for label, sha in LEGACY_SHAS:
+            dest = root / f"legacy-{label}"
+            if self._extract_legacy(sha, dest):
+                extracted.append((label, dest))
+        if not extracted:
+            self.skipTest("Git archive of pinned legacy commits not available in standalone copy")
+
+        clean_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        home = root / "home-r5"
+        proj_ca = root / "proj-ca"
+        proj_cx = root / "proj-cx"
+        proj_ca.mkdir()
+        proj_cx.mkdir()
+        paths = _bind_traodoi_home(self, home)
+        owner = owner_mod.OwnerActions(traodoi)
+        for p in (proj_ca, proj_cx):
+            bridge_mod.touch_app(paths, p, "", pid=os.getpid())
+            for a in agents_mod.AI_AGENTS:
+                bridge_mod.bind_session(paths, a, p, f"{a}-{p.name}")
+
+        r_ca = owner.prepare(proj_ca, None, "new", body="CA work", participants=("claude", "antigravity"))
+        self.assertEqual("saved", owner.execute(r_ca, confirmation=r_ca["confirmation"])["status"])
+        tid_ca = r_ca["thread"]
+        r_cx = owner.prepare(proj_cx, None, "new", body="CX control", participants=("claude", "codex"))
+        self.assertEqual("saved", owner.execute(r_cx, confirmation=r_cx["confirmation"])["status"])
+        tid_cx = r_cx["thread"]
+        bridge_mod.touch_app(paths, proj_ca, tid_ca, pid=os.getpid())
+        bridge_mod.touch_app(paths, proj_cx, tid_cx, pid=os.getpid())
+
+        # Turn ON in 4.1.0 for both projects.
+        for p, tid in ((proj_ca, tid_ca), (proj_cx, tid_cx)):
+            req = owner.prepare(p, tid, "autonomy", on=True)
+            self.assertEqual("saved", owner.execute(req, confirmation=req["confirmation"])["status"])
+        canon_ca = bridge_mod.canonical_project(proj_ca)
+        leg_ca = json.loads(auto_mod._policy_path(str(home), canon_ca).read_text(encoding="utf-8"))
+        self.assertFalse(leg_ca["enabled"])
+        self.assertFalse(leg_ca["blocked"])
+        self.assertTrue(auto_mod.read_policy(str(home), str(proj_ca))["enabled"])
+
+        def run_legacy_policy(legacy_dir: Path, call_expr: str):
+            code = f"import sys; sys.path.insert(0, sys.argv[1]); import traodoi_autonomy as a; a.{call_expr}"
+            p = subprocess.run(
+                [sys.executable, "-X", "utf8", "-B", "-c", code, str(legacy_dir), str(home), str(proj_ca)],
+                capture_output=True, text=True, encoding="utf-8", timeout=20, env=clean_env,
+            )
+            self.assertEqual(0, p.returncode, p.stderr)
+
+        # 1. Actual legacy resume_policy on active C/A project must NOT re-enable legacy compose.
+        before_bytes = Path(traodoi._thread_path(tid_ca)).read_bytes()
+        for label, legacy_dir in extracted:
+            run_legacy_policy(legacy_dir, "resume_policy(sys.argv[2], sys.argv[3])")
+            for agent in ("claude", "codex"):
+                p = subprocess.run(
+                    [sys.executable, "-X", "utf8", "-B", str(legacy_dir / "traodoi.py"),
+                     "--home", str(home), "compose", "--as", agent,
+                     "--project", str(proj_ca), "--session", f"{agent}-{proj_ca.name}"],
+                    capture_output=True, text=True, encoding="utf-8", timeout=20, env=clean_env,
+                )
+                self.assertNotEqual(0, p.returncode, f"{label}/{agent} granted compose after legacy resume_policy")
+                self.assertNotIn("TRAODOI_POST_COMMAND=", p.stdout + p.stderr)
+        self.assertEqual(before_bytes, Path(traodoi._thread_path(tid_ca)).read_bytes())
+
+        # 2. Even after 4.1.0 stop_policy (blocked=True), legacy resume_policy still leaves enabled=False.
+        auto_mod.stop_policy(str(home), str(proj_ca))
+        run_legacy_policy(extracted[0][1], "resume_policy(sys.argv[2], sys.argv[3])")
+        for label, legacy_dir in extracted:
+            for agent in ("claude", "codex"):
+                p = subprocess.run(
+                    [sys.executable, "-X", "utf8", "-B", str(legacy_dir / "traodoi.py"),
+                     "--home", str(home), "compose", "--as", agent,
+                     "--project", str(proj_ca), "--session", f"{agent}-{proj_ca.name}"],
+                    capture_output=True, text=True, encoding="utf-8", timeout=20, env=clean_env,
+                )
+                self.assertNotEqual(0, p.returncode)
+                self.assertNotIn("TRAODOI_POST_COMMAND=", p.stdout + p.stderr)
+        self.assertFalse(auto_mod.read_policy(str(home), str(proj_ca))["enabled"])
+
+        # 3. Actual legacy OFF supersedes 4.1.0 ON immediately (never masked by stale v2).
+        req_on = owner.prepare(proj_ca, tid_ca, "autonomy", on=True)
+        self.assertEqual("saved", owner.execute(req_on, confirmation=req_on["confirmation"])["status"])
+        self.assertTrue(auto_mod.read_policy(str(home), str(proj_ca))["enabled"])
+        run_legacy_policy(extracted[0][1], "set_enabled(sys.argv[2], sys.argv[3], False)")
+        pol_after_off = auto_mod.read_policy(str(home), str(proj_ca))
+        self.assertFalse(pol_after_off["enabled"])
+
+        # 4. Actual legacy STOP supersedes 4.1.0 ON immediately, and closing v2 work does NOT resurrect stale ON.
+        req_on2 = owner.prepare(proj_ca, tid_ca, "autonomy", on=True)
+        self.assertEqual("saved", owner.execute(req_on2, confirmation=req_on2["confirmation"])["status"])
+        run_legacy_policy(extracted[0][1], "stop_policy(sys.argv[2], sys.argv[3])")
+        pol_after_stop = auto_mod.read_policy(str(home), str(proj_ca))
+        self.assertTrue(pol_after_stop["blocked"])
+        self.assertFalse(pol_after_stop["enabled"])
+        req_close = owner.prepare(proj_ca, tid_ca, "close")
+        self.assertEqual("saved", owner.execute(req_close, confirmation=req_close["confirmation"])["status"])
+        pol_after_close = auto_mod.read_policy(str(home), str(proj_ca))
+        self.assertFalse(pol_after_close["enabled"])
+        self.assertFalse(auto_mod._policy_v2_path(str(home), canon_ca).exists())
+
+        # 5. Unrelated C/X project in the same home stays ON and accepts real legacy compose.
+        self.assertTrue(auto_mod.read_policy(str(home), str(proj_cx))["enabled"])
+        p_cx = subprocess.run(
+            [sys.executable, "-X", "utf8", "-B", str(extracted[-1][1] / "traodoi.py"),
+             "--home", str(home), "compose", "--as", "codex",
+             "--project", str(proj_cx), "--session", "codex-diag-cx"],
+            capture_output=True, text=True, encoding="utf-8", timeout=20, env=clean_env,
+        )
+        self.assertEqual(0, p_cx.returncode, p_cx.stderr)
+        self.assertIn("TRAODOI_POST_COMMAND=", p_cx.stdout)
+
+    def test_p2_foreign_corrupt_history_isolation_and_own_v2_fail_closed(self):
+        """P2: corrupt UTF-8 in foreign project history never breaks target; own invalid v2 state fails closed."""
+        import traodoi_autonomy as auto_mod
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        home = root / "home-p2"
+        p_target = root / "target"
+        p_foreign = root / "foreign"
+        p_target_v2 = root / "target-v2"
+        for p in (p_target, p_foreign, p_target_v2):
+            p.mkdir()
+        paths = _bind_traodoi_home(self, home)
+        for p, tid, grp in (
+            (p_target, "t-target", ["claude", "codex"]),
+            (p_foreign, "t-foreign", ["claude", "codex"]),
+            (p_target_v2, "t-target-v2", ["claude", "antigravity"]),
+        ):
+            bridge_mod.touch_app(paths, p, "", pid=os.getpid())
+            traodoi.cmd_new(_new_thread_args(tid, p, participants=grp))
+            bridge_mod.touch_app(paths, p, tid, pid=os.getpid())
+        auto_mod.set_enabled(str(home), str(p_target), True)
+        auto_mod.set_enabled(str(home), str(p_target_v2), True)
+        pol_path = auto_mod._policy_path(str(home), bridge_mod.canonical_project(p_target))
+        pol_bytes = pol_path.read_bytes()
+
+        # Corrupt foreign history tail with invalid UTF-8 byte -> target C/X and target v2 still read & update cleanly.
+        with Path(traodoi._thread_path("t-foreign")).open("ab") as handle:
+            handle.write(b"\n\xff\n")
+        self.assertTrue(auto_mod.read_policy(str(home), str(p_target))["enabled"])
+        self.assertEqual(pol_bytes, pol_path.read_bytes())
+        self.assertTrue(auto_mod.read_policy(str(home), str(p_target_v2))["enabled"])
+        self.assertTrue(auto_mod.stop_policy(str(home), str(p_target))["blocked"])
+        self.assertFalse(auto_mod.resume_policy(str(home), str(p_target))["blocked"])
+
+        # Corrupt foreign history line 1 -> both targets still unaffected.
+        Path(traodoi._thread_path("t-foreign")).write_bytes(b"\xff\xfeinvalid\n")
+        self.assertTrue(auto_mod.read_policy(str(home), str(p_target))["enabled"])
+        self.assertTrue(auto_mod.read_policy(str(home), str(p_target_v2))["enabled"])
+
+        # Corrupt target_v2's OWN history -> MUST fail closed (AutonomyPolicyError), never assume no active v2 work.
+        with Path(traodoi._thread_path("t-target-v2")).open("ab") as handle:
+            handle.write(b"\n\xff\n")
+        with self.assertRaises(auto_mod.AutonomyPolicyError):
+            auto_mod.read_policy(str(home), str(p_target_v2))
+
+        # Corrupt target_v2's OWN autonomy_v2 JSON -> MUST fail closed (AutonomyPolicyError).
+        auto_mod._policy_v2_path(str(home), bridge_mod.canonical_project(p_target_v2)).write_bytes(b"{corrupt\xff")
+        with self.assertRaises(auto_mod.AutonomyPolicyError):
+            auto_mod.read_policy(str(home), str(p_target_v2))
+        # Target C/X project remains completely unaffected throughout.
+        self.assertTrue(auto_mod.read_policy(str(home), str(p_target))["enabled"])
+
 
 class AntigravityPluginInstallRollbackTests(unittest.TestCase):
     """Verify scoped plugin install (project-first, no Stop hook) and surgical rollback."""

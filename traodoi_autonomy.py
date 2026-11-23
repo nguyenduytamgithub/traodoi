@@ -76,48 +76,111 @@ def _read(home, project):
     return policy
 
 
+def _active_channel_for_project(home, project) -> str | None:
+    """Best-effort read of this project's active channel from apps/<hash>.json."""
+    try:
+        app_path = RuntimePaths(Path(home)).app_file(project)
+        raw = app_path.read_text(encoding="utf-8")
+        data = json.loads(raw)
+        if isinstance(data, dict) and isinstance(data.get("channel"), str) and data["channel"]:
+            return data["channel"]
+    except (OSError, UnicodeError, ValueError, InvalidStateError):
+        pass
+    return None
+
+
 def _active_work_uses_antigravity(home, project) -> bool:
-    """Return True if any open work for ``project`` has an Antigravity participant group."""
+    """Return True if any open work for ``project`` has an Antigravity participant group.
+
+    Reads files as raw bytes and checks project ownership from ``meta`` before
+    scanning later lines so corrupt UTF-8/JSON in a foreign project's history
+    never breaks this project's policy lookup. Fails closed with
+    ``AutonomyPolicyError`` if this project's own active channel or v2 history
+    is unreadable.
+    """
     threads_dir = Path(home) / "threads"
     if not threads_dir.is_dir():
         return False
+    active_channel = _active_channel_for_project(home, project)
     for path in sorted(threads_dir.glob("*.jsonl")):
+        is_active_channel = active_channel is not None and path.stem == active_channel
         try:
-            lines = path.read_text(encoding="utf-8").splitlines()
-        except OSError:
+            raw_lines = path.read_bytes().splitlines()
+        except OSError as exc:
+            if is_active_channel:
+                raise AutonomyPolicyError(f"Cannot read project history for autonomy policy: {path}") from exc
             continue
         meta = None
-        status = "open"
-        thread_project = ""
-        for line in lines:
-            if not line.strip():
+        meta_idx = -1
+        for idx, raw_line in enumerate(raw_lines):
+            if not raw_line.strip():
                 continue
             try:
-                ev = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(ev, dict):
-                continue
-            kind = ev.get("kind")
-            if kind == "meta":
+                ev = json.loads(raw_line.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError) as exc:
+                if is_active_channel:
+                    raise AutonomyPolicyError(f"Corrupt project history for autonomy policy: {path}") from exc
+                meta = None
+                break
+            if isinstance(ev, dict) and ev.get("kind") == "meta":
                 meta = ev
+                meta_idx = idx
+            break
+        if meta is None:
+            continue
+        thread_project = meta.get("project") if isinstance(meta.get("project"), str) else ""
+        try:
+            belongs_to_project = bool(thread_project) and canonical_project(thread_project) == project
+        except (InvalidStateError, OSError, TypeError, ValueError):
+            belongs_to_project = False
+        is_v2_meta = uses_antigravity(work_participants([meta]))
+        if not belongs_to_project and not is_active_channel:
+            status = "open"
+            migrated_here = False
+            for raw_line in raw_lines[meta_idx + 1:]:
+                if not raw_line.strip():
+                    continue
+                try:
+                    ev = json.loads(raw_line.decode("utf-8"))
+                except (UnicodeDecodeError, ValueError):
+                    continue
+                if not isinstance(ev, dict) or ev.get("kind") != "meta_update":
+                    continue
                 if isinstance(ev.get("project"), str):
-                    thread_project = ev["project"]
-            elif kind == "meta_update":
-                if isinstance(ev.get("project"), str):
-                    thread_project = ev["project"]
+                    try:
+                        migrated_here = canonical_project(ev["project"]) == project
+                    except (InvalidStateError, OSError, TypeError, ValueError):
+                        migrated_here = False
                 if isinstance(ev.get("status"), str):
                     if not (ev.get("status") == "awaiting_decision"
                             and ev.get("reason") == "het vong phan bien"):
                         status = ev["status"]
-        if meta is None or status == "closed" or not thread_project:
+            if migrated_here and status != "closed" and is_v2_meta:
+                return True
             continue
-        try:
-            if canonical_project(thread_project) != project:
+        if not is_v2_meta:
+            continue
+        status = "open"
+        still_belongs = belongs_to_project
+        for raw_line in raw_lines[meta_idx + 1:]:
+            if not raw_line.strip():
                 continue
-        except (InvalidStateError, OSError, TypeError, ValueError):
-            continue
-        if uses_antigravity(work_participants([meta])):
+            try:
+                ev = json.loads(raw_line.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError) as exc:
+                raise AutonomyPolicyError(f"Corrupt Antigravity work history for autonomy policy: {path}") from exc
+            if not isinstance(ev, dict) or ev.get("kind") != "meta_update":
+                continue
+            if isinstance(ev.get("project"), str):
+                try:
+                    still_belongs = canonical_project(ev["project"]) == project
+                except (InvalidStateError, OSError, TypeError, ValueError):
+                    still_belongs = False
+            if isinstance(ev.get("status"), str):
+                if not (ev.get("status") == "awaiting_decision"
+                        and ev.get("reason") == "het vong phan bien"):
+                    status = ev["status"]
+        if still_belongs and status != "closed":
             return True
     return False
 
@@ -129,37 +192,53 @@ def _unlink_quiet(path: Path) -> None:
         pass
 
 
+def _reconcile_policy(legacy: dict, v2: dict | None) -> dict:
+    """Return the authoritative policy; a newer legacy revision always supersedes v2."""
+    if v2 is None:
+        return legacy
+    if legacy["revision"] > v2["revision"]:
+        return legacy
+    return v2
+
+
 def sync_policy_for_work(home, project, *, uses_v2: bool):
     """Keep legacy ``autonomy/<hash>.json`` safe across 2-agent <-> Antigravity-group switches.
 
     While an Antigravity-group work is active on ``project`` and autonomy is ON,
-    legacy ``autonomy/<hash>.json`` is kept schema-valid with ``blocked=True`` so
-    legacy f215/2d runtimes refuse standing compose/POST on the v2 work (preventing
-    excluded-agent writes, wake leaks, and cursor/index desync), while TraoDoi 4.1.0
-    serves the live policy from ``autonomy_v2/<hash>.json``. Switching back to a
-    2-agent work via ``Việc mới`` / ``reopen`` cleanly restores ``autonomy/<hash>.json``.
+    legacy ``autonomy/<hash>.json`` is kept schema-valid with ``enabled=False``
+    so legacy f215/2d runtimes refuse standing compose/POST AND legacy
+    ``resume_policy`` cannot re-enable standing compose, while TraoDoi 4.1.0
+    serves the live policy from ``autonomy_v2/<hash>.json``. A newer revision in
+    ``autonomy/<hash>.json`` (legacy OFF/STOP) always supersedes stale ``v2`` so
+    owner revocations are never lost or resurrected. Switching back to a 2-agent
+    work via ``Việc mới`` / ``reopen`` cleanly restores ``autonomy/<hash>.json``.
     """
     project = _canonical(project)
     with _project_state_transaction(RuntimePaths(Path(home)), project):
         legacy = _read(home, project)
         v2_path = _policy_v2_path(home, project)
         v2 = _read_path(v2_path, project)
+        effective = _reconcile_policy(legacy, v2)
         if uses_v2:
-            effective = v2 if v2 is not None else legacy
             if not effective["enabled"]:
                 _unlink_quiet(v2_path)
                 return legacy
-            if v2 is not None and legacy["blocked"] and legacy["revision"] == v2["revision"]:
+            if (v2 is not None and not legacy["enabled"]
+                    and legacy["blocked"] == v2["blocked"]
+                    and legacy["revision"] == v2["revision"]):
                 return v2
             rev = max(legacy["revision"], v2["revision"] if v2 is not None else 0) + 1
             next_v2 = {"version": 1, "project": project, "enabled": True,
                        "revision": rev, "blocked": effective["blocked"]}
-            next_legacy = {"version": 1, "project": project, "enabled": True,
-                           "revision": rev, "blocked": True}
+            next_legacy = {"version": 1, "project": project, "enabled": False,
+                           "revision": rev, "blocked": effective["blocked"]}
             write_mapping_atomic(v2_path, next_v2)
             write_mapping_atomic(_policy_path(home, project), next_legacy)
             return next_v2
         if v2 is None:
+            return legacy
+        if legacy["revision"] > v2["revision"]:
+            _unlink_quiet(v2_path)
             return legacy
         rev = max(legacy["revision"], v2["revision"]) + 1
         restored = {"version": 1, "project": project, "enabled": v2["enabled"],
@@ -172,11 +251,15 @@ def sync_policy_for_work(home, project, *, uses_v2: bool):
 def read_policy(home, project):
     """Read current policy without creating state; an absent policy is OFF."""
     canonical = _canonical(project)
+    legacy = _read(home, canonical)
+    v2 = _read_path(_policy_v2_path(home, canonical), canonical)
+    if v2 is None:
+        return legacy
+    if legacy["revision"] > v2["revision"]:
+        return legacy
     if _active_work_uses_antigravity(home, canonical):
-        v2 = _read_path(_policy_v2_path(home, canonical), canonical)
-        if v2 is not None:
-            return v2
-    return _read(home, canonical)
+        return v2
+    return legacy
 
 
 def _update(home, project, *, enabled=None, blocked=None, resume_only=False):
@@ -185,27 +268,33 @@ def _update(home, project, *, enabled=None, blocked=None, resume_only=False):
         legacy = _read(home, project)
         v2_path = _policy_v2_path(home, project)
         v2 = _read_path(v2_path, project)
+        stale_v2 = v2 is not None and legacy["revision"] > v2["revision"]
+        effective = _reconcile_policy(legacy, v2)
         active_v2 = _active_work_uses_antigravity(home, project)
         if active_v2:
-            base = v2 if v2 is not None else legacy
-            if resume_only and not base["blocked"]:
-                if base["enabled"] and (v2 is None or not legacy["blocked"]):
-                    rev = max(legacy["revision"], base["revision"]) + 1
-                    next_v2 = {**base, "revision": rev}
-                    next_legacy = {"version": 1, "project": project, "enabled": True,
-                                   "revision": rev, "blocked": True}
+            if resume_only and not effective["blocked"]:
+                if not effective["enabled"]:
+                    if stale_v2:
+                        _unlink_quiet(v2_path)
+                    return legacy
+                if v2 is None or stale_v2 or legacy["enabled"] or legacy["revision"] != v2["revision"]:
+                    rev = max(legacy["revision"], v2["revision"] if v2 is not None else 0) + 1
+                    next_v2 = {"version": 1, "project": project, "enabled": True,
+                               "revision": rev, "blocked": False}
+                    next_legacy = {"version": 1, "project": project, "enabled": False,
+                                   "revision": rev, "blocked": False}
                     write_mapping_atomic(v2_path, next_v2)
                     write_mapping_atomic(_policy_path(home, project), next_legacy)
                     return next_v2
-                return base
-            rev = max(legacy["revision"], base["revision"]) + 1
-            next_enabled = base["enabled"] if enabled is None else enabled
-            next_blocked = base["blocked"] if blocked is None else blocked
+                return effective
+            rev = max(legacy["revision"], v2["revision"] if v2 is not None else 0) + 1
+            next_enabled = effective["enabled"] if enabled is None else enabled
+            next_blocked = effective["blocked"] if blocked is None else blocked
             if next_enabled:
                 next_v2 = {"version": 1, "project": project, "enabled": True,
                            "revision": rev, "blocked": next_blocked}
-                next_legacy = {"version": 1, "project": project, "enabled": True,
-                               "revision": rev, "blocked": True}
+                next_legacy = {"version": 1, "project": project, "enabled": False,
+                               "revision": rev, "blocked": next_blocked}
                 write_mapping_atomic(v2_path, next_v2)
                 write_mapping_atomic(_policy_path(home, project), next_legacy)
                 return next_v2
@@ -215,10 +304,13 @@ def _update(home, project, *, enabled=None, blocked=None, resume_only=False):
             _unlink_quiet(v2_path)
             return next_legacy
 
-        policy = dict(v2 if v2 is not None else legacy)
+        if stale_v2:
+            _unlink_quiet(v2_path)
+            v2 = None
+        policy = dict(effective)
         if resume_only and not policy["blocked"] and v2 is None:
             return policy
-        policy["revision"] = max(legacy["revision"], policy["revision"]) + 1
+        policy["revision"] = max(legacy["revision"], v2["revision"] if v2 is not None else 0) + 1
         if enabled is not None:
             policy["enabled"] = enabled
         if blocked is not None:

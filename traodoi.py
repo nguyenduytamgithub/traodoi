@@ -1382,7 +1382,7 @@ def _replace_active_work(project, target_id, replacing=(), *, new=False, check=N
                     recovery_data['owned_new'] = True
                     write_mapping_atomic(recovery,recovery_data)
             for item in active:
-                _close_work(argparse.Namespace(thread=item, by="user"))
+                _close_work(argparse.Namespace(thread=item, by="user"), resume=False)
             yield state
             if publication:
                 payload = target.read_bytes()
@@ -2111,7 +2111,7 @@ def cmd_close(args):
     return _close_work(args)
 
 
-def _close_work(args):
+def _close_work(args, *, resume=True):
     """Caller holds this thread's write lock (including replacement transactions)."""
     _require_operator(args)
     events = _read_events(args.thread)
@@ -2125,8 +2125,9 @@ def _close_work(args):
         "kind": "meta_update", "at": _now(), "status": "closed",
         "reason": "đóng bởi chủ dự án",
     })
-    from traodoi_autonomy import resume_policy
-    resume_policy(BUS, state["project"])
+    if resume:
+        from traodoi_autonomy import resume_policy
+        resume_policy(BUS, state["project"])
     _log_event(f"CLOSE {args.thread} <- user")
     print(f"Đã đóng việc {args.thread}; ô chat đã khóa.")
     return 0
