@@ -681,6 +681,7 @@ def install_antigravity_plugin(command, *, scope="project", project=None, config
     manifest = {
         "schema": 1,
         "scope": scope,
+        "home": str(command.home),
         "plugin_dir": str(plugin_dir),
         "plugin_existed": plugin_existed,
         "previous_plugin_backup": str(prev_plugin_backup) if prev_plugin_backup else None,
@@ -708,11 +709,13 @@ def install_antigravity_plugin(command, *, scope="project", project=None, config
     return manifest
 
 
-def rollback_antigravity_plugin(backup):
+def rollback_antigravity_plugin(backup, *, home=None, allow_active_antigravity=False):
     """Surgically roll back ONLY the TraoDoi Antigravity plugin and TraoDoi config keys.
 
     Re-reads the current ``config.json`` on disk so unrelated keys and any changes
-    made after the backup timestamp are preserved intact.
+    made after the backup timestamp are preserved intact. Refuses rollback while
+    open Antigravity works exist in ``home`` unless explicitly overridden, so an
+    older runtime/hook is not pointed at a version-2 guarded project.
     """
     if isinstance(backup, (str, os.PathLike)):
         path = Path(backup)
@@ -728,6 +731,17 @@ def rollback_antigravity_plugin(backup):
     plugin_dir = Path(manifest["plugin_dir"])
     if plugin_dir.name != _ANTIGRAVITY_PLUGIN_NAME or plugin_dir.parent.name != "plugins":
         _fail(f"Đường dẫn plugin trong backup không an toàn: {plugin_dir}", "không tự xóa thư mục ngoài plugins/traodoi")
+
+    target_home = home if home is not None else manifest.get("home")
+    if target_home and not allow_active_antigravity:
+        from traodoi_autonomy import active_antigravity_works
+        active_agy = active_antigravity_works(target_home)
+        if active_agy:
+            tids = ", ".join(item["thread"] for item in active_agy)
+            _fail(
+                f"Còn công việc nhóm Antigravity đang mở ({tids}); chưa rollback plugin/hook",
+                "đóng công việc Antigravity trong TraoDoi 4.1.0 trước rồi rollback lại",
+            )
 
     if plugin_dir.exists():
         shutil.rmtree(plugin_dir)

@@ -26,6 +26,24 @@ class AutonomyPolicyError(ValueError):
 
 
 _FIELDS = {"version", "project", "enabled", "revision", "blocked"}
+_V2_GUARD_FIELDS = {"version", "guard", "project"}
+_V2_GUARD_NAME = "antigravity_active_work"
+_GUARD_PRESENT = object()
+
+
+def _make_v2_guard(project: str) -> dict:
+    return {"version": 2, "guard": _V2_GUARD_NAME, "project": project}
+
+
+def _is_v2_guard(policy, project=None) -> bool:
+    return (
+        isinstance(policy, dict)
+        and set(policy) == _V2_GUARD_FIELDS
+        and type(policy.get("version")) is int and policy["version"] == 2
+        and policy.get("guard") == _V2_GUARD_NAME
+        and isinstance(policy.get("project"), str) and bool(policy["project"])
+        and (project is None or policy["project"] == project)
+    )
 
 
 def _validate(policy, project=None):
@@ -66,6 +84,22 @@ def _read_path(path, project):
         return None
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise AutonomyPolicyError(f"Cannot read autonomy policy: {path}") from exc
+    return _validate(policy, project)
+
+
+def _read_legacy_or_guard(home, project):
+    """Return validated v1 policy dict (default rev=0 if absent), or _GUARD_PRESENT."""
+    path = _policy_path(home, project)
+    try:
+        with path.open("r", encoding="utf-8") as handle:
+            policy = json.load(handle)
+    except FileNotFoundError:
+        return {"version": 1, "project": project, "enabled": False,
+                "revision": 0, "blocked": False}
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise AutonomyPolicyError(f"Cannot read autonomy policy: {path}") from exc
+    if _is_v2_guard(policy, project):
+        return _GUARD_PRESENT
     return _validate(policy, project)
 
 
@@ -207,6 +241,58 @@ def _active_work_uses_antigravity(home, project) -> bool:
     return False
 
 
+def active_antigravity_works(home) -> list[dict]:
+    """List currently open Antigravity-group works in ``home`` via line-1 meta streaming."""
+    threads_dir = Path(home) / "threads"
+    if not threads_dir.is_dir():
+        return []
+    found = []
+    try:
+        with os.scandir(threads_dir) as entries:
+            names = sorted(
+                entry.name for entry in entries
+                if entry.name.endswith(".jsonl") and entry.is_file()
+            )
+    except OSError:
+        return []
+    for name in names:
+        path = threads_dir / name
+        try:
+            with path.open("rb") as handle:
+                meta = None
+                for raw_line in handle:
+                    if not raw_line.strip():
+                        continue
+                    ev = json.loads(raw_line.decode("utf-8"))
+                    if isinstance(ev, dict) and ev.get("kind") == "meta":
+                        meta = ev
+                    break
+                if meta is None or not uses_antigravity(work_participants([meta])):
+                    continue
+                status = "open"
+                proj = meta.get("project") if isinstance(meta.get("project"), str) else ""
+                for raw_line in handle:
+                    if b"meta_update" not in raw_line and b"\\u" not in raw_line:
+                        continue
+                    try:
+                        ev = json.loads(raw_line.decode("utf-8"))
+                    except (UnicodeDecodeError, ValueError):
+                        continue
+                    if not isinstance(ev, dict) or ev.get("kind") != "meta_update":
+                        continue
+                    if isinstance(ev.get("project"), str):
+                        proj = ev["project"]
+                    if isinstance(ev.get("status"), str) and not (
+                            ev.get("status") == "awaiting_decision"
+                            and ev.get("reason") == "het vong phan bien"):
+                        status = ev["status"]
+                if status != "closed":
+                    found.append({"thread": path.stem, "project": proj})
+        except (OSError, UnicodeDecodeError, ValueError):
+            continue
+    return found
+
+
 def _unlink_quiet(path: Path) -> None:
     try:
         path.unlink()
@@ -223,125 +309,128 @@ def _reconcile_policy(legacy: dict, v2: dict | None) -> dict:
     return v2
 
 
-def sync_policy_for_work(home, project, *, uses_v2: bool):
-    """Keep legacy ``autonomy/<hash>.json`` safe across 2-agent <-> Antigravity-group switches.
+def _restore_v1_policy(home, project: str, policy: dict) -> dict:
+    """Atomically restore schema-v1 ``autonomy/<hash>.json`` and remove ``autonomy_v2``."""
+    restored = {
+        "version": 1, "project": project,
+        "enabled": policy["enabled"],
+        "revision": policy["revision"],
+        "blocked": policy["blocked"],
+    }
+    legacy_path = _policy_path(home, project)
+    v2_path = _policy_v2_path(home, project)
+    if restored["revision"] == 0 and not restored["enabled"] and not restored["blocked"]:
+        _unlink_quiet(legacy_path)
+    else:
+        write_mapping_atomic(legacy_path, restored)
+    _unlink_quiet(v2_path)
+    return restored
 
-    While an Antigravity-group work is active on ``project`` and autonomy is ON,
-    legacy ``autonomy/<hash>.json`` is kept schema-valid with ``enabled=False``
-    so legacy f215/2d runtimes refuse standing compose/POST AND legacy
-    ``resume_policy`` cannot re-enable standing compose, while TraoDoi 4.1.0
-    serves the live policy from ``autonomy_v2/<hash>.json``. A newer revision in
-    ``autonomy/<hash>.json`` (legacy OFF/STOP) always supersedes stale ``v2`` so
-    owner revocations are never lost or resurrected. Switching back to a 2-agent
-    work via ``Việc mới`` / ``reopen`` cleanly restores ``autonomy/<hash>.json``.
+
+def sync_policy_for_work(home, project, *, uses_v2: bool):
+    """Install or remove the version-2 active-Antigravity guard on ``autonomy/<hash>.json``.
+
+    While an Antigravity-group work is open on ``project`` (whether autonomy is
+    ON, OFF, or STOP), ``autonomy/<hash>.json`` holds a version-2 guard sentinel
+    rejected by frozen f215/2d runtimes before any read or write (blocking old
+    owner ON, compose, join, and resume_policy locally), while TraoDoi 4.1.0
+    serves and updates the authoritative policy in ``autonomy_v2/<hash>.json``.
+    Closing the Antigravity work or switching back to a 2-agent C/X work via
+    ``Việc mới`` / ``reopen`` restores ``autonomy/<hash>.json`` to schema v1
+    with the exact latest enabled/blocked/revision state.
     """
     project = _canonical(project)
     with _project_state_transaction(RuntimePaths(Path(home)), project):
-        legacy = _read(home, project)
+        legacy_raw = _read_legacy_or_guard(home, project)
         v2_path = _policy_v2_path(home, project)
         v2 = _read_path(v2_path, project)
-        effective = _reconcile_policy(legacy, v2)
+        if legacy_raw is _GUARD_PRESENT:
+            if v2 is None:
+                raise AutonomyPolicyError("Missing autonomy_v2 policy for active Antigravity guard")
+            effective = v2
+        else:
+            effective = _reconcile_policy(legacy_raw, v2)
         if uses_v2:
-            if not effective["enabled"]:
-                _unlink_quiet(v2_path)
-                return legacy
-            if (v2 is not None and not legacy["enabled"]
-                    and legacy["blocked"] == v2["blocked"]
-                    and legacy["revision"] == v2["revision"]):
+            next_v2 = {
+                "version": 1, "project": project,
+                "enabled": effective["enabled"],
+                "revision": effective["revision"],
+                "blocked": effective["blocked"],
+            }
+            if legacy_raw is _GUARD_PRESENT and v2 == next_v2:
                 return v2
-            rev = max(legacy["revision"], v2["revision"] if v2 is not None else 0) + 1
-            next_v2 = {"version": 1, "project": project, "enabled": True,
-                       "revision": rev, "blocked": effective["blocked"]}
-            next_legacy = {"version": 1, "project": project, "enabled": False,
-                           "revision": rev, "blocked": effective["blocked"]}
+            # Crash-safe order: persist authoritative v2 before writing guard into autonomy/.
             write_mapping_atomic(v2_path, next_v2)
-            write_mapping_atomic(_policy_path(home, project), next_legacy)
+            write_mapping_atomic(_policy_path(home, project), _make_v2_guard(project))
             return next_v2
-        if v2 is None:
-            return legacy
-        if legacy["revision"] > v2["revision"]:
-            _unlink_quiet(v2_path)
-            return legacy
-        rev = max(legacy["revision"], v2["revision"]) + 1
-        restored = {"version": 1, "project": project, "enabled": v2["enabled"],
-                    "revision": rev, "blocked": v2["blocked"]}
-        write_mapping_atomic(_policy_path(home, project), restored)
-        _unlink_quiet(v2_path)
-        return restored
+        if legacy_raw is not _GUARD_PRESENT and v2 is None:
+            return legacy_raw
+        return _restore_v1_policy(home, project, effective)
 
 
 def read_policy(home, project):
     """Read current policy without creating state; an absent policy is OFF."""
     canonical = _canonical(project)
-    legacy = _read(home, canonical)
+    legacy_raw = _read_legacy_or_guard(home, canonical)
     v2 = _read_path(_policy_v2_path(home, canonical), canonical)
+    if legacy_raw is _GUARD_PRESENT:
+        if v2 is None:
+            raise AutonomyPolicyError("Missing autonomy_v2 policy for active Antigravity guard")
+        if _active_work_uses_antigravity(home, canonical):
+            return v2
+        return {"version": 1, "project": canonical, "enabled": False,
+                "revision": v2["revision"], "blocked": v2["blocked"]}
     if v2 is None:
-        return legacy
-    if legacy["revision"] > v2["revision"]:
-        return legacy
+        return legacy_raw
+    if legacy_raw["revision"] > v2["revision"]:
+        return legacy_raw
     if _active_work_uses_antigravity(home, canonical):
         return v2
-    return legacy
+    return legacy_raw
 
 
 def _update(home, project, *, enabled=None, blocked=None, resume_only=False):
     project = _canonical(project)
     with _project_state_transaction(RuntimePaths(Path(home)), project):
-        legacy = _read(home, project)
+        legacy_raw = _read_legacy_or_guard(home, project)
         v2_path = _policy_v2_path(home, project)
         v2 = _read_path(v2_path, project)
-        stale_v2 = v2 is not None and legacy["revision"] > v2["revision"]
-        effective = _reconcile_policy(legacy, v2)
-        if resume_only and v2 is None and not legacy["enabled"] and not legacy["blocked"]:
-            return legacy
+        if legacy_raw is _GUARD_PRESENT:
+            if v2 is None:
+                raise AutonomyPolicyError("Missing autonomy_v2 policy for active Antigravity guard")
+            effective = v2
+        else:
+            effective = _reconcile_policy(legacy_raw, v2)
+            if resume_only and v2 is None and not legacy_raw["enabled"] and not legacy_raw["blocked"]:
+                return legacy_raw
         active_v2 = _active_work_uses_antigravity(home, project)
         if active_v2:
             if resume_only and not effective["blocked"]:
-                if not effective["enabled"]:
-                    if stale_v2:
-                        _unlink_quiet(v2_path)
-                    return legacy
-                if v2 is None or stale_v2 or legacy["enabled"] or legacy["revision"] != v2["revision"]:
-                    rev = max(legacy["revision"], v2["revision"] if v2 is not None else 0) + 1
-                    next_v2 = {"version": 1, "project": project, "enabled": True,
-                               "revision": rev, "blocked": False}
-                    next_legacy = {"version": 1, "project": project, "enabled": False,
-                                   "revision": rev, "blocked": False}
-                    write_mapping_atomic(v2_path, next_v2)
-                    write_mapping_atomic(_policy_path(home, project), next_legacy)
-                    return next_v2
+                if legacy_raw is not _GUARD_PRESENT or v2 != effective:
+                    write_mapping_atomic(v2_path, dict(effective))
+                    write_mapping_atomic(_policy_path(home, project), _make_v2_guard(project))
                 return effective
-            rev = max(legacy["revision"], v2["revision"] if v2 is not None else 0) + 1
-            next_enabled = effective["enabled"] if enabled is None else enabled
-            next_blocked = effective["blocked"] if blocked is None else blocked
-            if next_enabled:
-                next_v2 = {"version": 1, "project": project, "enabled": True,
-                           "revision": rev, "blocked": next_blocked}
-                next_legacy = {"version": 1, "project": project, "enabled": False,
-                               "revision": rev, "blocked": next_blocked}
-                write_mapping_atomic(v2_path, next_v2)
-                write_mapping_atomic(_policy_path(home, project), next_legacy)
-                return next_v2
-            next_legacy = {"version": 1, "project": project, "enabled": False,
-                           "revision": rev, "blocked": next_blocked}
-            write_mapping_atomic(_policy_path(home, project), next_legacy)
-            _unlink_quiet(v2_path)
-            return next_legacy
+            next_v2 = {
+                "version": 1, "project": project,
+                "enabled": effective["enabled"] if enabled is None else enabled,
+                "revision": effective["revision"] + 1,
+                "blocked": effective["blocked"] if blocked is None else blocked,
+            }
+            write_mapping_atomic(v2_path, next_v2)
+            write_mapping_atomic(_policy_path(home, project), _make_v2_guard(project))
+            return next_v2
 
-        if stale_v2:
-            _unlink_quiet(v2_path)
-            v2 = None
-        policy = dict(effective)
-        if resume_only and not policy["blocked"] and v2 is None:
-            return policy
-        policy["revision"] = max(legacy["revision"], v2["revision"] if v2 is not None else 0) + 1
-        if enabled is not None:
-            policy["enabled"] = enabled
-        if blocked is not None:
-            policy["blocked"] = blocked
-        write_mapping_atomic(_policy_path(home, project), policy)
-        _unlink_quiet(v2_path)
-        return policy
+        if resume_only and not effective["blocked"]:
+            if legacy_raw is _GUARD_PRESENT or v2 is not None:
+                return _restore_v1_policy(home, project, effective)
+            return effective
+        policy = {
+            "version": 1, "project": project,
+            "enabled": effective["enabled"] if enabled is None else enabled,
+            "revision": effective["revision"] + 1,
+            "blocked": effective["blocked"] if blocked is None else blocked,
+        }
+        return _restore_v1_policy(home, project, policy)
 
 
 def set_enabled(home, project, enabled):

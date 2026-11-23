@@ -2119,6 +2119,10 @@ def _close_work(args, *, resume=True):
         raise SystemExit(f"Không tìm thấy thread: {args.thread}")
     state = fold(events)
     if state["status"] == "closed":
+        if resume and uses_antigravity(work_participants(events)):
+            from traodoi_autonomy import _active_work_uses_antigravity, sync_policy_for_work
+            if not _active_work_uses_antigravity(BUS, state["project"]):
+                sync_policy_for_work(BUS, state["project"], uses_v2=False)
         print("Việc đã đóng.")
         return 0
     _append(_thread_path(args.thread), {
