@@ -5988,7 +5988,7 @@ def cmd_agy_readiness(args):
 def cmd_agy_plugin(args):
     import install as installer
     if args.rollback:
-        res = installer.rollback_antigravity_plugin(args.rollback)
+        res = installer.rollback_antigravity_plugin(args.rollback, home=BUS)
         print(json.dumps(res, ensure_ascii=False))
         return 0
     prefix = _reply_command_prefix(args)

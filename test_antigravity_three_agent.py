@@ -2243,6 +2243,14 @@ class AntigravityPluginInstallRollbackTests(unittest.TestCase):
         self.assertTrue(any(b["kind"] == "old_claude_hook" for b in b_hook), b_hook)
         settings.write_bytes(installer.merge_claude_command(settings.read_bytes(), new_cmd))
         self.assertEqual([], auto_mod.check_antigravity_runtime_ready(home, proj_p, claude_settings=settings))
+        # Missing a required hook event (e.g. Stop deleted) must block explicitly checked settings.
+        partial_cfg = json.loads(settings.read_text(encoding="utf-8"))
+        partial_cfg["hooks"].pop("Stop", None)
+        settings.write_text(json.dumps(partial_cfg), encoding="utf-8")
+        b_missing = auto_mod.check_antigravity_runtime_ready(home, proj_p, claude_settings=settings)
+        self.assertTrue(any(b["kind"] == "missing_claude_hook" and b["event"] == "Stop" for b in b_missing), b_missing)
+        settings.write_bytes(installer.merge_claude_command(settings.read_bytes(), new_cmd))
+        self.assertEqual([], auto_mod.check_antigravity_runtime_ready(home, proj_p, claude_settings=settings))
 
         # 2. Live old Claude listener on P blocks without deleting listener file; malformed & unknown liveness block;
         #    exited old listener and live 4.1.0 listener pass.
@@ -2278,9 +2286,10 @@ class AntigravityPluginInstallRollbackTests(unittest.TestCase):
             process_alive_fn=lambda pid: pid == 42424,
             process_birth_fn=lambda pid: "birth-old" if pid == 42424 else "",
         ))
-        # Malformed expected listener record fails closed.
+        # Malformed expected listener record fails closed even via bindings.json alone (after apps/<hash>.json removed).
         bridge_mod.touch_app(paths, proj_p, "t1", pid=os.getpid())
         bridge_mod.bind_session(paths, "claude", proj_p, "s-claude")
+        paths.app_file(proj_p).unlink()
         lpath.write_text("{broken", encoding="utf-8")
         b_mal = auto_mod.check_antigravity_runtime_ready(home, proj_p, claude_settings=settings)
         self.assertEqual(["listener_record_malformed"], [b["kind"] for b in b_mal])
@@ -2307,6 +2316,29 @@ class AntigravityPluginInstallRollbackTests(unittest.TestCase):
                 owner_mod.OwnerActions(traodoi).prepare(
                     proj_p, None, "new", body="Should block", participants=("claude", "antigravity"),
                 )
+        # Source-mode GUI (python.exe running traodoi.py) inspects script version read-only: 4.0.9 blocks, 4.1.0 passes.
+        src_old = root / "src-old"
+        src_new = root / "src-new"
+        src_old.mkdir(); src_new.mkdir()
+        (src_old / "traodoi.py").write_text("# old\n", encoding="utf-8")
+        (src_old / "traodoi_version.py").write_text('VERSION = "4.0.9"\n', encoding="utf-8")
+        (src_new / "traodoi.py").write_text("# new\n", encoding="utf-8")
+        (src_new / "traodoi_version.py").write_text('VERSION = "4.1.0"\n', encoding="utf-8")
+        bridge_mod.write_project_window_owner(
+            paths, proj_p, instance_id="inst-py", pid=77777, executable=sys.executable,
+        )
+        b_py_old = auto_mod.check_antigravity_runtime_ready(
+            home, proj_p, claude_settings=settings,
+            process_alive_fn=lambda pid: pid in (55555, 77777),
+            process_command_fn=lambda pid: [sys.executable, str(src_old / "traodoi.py"), "--home", str(home), "view"],
+        )
+        self.assertEqual(["old_view_alive"], [b["kind"] for b in b_py_old])
+        self.assertEqual("4.0.9", b_py_old[0]["version"])
+        self.assertEqual([], auto_mod.check_antigravity_runtime_ready(
+            home, proj_p, claude_settings=settings,
+            process_alive_fn=lambda pid: pid in (55555, 77777),
+            process_command_fn=lambda pid: [sys.executable, str(src_new / "traodoi.py"), "--home", str(home), "view"],
+        ))
         # Once P's old view exits (alive=False), P is ready even while Q's old view remains open!
         self.assertEqual([], auto_mod.check_antigravity_runtime_ready(
             home, proj_p, claude_settings=settings,
@@ -2430,21 +2462,192 @@ class AntigravityPluginInstallRollbackTests(unittest.TestCase):
         )
         self.assertEqual("4.1.0", checks_first["manifest"]["version"])
 
-        # Subsequent upgrade 4.1.0 -> 4.1.1 IS allowed even while an active AGY work & plugin exist!
+        # Subsequent upgrade 4.1.0 -> 4.1.1 IS allowed while active AGY work & plugin exist ONLY when
+        # both installed app AND existing Claude hooks already point to verified >= 4.1.0!
         shutil.rmtree(app_dir)
         make_exe_dir(app_dir, "4.1.0")
+        old_other = root / "old-409-separate"
+        make_exe_dir(old_other, "4.0.9")
         r_ca2 = owner.prepare(proj, None, "new", body="AGY during 4.1.1 upgrade", participants=("claude", "antigravity"))
         self.assertEqual("saved", owner.execute(r_ca2, confirmation=r_ca2["confirmation"])["status"])
-        installer.install_antigravity_plugin(
+        tid2 = r_ca2["thread"]
+        plugin_manifest2 = installer.install_antigravity_plugin(
             installer.command_spec(app_dir / "TraoDoi.exe", home),
             scope="project", project=proj, backup_dir=root / "plugin-bak-2",
         )
+        # Existing settings still pointing to separate 4.0.9 runtime -> preflight refuses before touching anything!
+        settings.write_bytes(installer.merge_claude_command(
+            foreign_settings.encode("utf-8"),
+            installer.command_spec(old_other / "TraoDoi.exe", home),
+        ))
+        with self.assertRaises(installer.InstallError):
+            installer.preflight_exe(
+                payload_411, paths_inst,
+                codex_probe=lambda: "codex.exe", shell_probe=lambda: "powershell.exe",
+                destination_probe=lambda d: Path(d).resolve(),
+            )
+        # Pointing hooks to 4.1.0 app_dir -> upgrade 4.1.0 -> 4.1.1 preflight PASSES!
+        settings.write_bytes(installer.merge_claude_command(
+            foreign_settings.encode("utf-8"),
+            installer.command_spec(app_dir / "TraoDoi.exe", home),
+        ))
         checks_next = installer.preflight_exe(
             payload_411, paths_inst,
             codex_probe=lambda: "codex.exe", shell_probe=lambda: "powershell.exe",
             destination_probe=lambda d: Path(d).resolve(),
         )
         self.assertEqual("4.1.1", checks_next["manifest"]["version"])
+
+        # Fresh install (no existing app dir) with active AGY work/plugin must also refuse because rollback removes app.
+        shutil.rmtree(app_dir)
+        with self.assertRaises(installer.InstallError):
+            installer.preflight_exe(
+                payload_410, paths_inst,
+                codex_probe=lambda: "codex.exe", shell_probe=lambda: "powershell.exe",
+                destination_probe=lambda d: Path(d).resolve(),
+            )
+
+        # Direct _rollback_exe_install refuses rolling back written["claude"] to 4.0.9 even when promoted=False.
+        make_exe_dir(app_dir, "4.1.0")
+        raw_old_claude = installer.merge_claude_command(
+            foreign_settings.encode("utf-8"),
+            installer.command_spec(old_other / "TraoDoi.exe", home),
+        )
+        written_new_claude = installer.merge_claude_command(
+            foreign_settings.encode("utf-8"),
+            installer.command_spec(app_dir / "TraoDoi.exe", home),
+        )
+        settings.write_bytes(written_new_claude)
+        snap_410 = installer._runtime_tree_snapshot(app_dir)
+        with self.assertRaises(installer.InstallError):
+            installer._rollback_exe_install(
+                paths_inst,
+                original_runtime=snap_410,
+                incoming_runtime=snap_410,
+                promoted=False,
+                raw={"claude": raw_old_claude, "codex": None, "shortcut": None},
+                written={"claude": written_new_claude},
+                remove_runtime=installer._remove_runtime_dir,
+            )
+        self.assertEqual(written_new_claude, settings.read_bytes())
+
+        # rollback_antigravity_plugin refuses missing manifest, mismatched home, or missing previous backup without deleting plugin!
+        pdir = proj / ".agents" / "plugins" / "traodoi"
+        self.assertTrue(pdir.is_dir())
+        with self.assertRaises(installer.InstallError):
+            installer.rollback_antigravity_plugin(root / "no-such-manifest.json", home=home)
+        with self.assertRaises(installer.InstallError):
+            installer.rollback_antigravity_plugin(plugin_manifest2["backup_manifest"], home=root / "other-home")
+        bad_manifest = dict(plugin_manifest2, plugin_existed=True, previous_plugin_backup=str(root / "missing-prev"))
+        with self.assertRaises(installer.InstallError):
+            installer.rollback_antigravity_plugin(bad_manifest, home=home, allow_active_antigravity=True)
+        self.assertTrue(pdir.is_dir())
+
+        # Close work + remove project plugin; install GLOBAL plugin and verify restore_claude_hooks blocks
+        # EVEN WITHOUT passing config_dir explicitly (auto-derived from settings_path)!
+        r_close2 = owner.prepare(proj, tid2, "close")
+        self.assertEqual("saved", owner.execute(r_close2, confirmation=r_close2["confirmation"])["status"])
+        installer.rollback_antigravity_plugin(plugin_manifest2["backup_manifest"], home=home)
+        global_manifest = installer.install_antigravity_plugin(
+            installer.command_spec(app_dir / "TraoDoi.exe", home),
+            scope="global", config_dir=cfg_dir, backup_dir=root / "plugin-bak-global",
+        )
+        with self.assertRaises(installer.InstallError):
+            installer.restore_claude_hooks(
+                settings, installer.command_spec(old_other / "TraoDoi.exe", home), home=home,
+            )
+        installer.rollback_antigravity_plugin(global_manifest["backup_manifest"], home=home)
+        res_final = installer.restore_claude_hooks(
+            settings, installer.command_spec(old_other / "TraoDoi.exe", home), home=home,
+        )
+        self.assertTrue(res_final["restored"])
+
+    def test_r5_source_and_mac_installer_downgrade_gates(self):
+        """Source installer preflight, macOS uninstall, and macOS bundle preflight/rollback enforce R5 gates."""
+        import install_mac as mac_src
+        import install_mac_app as mac_app
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        home = root / "home"
+        proj = root / "proj-mac"
+        local = root / "local"
+        user = root / "user"
+        for d in (home, proj, local / "TraoDoi" / "app", user / ".claude", user / ".codex", user / "Desktop"):
+            d.mkdir(parents=True, exist_ok=True)
+        # Put an old 4.0.9 source runtime in local/TraoDoi/app.
+        (local / "TraoDoi" / "app" / "install-manifest.json").write_text(
+            json.dumps({"version": "4.0.9"}), encoding="utf-8",
+        )
+        bpaths = _bind_traodoi_home(self, home)
+        bridge_mod.touch_app(bpaths, proj, "", pid=os.getpid())
+        for a in agents_mod.AI_AGENTS:
+            bridge_mod.bind_session(bpaths, a, proj, f"{a}-mac")
+        owner = owner_mod.OwnerActions(traodoi)
+        r_ca = owner.prepare(proj, None, "new", body="AGY mac gate", participants=("claude", "antigravity"))
+        self.assertEqual("saved", owner.execute(r_ca, confirmation=r_ca["confirmation"])["status"])
+        tid = r_ca["thread"]
+
+        # 1. Windows source installer preflight refuses when existing app is 4.0.9 and AGY work is open.
+        win_paths = {
+            "source": ROOT, "local": local, "app": local / "TraoDoi" / "app", "home": home,
+            "claude": user / ".claude" / "settings.json", "codex": user / ".codex" / "AGENTS.md",
+            "shortcut": user / "Desktop" / "TraoDoi.lnk",
+        }
+        with self.assertRaises(installer.InstallError):
+            installer.preflight(
+                win_paths, tk_probe=lambda: True, codex_probe=lambda: "codex.exe",
+                shell_probe=lambda: "powershell.exe", destination_probe=lambda d: Path(d).resolve(),
+            )
+
+        # 2. macOS source installer preflight & uninstall refuse while AGY work is open.
+        mac_paths = {
+            "source": ROOT, "local": local, "app": local / "TraoDoi" / "app", "home": home,
+            "claude": user / ".claude" / "settings.json", "codex": user / ".codex" / "AGENTS.md",
+            "launcher": user / "Applications" / "TraoDoi.app", "desktop": user / "Desktop" / "TraoDoi.app",
+        }
+        with self.assertRaises(installer.InstallError):
+            mac_src.preflight(
+                mac_paths, python=Path(sys.executable),
+                python_probe=lambda _p: "8.6", codex_probe=lambda: "/usr/bin/codex",
+                writable_probe=lambda _p: True, arm64_probe=lambda _p: True,
+            )
+        with self.assertRaises(installer.InstallError):
+            mac_src.uninstall(mac_paths, python=Path(sys.executable))
+
+        # 3. macOS app bundle _rollback refuses rolling back to a <4.1.0 previous bundle while AGY work is open.
+        prev_bundle = root / "retired" / "previous.app"
+        target_bundle = root / "Applications" / "TraoDoi.app"
+        failed_bundle = root / "retired" / "failed.app"
+        (prev_bundle / "Contents" / "Resources").mkdir(parents=True, exist_ok=True)
+        (prev_bundle / "Contents" / "Resources" / "build-info.json").write_text(
+            json.dumps({"version": "4.0.10"}), encoding="utf-8",
+        )
+        (target_bundle / "Contents" / "Resources").mkdir(parents=True, exist_ok=True)
+        (target_bundle / "Contents" / "Resources" / "build-info.json").write_text(
+            json.dumps({"version": "4.1.0"}), encoding="utf-8",
+        )
+        app_paths = {
+            "source": root / "src.app", "target": target_bundle, "home": home,
+            "claude": user / ".claude" / "settings.json", "codex": user / ".codex" / "AGENTS.md",
+            "desktop": user / "Desktop" / "TraoDoi.app", "metadata": local / "install-manifest.json",
+            "legacy_app": local / "TraoDoi" / "app", "retired": root / "retired",
+        }
+        orig_tree = mac_app._tree(prev_bundle)
+        incoming_tree = mac_app._tree(target_bundle)
+        checks = {"raw": {"claude": None, "codex": None, "metadata": None},
+                  "desktop": None, "original": orig_tree, "legacy": None}
+        tx = {"target": str(target_bundle), "failed": str(failed_bundle), "previous": str(prev_bundle),
+              "link_created": False, "promoted": True, "old_moved": True, "incoming": incoming_tree}
+        with self.assertRaises(installer.InstallError):
+            mac_app._rollback(app_paths, checks, tx, {})
+        # Target bundle stayed 4.1.0 (not reverted to 4.0.10).
+        self.assertEqual(incoming_tree, mac_app._tree(target_bundle))
+
+        # Close AGY work -> uninstall now succeeds cleanly!
+        r_close = owner.prepare(proj, tid, "close")
+        self.assertEqual("saved", owner.execute(r_close, confirmation=r_close["confirmation"])["status"])
+        mac_src.uninstall(mac_paths, python=Path(sys.executable))
 
 
 if __name__ == "__main__":

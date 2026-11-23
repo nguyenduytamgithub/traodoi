@@ -740,6 +740,9 @@ def restore_claude_hooks(settings_path, restore_command, *, home, expected_curre
                          config_dir=None, projects=None, owned=None):
     """Restore ONLY owned TraoDoi Claude hook entries with compare-before-write and downgrade checks."""
     from traodoi_autonomy import _extract_claude_hook_home_and_target, runtime_version_for_path
+    settings_path = Path(settings_path)
+    if config_dir is None:
+        config_dir = settings_path.parent.parent / ".gemini" / "config"
     target = (
         Path(restore_command.prefix_args[0])
         if restore_command.prefix_args and Path(restore_command.prefix_args[0]).name.lower() == "traodoi.py"
@@ -749,7 +752,6 @@ def restore_claude_hooks(settings_path, restore_command, *, home, expected_curre
     _require_safe_downgrade_target(
         home, target_ver, config_dir=config_dir, projects=projects, action_label="khôi phục hook Claude",
     )
-    settings_path = Path(settings_path)
     current = _current_bytes(settings_path)
     if expected_current is not None and current != expected_current:
         _fail(
@@ -779,8 +781,9 @@ def rollback_antigravity_plugin(backup, *, home=None, allow_active_antigravity=F
     """Surgically roll back ONLY the TraoDoi Antigravity plugin and TraoDoi config keys.
 
     Re-reads the current ``config.json`` on disk so unrelated keys and any changes
-    made after the backup timestamp are preserved intact. Refuses rollback while
-    open Antigravity works or remaining version-2 policy guards exist in ``home``
+    made after the backup timestamp are preserved intact. Refuses rollback when
+    the backup manifest is missing/mismatched/incomplete, or while open
+    Antigravity works or remaining version-2 policy guards exist in ``home``
     unless explicitly overridden, so an older runtime/hook is not pointed at a
     version-2 guarded project.
     """
@@ -788,18 +791,46 @@ def rollback_antigravity_plugin(backup, *, home=None, allow_active_antigravity=F
         path = Path(backup)
         if path.is_dir():
             path = path / _ANTIGRAVITY_BACKUP_MANIFEST
-        manifest = _json_object(_current_bytes(path), "Antigravity plugin backup manifest")
+        raw_manifest = _current_bytes(path)
+        if raw_manifest is None:
+            _fail(f"Thiếu manifest backup plugin Antigravity khớp: {path}",
+                  "không tự xóa plugin/config khi thiếu manifest backup hợp lệ")
+        manifest = _json_object(raw_manifest, "Antigravity plugin backup manifest")
     elif isinstance(backup, dict):
         manifest = backup
     else:
         _fail("Thiếu manifest backup plugin Antigravity hợp lệ", "truyền đường dẫn antigravity-plugin-backup.json")
     if manifest.get("schema") != 1 or manifest.get("scope") not in ("project", "global"):
         _fail("Manifest backup plugin Antigravity sai schema", "kiểm tra lại tệp backup")
-    plugin_dir = Path(manifest["plugin_dir"])
+    raw_plugin_dir = manifest.get("plugin_dir")
+    if not isinstance(raw_plugin_dir, str) or not raw_plugin_dir.strip():
+        _fail("Manifest backup plugin Antigravity thiếu plugin_dir", "kiểm tra lại tệp backup")
+    plugin_dir = Path(raw_plugin_dir)
     if plugin_dir.name != _ANTIGRAVITY_PLUGIN_NAME or plugin_dir.parent.name != "plugins":
         _fail(f"Đường dẫn plugin trong backup không an toàn: {plugin_dir}", "không tự xóa thư mục ngoài plugins/traodoi")
 
-    target_home = home if home is not None else manifest.get("home")
+    manifest_home = manifest.get("home")
+    if home is not None and manifest_home:
+        if os.path.normcase(str(Path(home).resolve())) != os.path.normcase(str(Path(manifest_home).resolve())):
+            _fail(
+                f"Manifest backup plugin thuộc TRAODOI_HOME khác ({manifest_home} != {home}); từ chối khôi phục",
+                "dùng đúng manifest backup của môi trường này",
+            )
+    target_home = home if home is not None else manifest_home
+
+    prev_backup_dir = None
+    if manifest.get("plugin_existed"):
+        raw_prev = manifest.get("previous_plugin_backup")
+        if not isinstance(raw_prev, str) or not raw_prev.strip() or not Path(raw_prev).is_dir():
+            _fail("Thiếu bản sao plugin trước đó khớp với manifest backup",
+                  "giữ nguyên plugin hiện tại và kiểm tra lại thư mục backup")
+        prev_backup_dir = Path(raw_prev)
+
+    if manifest.get("config_touched"):
+        if not isinstance(manifest.get("config_file"), str) or not isinstance(manifest.get("config_restore"), dict):
+            _fail("Manifest backup thiếu thông tin khôi phục config.json khớp",
+                  "giữ nguyên plugin/config hiện tại và kiểm tra lại tệp backup")
+
     if target_home and not allow_active_antigravity:
         from traodoi_autonomy import active_antigravity_works, active_policy_guards
         active_agy = active_antigravity_works(target_home)
@@ -817,10 +848,8 @@ def rollback_antigravity_plugin(backup, *, home=None, allow_active_antigravity=F
 
     if plugin_dir.exists():
         shutil.rmtree(plugin_dir)
-    if manifest.get("plugin_existed") and manifest.get("previous_plugin_backup"):
-        prev = Path(manifest["previous_plugin_backup"])
-        if prev.is_dir():
-            _snapshot_tree(prev, plugin_dir)
+    if prev_backup_dir is not None:
+        _snapshot_tree(prev_backup_dir, plugin_dir)
 
     if manifest.get("config_touched") and manifest.get("config_file"):
         config_file = Path(manifest["config_file"])
@@ -1191,23 +1220,28 @@ def preflight_exe(payload, paths, *, executable_name="TraoDoi.exe",
                   f"bộ cài này là {manifest['version']}", "dùng bộ cài bằng hoặc mới hơn bản đang có")
     except ValueError as exc:
         _fail(str(exc), "dùng bộ cài có số phiên bản hợp lệ")
-    if app.is_dir():
-        existing_ver = version_tuple(current["version"]) if current else None
-        if existing_ver is None:
-            from traodoi_autonomy import runtime_version_for_path
-            existing_ver = runtime_version_for_path(app)
-        if existing_ver is None or existing_ver < (4, 1, 0):
-            _require_safe_downgrade_target(
-                paths["home"], existing_ver,
-                config_dir=_antigravity_config_dir(paths),
-                action_label="nâng cấp có khả năng rollback",
-            )
     for required_executable in (executable_name, gui_executable_name):
         if (required_executable not in manifest["files"]
                 or not (payload / required_executable).is_file()):
             _fail(f"Runtime thiếu {required_executable}", "dùng lại Gói Setup nguyên vẹn")
 
     raw = {key: _current_bytes(paths[key]) for key in ("claude", "codex", "shortcut")}
+    from traodoi_autonomy import claude_hooks_runtime_version, runtime_version_for_path
+    existing_ver = (
+        (version_tuple(current["version"]) if current else runtime_version_for_path(app))
+        if app.is_dir() else None
+    )
+    _require_safe_downgrade_target(
+        paths["home"], existing_ver,
+        config_dir=_antigravity_config_dir(paths),
+        action_label="nâng cấp có khả năng rollback",
+    )
+    hook_rollback_ver = claude_hooks_runtime_version(raw["claude"], paths["home"])
+    _require_safe_downgrade_target(
+        paths["home"], hook_rollback_ver,
+        config_dir=_antigravity_config_dir(paths),
+        action_label="giao dịch có khả năng khôi phục hook Claude cũ",
+    )
     command = command_spec(app / executable_name, paths["home"])
     payloads = {
         "claude": merge_claude_command(raw["claude"], command),
@@ -1323,13 +1357,25 @@ def _rollback_exe_install(paths, *, original_runtime, incoming_runtime,
             raise InstallError("Đường dẫn staging đang được dùng; giữ các bản runtime")
         if original_runtime is not None and _runtime_tree_snapshot(previous) != original_runtime:
             raise InstallError("Runtime phục hồi đã thay đổi ngoài giao dịch")
-        if original_runtime is not None and previous.is_dir():
-            from traodoi_autonomy import runtime_version_for_path
-            _require_safe_downgrade_target(
-                paths["home"], runtime_version_for_path(previous),
-                config_dir=_antigravity_config_dir(paths),
-                action_label="rollback runtime EXE",
-            )
+        from traodoi_autonomy import runtime_version_for_path
+        rollback_ver = (
+            runtime_version_for_path(previous)
+            if (original_runtime is not None and previous.is_dir())
+            else None
+        )
+        _require_safe_downgrade_target(
+            paths["home"], rollback_ver,
+            config_dir=_antigravity_config_dir(paths),
+            action_label="rollback runtime EXE",
+        )
+    if "claude" in written:
+        from traodoi_autonomy import claude_hooks_runtime_version
+        _require_safe_downgrade_target(
+            paths["home"], claude_hooks_runtime_version(raw["claude"], paths["home"]),
+            config_dir=_antigravity_config_dir(paths),
+            action_label="rollback hook Claude",
+        )
+    if promoted:
         os.replace(app, staging)
         if original_runtime is not None:
             os.replace(previous, app)
@@ -1682,6 +1728,18 @@ def preflight(paths, *, tk_probe=_tk_ok, codex_probe=None, shell_probe=None,
     raw = {}
     for key in ("claude", "codex", "shortcut"):
         raw[key] = _current_bytes(paths[key])
+    from traodoi_autonomy import claude_hooks_runtime_version, runtime_version_for_path
+    existing_ver = runtime_version_for_path(app) if app.is_dir() else None
+    _require_safe_downgrade_target(
+        paths["home"], existing_ver,
+        config_dir=_antigravity_config_dir(paths),
+        action_label="cài đặt có khả năng rollback",
+    )
+    _require_safe_downgrade_target(
+        paths["home"], claude_hooks_runtime_version(raw["claude"], paths["home"]),
+        config_dir=_antigravity_config_dir(paths),
+        action_label="cài đặt có khả năng giữ hook Claude cũ",
+    )
     target = paths["app"] / "traodoi.py"
     merge_claude(raw["claude"], python_exe, target, paths["home"])
     merge_codex(raw["codex"], python_exe, target, paths["home"])

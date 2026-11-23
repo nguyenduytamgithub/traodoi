@@ -213,6 +213,18 @@ def preflight(paths, *, python=PYTHON, python_probe=probe_python, codex_probe=No
     core._runtime_locations(paths)
     core.source_package_manifest(paths["source"])
     raw = {key: core._current_bytes(paths[key]) for key in ("claude", "codex")}
+    from traodoi_autonomy import claude_hooks_runtime_version, runtime_version_for_path
+    existing_ver = runtime_version_for_path(paths["app"]) if paths["app"].is_dir() else None
+    core._require_safe_downgrade_target(
+        paths["home"], existing_ver,
+        config_dir=core._antigravity_config_dir(paths),
+        action_label="cài nguồn macOS có khả năng rollback",
+    )
+    core._require_safe_downgrade_target(
+        paths["home"], claude_hooks_runtime_version(raw["claude"], paths["home"]),
+        config_dir=core._antigravity_config_dir(paths),
+        action_label="cài nguồn macOS có khả năng giữ hook Claude cũ",
+    )
     script = paths["app"] / "traodoi.py"
     merge_claude(raw["claude"], python, script, paths["home"])
     merge_codex(raw["codex"], python, script, paths["home"])

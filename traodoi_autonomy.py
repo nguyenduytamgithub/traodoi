@@ -338,25 +338,28 @@ def _known_projects_in_home(home) -> list[str]:
     home = Path(home)
     projects = []
     seen = set()
-    apps_dir = home / "apps"
-    if apps_dir.is_dir():
-        for path in sorted(apps_dir.glob("*.json")):
-            try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-                proj = data.get("project") if isinstance(data, dict) else None
-                if isinstance(proj, str) and proj and proj not in seen:
-                    seen.add(proj)
-                    projects.append(proj)
-            except (OSError, UnicodeError, ValueError):
-                continue
+
+    def _add(proj):
+        if isinstance(proj, str) and proj and proj not in seen:
+            seen.add(proj)
+            projects.append(proj)
+
+    for folder in ("apps", "autonomy", "autonomy_v2"):
+        directory = home / folder
+        if directory.is_dir():
+            for path in sorted(directory.glob("*.json")):
+                try:
+                    data = json.loads(path.read_text(encoding="utf-8"))
+                    if isinstance(data, dict):
+                        _add(data.get("project"))
+                except (OSError, UnicodeError, ValueError):
+                    continue
     bindings = home / "bindings.json"
     if bindings.is_file():
         try:
             data = json.loads(bindings.read_text(encoding="utf-8"))
             for proj in (data.get("projects") or {}):
-                if isinstance(proj, str) and proj and proj not in seen:
-                    seen.add(proj)
-                    projects.append(proj)
+                _add(proj)
         except (OSError, UnicodeError, ValueError):
             pass
     return projects
@@ -456,6 +459,7 @@ def runtime_version_for_path(target) -> tuple[int, ...] | None:
     try:
         if path.is_dir():
             for candidate in (
+                path / "runtime-manifest.json",
                 path / "install-manifest.json",
                 path / "Contents" / "Resources" / "build-info.json",
             ):
@@ -467,9 +471,13 @@ def runtime_version_for_path(target) -> tuple[int, ...] | None:
             if path.name.lower() == "traodoi.py":
                 return _parse_py_version(path.parent / "traodoi_version.py")
             # Compiled executable (Windows EXE or macOS bundle binary)
-            ver = _parse_json_version(path.parent / "install-manifest.json")
-            if ver is not None:
-                return ver
+            for candidate in (
+                path.parent / "runtime-manifest.json",
+                path.parent / "install-manifest.json",
+            ):
+                ver = _parse_json_version(candidate)
+                if ver is not None:
+                    return ver
             if path.parent.name == "MacOS" and path.parent.parent.name == "Contents":
                 ver = _parse_json_version(path.parent.parent / "Resources" / "build-info.json")
                 if ver is not None:
@@ -502,6 +510,117 @@ def _extract_claude_hook_home_and_target(hook: dict) -> tuple[str | None, str | 
     return None, None
 
 
+_REQUIRED_CLAUDE_HOOK_EVENTS = ("SessionStart", "Stop", "UserPromptSubmit", "PreToolUse")
+
+
+def claude_hooks_runtime_version(raw_settings_bytes, home) -> tuple[int, ...] | None:
+    """Return the lowest verified runtime version across all 4 required Claude hooks for ``home``.
+
+    Returns ``None`` if settings are missing/unreadable, any required hook event is absent
+    for ``home``, or any owned hook targeting ``home`` has an unknown/unverified version.
+    """
+    if raw_settings_bytes is None:
+        return None
+    try:
+        data = json.loads(raw_settings_bytes.decode("utf-8-sig"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    hooks_map = data.get("hooks")
+    if not isinstance(hooks_map, dict):
+        return None
+    home_path = Path(home)
+    try:
+        canonical_home = os.path.normcase(str(home_path.resolve()))
+    except OSError:
+        canonical_home = os.path.normcase(os.path.abspath(str(home_path)))
+    seen_events: set[str] = set()
+    versions: list[tuple[int, ...]] = []
+    for event_name, groups in hooks_map.items():
+        if not isinstance(groups, list):
+            continue
+        for group in groups:
+            entries = group.get("hooks") if isinstance(group, dict) else None
+            if not isinstance(entries, list):
+                continue
+            for entry in entries:
+                hook_home, target = _extract_claude_hook_home_and_target(entry)
+                if not hook_home or not target:
+                    continue
+                try:
+                    norm_hook_home = os.path.normcase(str(Path(hook_home).resolve()))
+                except OSError:
+                    norm_hook_home = os.path.normcase(os.path.abspath(hook_home))
+                if norm_hook_home != canonical_home:
+                    continue
+                ver = runtime_version_for_path(target)
+                if ver is None:
+                    return None
+                seen_events.add(str(event_name))
+                versions.append(ver)
+    if not versions or any(ev not in seen_events for ev in _REQUIRED_CLAUDE_HOOK_EVENTS):
+        return None
+    return min(versions)
+
+
+def _read_process_command(pid: int) -> list[str] | None:
+    """Best-effort read-only inspection of a live process's command line."""
+    try:
+        if os.name == "nt":
+            from traodoi_install_session import WindowsBackend
+            return WindowsBackend().command(int(pid))
+        import shlex
+        import subprocess
+        result = subprocess.run(
+            ["/bin/ps", "-ww", "-o", "command=", "-p", str(int(pid))],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=3,
+        )
+        if result.returncode != 0 or not result.stdout.strip():
+            return None
+        return shlex.split(result.stdout.strip())
+    except Exception:
+        return None
+
+
+def _script_from_command(argv) -> str | None:
+    if isinstance(argv, str):
+        import shlex
+        try:
+            argv = shlex.split(argv, posix=(os.name != "nt"))
+        except ValueError:
+            return None
+    if not isinstance(argv, (list, tuple)):
+        return None
+    for token in argv:
+        if isinstance(token, str) and Path(token).name.lower() == "traodoi.py":
+            return token
+    return None
+
+
+def _expected_claude_listener_paths(paths: RuntimePaths, canonical_proj: str) -> set[str]:
+    expected: set[str] = set()
+    try:
+        app_data = read_mapping(paths.app_file(canonical_proj))
+        if isinstance(app_data, dict) and isinstance(app_data.get("claude_session"), str) and app_data["claude_session"]:
+            expected.add(os.path.normcase(str(paths.claude_listener_file(canonical_proj, app_data["claude_session"]))))
+    except (InvalidStateError, OSError, ValueError):
+        pass
+    bindings_path = paths.home / "bindings.json"
+    if bindings_path.is_file():
+        try:
+            bindings = json.loads(bindings_path.read_text(encoding="utf-8"))
+            entry = (bindings.get("projects") or {}).get(canonical_proj) if isinstance(bindings, dict) else None
+            if isinstance(entry, dict):
+                sid = entry.get("claude_session")
+                if isinstance(sid, str) and sid:
+                    expected.add(os.path.normcase(str(paths.claude_listener_file(canonical_proj, sid))))
+        except (OSError, UnicodeError, ValueError):
+            pass
+    return expected
+
+
 def check_antigravity_runtime_ready(
     home,
     project,
@@ -510,6 +629,7 @@ def check_antigravity_runtime_ready(
     current_pid=None,
     process_alive_fn=None,
     process_birth_fn=None,
+    process_command_fn=None,
 ) -> list[dict]:
     """Verify existing hooks, Claude listeners, and GUI view owners for ``project`` before opening AGY work.
 
@@ -526,23 +646,27 @@ def check_antigravity_runtime_ready(
     paths = RuntimePaths(home_path)
     alive_fn = process_alive if process_alive_fn is None else process_alive_fn
     birth_fn = _process_birth if process_birth_fn is None else process_birth_fn
+    cmd_fn = _read_process_command if process_command_fn is None else process_command_fn
     my_pid = os.getpid() if current_pid is None else current_pid
     blockers: list[dict] = []
 
-    # 1. Check Claude hooks targeting THIS home (explicit path always checked; default host
-    #    ~/.claude/settings.json only enforces entries whose --home matches this home).
+    # 1. Check Claude hooks targeting THIS home (explicit path or default host ~/.traodoi
+    #    requires all 4 TraoDoi hook events pointing to verified >= 4.1.0; isolated temp homes
+    #    without explicit settings still block any owned < 4.1.0 hook matching that temp home).
     explicit_settings = claude_settings is not None
     settings_path = Path(claude_settings) if explicit_settings else (Path.home() / ".claude" / "settings.json")
     default_home = os.path.normcase(str((Path.home() / ".traodoi").resolve()))
+    strict_hooks = explicit_settings or canonical_home == default_home
     if settings_path.is_file():
         try:
             settings_data = json.loads(settings_path.read_text(encoding="utf-8-sig"))
         except (OSError, UnicodeError, ValueError) as exc:
-            if explicit_settings or canonical_home == default_home:
+            if strict_hooks:
                 blockers.append({"kind": "claude_settings_unreadable", "path": str(settings_path), "reason": str(exc)})
             settings_data = None
         if isinstance(settings_data, dict):
             hooks_map = settings_data.get("hooks")
+            verified_events: set[str] = set()
             if isinstance(hooks_map, dict):
                 for event_name, groups in hooks_map.items():
                     if not isinstance(groups, list):
@@ -569,25 +693,28 @@ def check_antigravity_runtime_ready(
                                     "target": target,
                                     "version": ".".join(map(str, ver)) if ver else "unknown",
                                 })
-    elif explicit_settings:
+                            else:
+                                verified_events.add(str(event_name))
+            if strict_hooks:
+                old_events = {b["event"] for b in blockers if b["kind"] == "old_claude_hook"}
+                for req_event in _REQUIRED_CLAUDE_HOOK_EVENTS:
+                    if req_event not in verified_events and req_event not in old_events:
+                        blockers.append({
+                            "kind": "missing_claude_hook",
+                            "event": req_event,
+                            "path": str(settings_path),
+                        })
+        elif strict_hooks and settings_data is not None:
+            blockers.append({"kind": "claude_settings_unreadable", "path": str(settings_path), "reason": "not an object"})
+    elif strict_hooks:
         blockers.append({"kind": "claude_settings_missing", "path": str(settings_path)})
 
     # 2. Check persisted Claude listener records for this project (never force-kill or delete locks).
-    app_claude_session = None
-    try:
-        app_data = read_mapping(paths.app_file(canonical_proj))
-        if isinstance(app_data, dict) and isinstance(app_data.get("claude_session"), str):
-            app_claude_session = app_data["claude_session"]
-    except (InvalidStateError, OSError, ValueError):
-        app_claude_session = None
-    expected_listener = (
-        paths.claude_listener_file(canonical_proj, app_claude_session)
-        if app_claude_session else None
-    )
+    expected_listeners = _expected_claude_listener_paths(paths, canonical_proj)
     listeners_dir = home_path / "claude_listeners"
     if listeners_dir.is_dir():
         for lpath in sorted(listeners_dir.glob("*.json")):
-            is_expected = expected_listener is not None and os.path.normcase(str(lpath)) == os.path.normcase(str(expected_listener))
+            is_expected = os.path.normcase(str(lpath)) in expected_listeners
             try:
                 rec = json.loads(lpath.read_text(encoding="utf-8"))
             except (OSError, UnicodeError, ValueError):
@@ -606,9 +733,13 @@ def check_antigravity_runtime_ready(
             pid = rec.get("pid")
             birth = rec.get("birth")
             phase = rec.get("phase")
+            token = rec.get("token")
             if (type(rec.get("version")) is not int or rec["version"] != 1
-                    or type(pid) is not int or pid <= 0
+                    or type(pid) is not int or not (0 < pid <= 0xFFFFFFFF)
                     or not isinstance(birth, str) or not birth
+                    or not isinstance(rec.get("session"), str) or not rec["session"]
+                    or not isinstance(rec.get("channel"), str) or not rec["channel"]
+                    or not isinstance(token, str) or not re.fullmatch(r"[a-f0-9]{32}", token)
                     or phase not in ("waiting", "exit")):
                 blockers.append({"kind": "listener_record_malformed", "path": str(lpath)})
                 continue
@@ -654,6 +785,10 @@ def check_antigravity_runtime_ready(
             blockers.append({"kind": "view_liveness_unknown", "pid": win_pid, "executable": win_owner["executable"]})
         elif is_alive:
             ver = runtime_version_for_path(win_owner["executable"])
+            if ver is None and Path(win_owner["executable"]).name.lower().startswith("python"):
+                script = _script_from_command(cmd_fn(win_pid))
+                if script:
+                    ver = runtime_version_for_path(script)
             if ver is None or ver < _MIN_ANTIGRAVITY_VERSION:
                 blockers.append({
                     "kind": "old_view_alive",
@@ -673,6 +808,7 @@ def require_antigravity_runtime_ready(
     current_pid=None,
     process_alive_fn=None,
     process_birth_fn=None,
+    process_command_fn=None,
 ) -> None:
     """Raise ``AutonomyPolicyError`` if old hooks, old listeners, or old GUI views remain active for ``project``."""
     blockers = check_antigravity_runtime_ready(
@@ -681,6 +817,7 @@ def require_antigravity_runtime_ready(
         current_pid=current_pid,
         process_alive_fn=process_alive_fn,
         process_birth_fn=process_birth_fn,
+        process_command_fn=process_command_fn,
     )
     if not blockers:
         return
