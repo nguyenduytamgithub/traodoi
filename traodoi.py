@@ -42,7 +42,8 @@ from traodoi_agents import (AI_AGENTS, ALL_ACTORS, ALL_REPORT_KINDS, ASSIGNEE_CH
     PARTICIPANT_GROUP_CHOICES, REPORT_KINDS, decision_group, decision_kind_for, decision_roles,
     derive_reviewers, encode_event_assignee, format_group_label, is_assigned,
     message_kind_for, normalize_group, parse_assignees, peers as agent_peers,
-    report_kind_for, resolve_assignee_for_group, thread_participants, uses_antigravity)
+    report_kind_for, resolve_assignee_for_group, thread_participants, uses_antigravity,
+    work_participants)
 from traodoi_review import ITERATIVE_GUIDANCE, ITERATIVE_POLICIES, iterative_pending, iterative_state, review_pending
 from traodoi_suffixes import SuffixControls, append_suffix
 from traodoi_owner import ASSIGNEES as OWNER_ASSIGNEES, PLANS as OWNER_PLANS, chat_payload, decision_payload, launch_mode_agents
@@ -330,7 +331,8 @@ def discussion_request(state):
     for message in state.get("events", state.get("messages", [])):
         kind = message.get("kind")
         if kind == "meta_update" and (message.get("status") == "closed"
-                                      or message.get("debate_allowed") is False):
+                                      or message.get("debate_allowed") is False
+                                      or message.get("debate_allowed_v2") is False):
             active = None  # Only owner controls stop; reopen/allow do not re-grant.
         if kind in CONVERSATION_KINDS:
             index += 1  # Reports and metadata never occupy message indices.
@@ -359,7 +361,8 @@ def _standing_active(state):
         return False
     boundary = max((i for i, event in enumerate(state.get("events", []))
                     if (event.get("kind") in CONVERSATION_KINDS and event.get("from") == "user")
-                    or (event.get("kind") == "meta_update" and event.get("debate_allowed") is False)), default=-1)
+                    or (event.get("kind") == "meta_update"
+                        and (event.get("debate_allowed") is False or event.get("debate_allowed_v2") is False))), default=-1)
     return any(event.get("scope") == "read_only" and event.get("autonomy_revision") == policy["revision"]
                for event in state.get("events", [])[boundary + 1:])
 
@@ -773,6 +776,8 @@ def fold(events):
                         "created_at", "project", "context", "debate_allowed"):
                 if key in ev:
                     state[key] = ev[key]
+            if "debate_allowed_v2" in ev:
+                state["debate_allowed"] = ev["debate_allowed_v2"]
         elif kind == "meta_update":
             for key in ("status", "max_rounds", "decider", "project", "debate_allowed"):
                 # Old releases stopped exchanges automatically at the numeric cap.
@@ -783,6 +788,8 @@ def fold(events):
                     continue
                 if key in ev:
                     state[key] = ev[key]
+            if "debate_allowed_v2" in ev:
+                state["debate_allowed"] = ev["debate_allowed_v2"]
             if ev.get("status") == "closed":
                 # Reopening history does not reauthorize the previous exchange.
                 state["debate_allowed"] = False
@@ -1141,7 +1148,7 @@ def cmd_compose(args):
             state = fold(_read_events(thread))
             if state['project'] != project:
                 raise SystemExit('Dự án đã thay đổi; chưa cấp lượt chủ động.')
-            if not diagnostic and args.agent not in thread_participants(state.get('events', ())):
+            if args.agent in AI_AGENTS and args.agent not in thread_participants(state.get('events', ())):
                 raise SystemExit('Agent không thuộc nhóm tham gia của công việc này.')
             if standing and args.agent == 'codex':
                 from traodoi_prompt import codex_owner_turn
@@ -1529,26 +1536,29 @@ def cmd_new(args, *, replacing=()):
             raise SystemExit("Nhóm tham gia không hợp lệ; chọn 1 trong 4 nhóm (claude+codex, claude+antigravity, codex+antigravity, all).")
     else:
         selected_group = LEGACY_AI_AGENTS
+    has_agy = uses_antigravity(selected_group)
     participants_field = (
         {"participants": list(selected_group)}
-        if raw_participants is not None or uses_antigravity(selected_group)
+        if raw_participants is not None or has_agy
         else {}
+    )
+    debate_fields = (
+        {"debate_allowed": False, "debate_allowed_v2": bool(getattr(args, "debate", False))}
+        if has_agy
+        else {"debate_allowed": bool(getattr(args, "debate", False))}
     )
     meta = {
         "kind": "meta", "id": thread_id, "title": _display_line(args.title),
         "decider": decider,
         "opener": args.sender, "created_at": created,
         "project": project, "context": _repo_context(project),
-        "debate_allowed": bool(getattr(args, "debate", False)),
+        **debate_fields,
         **participants_field,
     }
     attachment_fields = _attachment_fields(args)
     with _replace_active_work(project, thread_id, replacing, new=True,
                               check=getattr(args, '_owner_guard', None),
                               launch=getattr(args, '_launch', None)):
-        if args.sender == "user":
-            from traodoi_autonomy import resume_policy
-            resume_policy(BUS, project)
         _append(path, meta)
         _append(path, {
             "kind": message_kind_for(selected_group), "from": args.sender, "at": created,
@@ -1557,6 +1567,10 @@ def cmd_new(args, *, replacing=()):
             **participants_field,
             **attachment_fields,
         })
+        if args.sender == "user":
+            from traodoi_autonomy import resume_policy, sync_policy_for_work
+            sync_policy_for_work(BUS, project, uses_v2=has_agy)
+            resume_policy(BUS, project)
         _log_event(f"NEW  {thread_id}  <- {args.sender}: {args.title}")
         print(f"Đã tạo thread: {thread_id}")
         print("Trao đổi không giới hạn lượt — đang chờ trả lời.")
@@ -1591,6 +1605,7 @@ def cmd_post(args):
         _require_reply_session(state, args.sender, getattr(args, 'session', None))
     if getattr(args, "discussion", False) and not is_operator:
         raise SystemExit("Chỉ chủ dự án được giao nhiệm vụ Thảo luận.")
+    frozen_group = work_participants(events, fallback=LEGACY_AI_AGENTS)
     raw_participants = getattr(args, "participants", None)
     post_participants = None
     if raw_participants is not None:
@@ -1599,6 +1614,8 @@ def cmd_post(args):
         post_participants = normalize_group(raw_participants)
         if post_participants is None:
             raise SystemExit("Nhóm tham gia không hợp lệ; chọn 1 trong 4 nhóm hợp lệ.")
+        if post_participants != frozen_group:
+            raise SystemExit('Không thể đổi nhóm tham gia trong công việc đang có; hãy mở "Việc mới" để chọn nhóm khác.')
     # Chu du an la nguoi dieu phoi: duoc noi bat cu luc nao, khong tinh vong,
     # khong bi khoa khi thread dang cho chot. Chi thread da DONG moi cam han.
     if state["status"] == "closed":
@@ -1667,7 +1684,7 @@ def cmd_post(args):
     # Native owner activity has subsecond timestamps. Keep that precision for
     # proactive posts so a later turn in the same second remains distinguishable.
     at = _now(timespec="microseconds") if composing else _now()
-    effective_group = post_participants if post_participants is not None else thread_participants(events)
+    effective_group = frozen_group
     record = {
         "kind": message_kind_for(effective_group), "from": args.sender, "at": at,
         "round": used + 1 if counts else used, "agree": bool(args.agree),
@@ -1991,13 +2008,16 @@ def cmd_decide(args):
     body = _text_from_args(args)
     if not body:
         raise SystemExit('CHỐT cần nội dung xác định phạm vi; tệp đính kèm không thay thế quyết định.')
+    frozen_group = work_participants(events, fallback=LEGACY_AI_AGENTS)
     raw_participants = getattr(args, "participants", None)
     if raw_participants is not None:
         selected_group = normalize_group(raw_participants)
         if selected_group is None:
             raise SystemExit("Nhóm tham gia không hợp lệ; chọn 1 trong 4 nhóm hợp lệ.")
+        if selected_group != frozen_group:
+            raise SystemExit('Không thể đổi nhóm tham gia trong công việc đang có; hãy mở "Việc mới" để chọn nhóm khác.')
     else:
-        selected_group = thread_participants(events, fallback=LEGACY_AI_AGENTS)
+        selected_group = frozen_group
     resolved_assignees = resolve_assignee_for_group(assignee, selected_group)
     if resolved_assignees is None:
         raise SystemExit("Người được giao không thuộc nhóm tham gia đã chọn hoặc không hợp lệ.")
@@ -2127,7 +2147,8 @@ def cmd_reopen(args, *, replacing=()):
             "kind": "meta_update", "at": _now(), "status": "open",
             "reason": "mở lại bởi chủ dự án",
         })
-        from traodoi_autonomy import resume_policy
+        from traodoi_autonomy import resume_policy, sync_policy_for_work
+        sync_policy_for_work(BUS, state["project"], uses_v2=uses_antigravity(work_participants(events)))
         resume_policy(BUS, state["project"])
         _log_event(f"REOPEN {args.thread} <- user")
         print(f"Đã mở lại việc {args.thread}.")
@@ -4013,10 +4034,17 @@ def cmd_allow(args):
     events = _read_events(args.thread)
     if events is None:
         raise SystemExit(f"Khong tim thay thread: {args.thread}")
-    _append(_thread_path(args.thread), {
-        "kind": "meta_update", "at": _now(),
-        "debate_allowed": bool(args.on),
-    })
+    has_agy = uses_antigravity(work_participants(events))
+    if has_agy:
+        update = {"kind": "meta_update", "at": _now(), "debate_allowed_v2": bool(args.on)}
+        if not args.on:
+            update["debate_allowed"] = False
+        _append(_thread_path(args.thread), update)
+    else:
+        _append(_thread_path(args.thread), {
+            "kind": "meta_update", "at": _now(),
+            "debate_allowed": bool(args.on),
+        })
     from traodoi_autonomy import resume_policy, stop_policy
     (resume_policy if args.on else stop_policy)(BUS, fold(events)["project"])
     _log_event(f"{'ALLOW' if args.on else 'DENY'} {args.thread} <- chu du an")
@@ -5536,6 +5564,12 @@ def cmd_view(args):
         )
         closed = bool(state and state.get("status") == "closed")
         debate_btn.configure(state="disabled" if closed else "normal")
+        if state_ref.get("pending_new"):
+            group_selector.configure(state="disabled" if state_ref.get("desktop_request") else "readonly")
+        else:
+            if state:
+                group_var.set(format_group_label(work_participants(state.get("events"))) or "Claude + Codex")
+            group_selector.configure(state="disabled")
         active_elsewhere = bool(
             closed and active_thread_ids(
                 state_ref["project"], exclude=state.get("id"),

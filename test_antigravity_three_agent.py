@@ -548,16 +548,56 @@ class FourGroupMatrixTests(unittest.TestCase):
         paths = bridge_mod.RuntimePaths(Path(traodoi.BUS))
         bridge_mod.bind_session(paths, "antigravity", fx.project, "agy-tg-primary")
         fx.select()
+        # 1. Existing work: preview must NOT offer "Đổi nhóm", and direct group-change callbacks reject cleanly.
+        tid_tg = fx.view["thread"]
+        before_events = traodoi._read_events(tid_tg)
         fx.button("Thảo luận")
+        fx.text("Thảo luận cùng nhóm trên việc cũ")
+        fx.button("Xem trước")
+        out_rows = sorted(fx.store.records("out-"), key=lambda kv: kv[1].get("order", 0))
+        last_markup = out_rows[-1][1]["parameters"]["reply_markup"]["inline_keyboard"]
+        last_buttons = [btn["text"] for row in last_markup for btn in row]
+        self.assertNotIn("Đổi nhóm", last_buttons)
+        confirm_cb = next(
+            btn["callback_data"] for row in last_markup for btn in row
+            if (fx.store.read("button-" + btn["callback_data"].removeprefix("td:")) or {}).get("action") == "confirm"
+        )
+        req_existing = fx.store.read("button-" + confirm_cb.removeprefix("td:"))["payload"]
+        with self.assertRaises(ValueError):
+            fx.controller._action("participant_groups", req_existing)
+        with self.assertRaises(ValueError):
+            fx.controller._action(
+                "participant_group",
+                dict(request=req_existing, participants=["codex", "antigravity"]),
+            )
+        self.assertEqual(len(before_events), len(traodoi._read_events(tid_tg)))
+        fx.button("Hủy")
+
+        # 2. Switching groups uses the existing "Việc mới" flow (closes old work via meta_update status=closed).
+        fx.button("Việc mới")
         fx.text("Kiểm tra chéo Codex + Antigravity")
         fx.button("Xem trước")
+        # Click inline "Thảo luận" button (new_mode=True) rather than the reply-keyboard text shortcut.
+        out_new = sorted(fx.store.records("out-"), key=lambda kv: kv[1].get("order", 0))
+        new_markup = out_new[-1][1]["parameters"]["reply_markup"]["inline_keyboard"]
+        new_disc_cb = next(btn["callback_data"] for row in new_markup for btn in row if btn["text"] == "Thảo luận")
+        fx.index += 1
+        fx.controller.handle_update({
+            "update_id": fx.index,
+            "callback_query": {
+                "id": str(fx.index), "from": {"id": 9, "is_bot": False},
+                "message": {"chat": {"id": 9, "type": "private"}}, "data": new_disc_cb,
+            },
+        }, now=100)
         fx.button("Đổi nhóm")
         fx.button("Codex + Antigravity")
         fx.button("Xác nhận")
         jobs = fx.jobs()
         self.assertEqual(1, len(jobs))
         req = jobs[0]["payload"]["request"]
+        self.assertEqual("new", req["action"])
         self.assertEqual(["codex", "antigravity"], req["payload"]["participants"])
+        self.assertIn(tid_tg, req["replacing"])
 
 
 class TransportReadyAndRoutingTests(unittest.TestCase):
@@ -1402,6 +1442,265 @@ class LegacyReaderOptionACompatTests(unittest.TestCase):
             self.assertEqual(("claude", "codex"), agents_mod.thread_participants(ev_up))
             self.assertEqual((0, 0, None), bridge_mod.unread_info(up_paths, "antigravity", tid))
             self.assertEqual(0, bridge_mod._unread_upto(up_paths, "antigravity", tid))
+
+    def test_r3b_per_work_participant_lock_and_new_work_group_switch(self):
+        """R3b: lock participants per work (both directions, zero append), switch via Việc mới, alternating cursors."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        extracted = []
+        for label, sha in LEGACY_SHAS:
+            dest = root / f"legacy-{label}"
+            if self._extract_legacy(sha, dest):
+                extracted.append((label, dest))
+        if not extracted:
+            self.skipTest("Git archive of pinned legacy commits not available in standalone copy")
+
+        clean_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        worktree_traodoi = Path(__file__).resolve().parent / "traodoi.py"
+
+        # 1. Both directions rejected BEFORE any append across OwnerActions and CLI post/decide.
+        for case_name, initial_group, target_group in (
+            ("legacy_missing_meta_to_CA", None, ("claude", "antigravity")),
+            ("explicit_CX_to_CA", ("claude", "codex"), ("claude", "antigravity")),
+            ("CA_to_CX_reverse", ("claude", "antigravity"), ("claude", "codex")),
+            ("CA_to_ALL", ("claude", "antigravity"), agents_mod.AI_AGENTS),
+        ):
+            with self.subTest(case=case_name):
+                home = root / f"lock-{case_name}"
+                proj = root / f"proj-{case_name}"
+                proj.mkdir()
+                paths = _bind_traodoi_home(self, home)
+                bridge_mod.touch_app(paths, proj, "", pid=os.getpid())
+                for a in agents_mod.AI_AGENTS:
+                    bridge_mod.bind_session(paths, a, proj, f"{a}-{case_name}")
+                tid = f"t-{case_name}"
+                traodoi.cmd_new(_new_thread_args(tid, proj, participants=list(initial_group) if initial_group else None))
+                bridge_mod.touch_app(paths, proj, tid, pid=os.getpid())
+                owner = owner_mod.OwnerActions(traodoi)
+                expected_group = initial_group or agents_mod.LEGACY_AI_AGENTS
+                before = list(traodoi._read_events(tid))
+
+                for action in ("chat", "discussion", "decision"):
+                    kw = dict(body=f"Try change {action}", participants=target_group)
+                    if action == "decision":
+                        kw.update(plan=owner_mod.PLANS[0], assignee="Claude")
+                    with self.assertRaises(ValueError):
+                        owner.prepare(proj, tid, action, **kw)
+                with self.assertRaises(SystemExit):
+                    traodoi.cmd_post(SimpleNamespace(
+                        thread=tid, sender="user", text="CLI change", file=None,
+                        agree=False, discussion=True, attachments=None, attach=None,
+                        participants="+".join(target_group),
+                    ))
+                with self.assertRaises(SystemExit):
+                    traodoi.cmd_decide(SimpleNamespace(
+                        thread=tid, by="user", text="CLI decide change", file=None,
+                        assignee="claude", review_until_done=True, review_contract=None,
+                        attachments=None, attach=None, participants="+".join(target_group),
+                    ))
+                # Zero new events appended on any rejection.
+                self.assertEqual(before, traodoi._read_events(tid))
+
+                # Same-group operations continue working cleanly.
+                same_req = owner.prepare(proj, tid, "discussion", body="Same group ok", participants=expected_group)
+                self.assertEqual("saved", owner.execute(same_req, confirmation=same_req["confirmation"])["status"])
+                self.assertEqual(len(before) + 1, len(traodoi._read_events(tid)))
+
+        # 2. Group switch via existing "Việc mới" closes previous work via meta_update status=closed (legacy-readable).
+        #    Both directions: C/X -> Việc mới C/A (Codex gets zero duties on f215/2d/4.1.0)
+        #    and C/A -> Việc mới C/X (all 3 readers agree on exact TRAODOI_DECISION index & cursor).
+        home_sw = root / "home-switch"
+        proj_sw = root / "proj-switch"
+        proj_sw.mkdir()
+        paths_sw = _bind_traodoi_home(self, home_sw)
+        bridge_mod.touch_app(paths_sw, proj_sw, "", pid=os.getpid())
+        for a in agents_mod.AI_AGENTS:
+            bridge_mod.bind_session(paths_sw, a, proj_sw, f"{a}-sw")
+        owner_sw = owner_mod.OwnerActions(traodoi)
+
+        # Start C/X work with legacy discussion + decision for Codex.
+        req_cx = owner_sw.prepare(proj_sw, None, "new", body="CX work", discussion=True, participants=("claude", "codex"))
+        self.assertEqual("saved", owner_sw.execute(req_cx, confirmation=req_cx["confirmation"])["status"])
+        tid_cx = req_cx["thread"]
+        bridge_mod.touch_app(paths_sw, proj_sw, tid_cx, pid=os.getpid())
+        req_cx_dec = owner_sw.prepare(
+            proj_sw, tid_cx, "decision", body="CX CHOT", plan=owner_mod.PLANS[0],
+            assignee="Codex", participants=("claude", "codex"),
+        )
+        self.assertEqual("saved", owner_sw.execute(req_cx_dec, confirmation=req_cx_dec["confirmation"])["status"])
+
+        # Switch to C/A via Việc mới -> closes tid_cx with meta_update status=closed.
+        req_ca = owner_sw.prepare(proj_sw, None, "new", body="CA work", discussion=True, participants=("claude", "antigravity"))
+        self.assertIn(tid_cx, req_ca["replacing"])
+        self.assertEqual("saved", owner_sw.execute(req_ca, confirmation=req_ca["confirmation"])["status"])
+        tid_ca = req_ca["thread"]
+        bridge_mod.touch_app(paths_sw, proj_sw, tid_ca, pid=os.getpid())
+        self.assertEqual("closed", traodoi.fold(traodoi._read_events(tid_cx))["status"])
+        for label, src in [*extracted, ("410", worktree_traodoi.parent)]:
+            hcopy = root / f"sw-ca-{label}"
+            shutil.copytree(home_sw, hcopy)
+            bridge_mod.touch_app(bridge_mod.RuntimePaths(hcopy), proj_sw, tid_ca, pid=os.getpid())
+            p = subprocess.run(
+                [sys.executable, "-X", "utf8", "-B", str(src / "traodoi.py"),
+                 "--home", str(hcopy), "join", "--as", "codex", "--project", str(proj_sw), "--session", "codex-sw"],
+                capture_output=True, text=True, encoding="utf-8", timeout=20, env=clean_env,
+            )
+            self.assertEqual(0, p.returncode, p.stderr)
+            for marker in ("TRAODOI_DISCUSSION=", "TRAODOI_DECISION=", "USER_REPLY_DUE=YES", "TRAODOI_POST_COMMAND="):
+                self.assertNotIn(marker, p.stdout, f"{label} leaked {marker} to excluded Codex after Việc mới C/A")
+
+        # Reverse switch: C/A -> Việc mới C/X + CHỐT for Codex -> ALL 3 readers agree on exact index=2.
+        req_cx2 = owner_sw.prepare(proj_sw, None, "new", body="CX2 work", discussion=False, participants=("claude", "codex"))
+        self.assertIn(tid_ca, req_cx2["replacing"])
+        self.assertEqual("saved", owner_sw.execute(req_cx2, confirmation=req_cx2["confirmation"])["status"])
+        tid_cx2 = req_cx2["thread"]
+        bridge_mod.touch_app(paths_sw, proj_sw, tid_cx2, pid=os.getpid())
+        req_cx2_dec = owner_sw.prepare(
+            proj_sw, tid_cx2, "decision", body="CX2 CHOT", plan=owner_mod.PLANS[0],
+            assignee="Codex", participants=("claude", "codex"),
+        )
+        self.assertEqual("saved", owner_sw.execute(req_cx2_dec, confirmation=req_cx2_dec["confirmation"])["status"])
+        grants = {}
+        for label, src in [*extracted, ("410", worktree_traodoi.parent)]:
+            hcopy = root / f"sw-cx2-{label}"
+            shutil.copytree(home_sw, hcopy)
+            bridge_mod.touch_app(bridge_mod.RuntimePaths(hcopy), proj_sw, tid_cx2, pid=os.getpid())
+            p = subprocess.run(
+                [sys.executable, "-X", "utf8", "-B", str(src / "traodoi.py"),
+                 "--home", str(hcopy), "join", "--as", "codex", "--project", str(proj_sw), "--session", "codex-sw"],
+                capture_output=True, text=True, encoding="utf-8", timeout=20, env=clean_env,
+            )
+            self.assertEqual(0, p.returncode, p.stderr)
+            grants[label] = re.findall(r"^TRAODOI_DECISION=(.+)$", p.stdout, re.M)
+        self.assertEqual({f"{tid_cx2}:2"}, {tuple(v)[0] for v in grants.values() if v})
+        self.assertEqual(3, len(grants))
+
+        # 3. Alternating old/new joins on a C/X work never skip or duplicate owner messages.
+        for label, old_dir in extracted:
+            home_alt = root / f"alt-{label}"
+            proj_alt = root / f"proj-alt-{label}"
+            proj_alt.mkdir()
+            paths_alt = _bind_traodoi_home(self, home_alt)
+            bridge_mod.touch_app(paths_alt, proj_alt, "", pid=os.getpid())
+            for a in agents_mod.AI_AGENTS:
+                bridge_mod.bind_session(paths_alt, a, proj_alt, f"{a}-alt")
+            owner_alt = owner_mod.OwnerActions(traodoi)
+            r0 = owner_alt.prepare(proj_alt, None, "new", body="ALT-MSG-1", participants=("claude", "codex"))
+            owner_alt.execute(r0, confirmation=r0["confirmation"])
+            tid_alt = r0["thread"]
+            bridge_mod.touch_app(paths_alt, proj_alt, tid_alt, pid=os.getpid())
+            r1 = owner_alt.prepare(proj_alt, tid_alt, "chat", body="ALT-MSG-2", participants=("claude", "codex"))
+            owner_alt.execute(r1, confirmation=r1["confirmation"])
+            # New reader joins first -> sees ALT-MSG-1, ALT-MSG-2, cursor=2.
+            p1 = subprocess.run(
+                [sys.executable, "-X", "utf8", "-B", str(worktree_traodoi),
+                 "--home", str(home_alt), "join", "--as", "claude", "--project", str(proj_alt), "--session", "claude-alt"],
+                capture_output=True, text=True, encoding="utf-8", timeout=20, env=clean_env,
+            )
+            self.assertEqual(0, p1.returncode, p1.stderr)
+            self.assertIn("ALT-MSG-1", p1.stdout)
+            self.assertIn("ALT-MSG-2", p1.stdout)
+            # Append ALT-MSG-3; old reader uses incremental read -> MUST deliver ONLY ALT-MSG-3 (zero skip, zero repeat).
+            r2 = owner_alt.prepare(proj_alt, tid_alt, "chat", body="ALT-MSG-3", participants=("claude", "codex"))
+            owner_alt.execute(r2, confirmation=r2["confirmation"])
+            bridge_mod.touch_app(paths_alt, proj_alt, tid_alt, pid=os.getpid())
+            p2 = subprocess.run(
+                [sys.executable, "-X", "utf8", "-B", str(old_dir / "traodoi.py"),
+                 "--home", str(home_alt), "read", "--for", "claude", "--project", str(proj_alt), "--session", "claude-alt"],
+                capture_output=True, text=True, encoding="utf-8", timeout=20, env=clean_env,
+            )
+            self.assertEqual(0, p2.returncode, p2.stderr)
+            shown_lines = re.findall(r"^\|\s+(ALT-MSG-\d+)$", p2.stdout, re.M)
+            self.assertEqual(["ALT-MSG-3"], shown_lines)
+            cur = json.loads((home_alt / "cursors" / "claude.json").read_text(encoding="utf-8"))
+            self.assertEqual(3, cur.get(tid_alt))
+
+    def test_r3b_legacy_autonomy_compose_and_allow_blocked_on_v2_work(self):
+        """R3b autonomy edge: real f215/2d compose under autonomy ON (or allow ON) cannot write into v2 work."""
+        import traodoi_autonomy as auto_mod
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        extracted = []
+        for label, sha in LEGACY_SHAS:
+            dest = root / f"legacy-{label}"
+            if self._extract_legacy(sha, dest):
+                extracted.append((label, dest))
+        if not extracted:
+            self.skipTest("Git archive of pinned legacy commits not available in standalone copy")
+
+        clean_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        worktree_traodoi = Path(__file__).resolve().parent / "traodoi.py"
+
+        for order in ("autonomy_before_v2", "autonomy_after_v2", "allow_with_autonomy_off"):
+            with self.subTest(order=order):
+                home = root / f"auto-{order}"
+                proj = root / f"proj-{order}"
+                proj.mkdir()
+                paths = _bind_traodoi_home(self, home)
+                bridge_mod.touch_app(paths, proj, "", pid=os.getpid())
+                for a in agents_mod.AI_AGENTS:
+                    bridge_mod.bind_session(paths, a, proj, f"{a}-au")
+                if order == "autonomy_before_v2":
+                    auto_mod.set_enabled(str(home), str(proj), True)
+                owner = owner_mod.OwnerActions(traodoi)
+                req = owner.prepare(proj, None, "new", body="V2 work", discussion=True, participants=("claude", "antigravity"))
+                self.assertEqual("saved", owner.execute(req, confirmation=req["confirmation"])["status"])
+                tid = req["thread"]
+                bridge_mod.touch_app(paths, proj, tid, pid=os.getpid())
+                if order == "autonomy_after_v2":
+                    auto_mod.set_enabled(str(home), str(proj), True)
+                elif order == "allow_with_autonomy_off":
+                    traodoi.cmd_allow(SimpleNamespace(thread=tid, by="user", on=True))
+
+                # Legacy autonomy/<hash>.json remains schema-valid; legacy compose refuses BOTH included & excluded!
+                before_events = list(traodoi._read_events(tid))
+                before_threads = set(os.listdir(home / "threads"))
+                for label, legacy_dir in extracted:
+                    for agent in ("claude", "codex"):
+                        p = subprocess.run(
+                            [sys.executable, "-X", "utf8", "-B", str(legacy_dir / "traodoi.py"),
+                             "--home", str(home), "compose", "--as", agent,
+                             "--project", str(proj), "--session", f"{agent}-au"],
+                            capture_output=True, text=True, encoding="utf-8", timeout=20, env=clean_env,
+                        )
+                        self.assertNotEqual(0, p.returncode, f"{label}/{agent} compose unexpectedly succeeded on v2 work")
+                        self.assertNotIn("TRAODOI_POST_COMMAND=", p.stdout + p.stderr)
+                self.assertEqual(before_events, traodoi._read_events(tid))
+                self.assertEqual(before_threads, set(os.listdir(home / "threads")))
+                self.assertEqual(tid, bridge_mod._read_app(paths, proj).get("channel"))
+
+                # 4.1.0 compose rejects excluded codex (even diagnostic!), while allowing included claude under autonomy ON.
+                if order != "allow_with_autonomy_off":
+                    p_ex_prim = subprocess.run(
+                        [sys.executable, "-X", "utf8", "-B", str(worktree_traodoi),
+                         "--home", str(home), "compose", "--as", "codex",
+                         "--project", str(proj), "--session", "codex-au"],
+                        capture_output=True, text=True, encoding="utf-8", timeout=20, env=clean_env,
+                    )
+                    self.assertNotEqual(0, p_ex_prim.returncode)
+                    p_ex_diag = subprocess.run(
+                        [sys.executable, "-X", "utf8", "-B", str(worktree_traodoi),
+                         "--home", str(home), "compose", "--as", "codex",
+                         "--project", str(proj), "--session", "codex-diagnostic-extra"],
+                        capture_output=True, text=True, encoding="utf-8", timeout=20, env=clean_env,
+                    )
+                    self.assertNotEqual(0, p_ex_diag.returncode)
+
+                    # Verify 4.1.0 still sees autonomy ON for the v2 work.
+                    pol_410 = auto_mod.read_policy(str(home), str(proj))
+                    self.assertTrue(pol_410["enabled"])
+                    self.assertFalse(pol_410["blocked"])
+
+                    # Switching back to 2-agent C/X via Việc mới restores legacy autonomy/<hash>.json cleanly.
+                    req_back = owner.prepare(proj, None, "new", body="Back to CX", participants=("claude", "codex"))
+                    self.assertEqual("saved", owner.execute(req_back, confirmation=req_back["confirmation"])["status"])
+                    legacy_pol_file = auto_mod._policy_path(str(home), bridge_mod.canonical_project(proj))
+                    legacy_pol = json.loads(legacy_pol_file.read_text(encoding="utf-8"))
+                    self.assertTrue(legacy_pol["enabled"])
+                    self.assertFalse(legacy_pol["blocked"])
+                    self.assertFalse(auto_mod._policy_v2_path(str(home), bridge_mod.canonical_project(proj)).exists())
 
 
 class AntigravityPluginInstallRollbackTests(unittest.TestCase):

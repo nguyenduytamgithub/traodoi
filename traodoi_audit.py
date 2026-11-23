@@ -331,7 +331,8 @@ def audit_state(events,kind):
                 closed=event['status']=='closed'
                 # SPEC V6.5 E: closing keeps a terminal verdict; only an active audit is cancelled.
                 if closed and state and state['phase'] not in _TERMINAL:state['phase']='cancelled'
-            if (not closed and state and kind=='discussion' and event.get('debate_allowed') is False
+            if (not closed and state and kind=='discussion'
+                    and (event.get('debate_allowed') is False or event.get('debate_allowed_v2') is False)
                     and state['phase'] not in ('cancelled','stopped','needs_user','complete','exhausted','artifact_changed')):
                 state.update(phase='stopped',audit_stopped=True,trigger=event)
             continue

@@ -8,7 +8,7 @@ import time
 import unicodedata
 
 from traodoi_agents import (AI_AGENTS, HISTORY_KINDS, PARTICIPANT_GROUP_CHOICES,
-    format_group_label, normalize_group, resolve_assignee_for_group)
+    format_group_label, normalize_group, resolve_assignee_for_group, work_participants)
 from traodoi_bridge import RuntimePaths, canonical_project, session_lock, listener_status
 from traodoi_owner import OwnerActions, PLANS, ASSIGNEES, launch_mode_agents
 from traodoi_suffixes import load_setting, setting_revision
@@ -246,7 +246,8 @@ class TelegramController:
                     preview+='\n\nNhóm tham gia: '+format_group_label(request['payload']['participants'])
                 preview+='\nMức rà: '+str(request['payload'].get('audit_level',1))
                 buttons.insert(1,('Đổi mức rà','audit_levels',request))
-                buttons.insert(2,('Đổi nhóm','participant_groups',request))
+                if action=='new':
+                    buttons.insert(2,('Đổi nhóm','participant_groups',request))
             elif action=='new' and request['payload'].get('participants'):
                 preview+='\n\nNhóm tham gia: '+format_group_label(request['payload']['participants'])
                 buttons.insert(1,('Đổi nhóm','participant_groups',request))
@@ -494,7 +495,10 @@ class TelegramController:
         elif action == 'plan':
             s = self.store.read('session')
             self._session(draft={**s['draft'], 'plan': payload})
+            context = self._context()
             group = normalize_group(s['draft'].get('participants'))
+            if group is None and context.get('thread'):
+                group = work_participants(self.owner._state(context['project'], context['thread'])['events'])
             choices = [
                 p for p in ASSIGNEES
                 if group is None or resolve_assignee_for_group(ASSIGNEES[p], group) is not None
@@ -516,6 +520,8 @@ class TelegramController:
             if (request.get('fingerprint')!=self.owner._fingerprint(request)
                     or request.get('action') not in ('discussion','decision','new')):
                 raise ValueError('Bản xem trước nhóm tham gia không hợp lệ.')
+            if request.get('action')!='new':
+                raise ValueError('Không thể đổi nhóm tham gia trong công việc đang có; hãy chọn "Việc mới" để đổi nhóm.')
             self.owner._check(request)
             draft=self.store.read('session').get('draft') or {}
             if draft.get('context')!=self._context() or draft.get('pending_job'):
@@ -529,34 +535,14 @@ class TelegramController:
                 if group is None:
                     raise ValueError('Nhóm tham gia không hợp lệ.')
                 self._session(draft={**draft,'participants':list(group)})
-                if request['action']=='decision':
-                    doer_choice=request['payload'].get('doer_choice') or request['payload'].get('doer')
-                    if resolve_assignee_for_group(ASSIGNEES.get(doer_choice,doer_choice),group) is None:
-                        choices=[p for p in ASSIGNEES if resolve_assignee_for_group(ASSIGNEES[p],group) is not None]
-                        self._emit('Nhóm mới: '+format_group_label(group)+'. Chọn lại người được giao:',
-                            [(p,'assignee',p) for p in choices])
-                        return
-                    self._prepare('decision',body='\n'.join(draft.get('parts',[])),
-                        plan=request['payload']['plan'],assignee=doer_choice,
-                        attachments=draft.get('attachments') or None,
-                        audit_level=request['payload'].get('audit_level',1),
-                        auto_start=request['payload'].get('auto_start'),
-                        participants=list(group))
-                elif request['action']=='new':
-                    discussion=bool(request['payload'].get('discussion'))
-                    self._prepare('new',body='\n'.join(draft.get('parts',[])),discussion=discussion,
-                        attachments=draft.get('attachments') or None,
-                        launch_mode=request['payload'].get('launch_mode','current'),
-                        audit_level=request['payload'].get('audit_level',1) if discussion else 1,
-                        auto_start=request['payload'].get('auto_start') if discussion else None,
-                        launch_auto_start=request['payload'].get('launch_auto_start'),
-                        participants=list(group))
-                else:
-                    self._prepare('discussion',body='\n'.join(draft.get('parts',[])),
-                        attachments=draft.get('attachments') or None,
-                        audit_level=request['payload'].get('audit_level',1),
-                        auto_start=request['payload'].get('auto_start'),
-                        participants=list(group))
+                discussion=bool(request['payload'].get('discussion'))
+                self._prepare('new',body='\n'.join(draft.get('parts',[])),discussion=discussion,
+                    attachments=draft.get('attachments') or None,
+                    launch_mode=request['payload'].get('launch_mode','current'),
+                    audit_level=request['payload'].get('audit_level',1) if discussion else 1,
+                    auto_start=request['payload'].get('auto_start') if discussion else None,
+                    launch_auto_start=request['payload'].get('launch_auto_start'),
+                    participants=list(group))
         elif action in ('audit_levels','audit_level'):
             from traodoi_audit_ui import AUDIT_LEVELS
             request=payload if action=='audit_levels' else payload['request']

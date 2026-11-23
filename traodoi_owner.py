@@ -16,7 +16,8 @@ from types import SimpleNamespace
 
 from traodoi_agents import (AI_AGENTS, DECISION_KINDS, LEGACY_AI_AGENTS, MESSAGE_KINDS,
     derive_reviewers, encode_event_assignee, normalize_group, parse_assignees,
-    resolve_assignee_for_group, session_key, thread_participants, uses_antigravity)
+    resolve_assignee_for_group, session_key, thread_participants, uses_antigravity,
+    work_participants)
 from traodoi_bridge import canonical_project, read_mapping, write_mapping_atomic, InvalidStateError
 from traodoi_suffixes import append_suffix, load_setting
 
@@ -115,20 +116,25 @@ class OwnerActions:
 
     def _resolve_participants(self, project, action, *, state=None, participants=None,
                               launch_mode='current', assignee=None):
-        """Resolve frozen participants without EVER expanding from live bindings (SPEC v4 §2)."""
-        if participants is not None:
-            group = normalize_group(participants)
-            if group is None:
-                raise ValueError('Nhóm tham gia không hợp lệ; chọn đúng 1 trong 4 nhóm hợp lệ.')
-            return group
+        """Resolve frozen per-work participants without EVER expanding from bindings or mutating an existing work."""
         if action == 'new':
+            if participants is not None:
+                group = normalize_group(participants)
+                if group is None:
+                    raise ValueError('Nhóm tham gia không hợp lệ; chọn đúng 1 trong 4 nhóm hợp lệ.')
+                return group
             launch_agents = tuple(launch_mode_agents(launch_mode))
             if len(launch_agents) >= 2:
                 return launch_agents
             return LEGACY_AI_AGENTS
-        if state is not None:
-            return thread_participants(state.get('events'), fallback=LEGACY_AI_AGENTS)
-        return LEGACY_AI_AGENTS
+        frozen = work_participants(state.get('events') if state is not None else None, fallback=LEGACY_AI_AGENTS)
+        if participants is not None:
+            requested = normalize_group(participants)
+            if requested is None:
+                raise ValueError('Nhóm tham gia không hợp lệ; chọn đúng 1 trong 4 nhóm hợp lệ.')
+            if requested != frozen:
+                raise ValueError('Không thể đổi nhóm tham gia trong công việc đang có; hãy mở "Việc mới" để chọn nhóm khác.')
+        return frozen
 
     def prepare(self, project, thread, action, *, body='', plan='Codex', assignee='Codex',
                 on=True, discussion=False, action_id=None, attachments=None, launch_mode='current',
@@ -353,6 +359,11 @@ class OwnerActions:
                 raise ValueError('Việc đã đóng; hãy mở lại trước khi thao tác.')
             if req['action'] == 'extend':
                 raise ValueError('Trao đổi không giới hạn lượt, không cần thêm lượt. Hãy mở lại Cấu hình.')
+            if req['action'] in ('chat', 'discussion', 'decision'):
+                frozen = work_participants(state.get('events'), fallback=LEGACY_AI_AGENTS)
+                req_group = normalize_group(req['payload'].get('participants'))
+                if req_group is not None and req_group != frozen:
+                    raise ValueError('Không thể đổi nhóm tham gia trong công việc đang có; hãy mở "Việc mới" để chọn nhóm khác.')
         if attachments:
             from traodoi_attachments import validate_attachments
             validate_attachments(self.core.BUS, req['payload'].get('attachments', []))

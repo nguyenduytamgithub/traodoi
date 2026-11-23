@@ -333,24 +333,35 @@ def decision_group(event) -> tuple[str, ...] | None:
     return LEGACY_AI_AGENTS
 
 
-def thread_participants(events, *, fallback=LEGACY_AI_AGENTS) -> tuple[str, ...]:
-    """Return the frozen participant group of the latest owner-scoped event or thread meta.
+def work_participants(events, *, fallback=LEGACY_AI_AGENTS) -> tuple[str, ...]:
+    """Return the immutable per-work participant group from thread meta.
 
-    Never expands based on live bindings; adding or changing a binding cannot
-    mutate the participant set of a running work or round.
+    Real works start with a ``meta`` event: if ``meta`` carries valid
+    ``participants``, that group is locked for the work's lifetime; if ``meta``
+    omits ``participants``, it is a legacy work and stays ``Claude+Codex``.
+    Synthetic event lists without ``meta`` fall back to owner events.
     """
     if not events:
         return fallback
+    for event in events:
+        if not isinstance(event, Mapping):
+            continue
+        if event.get('kind') == 'meta':
+            if 'participants' in event:
+                group = normalize_group(event.get('participants'))
+                if group is not None:
+                    return group
+            return fallback
+    return _owner_event_participants(events, fallback=fallback)
+
+
+def _owner_event_participants(events, *, fallback=LEGACY_AI_AGENTS) -> tuple[str, ...]:
     latest_group = None
     for event in events:
         if not isinstance(event, Mapping):
             continue
         kind = event.get('kind')
-        if kind == 'meta' and 'participants' in event:
-            group = normalize_group(event.get('participants'))
-            if group is not None:
-                latest_group = group
-        elif kind in DECISION_KINDS and event.get('from') == 'user':
+        if kind in DECISION_KINDS and event.get('from') == 'user':
             if 'participants' in event:
                 group = normalize_group(event.get('participants'))
                 if group is not None:
@@ -364,6 +375,15 @@ def thread_participants(events, *, fallback=LEGACY_AI_AGENTS) -> tuple[str, ...]
             if group is not None:
                 latest_group = group
     return latest_group or fallback
+
+
+def thread_participants(events, *, fallback=LEGACY_AI_AGENTS) -> tuple[str, ...]:
+    """Return the frozen participant group of a work (locked on thread meta).
+
+    Never expands based on live bindings and never mutates an existing work's
+    group from later events once thread meta establishes it.
+    """
+    return work_participants(events, fallback=fallback)
 
 
 def is_assigned(event, agent: str) -> bool:
