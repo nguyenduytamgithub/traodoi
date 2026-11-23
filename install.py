@@ -831,16 +831,29 @@ def rollback_antigravity_plugin(backup, *, home=None, allow_active_antigravity=F
             _fail("Manifest backup thiếu thông tin khôi phục config.json khớp",
                   "giữ nguyên plugin/config hiện tại và kiểm tra lại tệp backup")
 
-    if target_home and not allow_active_antigravity:
+    if not allow_active_antigravity:
+        if not (isinstance(target_home, (str, os.PathLike)) and str(target_home).strip()):
+            _fail(
+                "Thiếu TRAODOI_HOME trong manifest backup plugin và không có tham số --home; từ chối rollback",
+                "truyền đúng --home <TRAODOI_HOME> hoặc dùng manifest backup khớp để kiểm tra công việc/guard Antigravity trước",
+            )
         from traodoi_autonomy import active_antigravity_works, active_policy_guards
         active_agy = active_antigravity_works(target_home)
         guards = active_policy_guards(target_home)
         if active_agy or guards:
             reasons = []
             if active_agy:
-                reasons.append("công việc Antigravity đang mở (" + ", ".join(item["thread"] for item in active_agy) + ")")
+                labels = [
+                    f"{item['thread']}[không đọc được]" if item.get("unreadable") else item["thread"]
+                    for item in active_agy
+                ]
+                reasons.append("công việc Antigravity đang mở/không xác minh được (" + ", ".join(labels) + ")")
             if guards:
-                reasons.append("guard chính sách v2 chưa hoàn trả (" + ", ".join(Path(item["path"]).name for item in guards) + ")")
+                labels = [
+                    f"{Path(item['path']).name}[{item['kind']}]" if item.get("kind") != "v2_guard" else Path(item["path"]).name
+                    for item in guards
+                ]
+                reasons.append("guard/chính sách chưa hoàn trả hoặc không đọc được (" + ", ".join(labels) + ")")
             _fail(
                 f"Còn {'; '.join(reasons)}; chưa rollback plugin/hook",
                 "đóng công việc Antigravity trong TraoDoi 4.1.0 để hoàn trả guard rồi rollback lại",

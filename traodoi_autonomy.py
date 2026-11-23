@@ -248,10 +248,18 @@ def _active_work_uses_antigravity(home, project) -> bool:
 
 
 def active_antigravity_works(home) -> list[dict]:
-    """List currently open Antigravity-group works in ``home`` via line-1 meta streaming."""
+    """List open Antigravity-group works (and fail-closed unreadable thread files) in ``home``.
+
+    Reads only line 1 (``meta``) of non-Antigravity works so unrelated bodies are never
+    scanned or parsed. Any unreadable/corrupt ``threads/`` directory, line-1 header, or
+    Antigravity work metadata is returned as an ``unreadable=True`` blocker rather than
+    silently treated as absent.
+    """
     threads_dir = Path(home) / "threads"
-    if not threads_dir.is_dir():
+    if not threads_dir.exists():
         return []
+    if not threads_dir.is_dir():
+        return [{"thread": "threads", "project": "", "unreadable": True, "reason": "threads path is not a directory"}]
     found = []
     try:
         with os.scandir(threads_dir) as entries:
@@ -259,31 +267,36 @@ def active_antigravity_works(home) -> list[dict]:
                 entry.name for entry in entries
                 if entry.name.endswith(".jsonl") and entry.is_file()
             )
-    except OSError:
-        return []
+    except OSError as exc:
+        return [{"thread": "threads", "project": "", "unreadable": True, "reason": str(exc)}]
     for name in names:
         path = threads_dir / name
         try:
             with path.open("rb") as handle:
                 meta = None
+                saw_line = False
                 for raw_line in handle:
                     if not raw_line.strip():
                         continue
+                    saw_line = True
                     ev = json.loads(raw_line.decode("utf-8"))
-                    if isinstance(ev, dict) and ev.get("kind") == "meta":
+                    if not isinstance(ev, dict):
+                        raise ValueError("line 1 is not a JSON object")
+                    if ev.get("kind") == "meta":
                         meta = ev
                     break
+                if not saw_line:
+                    continue
                 if meta is None or not uses_antigravity(work_participants([meta])):
                     continue
                 status = "open"
                 proj = meta.get("project") if isinstance(meta.get("project"), str) else ""
                 for raw_line in handle:
+                    if not raw_line.strip():
+                        continue
                     if b"meta_update" not in raw_line and b"\\u" not in raw_line:
                         continue
-                    try:
-                        ev = json.loads(raw_line.decode("utf-8"))
-                    except (UnicodeDecodeError, ValueError):
-                        continue
+                    ev = json.loads(raw_line.decode("utf-8"))
                     if not isinstance(ev, dict) or ev.get("kind") != "meta_update":
                         continue
                     if isinstance(ev.get("project"), str):
@@ -294,8 +307,8 @@ def active_antigravity_works(home) -> list[dict]:
                         status = ev["status"]
                 if status != "closed":
                     found.append({"thread": path.stem, "project": proj})
-        except (OSError, UnicodeDecodeError, ValueError):
-            continue
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            found.append({"thread": path.stem, "project": "", "unreadable": True, "reason": str(exc)})
     return found
 
 
@@ -304,33 +317,55 @@ _VERSION_ASSIGN_RE = re.compile(r'^\s*VERSION\s*=\s*["\']([0-9]+(?:\.[0-9]+)*)["
 
 
 def active_policy_guards(home) -> list[dict]:
-    """List any remaining version-2 active-AGY guards or ``autonomy_v2`` files in ``home``."""
+    """List remaining version-2 guards, ``autonomy_v2`` files, or unreadable/incompatible policy files."""
     home = Path(home)
     found = []
     seen = set()
     autonomy_dir = home / "autonomy"
-    if autonomy_dir.is_dir():
-        for path in sorted(autonomy_dir.glob("*.json")):
+    if autonomy_dir.exists():
+        if not autonomy_dir.is_dir():
+            found.append({"kind": "autonomy_unreadable", "path": str(autonomy_dir), "project": "", "reason": "not a directory"})
+        else:
             try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, UnicodeError, ValueError):
-                continue
-            if _is_v2_guard(data):
-                entry = {"kind": "v2_guard", "path": str(path), "project": data["project"]}
-                found.append(entry)
-                seen.add(data["project"])
+                paths_list = sorted(autonomy_dir.glob("*.json"))
+            except OSError as exc:
+                found.append({"kind": "autonomy_unreadable", "path": str(autonomy_dir), "project": "", "reason": str(exc)})
+                paths_list = []
+            for path in paths_list:
+                try:
+                    data = json.loads(path.read_text(encoding="utf-8"))
+                except (OSError, UnicodeError, ValueError) as exc:
+                    found.append({"kind": "autonomy_unreadable", "path": str(path), "project": "", "reason": str(exc)})
+                    continue
+                if _is_v2_guard(data):
+                    entry = {"kind": "v2_guard", "path": str(path), "project": data["project"]}
+                    found.append(entry)
+                    seen.add(data["project"])
+                else:
+                    try:
+                        _validate(data)
+                    except AutonomyPolicyError as exc:
+                        found.append({"kind": "autonomy_unreadable", "path": str(path), "project": "", "reason": str(exc)})
     v2_dir = home / "autonomy_v2"
-    if v2_dir.is_dir():
-        for path in sorted(v2_dir.glob("*.json")):
-            proj = ""
+    if v2_dir.exists():
+        if not v2_dir.is_dir():
+            found.append({"kind": "autonomy_v2_unreadable", "path": str(v2_dir), "project": "", "reason": "not a directory"})
+        else:
             try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-                if isinstance(data, dict) and isinstance(data.get("project"), str):
-                    proj = data["project"]
-            except (OSError, UnicodeError, ValueError):
-                pass
-            if not proj or proj not in seen:
-                found.append({"kind": "autonomy_v2", "path": str(path), "project": proj})
+                v2_paths = sorted(v2_dir.glob("*.json"))
+            except OSError as exc:
+                found.append({"kind": "autonomy_v2_unreadable", "path": str(v2_dir), "project": "", "reason": str(exc)})
+                v2_paths = []
+            for path in v2_paths:
+                proj = ""
+                try:
+                    data = json.loads(path.read_text(encoding="utf-8"))
+                    if isinstance(data, dict) and isinstance(data.get("project"), str):
+                        proj = data["project"]
+                except (OSError, UnicodeError, ValueError):
+                    pass
+                if not proj or proj not in seen:
+                    found.append({"kind": "autonomy_v2", "path": str(path), "project": proj})
     return found
 
 
@@ -416,11 +451,17 @@ def has_downgrade_blockers(blockers: dict) -> bool:
 def format_downgrade_blockers(blockers: dict) -> str:
     parts = []
     if blockers.get("active_works"):
-        tids = ", ".join(item["thread"] for item in blockers["active_works"])
-        parts.append(f"công việc Antigravity đang mở ({tids})")
+        tids = ", ".join(
+            f"{item['thread']}[không đọc được]" if item.get("unreadable") else item["thread"]
+            for item in blockers["active_works"]
+        )
+        parts.append(f"công việc Antigravity đang mở/không xác minh được ({tids})")
     if blockers.get("policy_guards"):
-        paths = ", ".join(Path(item["path"]).name for item in blockers["policy_guards"])
-        parts.append(f"guard chính sách v2 chưa hoàn trả ({paths})")
+        paths = ", ".join(
+            f"{Path(item['path']).name}[{item['kind']}]" if item.get("kind") != "v2_guard" else Path(item["path"]).name
+            for item in blockers["policy_guards"]
+        )
+        parts.append(f"guard/chính sách chưa hoàn trả hoặc không đọc được ({paths})")
     if blockers.get("installed_plugins"):
         locs = ", ".join(item["path"] for item in blockers["installed_plugins"])
         parts.append(f"plugin Antigravity còn cài ({locs})")

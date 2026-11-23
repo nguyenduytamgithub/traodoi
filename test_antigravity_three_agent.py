@@ -2649,6 +2649,99 @@ class AntigravityPluginInstallRollbackTests(unittest.TestCase):
         self.assertEqual("saved", owner.execute(r_close, confirmation=r_close["confirmation"])["status"])
         mac_src.uninstall(mac_paths, python=Path(sys.executable))
 
+    def test_r5_gate_probe_fail_closed_missing_home_corrupt_header_and_leftover_guard(self):
+        """Claude review-6bd84ae gate_probe cases: never skip gate on missing home or treat unreadable files as empty."""
+        import traodoi_autonomy as auto_mod
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        home = root / "home-gate"
+        proj = root / "P"
+        proj.mkdir()
+        paths = _bind_traodoi_home(self, home)
+        bridge_mod.touch_app(paths, proj, "", pid=os.getpid())
+        for a in agents_mod.AI_AGENTS:
+            bridge_mod.bind_session(paths, a, proj, f"{a}-gp")
+        owner = owner_mod.OwnerActions(traodoi)
+        r_ca = owner.prepare(proj, None, "new", body="C+A gate", participants=("claude", "antigravity"))
+        tid = owner.execute(r_ca, confirmation=r_ca["confirmation"])["thread"]
+        bridge_mod.touch_app(paths, proj, tid, pid=os.getpid())
+        r_on = owner.prepare(proj, tid, "autonomy", on=True)
+        owner.execute(r_on, confirmation=r_on["confirmation"])
+
+        cmd = installer.command_spec(Path(sys.executable), home, ROOT / "traodoi.py")
+        man = installer.install_antigravity_plugin(cmd, scope="project", project=proj, backup_dir=root / "bk")
+        pdir = proj / ".agents" / "plugins" / "traodoi"
+        self.assertTrue(pdir.is_dir())
+
+        # Case 1: open AGY work refuses rollback.
+        with self.assertRaises(installer.InstallError):
+            installer.rollback_antigravity_plugin(man["backup_manifest"])
+        self.assertTrue(pdir.is_dir())
+
+        # Case 3: pre-6bd manifest without "home" refuses rollback instead of bypassing gate.
+        no_home_path = root / "bk" / "no-home-manifest.json"
+        m_no_home = json.loads(Path(man["backup_manifest"]).read_text(encoding="utf-8"))
+        m_no_home.pop("home", None)
+        no_home_path.write_text(json.dumps(m_no_home), encoding="utf-8")
+        with self.assertRaises(installer.InstallError):
+            installer.rollback_antigravity_plugin(no_home_path)
+        self.assertTrue(pdir.is_dir())
+        # Passing explicit home= still checks the real home and refuses while work is open.
+        with self.assertRaises(installer.InstallError):
+            installer.rollback_antigravity_plugin(no_home_path, home=home)
+
+        # Case 2: legacy partial close (status=closed appended, v2 guard remains) -> active works []
+        #         but active_policy_guards non-empty, so BOTH plugin rollback and downgrade gate refuse!
+        tpath = Path(traodoi._thread_path(tid))
+        orig_bytes = tpath.read_bytes()
+        with tpath.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps({
+                "kind": "meta_update", "at": "2026-11-24T01:30:00+07:00",
+                "status": "closed", "reason": "đóng bởi chủ dự án",
+            }) + "\n")
+        self.assertEqual([], auto_mod.active_antigravity_works(home))
+        self.assertTrue(auto_mod.active_policy_guards(home))
+        self.assertTrue(auto_mod.has_downgrade_blockers(auto_mod.antigravity_downgrade_blockers(home, projects=[proj])))
+        with self.assertRaises(installer.InstallError):
+            installer.rollback_antigravity_plugin(man["backup_manifest"])
+        self.assertTrue(pdir.is_dir())
+
+        # Case 4: undecodable first line in thread file MUST NOT return [] — fails closed as unreadable!
+        tpath.write_bytes(b"\xff\xfe" + orig_bytes)
+        works_corrupt = auto_mod.active_antigravity_works(home)
+        self.assertEqual(1, len(works_corrupt))
+        self.assertTrue(works_corrupt[0].get("unreadable"))
+        with self.assertRaises(installer.InstallError):
+            installer.rollback_antigravity_plugin(man["backup_manifest"])
+        self.assertTrue(pdir.is_dir())
+
+        # Restore valid closed thread + heal via new close -> guard removed; verify corrupt autonomy file fails closed too!
+        tpath.write_bytes(orig_bytes)
+        r_close = owner.prepare(proj, tid, "close")
+        self.assertEqual("saved", owner.execute(r_close, confirmation=r_close["confirmation"])["status"])
+        self.assertEqual([], auto_mod.active_antigravity_works(home))
+        self.assertEqual([], auto_mod.active_policy_guards(home))
+        bad_pol = home / "autonomy" / "corrupt.json"
+        bad_pol.parent.mkdir(parents=True, exist_ok=True)
+        bad_pol.write_bytes(b"{broken-policy")
+        guards_corrupt = auto_mod.active_policy_guards(home)
+        self.assertTrue(any(g["kind"] == "autonomy_unreadable" for g in guards_corrupt), guards_corrupt)
+        with self.assertRaises(installer.InstallError):
+            installer.rollback_antigravity_plugin(man["backup_manifest"])
+        bad_pol.unlink()
+
+        # Verify non-AGY thread with corrupt body after line 1 is NOT scanned past line 1 by active_antigravity_works.
+        cx_thread = home / "threads" / "cx-untouched-body.jsonl"
+        cx_thread.write_bytes(
+            (json.dumps({"kind": "meta", "id": "cx-untouched-body", "project": str(proj)}) + "\n").encode("utf-8")
+            + b"\xff\xfeNOT-READ-PAST-LINE-1\n"
+        )
+        self.assertEqual([], auto_mod.active_antigravity_works(home))
+        # Clean rollback now succeeds (including with explicit home= on the no-home manifest).
+        installer.rollback_antigravity_plugin(no_home_path, home=home)
+        self.assertFalse(pdir.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
