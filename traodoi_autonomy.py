@@ -699,13 +699,15 @@ def check_antigravity_runtime_ready(
     default_home = os.path.normcase(str((Path.home() / ".traodoi").resolve()))
     strict_hooks = explicit_settings or canonical_home == default_home
     if settings_path.is_file():
+        parsed_ok = False
+        settings_data = None
         try:
             settings_data = json.loads(settings_path.read_text(encoding="utf-8-sig"))
+            parsed_ok = True
         except (OSError, UnicodeError, ValueError) as exc:
             if strict_hooks:
                 blockers.append({"kind": "claude_settings_unreadable", "path": str(settings_path), "reason": str(exc)})
-            settings_data = None
-        if isinstance(settings_data, dict):
+        if parsed_ok and isinstance(settings_data, dict):
             hooks_map = settings_data.get("hooks")
             verified_events: set[str] = set()
             if isinstance(hooks_map, dict):
@@ -745,7 +747,7 @@ def check_antigravity_runtime_ready(
                             "event": req_event,
                             "path": str(settings_path),
                         })
-        elif strict_hooks and settings_data is not None:
+        elif parsed_ok and strict_hooks:
             blockers.append({"kind": "claude_settings_unreadable", "path": str(settings_path), "reason": "not an object"})
     elif strict_hooks:
         blockers.append({"kind": "claude_settings_missing", "path": str(settings_path)})

@@ -2243,13 +2243,16 @@ class AntigravityPluginInstallRollbackTests(unittest.TestCase):
         self.assertTrue(any(b["kind"] == "old_claude_hook" for b in b_hook), b_hook)
         settings.write_bytes(installer.merge_claude_command(settings.read_bytes(), new_cmd))
         self.assertEqual([], auto_mod.check_antigravity_runtime_ready(home, proj_p, claude_settings=settings))
-        # Missing a required hook event (e.g. Stop deleted) must block explicitly checked settings.
+        # Missing a required hook event (e.g. Stop deleted) and JSON null settings must block explicitly checked settings.
         partial_cfg = json.loads(settings.read_text(encoding="utf-8"))
         partial_cfg["hooks"].pop("Stop", None)
         settings.write_text(json.dumps(partial_cfg), encoding="utf-8")
         b_missing = auto_mod.check_antigravity_runtime_ready(home, proj_p, claude_settings=settings)
         self.assertTrue(any(b["kind"] == "missing_claude_hook" and b["event"] == "Stop" for b in b_missing), b_missing)
-        settings.write_bytes(installer.merge_claude_command(settings.read_bytes(), new_cmd))
+        settings.write_text("null\n", encoding="utf-8")
+        b_null = auto_mod.check_antigravity_runtime_ready(home, proj_p, claude_settings=settings)
+        self.assertEqual(["claude_settings_unreadable"], [b["kind"] for b in b_null])
+        settings.write_bytes(installer.merge_claude_command(None, new_cmd))
         self.assertEqual([], auto_mod.check_antigravity_runtime_ready(home, proj_p, claude_settings=settings))
 
         # 2. Live old Claude listener on P blocks without deleting listener file; malformed & unknown liveness block;
