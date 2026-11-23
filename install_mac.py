@@ -271,14 +271,11 @@ def install(paths, *, python=PYTHON, probes=None, printer=print, verify=verify_i
 def uninstall(paths, *, python=PYTHON, printer=print, allow_active_antigravity=False):
     """Remove hooks, the Codex block, launcher and runtime; keep ~/.traodoi data."""
     if not allow_active_antigravity:
-        from traodoi_autonomy import active_antigravity_works
-        active_agy = active_antigravity_works(paths["home"])
-        if active_agy:
-            tids = ", ".join(item["thread"] for item in active_agy)
-            core._fail(
-                f"Còn công việc nhóm Antigravity đang mở ({tids}); chưa gỡ tích hợp TraoDoi 4.1.0",
-                "đóng công việc Antigravity trong TraoDoi 4.1.0 trước rồi chạy lại --uninstall",
-            )
+        core._require_safe_downgrade_target(
+            paths["home"], None,
+            config_dir=core._antigravity_config_dir(paths),
+            action_label="gỡ tích hợp TraoDoi 4.1.0",
+        )
     raw = {key: core._current_bytes(paths[key]) for key in ("claude", "codex")}
     backup = core.backup_globals(paths, {**raw, "shortcut": None}, printer)
     script = paths["app"] / "traodoi.py"

@@ -2141,8 +2141,310 @@ class AntigravityPluginInstallRollbackTests(unittest.TestCase):
         r_close = owner.prepare(self.project, tid, "close")
         self.assertEqual("saved", owner.execute(r_close, confirmation=r_close["confirmation"])["status"])
         self.assertEqual([], auto_mod.active_antigravity_works(self.home))
+        self.assertEqual([], auto_mod.active_policy_guards(self.home))
         installer.rollback_antigravity_plugin(manifest["backup_manifest"])
         self.assertFalse(pdir.exists())
+
+    def test_r5_partial_old_close_recovery_and_guard_before_reopen(self):
+        """Item 3: recover cleanly from real old close (appended closed then rc=1) without editing history/cursor."""
+        import traodoi_autonomy as auto_mod
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        extracted = []
+        for label, sha in LEGACY_SHAS:
+            dest = root / f"legacy-{label}"
+            if LegacyReaderOptionACompatTests._extract_legacy(sha, dest):
+                extracted.append((label, dest))
+        if not extracted:
+            self.skipTest("Git archive of pinned legacy commits not available")
+        clean_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+
+        home = root / "home-partial-close"
+        proj = root / "proj-pc"
+        proj.mkdir()
+        paths = _bind_traodoi_home(self, home)
+        bridge_mod.touch_app(paths, proj, "", pid=os.getpid())
+        for a in agents_mod.AI_AGENTS:
+            bridge_mod.bind_session(paths, a, proj, f"{a}-pc")
+        owner = owner_mod.OwnerActions(traodoi)
+        r_ca = owner.prepare(proj, None, "new", body="CA partial close", participants=("claude", "antigravity"))
+        self.assertEqual("saved", owner.execute(r_ca, confirmation=r_ca["confirmation"])["status"])
+        tid = r_ca["thread"]
+        bridge_mod.touch_app(paths, proj, tid, pid=os.getpid())
+        req_on = owner.prepare(proj, tid, "autonomy", on=True)
+        self.assertEqual("saved", owner.execute(req_on, confirmation=req_on["confirmation"])["status"])
+
+        # Real old close appends status=closed then fails rc=1 at resume_policy leaving v2 guard on disk.
+        old_dir = extracted[0][1]
+        p_close = subprocess.run(
+            [sys.executable, "-X", "utf8", "-B", str(old_dir / "traodoi.py"),
+             "--home", str(home), "close", tid, "--by", "user"],
+            capture_output=True, text=True, encoding="utf-8", timeout=20, env=clean_env,
+        )
+        self.assertNotEqual(0, p_close.returncode)
+        self.assertEqual("closed", traodoi.fold(traodoi._read_events(tid))["status"])
+        hist_after_old_close = Path(traodoi._thread_path(tid)).read_bytes()
+        # 4.1.0 read_policy fails closed to enabled=False while guard remains; guard is detected by active_policy_guards.
+        self.assertFalse(auto_mod.read_policy(str(home), str(proj))["enabled"])
+        self.assertTrue(auto_mod.active_policy_guards(str(home)))
+
+        # 4.1.0 close heals the leftover guard back to valid v1 without modifying history!
+        traodoi.cmd_close(SimpleNamespace(thread=tid, by="user"))
+        self.assertEqual(hist_after_old_close, Path(traodoi._thread_path(tid)).read_bytes())
+        canon = bridge_mod.canonical_project(proj)
+        restored = json.loads(auto_mod._policy_path(str(home), canon).read_text(encoding="utf-8"))
+        self.assertEqual(1, restored["version"])
+        self.assertTrue(restored["enabled"])
+        self.assertEqual([], auto_mod.active_policy_guards(str(home)))
+
+        # Reopening AGY work restores the version-2 guard and blocks old owner ON again.
+        r_reopen = owner.prepare(proj, tid, "reopen")
+        self.assertEqual("saved", owner.execute(r_reopen, confirmation=r_reopen["confirmation"])["status"])
+        self.assertEqual(2, json.loads(auto_mod._policy_path(str(home), canon).read_text(encoding="utf-8"))["version"])
+        p_old_on = subprocess.run(
+            [sys.executable, "-X", "utf8", "-B", str(old_dir / "traodoi.py"),
+             "--home", str(home), "autonomy", "--project", str(proj), "--by", "user", "--on"],
+            capture_output=True, text=True, encoding="utf-8", timeout=20, env=clean_env,
+        )
+        self.assertNotEqual(0, p_old_on.returncode)
+
+    def test_r5_runtime_readiness_blocks_old_hooks_listeners_and_views_without_force_kill(self):
+        """Items 4 & 5: verify hook version, listener liveness/malformed, and old view owner gates (isolated contract)."""
+        import traodoi_autonomy as auto_mod
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        home = root / "home-ready"
+        proj_p = root / "proj-p"
+        proj_q = root / "proj-q"
+        proj_p.mkdir(); proj_q.mkdir()
+        paths = _bind_traodoi_home(self, home)
+
+        # Fake old (4.0.9) and new (4.1.0) runtime directories (checked by manifest content, NOT dir name).
+        rt_old = root / "dir-looks-like-4.1.0" / "TraoDoi" / "app"
+        rt_new = root / "dir-looks-like-4.0.9" / "TraoDoi" / "app"
+        rt_old.mkdir(parents=True); rt_new.mkdir(parents=True)
+        (rt_old / "TraoDoi.exe").write_bytes(b"old")
+        (rt_old / "TraoDoi-GUI.exe").write_bytes(b"old-gui")
+        (rt_old / "install-manifest.json").write_text(json.dumps({"version": "4.0.9"}), encoding="utf-8")
+        (rt_new / "TraoDoi.exe").write_bytes(b"new")
+        (rt_new / "TraoDoi-GUI.exe").write_bytes(b"new-gui")
+        (rt_new / "install-manifest.json").write_text(json.dumps({"version": "4.1.0"}), encoding="utf-8")
+        self.assertEqual((4, 0, 9), auto_mod.runtime_version_for_path(rt_old / "TraoDoi.exe"))
+        self.assertEqual((4, 1, 0), auto_mod.runtime_version_for_path(rt_new / "TraoDoi.exe"))
+
+        # 1. Claude hook pointing to 4.0.9 for THIS home blocks; 4.1.0 passes.
+        settings = root / "settings.json"
+        old_cmd = installer.command_spec(rt_old / "TraoDoi.exe", home)
+        new_cmd = installer.command_spec(rt_new / "TraoDoi.exe", home)
+        settings.write_bytes(installer.merge_claude_command(None, old_cmd))
+        b_hook = auto_mod.check_antigravity_runtime_ready(home, proj_p, claude_settings=settings)
+        self.assertTrue(any(b["kind"] == "old_claude_hook" for b in b_hook), b_hook)
+        settings.write_bytes(installer.merge_claude_command(settings.read_bytes(), new_cmd))
+        self.assertEqual([], auto_mod.check_antigravity_runtime_ready(home, proj_p, claude_settings=settings))
+
+        # 2. Live old Claude listener on P blocks without deleting listener file; malformed & unknown liveness block;
+        #    exited old listener and live 4.1.0 listener pass.
+        lpath = paths.claude_listener_file(proj_p, "s-claude")
+        lpath.parent.mkdir(parents=True, exist_ok=True)
+        canon_p = bridge_mod.canonical_project(proj_p)
+        old_rec = {"version": 1, "project": canon_p, "session": "s-claude", "channel": "t1",
+                   "pid": 42424, "birth": "birth-old", "token": "a" * 32, "phase": "waiting"}
+        lpath.write_text(json.dumps(old_rec), encoding="utf-8")
+        b_live = auto_mod.check_antigravity_runtime_ready(
+            home, proj_p, claude_settings=settings,
+            process_alive_fn=lambda pid: pid == 42424,
+            process_birth_fn=lambda pid: "birth-old" if pid == 42424 else "",
+        )
+        self.assertEqual(["old_listener_alive"], [b["kind"] for b in b_live])
+        self.assertTrue(lpath.is_file())  # Never deleted or force-killed.
+        b_unk = auto_mod.check_antigravity_runtime_ready(
+            home, proj_p, claude_settings=settings,
+            process_alive_fn=lambda pid: True,
+            process_birth_fn=lambda pid: None,
+        )
+        self.assertEqual(["listener_liveness_unknown"], [b["kind"] for b in b_unk])
+        # Exited old listener (birth="" -> confirmed gone) passes.
+        self.assertEqual([], auto_mod.check_antigravity_runtime_ready(
+            home, proj_p, claude_settings=settings,
+            process_alive_fn=lambda pid: False,
+            process_birth_fn=lambda pid: "",
+        ))
+        # Live 4.1.0 listener passes.
+        lpath.write_text(json.dumps({**old_rec, "runtime_version": "4.1.0"}), encoding="utf-8")
+        self.assertEqual([], auto_mod.check_antigravity_runtime_ready(
+            home, proj_p, claude_settings=settings,
+            process_alive_fn=lambda pid: pid == 42424,
+            process_birth_fn=lambda pid: "birth-old" if pid == 42424 else "",
+        ))
+        # Malformed expected listener record fails closed.
+        bridge_mod.touch_app(paths, proj_p, "t1", pid=os.getpid())
+        bridge_mod.bind_session(paths, "claude", proj_p, "s-claude")
+        lpath.write_text("{broken", encoding="utf-8")
+        b_mal = auto_mod.check_antigravity_runtime_ready(home, proj_p, claude_settings=settings)
+        self.assertEqual(["listener_record_malformed"], [b["kind"] for b in b_mal])
+        lpath.unlink()
+
+        # 3. Live old GUI window_owner on P blocks P (and OwnerActions.prepare rejects!), while live old GUI on Q does NOT block P.
+        bridge_mod.write_project_window_owner(
+            paths, proj_q, instance_id="inst-q", pid=55555, executable=str(rt_old / "TraoDoi-GUI.exe"),
+        )
+        self.assertEqual([], auto_mod.check_antigravity_runtime_ready(
+            home, proj_p, claude_settings=settings,
+            process_alive_fn=lambda pid: pid in (55555, 66666),
+        ))
+        bridge_mod.write_project_window_owner(
+            paths, proj_p, instance_id="inst-p", pid=66666, executable=str(rt_old / "TraoDoi-GUI.exe"),
+        )
+        b_view = auto_mod.check_antigravity_runtime_ready(
+            home, proj_p, claude_settings=settings,
+            process_alive_fn=lambda pid: pid in (55555, 66666),
+        )
+        self.assertEqual(["old_view_alive"], [b["kind"] for b in b_view])
+        with unittest.mock.patch.object(auto_mod, "process_alive", side_effect=lambda pid: pid == 66666):
+            with self.assertRaises(auto_mod.AutonomyPolicyError):
+                owner_mod.OwnerActions(traodoi).prepare(
+                    proj_p, None, "new", body="Should block", participants=("claude", "antigravity"),
+                )
+        # Once P's old view exits (alive=False), P is ready even while Q's old view remains open!
+        self.assertEqual([], auto_mod.check_antigravity_runtime_ready(
+            home, proj_p, claude_settings=settings,
+            process_alive_fn=lambda pid: pid == 55555,
+        ))
+
+    def test_r5_first_setup_preflight_rollback_and_hook_restore_gates(self):
+        """Items 6, 7 & 8: first Setup 4.0.9->4.1.0 preflight, rollback to old, and hook restore gates."""
+        import traodoi_autonomy as auto_mod
+        import traodoi_exe as exe_mod
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        user = root / "user"
+        local = root / "local"
+        home = root / "home"
+        proj = root / "proj-setup"
+        cfg_dir = user / ".gemini" / "config"
+        for d in (user / ".claude", user / ".codex", local, home, proj, cfg_dir):
+            d.mkdir(parents=True, exist_ok=True)
+        (cfg_dir / "config.json").write_text(json.dumps({"userSettings": {"theme": "dark"}}) + "\n", encoding="utf-8")
+
+        def make_exe_dir(dest: Path, ver: str):
+            dest.mkdir(parents=True, exist_ok=True)
+            for name in ("TraoDoi.exe", "TraoDoi-GUI.exe"):
+                (dest / name).write_bytes(f"{name}-{ver}".encode("utf-8"))
+            manifest = exe_mod.create_runtime_manifest(
+                dest, version=ver, build_id=f"build-{ver}", source_sha="a" * 40,
+            )
+            exe_mod.write_runtime_manifest(dest, manifest)
+
+        app_dir = local / "TraoDoi" / "app"
+        payload_410 = root / "payload-410"
+        payload_411 = root / "payload-411"
+        make_exe_dir(app_dir, "4.0.9")
+        make_exe_dir(payload_410, "4.1.0")
+        make_exe_dir(payload_411, "4.1.1")
+
+        paths_inst = {
+            "source": ROOT, "app": app_dir, "home": home,
+            "claude": user / ".claude" / "settings.json",
+            "codex": user / ".codex" / "AGENTS.md",
+            "shortcut": user / "Desktop" / "TraoDoi.lnk",
+            "local": local, "antigravity_config": cfg_dir,
+        }
+        paths_inst["shortcut"].parent.mkdir(parents=True, exist_ok=True)
+
+        # Create active AGY work + install project plugin -> first Setup 4.0.9->4.1.0 MUST refuse!
+        bpaths = _bind_traodoi_home(self, home)
+        bridge_mod.touch_app(bpaths, proj, "", pid=os.getpid())
+        for a in agents_mod.AI_AGENTS:
+            bridge_mod.bind_session(bpaths, a, proj, f"{a}-setup")
+        owner = owner_mod.OwnerActions(traodoi)
+        r_ca = owner.prepare(proj, None, "new", body="TEST AGY", participants=("claude", "antigravity"))
+        self.assertEqual("saved", owner.execute(r_ca, confirmation=r_ca["confirmation"])["status"])
+        tid = r_ca["thread"]
+        bridge_mod.touch_app(bpaths, proj, tid, pid=os.getpid())
+        plugin_manifest = installer.install_antigravity_plugin(
+            installer.command_spec(payload_410 / "TraoDoi.exe", home),
+            scope="project", project=proj, backup_dir=root / "plugin-bak",
+        )
+
+        # First Setup 4.0.9 -> 4.1.0 blocked while AGY work & plugin exist.
+        with self.assertRaises(installer.InstallError):
+            installer.preflight_exe(
+                payload_410, paths_inst,
+                codex_probe=lambda: "codex.exe", shell_probe=lambda: "powershell.exe",
+                destination_probe=lambda d: Path(d).resolve(),
+            )
+
+        # Hook restore to 4.0.9 also blocked while AGY work / guard / plugin remain.
+        settings = paths_inst["claude"]
+        foreign_settings = json.dumps({
+            "theme": "keep-foreign",
+            "hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "other-tool", "args": ["--ok"]}]}]},
+        }) + "\n"
+        cmd_410 = installer.command_spec(payload_410 / "TraoDoi.exe", home)
+        cmd_409 = installer.command_spec(app_dir / "TraoDoi.exe", home)
+        settings.write_bytes(installer.merge_claude_command(foreign_settings.encode("utf-8"), cmd_410))
+        with self.assertRaises(installer.InstallError):
+            installer.restore_claude_hooks(
+                settings, cmd_409, home=home, config_dir=cfg_dir, projects=[proj],
+            )
+
+        # Close AGY work (restores guard), STILL blocked until Antigravity plugin is rolled back!
+        r_close = owner.prepare(proj, tid, "close")
+        self.assertEqual("saved", owner.execute(r_close, confirmation=r_close["confirmation"])["status"])
+        with self.assertRaises(installer.InstallError):
+            installer.preflight_exe(
+                payload_410, paths_inst,
+                codex_probe=lambda: "codex.exe", shell_probe=lambda: "powershell.exe",
+                destination_probe=lambda d: Path(d).resolve(),
+            )
+        with self.assertRaises(installer.InstallError):
+            installer.restore_claude_hooks(
+                settings, cmd_409, home=home, config_dir=cfg_dir, projects=[proj],
+            )
+
+        # Roll back Antigravity plugin via matching backup manifest -> now both restore_claude_hooks AND preflight_exe PASS!
+        installer.rollback_antigravity_plugin(plugin_manifest["backup_manifest"])
+        before_restore = settings.read_bytes()
+        # Compare-before-write rejects mismatched expected_current.
+        with self.assertRaises(installer.InstallError):
+            installer.restore_claude_hooks(
+                settings, cmd_409, home=home, expected_current=b"{}", config_dir=cfg_dir, projects=[proj],
+            )
+        res_restore = installer.restore_claude_hooks(
+            settings, cmd_409, home=home, expected_current=before_restore, config_dir=cfg_dir, projects=[proj],
+        )
+        self.assertTrue(res_restore["restored"])
+        restored_json = json.loads(settings.read_text(encoding="utf-8"))
+        self.assertEqual("keep-foreign", restored_json["theme"])
+        ss_cmds = [h["command"] for g in restored_json["hooks"]["SessionStart"] for h in g["hooks"]]
+        self.assertIn("other-tool", ss_cmds)
+        self.assertIn(str(app_dir / "TraoDoi.exe"), ss_cmds)
+
+        checks_first = installer.preflight_exe(
+            payload_410, paths_inst,
+            codex_probe=lambda: "codex.exe", shell_probe=lambda: "powershell.exe",
+            destination_probe=lambda d: Path(d).resolve(),
+        )
+        self.assertEqual("4.1.0", checks_first["manifest"]["version"])
+
+        # Subsequent upgrade 4.1.0 -> 4.1.1 IS allowed even while an active AGY work & plugin exist!
+        shutil.rmtree(app_dir)
+        make_exe_dir(app_dir, "4.1.0")
+        r_ca2 = owner.prepare(proj, None, "new", body="AGY during 4.1.1 upgrade", participants=("claude", "antigravity"))
+        self.assertEqual("saved", owner.execute(r_ca2, confirmation=r_ca2["confirmation"])["status"])
+        installer.install_antigravity_plugin(
+            installer.command_spec(app_dir / "TraoDoi.exe", home),
+            scope="project", project=proj, backup_dir=root / "plugin-bak-2",
+        )
+        checks_next = installer.preflight_exe(
+            payload_411, paths_inst,
+            codex_probe=lambda: "codex.exe", shell_probe=lambda: "powershell.exe",
+            destination_probe=lambda d: Path(d).resolve(),
+        )
+        self.assertEqual("4.1.1", checks_next["manifest"]["version"])
 
 
 if __name__ == "__main__":

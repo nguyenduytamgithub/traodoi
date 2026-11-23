@@ -1537,6 +1537,12 @@ def cmd_new(args, *, replacing=()):
     else:
         selected_group = LEGACY_AI_AGENTS
     has_agy = uses_antigravity(selected_group)
+    if has_agy:
+        from traodoi_autonomy import AutonomyPolicyError, require_antigravity_runtime_ready
+        try:
+            require_antigravity_runtime_ready(BUS, project)
+        except AutonomyPolicyError as exc:
+            raise SystemExit(str(exc)) from exc
     participants_field = (
         {"participants": list(selected_group)}
         if raw_participants is not None or has_agy
@@ -1559,17 +1565,28 @@ def cmd_new(args, *, replacing=()):
     with _replace_active_work(project, thread_id, replacing, new=True,
                               check=getattr(args, '_owner_guard', None),
                               launch=getattr(args, '_launch', None)):
-        _append(path, meta)
-        _append(path, {
-            "kind": message_kind_for(selected_group), "from": args.sender, "at": created,
-            "round": 1, "agree": False, "text": body, "reply_protocol": 2,
-            "owner_intent": "discussion" if getattr(args, "discussion", False) else "chat",
-            **participants_field,
-            **attachment_fields,
-        })
+        from traodoi_autonomy import resume_policy, sync_policy_for_work
+        if has_agy:
+            # Install version-2 guard BEFORE meta hits disk so old writers cannot race.
+            sync_policy_for_work(BUS, project, uses_v2=True)
+        try:
+            _append(path, meta)
+            _append(path, {
+                "kind": message_kind_for(selected_group), "from": args.sender, "at": created,
+                "round": 1, "agree": False, "text": body, "reply_protocol": 2,
+                "owner_intent": "discussion" if getattr(args, "discussion", False) else "chat",
+                **participants_field,
+                **attachment_fields,
+            })
+        except BaseException:
+            if has_agy:
+                from traodoi_autonomy import _active_work_uses_antigravity
+                if not _active_work_uses_antigravity(BUS, project):
+                    sync_policy_for_work(BUS, project, uses_v2=False)
+            raise
         if args.sender == "user":
-            from traodoi_autonomy import resume_policy, sync_policy_for_work
-            sync_policy_for_work(BUS, project, uses_v2=has_agy)
+            if not has_agy:
+                sync_policy_for_work(BUS, project, uses_v2=False)
             resume_policy(BUS, project)
         _log_event(f"NEW  {thread_id}  <- {args.sender}: {args.title}")
         print(f"Đã tạo thread: {thread_id}")
@@ -2143,17 +2160,35 @@ def cmd_reopen(args, *, replacing=()):
     if events is None:
         raise SystemExit(f"Không tìm thấy thread: {args.thread}")
     state = fold(events)
+    reopen_agy = uses_antigravity(work_participants(events))
+    if reopen_agy:
+        from traodoi_autonomy import AutonomyPolicyError, require_antigravity_runtime_ready
+        try:
+            require_antigravity_runtime_ready(BUS, state["project"])
+        except AutonomyPolicyError as exc:
+            raise SystemExit(str(exc)) from exc
     with _replace_active_work(state["project"], args.thread, replacing,
                               check=getattr(args, '_owner_guard', None)) as current:
         if current["status"] != "closed":
             print("Việc đang mở.")
             return 0
-        _append(_thread_path(args.thread), {
-            "kind": "meta_update", "at": _now(), "status": "open",
-            "reason": "mở lại bởi chủ dự án",
-        })
         from traodoi_autonomy import resume_policy, sync_policy_for_work
-        sync_policy_for_work(BUS, state["project"], uses_v2=uses_antigravity(work_participants(events)))
+        if reopen_agy:
+            # Install version-2 guard BEFORE status=open hits disk so old writers cannot race.
+            sync_policy_for_work(BUS, state["project"], uses_v2=True)
+        try:
+            _append(_thread_path(args.thread), {
+                "kind": "meta_update", "at": _now(), "status": "open",
+                "reason": "mở lại bởi chủ dự án",
+            })
+        except BaseException:
+            if reopen_agy:
+                from traodoi_autonomy import _active_work_uses_antigravity
+                if not _active_work_uses_antigravity(BUS, state["project"]):
+                    sync_policy_for_work(BUS, state["project"], uses_v2=False)
+            raise
+        if not reopen_agy:
+            sync_policy_for_work(BUS, state["project"], uses_v2=False)
         resume_policy(BUS, state["project"])
         _log_event(f"REOPEN {args.thread} <- user")
         print(f"Đã mở lại việc {args.thread}.")
@@ -5935,6 +5970,21 @@ def cmd_agy_hook(args):
     return 0
 
 
+def cmd_agy_readiness(args):
+    from traodoi_autonomy import antigravity_downgrade_blockers, check_antigravity_runtime_ready
+    blockers = check_antigravity_runtime_ready(
+        BUS, args.project, claude_settings=getattr(args, "claude_settings", None),
+    )
+    downgrade = antigravity_downgrade_blockers(
+        BUS,
+        config_dir=getattr(args, "config_dir", None),
+        projects=[args.project],
+    )
+    payload = {"ready": not blockers, "blockers": blockers, "downgrade_blockers": downgrade}
+    print(json.dumps(payload, ensure_ascii=False))
+    return 0 if not blockers else 1
+
+
 def cmd_agy_plugin(args):
     import install as installer
     if args.rollback:
@@ -6179,6 +6229,12 @@ def build_parser():
     ap_agy.add_argument("--enable-sidecar", action="store_true")
     ap_agy.add_argument("--rollback", default=None, help="Path to antigravity-plugin-backup.json")
     ap_agy.set_defaults(func=cmd_agy_plugin)
+
+    ar_agy = sub.add_parser("agy-readiness", help="Inspect runtime/hook/listener/view readiness for Antigravity work")
+    ar_agy.add_argument("--project", required=True)
+    ar_agy.add_argument("--claude-settings", default=None)
+    ar_agy.add_argument("--config-dir", default=None)
+    ar_agy.set_defaults(func=cmd_agy_readiness)
 
     resume = sub.add_parser('resume-listen', help=argparse.SUPPRESS)
     for name in ('project', 'session', 'nonce'):

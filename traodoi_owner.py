@@ -178,8 +178,14 @@ class OwnerActions:
             if action == 'new' and launch_mode != 'current':
                 if any(agent not in selected_participants for agent in launch_mode_agents(launch_mode)):
                     raise ValueError('Phiên mở mới nằm ngoài nhóm tham gia đã chọn; hãy chọn rõ nhóm chứa phiên đó.')
+            if action == 'new' and uses_antigravity(selected_participants):
+                from traodoi_autonomy import require_antigravity_runtime_ready
+                require_antigravity_runtime_ready(self.core.BUS, project)
         elif participants is not None:
             raise ValueError('Thao tác này không nhận lựa chọn nhóm tham gia.')
+        if action == 'reopen' and uses_antigravity(work_participants(state.get('events') if state else None, fallback=LEGACY_AI_AGENTS)):
+            from traodoi_autonomy import require_antigravity_runtime_ready
+            require_antigravity_runtime_ready(self.core.BUS, project)
         kind = ('discussion' if action == 'discussion' or (action == 'new' and discussion)
                 else 'decision' if action == 'decision' else None)
         from traodoi_audit import normalize_level
@@ -364,6 +370,14 @@ class OwnerActions:
                 req_group = normalize_group(req['payload'].get('participants'))
                 if req_group is not None and req_group != frozen:
                     raise ValueError('Không thể đổi nhóm tham gia trong công việc đang có; hãy mở "Việc mới" để chọn nhóm khác.')
+            if req['action'] == 'reopen' and uses_antigravity(work_participants(state.get('events'), fallback=LEGACY_AI_AGENTS)):
+                from traodoi_autonomy import require_antigravity_runtime_ready
+                require_antigravity_runtime_ready(self.core.BUS, req['project'])
+        elif req['action'] == 'new':
+            req_group = normalize_group(req['payload'].get('participants')) or LEGACY_AI_AGENTS
+            if uses_antigravity(req_group):
+                from traodoi_autonomy import require_antigravity_runtime_ready
+                require_antigravity_runtime_ready(self.core.BUS, req['project'])
         if attachments:
             from traodoi_attachments import validate_attachments
             validate_attachments(self.core.BUS, req['payload'].get('attachments', []))

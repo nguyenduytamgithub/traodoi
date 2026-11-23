@@ -709,13 +709,80 @@ def install_antigravity_plugin(command, *, scope="project", project=None, config
     return manifest
 
 
+def _antigravity_config_dir(paths):
+    if isinstance(paths, dict) and paths.get("antigravity_config"):
+        return Path(paths["antigravity_config"])
+    if isinstance(paths, dict) and paths.get("claude"):
+        return Path(paths["claude"]).parent.parent / ".gemini" / "config"
+    return None
+
+
+def _require_safe_downgrade_target(home, target_version, *, config_dir=None, projects=None, action_label="rollback"):
+    """Block downgrading/rolling back to a <4.1.0 (or unknown) runtime while AGY works/guards/plugins remain."""
+    if target_version is not None and target_version >= (4, 1, 0):
+        return
+    from traodoi_autonomy import (
+        antigravity_downgrade_blockers,
+        format_downgrade_blockers,
+        has_downgrade_blockers,
+    )
+    blockers = antigravity_downgrade_blockers(home, config_dir=config_dir, projects=projects)
+    if has_downgrade_blockers(blockers):
+        detail = format_downgrade_blockers(blockers)
+        ver_label = ".".join(map(str, target_version)) if target_version else "không xác minh được"
+        _fail(
+            f"Không thể {action_label} về runtime cũ ({ver_label}) khi còn trạng thái Antigravity: {detail}",
+            "đóng mọi công việc Antigravity trong TraoDoi 4.1.0 (hoàn trả guard chính sách) và gỡ plugin Antigravity trước",
+        )
+
+
+def restore_claude_hooks(settings_path, restore_command, *, home, expected_current=None,
+                         config_dir=None, projects=None, owned=None):
+    """Restore ONLY owned TraoDoi Claude hook entries with compare-before-write and downgrade checks."""
+    from traodoi_autonomy import _extract_claude_hook_home_and_target, runtime_version_for_path
+    target = (
+        Path(restore_command.prefix_args[0])
+        if restore_command.prefix_args and Path(restore_command.prefix_args[0]).name.lower() == "traodoi.py"
+        else Path(restore_command.executable)
+    )
+    target_ver = runtime_version_for_path(target)
+    _require_safe_downgrade_target(
+        home, target_ver, config_dir=config_dir, projects=projects, action_label="khôi phục hook Claude",
+    )
+    settings_path = Path(settings_path)
+    current = _current_bytes(settings_path)
+    if expected_current is not None and current != expected_current:
+        _fail(
+            f"Cấu hình hook Claude vừa thay đổi ({settings_path}); giữ sửa đổi mới",
+            "kiểm tra lại settings.json trước khi khôi phục hook",
+        )
+    if owned is None:
+        canon_home = os.path.normcase(str(Path(home).resolve()))
+        def _owned_for_home(entry):
+            if owned_claude_hook(entry):
+                return True
+            hook_home, _ = _extract_claude_hook_home_and_target(entry)
+            if not hook_home:
+                return False
+            try:
+                return os.path.normcase(str(Path(hook_home).resolve())) == canon_home
+            except OSError:
+                return False
+        owned = _owned_for_home
+    restored = merge_claude_command(current, restore_command, owned=owned)
+    _write_if_unchanged(settings_path, current, restored)
+    return {"restored": True, "settings_path": str(settings_path),
+            "target_version": ".".join(map(str, target_ver)) if target_ver else "unknown"}
+
+
 def rollback_antigravity_plugin(backup, *, home=None, allow_active_antigravity=False):
     """Surgically roll back ONLY the TraoDoi Antigravity plugin and TraoDoi config keys.
 
     Re-reads the current ``config.json`` on disk so unrelated keys and any changes
     made after the backup timestamp are preserved intact. Refuses rollback while
-    open Antigravity works exist in ``home`` unless explicitly overridden, so an
-    older runtime/hook is not pointed at a version-2 guarded project.
+    open Antigravity works or remaining version-2 policy guards exist in ``home``
+    unless explicitly overridden, so an older runtime/hook is not pointed at a
+    version-2 guarded project.
     """
     if isinstance(backup, (str, os.PathLike)):
         path = Path(backup)
@@ -734,13 +801,18 @@ def rollback_antigravity_plugin(backup, *, home=None, allow_active_antigravity=F
 
     target_home = home if home is not None else manifest.get("home")
     if target_home and not allow_active_antigravity:
-        from traodoi_autonomy import active_antigravity_works
+        from traodoi_autonomy import active_antigravity_works, active_policy_guards
         active_agy = active_antigravity_works(target_home)
-        if active_agy:
-            tids = ", ".join(item["thread"] for item in active_agy)
+        guards = active_policy_guards(target_home)
+        if active_agy or guards:
+            reasons = []
+            if active_agy:
+                reasons.append("công việc Antigravity đang mở (" + ", ".join(item["thread"] for item in active_agy) + ")")
+            if guards:
+                reasons.append("guard chính sách v2 chưa hoàn trả (" + ", ".join(Path(item["path"]).name for item in guards) + ")")
             _fail(
-                f"Còn công việc nhóm Antigravity đang mở ({tids}); chưa rollback plugin/hook",
-                "đóng công việc Antigravity trong TraoDoi 4.1.0 trước rồi rollback lại",
+                f"Còn {'; '.join(reasons)}; chưa rollback plugin/hook",
+                "đóng công việc Antigravity trong TraoDoi 4.1.0 để hoàn trả guard rồi rollback lại",
             )
 
     if plugin_dir.exists():
@@ -1119,6 +1191,17 @@ def preflight_exe(payload, paths, *, executable_name="TraoDoi.exe",
                   f"bộ cài này là {manifest['version']}", "dùng bộ cài bằng hoặc mới hơn bản đang có")
     except ValueError as exc:
         _fail(str(exc), "dùng bộ cài có số phiên bản hợp lệ")
+    if app.is_dir():
+        existing_ver = version_tuple(current["version"]) if current else None
+        if existing_ver is None:
+            from traodoi_autonomy import runtime_version_for_path
+            existing_ver = runtime_version_for_path(app)
+        if existing_ver is None or existing_ver < (4, 1, 0):
+            _require_safe_downgrade_target(
+                paths["home"], existing_ver,
+                config_dir=_antigravity_config_dir(paths),
+                action_label="nâng cấp có khả năng rollback",
+            )
     for required_executable in (executable_name, gui_executable_name):
         if (required_executable not in manifest["files"]
                 or not (payload / required_executable).is_file()):
@@ -1240,6 +1323,13 @@ def _rollback_exe_install(paths, *, original_runtime, incoming_runtime,
             raise InstallError("Đường dẫn staging đang được dùng; giữ các bản runtime")
         if original_runtime is not None and _runtime_tree_snapshot(previous) != original_runtime:
             raise InstallError("Runtime phục hồi đã thay đổi ngoài giao dịch")
+        if original_runtime is not None and previous.is_dir():
+            from traodoi_autonomy import runtime_version_for_path
+            _require_safe_downgrade_target(
+                paths["home"], runtime_version_for_path(previous),
+                config_dir=_antigravity_config_dir(paths),
+                action_label="rollback runtime EXE",
+            )
         os.replace(app, staging)
         if original_runtime is not None:
             os.replace(previous, app)

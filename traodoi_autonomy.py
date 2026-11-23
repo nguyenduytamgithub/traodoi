@@ -10,15 +10,21 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 
 from traodoi_agents import uses_antigravity, work_participants
 from traodoi_bridge import (
     InvalidStateError,
     RuntimePaths,
+    _process_birth,
     _project_state_transaction,
     canonical_project,
+    process_alive,
+    read_mapping,
+    read_project_window_owner,
     write_mapping_atomic,
 )
+from traodoi_version import version_tuple
 
 
 class AutonomyPolicyError(ValueError):
@@ -291,6 +297,401 @@ def active_antigravity_works(home) -> list[dict]:
         except (OSError, UnicodeDecodeError, ValueError):
             continue
     return found
+
+
+_MIN_ANTIGRAVITY_VERSION = (4, 1, 0)
+_VERSION_ASSIGN_RE = re.compile(r'^\s*VERSION\s*=\s*["\']([0-9]+(?:\.[0-9]+)*)["\']', re.M)
+
+
+def active_policy_guards(home) -> list[dict]:
+    """List any remaining version-2 active-AGY guards or ``autonomy_v2`` files in ``home``."""
+    home = Path(home)
+    found = []
+    seen = set()
+    autonomy_dir = home / "autonomy"
+    if autonomy_dir.is_dir():
+        for path in sorted(autonomy_dir.glob("*.json")):
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeError, ValueError):
+                continue
+            if _is_v2_guard(data):
+                entry = {"kind": "v2_guard", "path": str(path), "project": data["project"]}
+                found.append(entry)
+                seen.add(data["project"])
+    v2_dir = home / "autonomy_v2"
+    if v2_dir.is_dir():
+        for path in sorted(v2_dir.glob("*.json")):
+            proj = ""
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(data, dict) and isinstance(data.get("project"), str):
+                    proj = data["project"]
+            except (OSError, UnicodeError, ValueError):
+                pass
+            if not proj or proj not in seen:
+                found.append({"kind": "autonomy_v2", "path": str(path), "project": proj})
+    return found
+
+
+def _known_projects_in_home(home) -> list[str]:
+    home = Path(home)
+    projects = []
+    seen = set()
+    apps_dir = home / "apps"
+    if apps_dir.is_dir():
+        for path in sorted(apps_dir.glob("*.json")):
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                proj = data.get("project") if isinstance(data, dict) else None
+                if isinstance(proj, str) and proj and proj not in seen:
+                    seen.add(proj)
+                    projects.append(proj)
+            except (OSError, UnicodeError, ValueError):
+                continue
+    bindings = home / "bindings.json"
+    if bindings.is_file():
+        try:
+            data = json.loads(bindings.read_text(encoding="utf-8"))
+            for proj in (data.get("projects") or {}):
+                if isinstance(proj, str) and proj and proj not in seen:
+                    seen.add(proj)
+                    projects.append(proj)
+        except (OSError, UnicodeError, ValueError):
+            pass
+    return projects
+
+
+def installed_antigravity_plugins(home, *, config_dir=None, projects=None) -> list[dict]:
+    """Detect installed TraoDoi Antigravity plugins (global config_dir and project scopes)."""
+    found = []
+    if config_dir is not None:
+        cfg_root = Path(config_dir)
+        global_plugin = cfg_root / "plugins" / "traodoi"
+        if global_plugin.exists():
+            found.append({"scope": "global", "kind": "plugin_dir", "path": str(global_plugin)})
+        cfg_file = cfg_root / "config.json"
+        if cfg_file.is_file():
+            try:
+                cfg = json.loads(cfg_file.read_text(encoding="utf-8-sig"))
+                if isinstance(cfg, dict):
+                    if isinstance(cfg.get("plugins"), dict) and "traodoi" in cfg["plugins"]:
+                        found.append({"scope": "global", "kind": "config_plugin_key", "path": str(cfg_file)})
+                    if isinstance(cfg.get("sidecars"), dict) and "traodoi/traodoi-bridge" in cfg["sidecars"]:
+                        found.append({"scope": "global", "kind": "config_sidecar_key", "path": str(cfg_file)})
+            except (OSError, UnicodeError, ValueError):
+                found.append({"scope": "global", "kind": "config_unreadable", "path": str(cfg_file)})
+    all_projects = list(projects or ()) + _known_projects_in_home(home)
+    seen_dirs = set()
+    for proj in all_projects:
+        try:
+            pdir = Path(proj) / ".agents" / "plugins" / "traodoi"
+            norm = os.path.normcase(str(pdir))
+            if norm in seen_dirs:
+                continue
+            seen_dirs.add(norm)
+            if pdir.exists():
+                found.append({"scope": "project", "kind": "plugin_dir", "project": str(proj), "path": str(pdir)})
+        except OSError:
+            continue
+    return found
+
+
+def antigravity_downgrade_blockers(home, *, config_dir=None, projects=None) -> dict:
+    """Return active AGY works, remaining v2 policy guards, and installed AGY plugins."""
+    return {
+        "active_works": active_antigravity_works(home),
+        "policy_guards": active_policy_guards(home),
+        "installed_plugins": installed_antigravity_plugins(home, config_dir=config_dir, projects=projects),
+    }
+
+
+def has_downgrade_blockers(blockers: dict) -> bool:
+    return bool(blockers.get("active_works") or blockers.get("policy_guards") or blockers.get("installed_plugins"))
+
+
+def format_downgrade_blockers(blockers: dict) -> str:
+    parts = []
+    if blockers.get("active_works"):
+        tids = ", ".join(item["thread"] for item in blockers["active_works"])
+        parts.append(f"công việc Antigravity đang mở ({tids})")
+    if blockers.get("policy_guards"):
+        paths = ", ".join(Path(item["path"]).name for item in blockers["policy_guards"])
+        parts.append(f"guard chính sách v2 chưa hoàn trả ({paths})")
+    if blockers.get("installed_plugins"):
+        locs = ", ".join(item["path"] for item in blockers["installed_plugins"])
+        parts.append(f"plugin Antigravity còn cài ({locs})")
+    return "; ".join(parts)
+
+
+def runtime_version_for_path(target) -> tuple[int, ...] | None:
+    """Inspect the actual runtime version from manifest/build-info/source file, never dir names."""
+    if not target:
+        return None
+    try:
+        path = Path(target)
+    except (TypeError, ValueError):
+        return None
+
+    def _parse_json_version(json_path: Path) -> tuple[int, ...] | None:
+        if not json_path.is_file():
+            return None
+        try:
+            data = json.loads(json_path.read_text(encoding="utf-8"))
+            ver = data.get("version") if isinstance(data, dict) else None
+            return version_tuple(ver) if isinstance(ver, str) else None
+        except (OSError, UnicodeError, ValueError):
+            return None
+
+    def _parse_py_version(py_path: Path) -> tuple[int, ...] | None:
+        if not py_path.is_file():
+            return None
+        try:
+            text = py_path.read_text(encoding="utf-8")
+            m = _VERSION_ASSIGN_RE.search(text)
+            return version_tuple(m.group(1)) if m else None
+        except (OSError, UnicodeError, ValueError):
+            return None
+
+    try:
+        if path.is_dir():
+            for candidate in (
+                path / "install-manifest.json",
+                path / "Contents" / "Resources" / "build-info.json",
+            ):
+                ver = _parse_json_version(candidate)
+                if ver is not None:
+                    return ver
+            return _parse_py_version(path / "traodoi_version.py")
+        if path.is_file():
+            if path.name.lower() == "traodoi.py":
+                return _parse_py_version(path.parent / "traodoi_version.py")
+            # Compiled executable (Windows EXE or macOS bundle binary)
+            ver = _parse_json_version(path.parent / "install-manifest.json")
+            if ver is not None:
+                return ver
+            if path.parent.name == "MacOS" and path.parent.parent.name == "Contents":
+                ver = _parse_json_version(path.parent.parent / "Resources" / "build-info.json")
+                if ver is not None:
+                    return ver
+            return None
+    except OSError:
+        return None
+    return None
+
+
+def _extract_claude_hook_home_and_target(hook: dict) -> tuple[str | None, str | None]:
+    """Extract (--home, target_path) from a TraoDoi Claude hook entry if owned."""
+    if not isinstance(hook, dict) or hook.get("type") != "command":
+        return None, None
+    cmd = hook.get("command")
+    args = hook.get("args")
+    if not isinstance(cmd, str) or not cmd or not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+        return None, None
+    if "hook" not in args:
+        return None, None
+    try:
+        home_idx = args.index("--home")
+        hook_home = args[home_idx + 1]
+    except (ValueError, IndexError):
+        return None, None
+    if home_idx == 1 and Path(args[0]).name.lower() == "traodoi.py":
+        return hook_home, args[0]
+    if home_idx == 0 and Path(cmd).name.lower() in ("traodoi.exe", "traodoi"):
+        return hook_home, cmd
+    return None, None
+
+
+def check_antigravity_runtime_ready(
+    home,
+    project,
+    *,
+    claude_settings=None,
+    current_pid=None,
+    process_alive_fn=None,
+    process_birth_fn=None,
+) -> list[dict]:
+    """Verify existing hooks, Claude listeners, and GUI view owners for ``project`` before opening AGY work.
+
+    Uses only persisted hook/listener/window_owner records and OS liveness probes;
+    never force-kills processes or deletes locks. Returns a list of structured
+    blockers (empty means ready).
+    """
+    canonical_proj = _canonical(project)
+    home_path = Path(home)
+    try:
+        canonical_home = os.path.normcase(str(home_path.resolve()))
+    except OSError:
+        canonical_home = os.path.normcase(os.path.abspath(str(home_path)))
+    paths = RuntimePaths(home_path)
+    alive_fn = process_alive if process_alive_fn is None else process_alive_fn
+    birth_fn = _process_birth if process_birth_fn is None else process_birth_fn
+    my_pid = os.getpid() if current_pid is None else current_pid
+    blockers: list[dict] = []
+
+    # 1. Check Claude hooks targeting THIS home (explicit path always checked; default host
+    #    ~/.claude/settings.json only enforces entries whose --home matches this home).
+    explicit_settings = claude_settings is not None
+    settings_path = Path(claude_settings) if explicit_settings else (Path.home() / ".claude" / "settings.json")
+    default_home = os.path.normcase(str((Path.home() / ".traodoi").resolve()))
+    if settings_path.is_file():
+        try:
+            settings_data = json.loads(settings_path.read_text(encoding="utf-8-sig"))
+        except (OSError, UnicodeError, ValueError) as exc:
+            if explicit_settings or canonical_home == default_home:
+                blockers.append({"kind": "claude_settings_unreadable", "path": str(settings_path), "reason": str(exc)})
+            settings_data = None
+        if isinstance(settings_data, dict):
+            hooks_map = settings_data.get("hooks")
+            if isinstance(hooks_map, dict):
+                for event_name, groups in hooks_map.items():
+                    if not isinstance(groups, list):
+                        continue
+                    for group in groups:
+                        entries = group.get("hooks") if isinstance(group, dict) else None
+                        if not isinstance(entries, list):
+                            continue
+                        for entry in entries:
+                            hook_home, target = _extract_claude_hook_home_and_target(entry)
+                            if not hook_home or not target:
+                                continue
+                            try:
+                                norm_hook_home = os.path.normcase(str(Path(hook_home).resolve()))
+                            except OSError:
+                                norm_hook_home = os.path.normcase(os.path.abspath(hook_home))
+                            if norm_hook_home != canonical_home:
+                                continue
+                            ver = runtime_version_for_path(target)
+                            if ver is None or ver < _MIN_ANTIGRAVITY_VERSION:
+                                blockers.append({
+                                    "kind": "old_claude_hook",
+                                    "event": str(event_name),
+                                    "target": target,
+                                    "version": ".".join(map(str, ver)) if ver else "unknown",
+                                })
+    elif explicit_settings:
+        blockers.append({"kind": "claude_settings_missing", "path": str(settings_path)})
+
+    # 2. Check persisted Claude listener records for this project (never force-kill or delete locks).
+    app_claude_session = None
+    try:
+        app_data = read_mapping(paths.app_file(canonical_proj))
+        if isinstance(app_data, dict) and isinstance(app_data.get("claude_session"), str):
+            app_claude_session = app_data["claude_session"]
+    except (InvalidStateError, OSError, ValueError):
+        app_claude_session = None
+    expected_listener = (
+        paths.claude_listener_file(canonical_proj, app_claude_session)
+        if app_claude_session else None
+    )
+    listeners_dir = home_path / "claude_listeners"
+    if listeners_dir.is_dir():
+        for lpath in sorted(listeners_dir.glob("*.json")):
+            is_expected = expected_listener is not None and os.path.normcase(str(lpath)) == os.path.normcase(str(expected_listener))
+            try:
+                rec = json.loads(lpath.read_text(encoding="utf-8"))
+            except (OSError, UnicodeError, ValueError):
+                if is_expected:
+                    blockers.append({"kind": "listener_record_malformed", "path": str(lpath)})
+                continue
+            if not isinstance(rec, dict):
+                if is_expected:
+                    blockers.append({"kind": "listener_record_malformed", "path": str(lpath)})
+                continue
+            rec_proj = rec.get("project")
+            if rec_proj != canonical_proj:
+                if is_expected:
+                    blockers.append({"kind": "listener_record_malformed", "path": str(lpath)})
+                continue
+            pid = rec.get("pid")
+            birth = rec.get("birth")
+            phase = rec.get("phase")
+            if (type(rec.get("version")) is not int or rec["version"] != 1
+                    or type(pid) is not int or pid <= 0
+                    or not isinstance(birth, str) or not birth
+                    or phase not in ("waiting", "exit")):
+                blockers.append({"kind": "listener_record_malformed", "path": str(lpath)})
+                continue
+            rv_raw = rec.get("runtime_version")
+            try:
+                rv = version_tuple(rv_raw) if isinstance(rv_raw, str) and rv_raw else None
+            except ValueError:
+                rv = None
+            current_birth = birth_fn(pid)
+            if current_birth is None:
+                is_alive = alive_fn(pid)
+                if is_alive is False:
+                    continue  # Process confirmed exited.
+                if phase == "waiting" or rv is None or rv < _MIN_ANTIGRAVITY_VERSION:
+                    blockers.append({
+                        "kind": "listener_liveness_unknown",
+                        "pid": pid,
+                        "phase": phase,
+                        "runtime_version": rv_raw or "unknown",
+                    })
+                continue
+            if current_birth != birth:
+                continue  # PID was recycled; original listener exited.
+            # Exact original listener process is STILL LIVE!
+            if rv is None or rv < _MIN_ANTIGRAVITY_VERSION:
+                blockers.append({
+                    "kind": "old_listener_alive",
+                    "pid": pid,
+                    "phase": phase,
+                    "runtime_version": rv_raw or "unknown",
+                })
+
+    # 3. Check persisted GUI window_owner for THIS project (leaves separate project Q untouched).
+    try:
+        win_owner = read_project_window_owner(paths, canonical_proj)
+    except (InvalidStateError, OSError, ValueError) as exc:
+        blockers.append({"kind": "window_owner_malformed", "reason": str(exc)})
+        win_owner = None
+    if win_owner is not None and win_owner["pid"] != my_pid:
+        win_pid = win_owner["pid"]
+        is_alive = alive_fn(win_pid)
+        if is_alive is None:
+            blockers.append({"kind": "view_liveness_unknown", "pid": win_pid, "executable": win_owner["executable"]})
+        elif is_alive:
+            ver = runtime_version_for_path(win_owner["executable"])
+            if ver is None or ver < _MIN_ANTIGRAVITY_VERSION:
+                blockers.append({
+                    "kind": "old_view_alive",
+                    "pid": win_pid,
+                    "executable": win_owner["executable"],
+                    "version": ".".join(map(str, ver)) if ver else "unknown",
+                })
+
+    return blockers
+
+
+def require_antigravity_runtime_ready(
+    home,
+    project,
+    *,
+    claude_settings=None,
+    current_pid=None,
+    process_alive_fn=None,
+    process_birth_fn=None,
+) -> None:
+    """Raise ``AutonomyPolicyError`` if old hooks, old listeners, or old GUI views remain active for ``project``."""
+    blockers = check_antigravity_runtime_ready(
+        home, project,
+        claude_settings=claude_settings,
+        current_pid=current_pid,
+        process_alive_fn=process_alive_fn,
+        process_birth_fn=process_birth_fn,
+    )
+    if not blockers:
+        return
+    summary = "; ".join(
+        f"{b['kind']}({', '.join(f'{k}={v}' for k, v in b.items() if k != 'kind')})"
+        for b in blockers
+    )
+    raise AutonomyPolicyError(
+        "Chưa thể mở/mở lại công việc nhóm Antigravity vì runtime cũ còn gắn với dự án này: "
+        f"{summary}. Hãy chuyển hook sang TraoDoi >= 4.1.0 và để listener/cửa sổ cũ của dự án thoát bình thường trước."
+    )
 
 
 def _unlink_quiet(path: Path) -> None:

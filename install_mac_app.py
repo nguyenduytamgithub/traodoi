@@ -238,6 +238,18 @@ def preflight(paths, *, verify_bundle=inspect_bundle, dependencies=dependencies)
                 raise InstallError('Không tự hạ phiên bản ứng dụng đang dùng')
         else:
             old_source = _legacy_current(paths)
+    if current is not None or old_source is not None:
+        from traodoi_autonomy import runtime_version_for_path
+        existing_ver = (
+            version_tuple(current['version']) if current is not None
+            else runtime_version_for_path(paths['legacy_app'])
+        )
+        if existing_ver is None or existing_ver < (4, 1, 0):
+            core._require_safe_downgrade_target(
+                paths['home'], existing_ver,
+                config_dir=core._antigravity_config_dir(paths),
+                action_label='nâng cấp bundle có khả năng rollback',
+            )
     raw = {key: core._current_bytes(paths[key]) for key in ('claude', 'codex', 'metadata')}
     command = core.command_spec(paths['target']/EXECUTABLE, paths['home'])
     payloads = dict(claude=core.merge_claude_command(raw['claude'], command, owned=owned_hook),
@@ -263,6 +275,13 @@ def _rollback(paths, checks, transaction, written):
         raise InstallError('Bundle hiện tại vừa đổi ngoài lần cài này')
     if transaction['old_moved'] and _tree(previous) != checks['original']:
         raise InstallError('Bundle trước vừa đổi; không khôi phục đè')
+    if transaction['old_moved'] and previous.exists():
+        from traodoi_autonomy import runtime_version_for_path
+        core._require_safe_downgrade_target(
+            paths['home'], runtime_version_for_path(previous),
+            config_dir=core._antigravity_config_dir(paths),
+            action_label='rollback bundle macOS',
+        )
     if transaction['promoted']:
         if failed.exists() or failed.is_symlink():
             raise InstallError('Đường giữ bundle lỗi đã được dùng')

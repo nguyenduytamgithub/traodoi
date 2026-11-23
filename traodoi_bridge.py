@@ -1016,9 +1016,10 @@ def _process_birth(pid):
 
 
 def _listener_record(project, session, channel):
+    from traodoi_version import VERSION
     return dict(version=1, project=canonical_project(project), session=session, channel=channel,
                 pid=os.getpid(), birth=_process_birth(os.getpid()), token=uuid.uuid4().hex,
-                phase="waiting")
+                phase="waiting", runtime_version=VERSION)
 
 
 def _save_listener_observation(path, record, *, exiting=False):
