@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 
 from traodoi_agents import uses_antigravity, work_participants
 from traodoi_bridge import (
@@ -982,9 +983,36 @@ def check_antigravity_permissions_ready(
     }]
 
 
-def check_duplicate_claude_hooks(home, *, claude_settings=None) -> list[dict]:
+def _default_owned_claude_hook_predicate(platform_name: str | None = None):
+    """Select the platform-appropriate owned Claude hook predicate, or None on import error."""
+    plat = sys.platform if platform_name is None else platform_name
+    try:
+        if plat == "darwin":
+            from install_mac_app import owned_hook
+            return owned_hook
+        from install import owned_claude_hook
+        return owned_claude_hook
+    except Exception:
+        return None
+
+
+def check_duplicate_claude_hooks(
+    home,
+    *,
+    claude_settings=None,
+    owned=None,
+    platform_name: str | None = None,
+) -> list[dict]:
     """Read-only warning check for non-owned TraoDoi Claude hooks targeting the same ``home``."""
-    from install import find_foreign_same_home_claude_hooks
+    try:
+        from install import find_foreign_same_home_claude_hooks
+    except Exception:
+        return []
+    predicate = owned
+    if predicate is None:
+        predicate = _default_owned_claude_hook_predicate(platform_name=platform_name)
+        if predicate is None:
+            return []
 
     explicit_settings = claude_settings is not None
     settings_path = Path(claude_settings) if explicit_settings else (Path.home() / ".claude" / "settings.json")
@@ -994,7 +1022,9 @@ def check_duplicate_claude_hooks(home, *, claude_settings=None) -> list[dict]:
         raw = settings_path.read_bytes()
     except OSError:
         return []
-    return find_foreign_same_home_claude_hooks(raw, home, settings_path=settings_path)
+    return find_foreign_same_home_claude_hooks(
+        raw, home, settings_path=settings_path, owned=predicate,
+    )
 
 
 def check_antigravity_runtime_ready(

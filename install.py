@@ -3,7 +3,8 @@ from dataclasses import dataclass
 import json
 import hashlib
 import os
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
+import posixpath
 import re
 import shutil
 import subprocess
@@ -218,6 +219,16 @@ def owned_claude_hook(hook):
     )
 
 
+_POSIX_PYTHON_BIN_RE = re.compile(r"python(?:\d+(?:\.\d+)*)?w?")
+
+
+def _norm_hook_home(value):
+    raw = os.fspath(value)
+    if os.name == "nt" and isinstance(raw, str) and raw.startswith("/") and not raw.startswith("//"):
+        return posixpath.normpath(raw)
+    return _norm_path(value)
+
+
 def _foreign_same_home_claude_hook_target(hook, target_home_norm, *, is_owned):
     if not isinstance(hook, dict) or hook.get("type") != "command":
         return None
@@ -232,7 +243,7 @@ def _foreign_same_home_claude_hook_target(hook, target_home_norm, *, is_owned):
     exe_name = PureWindowsPath(executable).name.casefold()
     hook_home = None
     target = None
-    if exe_name == "traodoi.exe":
+    if exe_name in ("traodoi.exe", "traodoi"):
         if (len(args) in (3, 4)
                 and args[0] == "--home"
                 and args[1].strip()
@@ -240,7 +251,9 @@ def _foreign_same_home_claude_hook_target(hook, target_home_norm, *, is_owned):
                 and args[3:] in ([], ["--listen"])):
             hook_home = args[1]
             target = executable
-    elif exe_name.startswith("python") and (exe_name.endswith(".exe") or os.name != "nt"):
+    elif exe_name.startswith("python") and (
+        exe_name.endswith(".exe") or bool(_POSIX_PYTHON_BIN_RE.fullmatch(exe_name))
+    ):
         tail = args[2:] if len(args) >= 2 and args[0] == "-X" and args[1].casefold() == "utf8" else args
         if (len(tail) in (4, 5)
                 and PureWindowsPath(tail[0]).name.casefold() == "traodoi.py"
@@ -252,9 +265,13 @@ def _foreign_same_home_claude_hook_target(hook, target_home_norm, *, is_owned):
             target = tail[0]
     if not hook_home or not target:
         return None
-    if not (PureWindowsPath(hook_home).is_absolute() or Path(hook_home).is_absolute()):
+    if not (
+        PureWindowsPath(hook_home).is_absolute()
+        or PurePosixPath(hook_home).is_absolute()
+        or Path(hook_home).is_absolute()
+    ):
         return None
-    if _norm_path(hook_home) != target_home_norm:
+    if _norm_hook_home(hook_home) != target_home_norm:
         return None
     return hook_home, target
 
@@ -278,7 +295,7 @@ def find_foreign_same_home_claude_hooks(raw, home, *, settings_path=None, owned=
     if not isinstance(hooks_map, dict):
         return []
     is_owned = owned or owned_claude_hook
-    target_home_norm = _norm_path(home)
+    target_home_norm = _norm_hook_home(home)
     findings = []
     for event_name in sorted(hooks_map):
         groups = hooks_map[event_name]

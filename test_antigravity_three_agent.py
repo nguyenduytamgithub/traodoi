@@ -5494,6 +5494,95 @@ class AntigravityNarrowAllowlistTests(unittest.TestCase):
         self.assertIn("agy-plugin --remove-sidecar", readme)
         self.assertIn("~/.gemini/config/projects/", readme)
 
+    def test_n5d_duplicate_claude_hooks_macos_owned_predicate_and_import_fallback(self):
+        """N5-d: macOS legacy/bundle hooks are owned (not warned), foreign same-home source hooks are warned, import failure returns []."""
+        from unittest.mock import patch
+        import install_mac_app
+        import traodoi_autonomy as auto_mod
+
+        mac_home = "/Users/alice/.traodoi"
+        other_mac_home = "/Users/alice/.traodoi-other"
+        settings_path = self.root / "mac-claude-settings.json"
+
+        mac_legacy_hook = {
+            "type": "command",
+            "command": "/Library/Frameworks/Python.framework/Versions/3.14/bin/python3",
+            "args": ["/Users/alice/Library/Application Support/TraoDoi/app/traodoi.py", "--home", mac_home, "hook"],
+        }
+        mac_bundle_hook = {
+            "type": "command",
+            "command": f"/Applications/{install_mac_app.BUNDLE_NAME}/Contents/MacOS/TraoDoi",
+            "args": ["--home", mac_home, "hook"],
+        }
+        mac_foreign_source = {
+            "type": "command",
+            "command": "/usr/local/bin/python3",
+            "args": ["/Users/alice/code/traodoi/traodoi.py", "--home", mac_home, "hook"],
+        }
+        mac_foreign_source_listen = {
+            "type": "command",
+            "command": "/opt/homebrew/bin/python3.14",
+            "args": ["/Users/alice/dev/traodoi.py", "--home", mac_home, "hook", "--listen"],
+        }
+        mac_different_home = {
+            "type": "command",
+            "command": "/usr/local/bin/python3",
+            "args": ["/Users/alice/code/traodoi/traodoi.py", "--home", other_mac_home, "hook"],
+        }
+        mac_other_script = {
+            "type": "command",
+            "command": "/usr/local/bin/python3",
+            "args": ["/Users/alice/code/traodoi/other.py", "--home", mac_home, "hook"],
+        }
+
+        settings_bytes = json.dumps({
+            "hooks": {
+                "SessionStart": [{"hooks": [mac_legacy_hook, mac_bundle_hook, mac_foreign_source, mac_different_home, mac_other_script]}],
+                "Stop": [{"hooks": [mac_bundle_hook, mac_foreign_source_listen]}],
+            },
+        }, ensure_ascii=False, indent=2).encode("utf-8")
+        settings_path.write_bytes(settings_bytes)
+
+        # 1. Explicit injected macOS predicate: legacy + bundle owned hooks excluded; foreign same-home source hooks warned; different-home/other-script excluded.
+        warnings_injected = auto_mod.check_duplicate_claude_hooks(
+            mac_home, claude_settings=settings_path, owned=install_mac_app.owned_hook,
+        )
+        self.assertEqual(2, len(warnings_injected), warnings_injected)
+        self.assertEqual(
+            [("SessionStart", mac_foreign_source["args"][0]), ("Stop", mac_foreign_source_listen["args"][0])],
+            [(w["event"], w["target"]) for w in warnings_injected],
+        )
+        for item in warnings_injected:
+            self.assertEqual("duplicate_foreign_claude_hook", item["kind"])
+            self.assertEqual(str(settings_path), item["settings_path"])
+
+        # 2. Platform selector for darwin automatically resolves install_mac_app.owned_hook.
+        warnings_darwin = auto_mod.check_duplicate_claude_hooks(
+            mac_home, claude_settings=settings_path, platform_name="darwin",
+        )
+        self.assertEqual(warnings_injected, warnings_darwin)
+
+        # 3. Clean Mac install (only legacy + bundle hooks) produces zero warnings.
+        clean_settings = self.root / "mac-claude-clean.json"
+        clean_settings.write_text(
+            json.dumps({"hooks": {"SessionStart": [{"hooks": [mac_legacy_hook]}], "Stop": [{"hooks": [mac_bundle_hook]}]}}),
+            encoding="utf-8",
+        )
+        self.assertEqual(
+            [],
+            auto_mod.check_duplicate_claude_hooks(mac_home, claude_settings=clean_settings, platform_name="darwin"),
+        )
+
+        # 4. Import failure for macOS predicate module returns [] safely without raising.
+        with patch.dict(sys.modules, {"install_mac_app": None}):
+            self.assertEqual(
+                [],
+                auto_mod.check_duplicate_claude_hooks(mac_home, claude_settings=settings_path, platform_name="darwin"),
+            )
+
+        # Read-only guarantee.
+        self.assertEqual(settings_bytes, settings_path.read_bytes())
+
 
 if __name__ == "__main__":
     unittest.main()
