@@ -22,6 +22,8 @@ def _files(core,thread,task,operation,choice,*,project=None):
 def emit(core,args,task,*,package=None):
     if args.agent!='antigravity':
         print(core._audit_powershell_guidance(),end='')
+    else:
+        core._ensure_antigravity_draft_dir(args.project)
     fallback=[]
     options=(('findings',value,'TRAODOI_AUDIT_FINDINGS_'+value.upper())
         for value in ('clean','issues','needs_user')) if task['role']=='first' else (

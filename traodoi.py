@@ -1182,6 +1182,8 @@ def cmd_compose(args):
                         diagnostic=diagnostic)
                 _append(_thread_path(thread), grant)
             body_file = _body_file(thread, args.agent, 'compose', snapshot, grant['token'], project=project)
+            if args.agent == 'antigravity':
+                _ensure_antigravity_draft_dir(project)
             parts = [*_agent_command_prefix(args, args.agent), '--home', BUS, 'post', thread,
                      '--from', args.agent, '--reply-through', str(snapshot),
                      '--compose-token', grant['token'], '--file', body_file]
@@ -2568,6 +2570,13 @@ def _antigravity_draft_dir(project):
     return Path(BUS).absolute() / "antigravity_drafts" / key
 
 
+def _ensure_antigravity_draft_dir(project):
+    """Create only the per-project Antigravity draft directory; never create or touch draft files."""
+    directory = _antigravity_draft_dir(project)
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
+
+
 def _body_file(thread_id, agent, purpose, position, status="", *, session=None, project=None):
     identity = json.dumps([thread_id, agent, purpose, position, status], ensure_ascii=True)
     if session is not None:
@@ -2726,6 +2735,8 @@ def cmd_audit_read(args,*,writer=None):
 def _audit_review_output(args,task,artifacts,snapshot,*,package=None):
     if args.agent != "antigravity":
         print(_audit_powershell_guidance(),end='')
+    else:
+        _ensure_antigravity_draft_dir(args.project)
     print(f"TRAODOI_REVIEW_PENDING={args.thread}:{task['origin']['owner_index']}")
     print('TRAODOI_REVIEW_ARTIFACT_DIGEST='+snapshot)
     print('TRAODOI_REVIEW_ARTIFACTS='+json.dumps(artifacts,ensure_ascii=False))
@@ -2810,6 +2821,8 @@ def _iterative_task_output(args, thread_id, state, task, cursor, printed_message
                                            evidence=evidence, artifact_snapshot=snapshot,
                                            project=state["project"])
         if command:
+            if args.agent == "antigravity":
+                _ensure_antigravity_draft_dir(state["project"])
             if evidence:
                 print(prefix + suffix + "_SUBMISSION_FILE=" + _report_file(
                     thread_id, args.agent, index, status, **file_options) + ".json")
@@ -2965,6 +2978,8 @@ def _render_read(args):
                         needs_user_command = _assigned_report_command(
                             args, thread_id, index, "needs_user", project=state["project"],
                         )
+                        if (report_command or needs_user_command) and agent == "antigravity":
+                            _ensure_antigravity_draft_dir(state["project"])
                         if report_command:
                             print("TRAODOI_REPORT_FILE=" + _body_file(thread_id, agent, "report", index, "done", session=getattr(args, 'session', None), project=state["project"]))
                             print(f"TRAODOI_REPORT_COMMAND={report_command}")
@@ -2997,6 +3012,8 @@ def _render_read(args):
                     for status, suffix in (("done", ""), ("needs_user", "_NEEDS_USER")):
                         command = _assigned_report_command(args, thread_id, index, status, review=True, project=state["project"])
                         if command:
+                            if agent == "antigravity":
+                                _ensure_antigravity_draft_dir(state["project"])
                             print(f"TRAODOI_REVIEW{suffix}_FILE=" + _body_file(
                                 thread_id, agent, "review", index, status, session=getattr(args, 'session', None), project=state["project"]))
                             print(f"TRAODOI_REVIEW{suffix}_COMMAND={command}")
@@ -3019,6 +3036,8 @@ def _render_read(args):
                               "--reply-through", str(snapshot), "--file", body_file, "--session", args.session]
                 command = _agent_command(post_parts, agent)
                 if command:
+                    if agent == "antigravity":
+                        _ensure_antigravity_draft_dir(state["project"])
                     print(f"TRAODOI_REPLY_FILE={body_file}")
                     print(f"TRAODOI_POST_COMMAND={command}")
                     print("TRAODOI_CONSENSUS_COMMAND=" + _agent_command(

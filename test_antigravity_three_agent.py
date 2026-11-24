@@ -3891,7 +3891,7 @@ class AntigravityNarrowAllowlistTests(unittest.TestCase):
 
         # Peer-only message triggers TRAODOI_ACK_COMMAND (direct argv, no EncodedCommand).
         reply_path = Path(reply_m.group(1).strip())
-        reply_path.parent.mkdir(parents=True, exist_ok=True)
+        self.assertTrue(reply_path.parent.is_dir())
         reply_path.write_text("Phản hồi Antigravity bằng tiếng Việt.", encoding="utf-8")
         if os.name == "nt":
             p_post = subprocess.run(
@@ -4174,6 +4174,118 @@ class AntigravityNarrowAllowlistTests(unittest.TestCase):
             self.assertEqual(0, res_old.returncode, res_old.stderr)
             self.assertEqual(0, res_new.returncode, res_new.stderr)
             self.assertEqual(res_old.stdout, res_new.stdout)
+
+    def test_f2_draft_dir_created_empty_on_emit_and_isolated_per_project(self):
+        """F2 (P1): join/compose/audit-emit create ONLY empty per-project antigravity_drafts/<hash> dir; reader never creates/overwrites drafts; Q never creates P's dir."""
+        import traodoi_autonomy as auto_mod
+        owner = owner_mod.OwnerActions(traodoi)
+        r_p = owner.prepare(self.proj_p, None, "new", body="F2 work P", discussion=True,
+                            participants=("claude", "antigravity"))
+        tid_p = owner.execute(r_p, confirmation=r_p["confirmation"])["thread"]
+        r_q = owner.prepare(self.proj_q, None, "new", body="F2 work Q", discussion=True,
+                            participants=("claude", "antigravity"))
+        tid_q = owner.execute(r_q, confirmation=r_q["confirmation"])["thread"]
+        bridge_mod.touch_app(self.paths, self.proj_p, tid_p, pid=os.getpid())
+        bridge_mod.touch_app(self.paths, self.proj_q, tid_q, pid=os.getpid())
+        p_hash = hashlib.sha256(bridge_mod.canonical_project(self.proj_p).encode("utf-8")).hexdigest()
+        q_hash = hashlib.sha256(bridge_mod.canonical_project(self.proj_q).encode("utf-8")).hexdigest()
+        dir_p = self.home / "antigravity_drafts" / p_hash
+        dir_q = self.home / "antigravity_drafts" / q_hash
+
+        # 1. Pure naming (_body_file / _report_file) and peek=True MUST NOT create any draft directory or file.
+        named_p = Path(traodoi._body_file(tid_p, "antigravity", "post", 1, session="antigravity-ProjectP", project=str(self.proj_p)))
+        self.assertEqual(dir_p, named_p.parent)
+        self.assertFalse(dir_p.exists())
+        self.assertFalse(dir_q.exists())
+        buf_peek = io.StringIO()
+        with contextlib.redirect_stdout(buf_peek):
+            traodoi.cmd_read(SimpleNamespace(
+                agent="antigravity", project=str(self.proj_p), session="antigravity-ProjectP",
+                thread=tid_p, full=False, peek=True, quiet=False,
+                output_writer=None, command_prefix=None,
+            ))
+        self.assertFalse(dir_p.exists())
+        self.assertFalse(dir_q.exists())
+
+        # 2. Claude join MUST NOT create antigravity_drafts/ at all.
+        buf_cl = io.StringIO()
+        with contextlib.redirect_stdout(buf_cl):
+            traodoi.cmd_join(SimpleNamespace(
+                agent="claude", project=str(self.proj_p), session="claude-ProjectP",
+                bind=False, auto_bind=False, full=False, peek=False, quiet=False,
+                output_writer=None, command_prefix=None,
+            ))
+        self.assertFalse((self.home / "antigravity_drafts").exists())
+
+        # 3. Antigravity join on Q creates ONLY dir_q (empty!), NEVER creates dir_p or any draft file!
+        buf_jq = io.StringIO()
+        with contextlib.redirect_stdout(buf_jq):
+            traodoi.cmd_join(SimpleNamespace(
+                agent="antigravity", project=str(self.proj_q), session="antigravity-Project-Q",
+                bind=False, auto_bind=False, full=False, peek=False, quiet=False,
+                output_writer=None, command_prefix=None,
+            ))
+        self.assertIn("TRAODOI_REPLY_FILE=", buf_jq.getvalue())
+        self.assertTrue(dir_q.is_dir())
+        self.assertEqual([], list(dir_q.iterdir()))
+        self.assertFalse(dir_p.exists())
+
+        # 4. Antigravity join on P creates dir_p (empty!), and writing directly without mkdir succeeds;
+        #    a re-read never overwrites an existing draft file.
+        buf_jp = io.StringIO()
+        with contextlib.redirect_stdout(buf_jp):
+            traodoi.cmd_join(SimpleNamespace(
+                agent="antigravity", project=str(self.proj_p), session="antigravity-ProjectP",
+                bind=False, auto_bind=False, full=False, peek=False, quiet=False,
+                output_writer=None, command_prefix=None,
+            ))
+        reply_m = re.search(r"^TRAODOI_REPLY_FILE=(.+)$", buf_jp.getvalue(), re.M)
+        self.assertIsNotNone(reply_m)
+        reply_p = Path(reply_m.group(1).strip())
+        self.assertEqual(dir_p, reply_p.parent)
+        self.assertTrue(dir_p.is_dir())
+        self.assertEqual([], list(dir_p.iterdir()))
+        reply_p.write_text("Existing AGY draft", encoding="utf-8")
+        traodoi.cmd_post(SimpleNamespace(
+            thread=tid_p, sender="antigravity", text=None, file=str(reply_p),
+            agree=False, discussion=False, reply_through=1, session="antigravity-ProjectP",
+            compose_token=None, attachments=None, attach=None, participants=None,
+        ))
+        self.assertEqual("Existing AGY draft", reply_p.read_text(encoding="utf-8"))
+
+        # 5. Remove dir_p & dir_q; compose for Q creates ONLY dir_q (empty!), NOT dir_p.
+        shutil.rmtree(self.home / "antigravity_drafts")
+        self.assertFalse(dir_p.exists())
+        self.assertFalse(dir_q.exists())
+        # First reply on Q so compose can grant proactive turn under autonomy ON.
+        dir_q_tmp = self.root / "q-first.txt"
+        dir_q_tmp.write_text("First Q reply", encoding="utf-8")
+        traodoi.cmd_post(SimpleNamespace(
+            thread=tid_q, sender="antigravity", text=None, file=str(dir_q_tmp),
+            agree=False, discussion=False, reply_through=1, session="antigravity-Project-Q",
+            compose_token=None, attachments=None, attach=None, participants=None,
+        ))
+        auto_mod.set_enabled(str(self.home), str(self.proj_q), True)
+        buf_cq = io.StringIO()
+        traodoi.cmd_compose(SimpleNamespace(
+            agent="antigravity", project=str(self.proj_q), session="antigravity-Project-Q",
+            output_writer=buf_cq.write, command_prefix=None,
+        ))
+        self.assertIn("TRAODOI_REPLY_FILE=", buf_cq.getvalue())
+        self.assertTrue(dir_q.is_dir())
+        self.assertEqual([], list(dir_q.iterdir()))
+        self.assertFalse(dir_p.exists())
+
+        # 6. Compose for P creates dir_p (empty!).
+        auto_mod.set_enabled(str(self.home), str(self.proj_p), True)
+        buf_cp = io.StringIO()
+        traodoi.cmd_compose(SimpleNamespace(
+            agent="antigravity", project=str(self.proj_p), session="antigravity-ProjectP",
+            output_writer=buf_cp.write, command_prefix=None,
+        ))
+        self.assertIn("TRAODOI_REPLY_FILE=", buf_cp.getvalue())
+        self.assertTrue(dir_p.is_dir())
+        self.assertEqual([], list(dir_p.iterdir()))
 
 
 if __name__ == "__main__":
