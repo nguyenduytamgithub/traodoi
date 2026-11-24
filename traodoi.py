@@ -46,7 +46,9 @@ from traodoi_agents import (AGENT_DISPLAY, AI_AGENTS, ALL_ACTORS, ALL_REPORT_KIN
     work_participants)
 from traodoi_review import ITERATIVE_GUIDANCE, ITERATIVE_POLICIES, iterative_pending, iterative_state, review_pending
 from traodoi_suffixes import SuffixControls, append_suffix
-from traodoi_owner import ASSIGNEES as OWNER_ASSIGNEES, PLANS as OWNER_PLANS, chat_payload, decision_payload, launch_mode_agents
+from traodoi_owner import (ASSIGNEES as OWNER_ASSIGNEES, PLANS as OWNER_PLANS, chat_payload,
+    decision_assignee_choices, decision_payload, decision_plan_choices,
+    default_decision_assignee, default_decision_plan, launch_mode_agents)
 from traodoi_antigravity import (antigravity_queue_error, handle_hook as handle_antigravity_hook,
     queue_antigravity_once, run_listener as run_antigravity_listener,
     run_sidecar as run_antigravity_sidecar, sidecar_is_live)
@@ -4835,9 +4837,14 @@ def cmd_view(args):
     group_var = tk.StringVar(value="Claude + Codex")
     state_ref["participants"] = list(LEGACY_AI_AGENTS)
     def _sync_group_selection(*_args):
-        state_ref["participants"] = list(dict(PARTICIPANT_GROUP_CHOICES).get(group_var.get(), LEGACY_AI_AGENTS))
+        prev_group = normalize_group(state_ref.get("participants")) or LEGACY_AI_AGENTS
+        new_group = normalize_group(dict(PARTICIPANT_GROUP_CHOICES).get(group_var.get(), LEGACY_AI_AGENTS)) or LEGACY_AI_AGENTS
+        state_ref["participants"] = list(new_group)
         if mode_var.get() != "decision":
             composer.configure(text=composer_say_label(state_ref["participants"]))
+        sync_widgets = state_ref.get("sync_group_widgets")
+        if sync_widgets:
+            sync_widgets(new_group, prev_group=prev_group)
     group_var.trace_add("write", _sync_group_selection)
     tk.Label(mode_row, text="Nhóm:").pack(side="left", padx=(8, 4))
     group_selector = ttk.Combobox(mode_row, textvariable=group_var, state="readonly",
@@ -5176,17 +5183,31 @@ def cmd_view(args):
              font=("Segoe UI", 11, "bold")).pack(side="left")
     plan = ttk.Combobox(
         pick, width=22, state="readonly",
-        values=["Codex", "Claude", "Antigravity", "Kết hợp cả hai", "Kết hợp cả ba", "Tôi tự quyết"])
-    plan.set("Codex")
+        values=list(decision_plan_choices(state_ref["participants"])))
+    plan.set(default_decision_plan(state_ref["participants"]))
     plan.pack(side="left", padx=(6, 18))
     tk.Label(pick, text="GIAO CHO:",
              font=("Segoe UI", 12, "bold")).pack(side="left")
     doer = ttk.Combobox(
         pick, width=22, state="readonly",
-        values=["Codex", "Claude", "Antigravity", "Cả hai", "Claude + Antigravity",
-                "Codex + Antigravity", "Cả ba", "Cả nhóm", "Chưa giao - chỉ ghi nhận"])
-    doer.set("Codex")
+        values=list(decision_assignee_choices(state_ref["participants"])))
+    doer.set(default_decision_assignee(state_ref["participants"]))
     doer.pack(side="left", padx=6)
+
+    def _sync_group_widgets(participants=None, *, prev_group=None):
+        group = normalize_group(participants if participants is not None else state_ref.get("participants")) or LEGACY_AI_AGENTS
+        plan_values = list(decision_plan_choices(group))
+        doer_values = list(decision_assignee_choices(group))
+        plan.configure(values=plan_values)
+        doer.configure(values=doer_values)
+        reset_defaults = bool(state_ref.get("pending_new") and prev_group is not None and prev_group != group)
+        if plan.get() not in plan_values or (reset_defaults and plan.get() == default_decision_plan(prev_group)):
+            plan.set(default_decision_plan(group))
+        if doer.get() not in doer_values or (reset_defaults and doer.get() == default_decision_assignee(prev_group)):
+            doer.set(default_decision_assignee(group))
+
+    state_ref["sync_group_widgets"] = _sync_group_widgets
+    _sync_group_widgets(state_ref["participants"])
 
     decision_box = tk.Frame(input_box)  # Ô lý do/phạm vi CHỐT, cùng chỗ với ô chat.
     entry = tk.Text(decision_box, font=fonts["compose"], width=1, height=2 if compact else 3,
@@ -5366,8 +5387,13 @@ def cmd_view(args):
             msg_var.set("Nhập lý do / phạm vi trước khi chốt.")
             return
         try:
+            active_group = state_ref.get('participants')
+            if active_group is None:
+                thread_events = _read_events(thread_id)
+                active_group = work_participants(thread_events, fallback=LEGACY_AI_AGENTS) if thread_events is not None else LEGACY_AI_AGENTS
             full = decision_payload(body_text, plan.get(), doer.get(),
-                                    {'text': decision_suffix.text, 'enabled': decision_suffix.enabled.get()})
+                                    {'text': decision_suffix.text, 'enabled': decision_suffix.enabled.get()},
+                                    participants=active_group)
             if review_audit.level()!=1:
                 from traodoi_owner import OwnerActions
                 owner=OwnerActions(sys.modules[__name__])
@@ -5657,8 +5683,18 @@ def cmd_view(args):
     from traodoi_telegram_state import TelegramStore
     from traodoi_telegram_ui import DesktopBridge, DraftBook, TelegramSettings, ensure_worker
     telegram_store = TelegramStore(BUS)
+    def _default_chot_choices(draft_key):
+        draft_thread, is_new = draft_key
+        if not is_new and draft_thread:
+            ev = _read_events(draft_thread)
+            group = work_participants(ev, fallback=LEGACY_AI_AGENTS) if ev is not None else LEGACY_AI_AGENTS
+        else:
+            group = normalize_group(state_ref.get("participants")) or LEGACY_AI_AGENTS
+        return default_decision_plan(group), default_decision_assignee(group)
+
     drafts = DraftBook(say, entry, plan, doer, (state_ref['current'], state_ref['pending_new']),
-                       chat_attachments=chat_attachments, decision_attachments=decision_attachments)
+                       chat_attachments=chat_attachments, decision_attachments=decision_attachments,
+                       default_choices=_default_chot_choices)
     state_ref['switch_draft'] = drafts.switch
     telegram_dialog = [None]
     telegram_status = tk.StringVar(value='Telegram: tắt')
@@ -5735,8 +5771,11 @@ def cmd_view(args):
             group_selector.configure(state="disabled" if state_ref.get("desktop_request") else "readonly")
         else:
             if state:
-                group_var.set(format_group_label(work_participants(state.get("events"))) or "Claude + Codex")
+                target_label = format_group_label(work_participants(state.get("events"))) or "Claude + Codex"
+                if group_var.get() != target_label:
+                    group_var.set(target_label)
             group_selector.configure(state="disabled")
+        _sync_group_widgets(state_ref.get("participants"))
         active_elsewhere = bool(
             closed and active_thread_ids(
                 state_ref["project"], exclude=state.get("id"),

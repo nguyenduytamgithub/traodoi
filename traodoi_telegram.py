@@ -10,7 +10,8 @@ import unicodedata
 from traodoi_agents import (AI_AGENTS, HISTORY_KINDS, PARTICIPANT_GROUP_CHOICES,
     format_group_label, normalize_group, resolve_assignee_for_group, work_participants)
 from traodoi_bridge import RuntimePaths, canonical_project, session_lock, listener_status
-from traodoi_owner import OwnerActions, PLANS, ASSIGNEES, launch_mode_agents
+from traodoi_owner import (ASSIGNEES, OwnerActions, PLANS, decision_plan_choices,
+                           launch_mode_agents)
 from traodoi_suffixes import load_setting, setting_revision
 from traodoi_telegram_api import BotAPI, TelegramError, split_text
 from traodoi_telegram_state import TelegramStore
@@ -269,7 +270,10 @@ class TelegramController:
         if not body.strip() and (not records or draft['kind'] == 'decision'):
             raise ValueError('Bản nháp đang trống.')
         if draft['kind'] == 'decision':
-            self._emit('Chọn phương án:', [(p, 'plan', p) for p in PLANS])
+            group = normalize_group(draft.get('participants'))
+            if group is None and context.get('thread'):
+                group = work_participants(self.owner._state(context['project'], context['thread'])['events'])
+            self._emit('Chọn phương án:', [(p, 'plan', p) for p in decision_plan_choices(group)])
         elif draft['kind'] == 'new':
             from traodoi_launch_dispatch import DESKTOP_LAUNCH_MODES
             label=next(label for label,mode in DESKTOP_LAUNCH_MODES if mode==draft.get('launch_mode','current'))

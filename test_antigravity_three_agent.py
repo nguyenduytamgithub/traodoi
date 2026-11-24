@@ -268,10 +268,10 @@ class FourGroupMatrixTests(unittest.TestCase):
         self.assertIsNone(agents_mod.resolve_assignee_for_group("codex", ("claude", "antigravity")))
 
     def test_all_four_groups_chot_iterative_roles_single_multi_and_none(self):
-        valid_plan = owner_mod.PLANS[0]
         labels = {"claude": "Claude", "codex": "Codex", "antigravity": "Antigravity"}
         for idx, group in enumerate(agents_mod.VALID_PARTICIPANT_GROUPS):
             with self.subTest(group=group):
+                valid_plan = owner_mod.default_decision_plan(group)
                 paths, owner = self._fresh_project_home(f"chot-{idx}")
                 tid = f"chot-{idx}"
                 traodoi.cmd_new(_new_thread_args(tid, self.project, participants=list(group)))
@@ -399,9 +399,9 @@ class FourGroupMatrixTests(unittest.TestCase):
             owner.prepare(self.project, None, "new", body="Missing group", launch_mode="antigravity")
 
     def test_discussion_n_and_chot_n_reducers_for_all_four_groups(self):
-        valid_plan = owner_mod.PLANS[0]
         for idx, group in enumerate(agents_mod.VALID_PARTICIPANT_GROUPS):
             with self.subTest(group=group):
+                valid_plan = owner_mod.default_decision_plan(group)
                 paths, owner = self._fresh_project_home(f"disc-n-{idx}")
                 tid = f"n-round-{idx}"
                 traodoi.cmd_new(_new_thread_args(tid, self.project, participants=list(group)))
@@ -2321,7 +2321,7 @@ class LegacyReaderOptionACompatTests(unittest.TestCase):
                 req = owner.prepare(proj, tid, "discussion", body=f"Body {name}", audit_level=level, participants=group)
             else:
                 req = owner.prepare(
-                    proj, tid, "decision", body=f"Body {name}", plan=owner_mod.PLANS[0],
+                    proj, tid, "decision", body=f"Body {name}", plan=owner_mod.default_decision_plan(group),
                     assignee=assignee, audit_level=level, participants=group,
                 )
             self.assertEqual("saved", owner.execute(req, confirmation=req["confirmation"])["status"])
@@ -4870,7 +4870,7 @@ class AntigravityNarrowAllowlistTests(unittest.TestCase):
 
         # Subcommand 4 (report) + 5 (audit-read) + 6 (audit-discussion):
         r_dec = owner.prepare(self.proj_p, tid, "decision", body="CHỐT cho Antigravity",
-                              plan=owner_mod.PLANS[0], assignee="Antigravity",
+                              plan="Antigravity", assignee="Antigravity",
                               participants=("claude", "antigravity"))
         owner.execute(r_dec, confirmation=r_dec["confirmation"])
         buf_rep = io.StringIO()
@@ -5582,6 +5582,120 @@ class AntigravityNarrowAllowlistTests(unittest.TestCase):
 
         # Read-only guarantee.
         self.assertEqual(settings_bytes, settings_path.read_bytes())
+
+    def test_n6a_chot_plan_and_assignee_choices_and_backend_fail_closed(self):
+        """N6-a: CHỐT plan/assignee choices & defaults follow group; backend fails closed on out-of-group plan or assignee."""
+        import traodoi_owner as owner_mod
+
+        # 1. Choice lists and defaults across all 4 valid groups.
+        self.assertEqual(
+            ("Claude", "Antigravity", "Kết hợp cả hai", "Tôi tự quyết"),
+            owner_mod.decision_plan_choices(("claude", "antigravity")),
+        )
+        self.assertEqual("Claude", owner_mod.default_decision_plan(("claude", "antigravity")))
+        self.assertEqual(
+            ("Claude", "Antigravity", "Claude + Antigravity", "Cả nhóm", "Chưa giao - chỉ ghi nhận"),
+            owner_mod.decision_assignee_choices(("claude", "antigravity")),
+        )
+        self.assertEqual("Claude", owner_mod.default_decision_assignee(("claude", "antigravity")))
+
+        # Legacy Claude + Codex preserves existing Codex-first choices & defaults.
+        self.assertEqual(
+            ("Codex", "Claude", "Kết hợp cả hai", "Tôi tự quyết"),
+            owner_mod.decision_plan_choices(("claude", "codex")),
+        )
+        self.assertEqual("Codex", owner_mod.default_decision_plan(("claude", "codex")))
+        self.assertEqual(
+            ("Codex", "Claude", "Cả hai", "Cả nhóm", "Chưa giao - chỉ ghi nhận"),
+            owner_mod.decision_assignee_choices(("claude", "codex")),
+        )
+        self.assertEqual("Codex", owner_mod.default_decision_assignee(("claude", "codex")))
+
+        # Codex + Antigravity
+        self.assertEqual(
+            ("Codex", "Antigravity", "Kết hợp cả hai", "Tôi tự quyết"),
+            owner_mod.decision_plan_choices(("codex", "antigravity")),
+        )
+        self.assertEqual("Codex", owner_mod.default_decision_plan(("codex", "antigravity")))
+        self.assertEqual(
+            ("Codex", "Antigravity", "Codex + Antigravity", "Cả nhóm", "Chưa giao - chỉ ghi nhận"),
+            owner_mod.decision_assignee_choices(("codex", "antigravity")),
+        )
+        self.assertEqual("Codex", owner_mod.default_decision_assignee(("codex", "antigravity")))
+
+        # 3-agent group
+        self.assertEqual(
+            ("Claude", "Codex", "Antigravity", "Kết hợp cả ba", "Tôi tự quyết"),
+            owner_mod.decision_plan_choices(("claude", "codex", "antigravity")),
+        )
+        self.assertEqual("Claude", owner_mod.default_decision_plan(("claude", "codex", "antigravity")))
+        self.assertEqual(
+            ("Claude", "Codex", "Antigravity", "Cả hai", "Claude + Antigravity",
+             "Codex + Antigravity", "Cả ba", "Cả nhóm", "Chưa giao - chỉ ghi nhận"),
+            owner_mod.decision_assignee_choices(("claude", "codex", "antigravity")),
+        )
+        self.assertEqual("Claude", owner_mod.default_decision_assignee(("claude", "codex", "antigravity")))
+
+        # 2. Backend fail-closed validation on C+A, C+X, and 3-agent works.
+        paths = bridge_mod.RuntimePaths(self.home)
+        owner = owner_mod.OwnerActions(traodoi)
+        bridge_mod.touch_app(paths, self.proj_p, "", pid=os.getpid())
+        for agent in agents_mod.AI_AGENTS:
+            bridge_mod.bind_session(paths, agent, self.proj_p, f"{agent}-n6a")
+
+        # 2a. Claude + Antigravity work
+        req_ca = owner.prepare(self.proj_p, None, "new", body="CA N6a", participants=("claude", "antigravity"))
+        self.assertEqual("saved", owner.execute(req_ca, confirmation=req_ca["confirmation"])["status"])
+        tid_ca = req_ca["thread"]
+
+        # Omitted plan/assignee defaults to Claude/Claude
+        dec_ca_default = owner.prepare(self.proj_p, tid_ca, "decision", body="Default CA")
+        self.assertEqual("Claude", dec_ca_default["payload"]["plan"])
+        self.assertEqual("Claude", dec_ca_default["payload"]["doer"])
+
+        # Out-of-group plan or assignee MUST be rejected fail-closed
+        for bad_plan in ("Codex", "Kết hợp cả ba"):
+            with self.assertRaises(ValueError):
+                owner.prepare(self.proj_p, tid_ca, "decision", body="Bad plan", plan=bad_plan, assignee="Claude")
+            with self.assertRaises(ValueError):
+                owner_mod.decision_payload("Bad plan", bad_plan, "Claude", {"text": "", "enabled": False},
+                                           participants=("claude", "antigravity"))
+        for bad_assignee in ("Codex", "Cả hai", "Codex + Antigravity", "Cả ba"):
+            with self.assertRaises(ValueError):
+                owner.prepare(self.proj_p, tid_ca, "decision", body="Bad assignee", plan="Claude", assignee=bad_assignee)
+            with self.assertRaises(ValueError):
+                owner_mod.decision_payload("Bad assignee", "Claude", bad_assignee, {"text": "", "enabled": False},
+                                           participants=("claude", "antigravity"))
+
+        # Valid C+A combinations succeed
+        for good_plan in ("Claude", "Antigravity", "Kết hợp cả hai", "Tôi tự quyết"):
+            req_ok = owner.prepare(self.proj_p, tid_ca, "decision", body="OK CA", plan=good_plan, assignee="Cả nhóm")
+            self.assertEqual(good_plan, req_ok["payload"]["plan"])
+            self.assertEqual(["claude", "antigravity"], req_ok["payload"]["assignees"])
+
+        # 2b. Claude + Codex work
+        req_cx = owner.prepare(self.proj_p, None, "new", body="CX N6a", participants=("claude", "codex"))
+        self.assertEqual("saved", owner.execute(req_cx, confirmation=req_cx["confirmation"])["status"])
+        tid_cx = req_cx["thread"]
+        dec_cx_default = owner.prepare(self.proj_p, tid_cx, "decision", body="Default CX")
+        self.assertEqual("Codex", dec_cx_default["payload"]["plan"])
+        self.assertEqual("Codex", dec_cx_default["payload"]["doer"])
+        for bad_plan in ("Antigravity", "Kết hợp cả ba"):
+            with self.assertRaises(ValueError):
+                owner.prepare(self.proj_p, tid_cx, "decision", body="Bad CX plan", plan=bad_plan, assignee="Codex")
+
+        # 2c. 3-agent work
+        req_3 = owner.prepare(self.proj_p, None, "new", body="3A N6a", participants=("claude", "codex", "antigravity"))
+        self.assertEqual("saved", owner.execute(req_3, confirmation=req_3["confirmation"])["status"])
+        tid_3 = req_3["thread"]
+        dec_3_default = owner.prepare(self.proj_p, tid_3, "decision", body="Default 3A")
+        self.assertEqual("Claude", dec_3_default["payload"]["plan"])
+        self.assertEqual("Claude", dec_3_default["payload"]["doer"])
+        with self.assertRaises(ValueError):
+            owner.prepare(self.proj_p, tid_3, "decision", body="Bad 3A plan", plan="Kết hợp cả hai", assignee="Cả ba")
+        dec_3_ok = owner.prepare(self.proj_p, tid_3, "decision", body="OK 3A", plan="Kết hợp cả ba", assignee="Cả nhóm")
+        self.assertEqual("Kết hợp cả ba", dec_3_ok["payload"]["plan"])
+        self.assertEqual(["claude", "codex", "antigravity"], dec_3_ok["payload"]["assignees"])
 
 
 if __name__ == "__main__":

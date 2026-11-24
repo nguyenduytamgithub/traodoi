@@ -136,6 +136,155 @@ class LaunchViewTests(unittest.TestCase):
                 patch('traodoi_launch_dispatch.LaunchDispatcher.queue_codex',return_value=False):
             self.assertTrue(self.drive([(900,start),(1300,check)])['checked'])
 
+    def _walk_widgets(self, root):
+        for widget in root.winfo_children():
+            yield widget
+            yield from self._walk_widgets(widget)
+
+    def _chot_and_group_combos(self, root):
+        widgets = list(self._walk_widgets(root))
+        combos = [w for w in widgets if w.winfo_class() == 'TCombobox']
+        group_combo = next(w for w in combos if 'Claude + Antigravity' in tuple(w.cget('values'))
+                           and 'Cả ba' in tuple(w.cget('values'))
+                           and 'Chưa giao - chỉ ghi nhận' not in tuple(w.cget('values')))
+        plan_combo = next(w for w in combos if 'Tôi tự quyết' in tuple(w.cget('values')))
+        doer_combo = next(w for w in combos if 'Chưa giao - chỉ ghi nhận' in tuple(w.cget('values')))
+        launch_combo = next(w for w in combos if 'Phiên hiện tại' in tuple(w.cget('values')))
+        listbox = next(w for w in widgets if w.winfo_class() == 'Listbox')
+        radios = {str(w.cget('text')): w for w in widgets if w.winfo_class() == 'Radiobutton'}
+        buttons = {str(w.cget('text')): w for w in widgets if w.winfo_class() == 'Button'}
+        return group_combo, plan_combo, doer_combo, launch_combo, listbox, radios, buttons
+
+    def _drive_view(self, steps):
+        import argparse
+        import tkinter as tk
+        root = tk.Tk()
+        root.withdraw()
+        original_loop = root.mainloop
+        seen = {}
+
+        def run(index):
+            try:
+                seen.update(steps[index][1](root) or {})
+                if index + 1 < len(steps):
+                    root.after(steps[index + 1][0], run, index + 1)
+                    return
+            except Exception as error:
+                seen['error'] = repr(error)
+            fixtures._close_test_window(root)
+
+        root.mainloop = lambda: (root.after(steps[0][0], run, 0), original_loop())
+        with patch('tkinter.Tk', return_value=root), \
+                patch('traodoi_view_ui.system_prefers_dark', return_value=False):
+            core.cmd_view(argparse.Namespace(interval=1, project=str(self.project)))
+        self.assertNotIn('error', seen)
+        return seen
+
+    def test_n6a_chot_comboboxes_follow_selected_work_and_group_changes(self):
+        from traodoi_owner import OwnerActions
+        self.bind()
+        # Seed a C+A active thread and a 3-agent closed thread alongside the fixture C+X thread.
+        core.cmd_close(core.argparse.Namespace(thread='long-read', by='user'))
+        owner = OwnerActions(core)
+        with patch('traodoi_autonomy.require_antigravity_runtime_ready'):
+            r3 = owner.prepare(self.project, None, 'new', body='Ba ben N6a',
+                               participants=('claude', 'codex', 'antigravity'))
+            self.assertEqual('saved', owner.execute(r3, confirmation=r3['confirmation'])['status'])
+            tid_3 = r3['thread']
+            core.cmd_close(core.argparse.Namespace(thread=tid_3, by='user'))
+            rca = owner.prepare(self.project, None, 'new', body='CA N6a active',
+                                participants=('claude', 'antigravity'))
+            self.assertEqual('saved', owner.execute(rca, confirmation=rca['confirmation'])['status'])
+
+        observed = {}
+
+        def check_ca_and_switch_all(root):
+            group_combo, plan_combo, doer_combo, _launch, _lb, radios, _btns = self._chot_and_group_combos(root)
+            observed['ca_group'] = group_combo.get()
+            observed['ca_plan_values'] = tuple(plan_combo.cget('values'))
+            observed['ca_plan'] = plan_combo.get()
+            observed['ca_doer_values'] = tuple(doer_combo.cget('values'))
+            observed['ca_doer'] = doer_combo.get()
+            radios['TẤT CẢ'].invoke()
+            return {}
+
+        def select_3agent(root):
+            _gc, _pc, _dc, _lc, lb, _radios, _btns = self._chot_and_group_combos(root)
+            items = [lb.get(i) for i in range(lb.size())]
+            idx_3 = next(i for i, label in enumerate(items) if 'Ba ben N6a' in label)
+            lb.selection_clear(0, 'end')
+            lb.selection_set(idx_3)
+            lb.event_generate('<<ListboxSelect>>')
+            return {}
+
+        def check_3agent_and_select_cx(root):
+            group_combo, plan_combo, doer_combo, _lc, lb, _radios, _btns = self._chot_and_group_combos(root)
+            observed['t3_group'] = group_combo.get()
+            observed['t3_plan_values'] = tuple(plan_combo.cget('values'))
+            observed['t3_plan'] = plan_combo.get()
+            observed['t3_doer_values'] = tuple(doer_combo.cget('values'))
+            observed['t3_doer'] = doer_combo.get()
+            items = [lb.get(i) for i in range(lb.size())]
+            idx_cx = next(i for i, label in enumerate(items) if 'Ba ben N6a' not in label and 'CA N6a active' not in label)
+            lb.selection_clear(0, 'end')
+            lb.selection_set(idx_cx)
+            lb.event_generate('<<ListboxSelect>>')
+            return {}
+
+        def check_cx_and_new_group_switch(root):
+            group_combo, plan_combo, doer_combo, _lc, _lb, _radios, buttons = self._chot_and_group_combos(root)
+            observed['cx_group'] = group_combo.get()
+            observed['cx_plan_values'] = tuple(plan_combo.cget('values'))
+            observed['cx_plan'] = plan_combo.get()
+            observed['cx_doer_values'] = tuple(doer_combo.cget('values'))
+            observed['cx_doer'] = doer_combo.get()
+            # Also verify changing group while in Việc mới updates CHỐT choices & defaults immediately.
+            buttons['Việc mới'].invoke()
+            group_combo.set('Claude + Antigravity')
+            observed['new_ca_plan'] = (tuple(plan_combo.cget('values')), plan_combo.get())
+            observed['new_ca_doer'] = (tuple(doer_combo.cget('values')), doer_combo.get())
+            group_combo.set('Cả ba')
+            observed['new_3_plan'] = (tuple(plan_combo.cget('values')), plan_combo.get())
+            observed['new_3_doer'] = (tuple(doer_combo.cget('values')), doer_combo.get())
+            group_combo.set('Claude + Codex')
+            observed['new_cx_plan'] = (tuple(plan_combo.cget('values')), plan_combo.get())
+            observed['new_cx_doer'] = (tuple(doer_combo.cget('values')), doer_combo.get())
+            return observed
+
+        res = self._drive_view([
+            (700, check_ca_and_switch_all),
+            (1200, select_3agent),
+            (1200, check_3agent_and_select_cx),
+            (1200, check_cx_and_new_group_switch),
+        ])
+        self.assertEqual('Claude + Antigravity', res['ca_group'])
+        self.assertEqual(('Claude', 'Antigravity', 'Kết hợp cả hai', 'Tôi tự quyết'), res['ca_plan_values'])
+        self.assertEqual('Claude', res['ca_plan'])
+        self.assertEqual(('Claude', 'Antigravity', 'Claude + Antigravity', 'Cả nhóm', 'Chưa giao - chỉ ghi nhận'),
+                         res['ca_doer_values'])
+        self.assertEqual('Claude', res['ca_doer'])
+
+        self.assertEqual('Cả ba', res['t3_group'])
+        self.assertEqual(('Claude', 'Codex', 'Antigravity', 'Kết hợp cả ba', 'Tôi tự quyết'), res['t3_plan_values'])
+        self.assertEqual('Claude', res['t3_plan'])
+        self.assertEqual(('Claude', 'Codex', 'Antigravity', 'Cả hai', 'Claude + Antigravity',
+                          'Codex + Antigravity', 'Cả ba', 'Cả nhóm', 'Chưa giao - chỉ ghi nhận'),
+                         res['t3_doer_values'])
+        self.assertEqual('Claude', res['t3_doer'])
+
+        self.assertEqual('Claude + Codex', res['cx_group'])
+        self.assertEqual(('Codex', 'Claude', 'Kết hợp cả hai', 'Tôi tự quyết'), res['cx_plan_values'])
+        self.assertEqual('Codex', res['cx_plan'])
+        self.assertEqual(('Codex', 'Claude', 'Cả hai', 'Cả nhóm', 'Chưa giao - chỉ ghi nhận'), res['cx_doer_values'])
+        self.assertEqual('Codex', res['cx_doer'])
+
+        self.assertEqual((('Claude', 'Antigravity', 'Kết hợp cả hai', 'Tôi tự quyết'), 'Claude'), res['new_ca_plan'])
+        self.assertEqual((('Claude', 'Antigravity', 'Claude + Antigravity', 'Cả nhóm', 'Chưa giao - chỉ ghi nhận'), 'Claude'),
+                         res['new_ca_doer'])
+        self.assertEqual((('Claude', 'Codex', 'Antigravity', 'Kết hợp cả ba', 'Tôi tự quyết'), 'Claude'), res['new_3_plan'])
+        self.assertEqual((('Codex', 'Claude', 'Kết hợp cả hai', 'Tôi tự quyết'), 'Codex'), res['new_cx_plan'])
+        self.assertEqual((('Codex', 'Claude', 'Cả hai', 'Cả nhóm', 'Chưa giao - chỉ ghi nhận'), 'Codex'), res['new_cx_doer'])
+
 
 if __name__=='__main__':
     unittest.main()

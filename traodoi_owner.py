@@ -14,7 +14,7 @@ import secrets
 import sys
 from types import SimpleNamespace
 
-from traodoi_agents import (AI_AGENTS, DECISION_KINDS, LEGACY_AI_AGENTS, MESSAGE_KINDS,
+from traodoi_agents import (AGENT_DISPLAY, AI_AGENTS, DECISION_KINDS, LEGACY_AI_AGENTS, MESSAGE_KINDS,
     derive_reviewers, encode_event_assignee, normalize_group, parse_assignees,
     resolve_assignee_for_group, session_key, thread_participants, uses_antigravity,
     work_participants)
@@ -22,6 +22,11 @@ from traodoi_bridge import canonical_project, read_mapping, write_mapping_atomic
 from traodoi_suffixes import append_suffix, load_setting
 
 PLANS = ('Codex', 'Claude', 'Antigravity', 'Kết hợp cả hai', 'Kết hợp cả ba', 'Tôi tự quyết')
+_PLAN_AGENT = {
+    'Codex': 'codex',
+    'Claude': 'claude',
+    'Antigravity': 'antigravity',
+}
 ASSIGNEES = {
     'Codex': 'codex',
     'Claude': 'claude',
@@ -33,6 +38,56 @@ ASSIGNEES = {
     'Cả nhóm': 'group',
     'Chưa giao - chỉ ghi nhận': 'none',
 }
+
+
+def plan_valid_for_group(plan, participants) -> bool:
+    """Return True iff ``plan`` belongs to ``participants`` (fail-closed)."""
+    if plan not in PLANS:
+        return False
+    group = normalize_group(participants)
+    if group is None:
+        return False
+    if plan == 'Tôi tự quyết':
+        return True
+    if plan == 'Kết hợp cả hai':
+        return len(group) == 2
+    if plan == 'Kết hợp cả ba':
+        return len(group) == 3
+    agent = _PLAN_AGENT.get(plan)
+    return bool(agent and agent in group)
+
+
+def decision_plan_choices(participants) -> tuple[str, ...]:
+    """Ordered valid 'LÀM THEO' choices for ``participants``; legacy Claude+Codex keeps Codex first."""
+    group = normalize_group(participants) or LEGACY_AI_AGENTS
+    if group == LEGACY_AI_AGENTS:
+        return ('Codex', 'Claude', 'Kết hợp cả hai', 'Tôi tự quyết')
+    agents = tuple(AGENT_DISPLAY[a] for a in group)
+    combined = ('Kết hợp cả ba',) if len(group) == 3 else ('Kết hợp cả hai',)
+    return (*agents, *combined, 'Tôi tự quyết')
+
+
+def default_decision_plan(participants) -> str:
+    """Default 'LÀM THEO' choice: legacy Claude+Codex stays 'Codex'; other groups use first agent."""
+    return decision_plan_choices(participants)[0]
+
+
+def decision_assignee_choices(participants) -> tuple[str, ...]:
+    """Ordered valid 'GIAO CHO' choices for ``participants``; legacy Claude+Codex keeps Codex first."""
+    group = normalize_group(participants) or LEGACY_AI_AGENTS
+    if group == LEGACY_AI_AGENTS:
+        return ('Codex', 'Claude', 'Cả hai', 'Cả nhóm', 'Chưa giao - chỉ ghi nhận')
+    agents = tuple(AGENT_DISPLAY[a] for a in group)
+    extras = tuple(
+        label for label, token in ASSIGNEES.items()
+        if label not in agents and resolve_assignee_for_group(token, group) is not None
+    )
+    return (*agents, *extras)
+
+
+def default_decision_assignee(participants) -> str:
+    """Default 'GIAO CHO' choice: legacy Claude+Codex stays 'Codex'; other groups use first agent."""
+    return decision_assignee_choices(participants)[0]
 LAUNCH_MODE_AGENTS = {
     'current': (),
     'claude': ('claude',),
@@ -79,9 +134,14 @@ def chat_payload(body, *, discussion=False, setting=None):
     return '[THẢO LUẬN]\n' + append_suffix(body, setting['text'], enabled=setting['enabled'])
 
 
-def decision_payload(body, plan, assignee, setting):
+def decision_payload(body, plan, assignee, setting, *, participants=None):
     if plan not in PLANS or assignee not in ASSIGNEES:
         raise ValueError('Phương án hoặc người được giao (assignee) không hợp lệ.')
+    if participants is not None:
+        if not plan_valid_for_group(plan, participants):
+            raise ValueError('Phương án đã chọn không thuộc nhóm tham gia đã chọn.')
+        if resolve_assignee_for_group(ASSIGNEES[assignee], participants) is None:
+            raise ValueError('Người được giao không thuộc nhóm tham gia đã chọn.')
     if not isinstance(body, str) or not body.strip():
         raise ValueError('Nhập lý do / phạm vi trước khi chốt.')
     return ('LÀM THEO: phương án của ' + plan + '\nGIAO CHO: ' + assignee + '\n\n'
@@ -136,7 +196,7 @@ class OwnerActions:
                 raise ValueError('Không thể đổi nhóm tham gia trong công việc đang có; hãy mở "Việc mới" để chọn nhóm khác.')
         return frozen
 
-    def prepare(self, project, thread, action, *, body='', plan='Codex', assignee='Codex',
+    def prepare(self, project, thread, action, *, body='', plan=None, assignee=None,
                 on=True, discussion=False, action_id=None, attachments=None, launch_mode='current',
                 launch_source='local',audit_level=1,audit_scope=None,auto_start=None,
                 launch_auto_start=None,force_start=None,participants=None):
@@ -198,10 +258,18 @@ class OwnerActions:
         audit_level=normalize_level(audit_level)
         resolved_assignees = ()
         resolved_reviewers = ()
+        effective_plan = plan
+        effective_assignee = assignee
         if action == 'decision':
-            if plan not in PLANS or assignee not in ASSIGNEES:
+            if effective_plan is None:
+                effective_plan = default_decision_plan(selected_participants)
+            if effective_assignee is None:
+                effective_assignee = default_decision_assignee(selected_participants)
+            if effective_plan not in PLANS or effective_assignee not in ASSIGNEES:
                 raise ValueError('Phương án hoặc người được giao (assignee) không hợp lệ.')
-            assignee_token = ASSIGNEES[assignee]
+            if not plan_valid_for_group(effective_plan, selected_participants):
+                raise ValueError('Phương án đã chọn không thuộc nhóm tham gia đã chọn.')
+            assignee_token = ASSIGNEES[effective_assignee]
             resolved_assignees = resolve_assignee_for_group(assignee_token, selected_participants)
             if resolved_assignees is None:
                 raise ValueError('Người được giao không thuộc nhóm tham gia đã chọn.')
@@ -222,20 +290,21 @@ class OwnerActions:
                                   discussion=kind == 'discussion', title=body[:48],
                                   participants=list(selected_participants))
         elif action == 'decision':
-            doer_display = assignee
-            if assignee == 'Cả nhóm':
+            doer_display = effective_assignee
+            if effective_assignee == 'Cả nhóm':
                 from traodoi_agents import format_group_label
-                doer_display = format_group_label(selected_participants) or assignee
+                doer_display = format_group_label(selected_participants) or effective_assignee
             event_assignee = encode_event_assignee(resolved_assignees, selected_participants)
             req['payload'] = dict(
-                text=decision_payload(body, plan, assignee, setting),
+                text=decision_payload(body, effective_plan, effective_assignee, setting,
+                                      participants=selected_participants),
                 assignee=event_assignee,
                 assignees=list(resolved_assignees),
                 reviewers=list(resolved_reviewers),
                 participants=list(selected_participants),
-                plan=plan,
+                plan=effective_plan,
                 doer=doer_display,
-                doer_choice=assignee,
+                doer_choice=effective_assignee,
             )
             req['requires_confirmation'] = True
         elif action in ('allow', 'autonomy'):
