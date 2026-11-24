@@ -1337,6 +1337,72 @@ def _sync_dir_in_place(root_dir, desired_files, *, write_fn=None):
                     pass
 
 
+def _remove_dir_contents_best_effort(root_dir, *, cleanup_parents=(), strict_files=False):
+    """Delete files inside ``root_dir`` first, then best-effort ``os.rmdir`` ignoring locked dirs."""
+    root_dir = Path(root_dir)
+    if os.path.lexists(root_dir) and not _is_reparse_point(root_dir) and root_dir.is_dir():
+        for dirpath, dirnames, filenames in os.walk(root_dir, topdown=False, followlinks=False):
+            cur = Path(dirpath)
+            for fname in filenames:
+                fpath = cur / fname
+                try:
+                    fpath.unlink(missing_ok=True)
+                except OSError:
+                    if strict_files:
+                        raise
+            for dname in dirnames:
+                try:
+                    os.rmdir(cur / dname)
+                except OSError:
+                    pass
+        try:
+            os.rmdir(root_dir)
+        except OSError:
+            pass
+    for parent in cleanup_parents:
+        try:
+            os.rmdir(parent)
+        except OSError:
+            pass
+
+
+def _restore_tree_from_snapshot(root_dir, existed, snapshot, *, cleanup_parents=()):
+    """Restore ``root_dir`` in-place from ``snapshot`` or remove newly created files/dirs."""
+    root_dir = Path(root_dir)
+    if not existed or snapshot is None:
+        _remove_dir_contents_best_effort(root_dir, cleanup_parents=cleanup_parents)
+        return
+    files_map, subdirs = snapshot
+    normalized = {Path(rel).as_posix(): content for rel, content in files_map.items()}
+    root_dir.mkdir(parents=True, exist_ok=True)
+    for rel_dir in sorted(subdirs):
+        (root_dir / rel_dir).mkdir(parents=True, exist_ok=True)
+    for rel, content in normalized.items():
+        target = root_dir / rel
+        if target.is_file():
+            try:
+                if target.read_bytes() == content:
+                    continue
+            except OSError:
+                pass
+        _write_bytes_atomic_direct(target, content)
+    for dirpath, dirnames, filenames in os.walk(root_dir, topdown=False, followlinks=False):
+        cur = Path(dirpath)
+        for fname in filenames:
+            fpath = cur / fname
+            rel = fpath.relative_to(root_dir).as_posix()
+            if rel not in normalized:
+                fpath.unlink(missing_ok=True)
+        for dname in dirnames:
+            sub = cur / dname
+            rel = sub.relative_to(root_dir).as_posix()
+            if rel not in subdirs:
+                try:
+                    os.rmdir(sub)
+                except OSError:
+                    pass
+
+
 def _snapshot_tree(src, dst):
     files, _ = _read_tree_snapshot(src, label="Thư mục nguồn backup")
     _sync_dir_in_place(dst, files, write_fn=_write_bytes_atomic_direct)
@@ -1451,6 +1517,7 @@ def install_antigravity_plugin(command, *, scope="project", project=None, config
         config_file = cfg_root / "config.json"
         config_touched = True
 
+    before_plugin_snap = None
     if _is_reparse_point(plugin_dir):
         _fail(f"Đường dẫn plugin là liên kết chuyển hướng: {plugin_dir}; từ chối ghi đè",
               "giữ nguyên và kiểm tra thủ công")
@@ -1470,11 +1537,14 @@ def install_antigravity_plugin(command, *, scope="project", project=None, config
                 f"Plugin TraoDoi tại {plugin_dir} đang gắn với TRAODOI_HOME khác; từ chối ghi đè",
                 "gỡ/rollback plugin của môi trường cũ trước khi cài cho home khác",
             )
-        _read_tree_snapshot(plugin_dir, label="Thư mục plugin TraoDoi",
-                            hint="giữ nguyên plugin hiện tại và kiểm tra thủ công")
+        before_plugin_snap = _read_tree_snapshot(
+            plugin_dir, label="Thư mục plugin TraoDoi",
+            hint="giữ nguyên plugin hiện tại và kiểm tra thủ công",
+        )
 
     prev_plugin_backup = None
     sidecar_existed = False
+    before_sidecar_snap = None
     if sidecar_dir is not None:
         if sidecar_dir.parent != (cfg_root / "sidecars") or not is_owned_standalone_sidecar_id(sidecar_dir.name):
             _fail(f"Đường dẫn sidecar không an toàn: {sidecar_dir}",
@@ -1503,8 +1573,10 @@ def install_antigravity_plugin(command, *, scope="project", project=None, config
                     f"Standalone Sidecar {sidecar_dir} đang đăng ký cho dự án khác ({s_info['project']}); từ chối đổi mục tiêu sang {canonical_proj}",
                     "rollback đăng ký Sidecar của dự án cũ trước khi cài cho dự án khác",
                 )
-            _read_tree_snapshot(sidecar_dir, label="Thư mục standalone Sidecar",
-                                hint="giữ nguyên sidecar hiện tại và kiểm tra thủ công")
+            before_sidecar_snap = _read_tree_snapshot(
+                sidecar_dir, label="Thư mục standalone Sidecar",
+                hint="giữ nguyên sidecar hiện tại và kiểm tra thủ công",
+            )
             _validate_target_rel_paths(sidecar_dir, ("sidecar.json",))
 
     prev_sidecar_backup = None
@@ -1580,17 +1652,38 @@ def install_antigravity_plugin(command, *, scope="project", project=None, config
         if config_touched else None
     )
 
+    cleanup_plugin_parents = (
+        tuple(p for p in (plugin_dir.parent, plugin_dir.parent.parent) if not p.exists())
+        if scope == "project"
+        else tuple(p for p in (plugin_dir.parent,) if not p.exists())
+    )
+    cleanup_sidecar_parents = (
+        tuple(p for p in (sidecar_dir.parent,) if not p.exists())
+        if standalone_sidecar and sidecar_dir is not None
+        else ()
+    )
+
+    bdir = None
+    bdir_existed_before = False
+    manifest_existed_before = False
     if backup_dir is not None:
         bdir = Path(backup_dir).resolve()
-        bdir.mkdir(parents=True, exist_ok=True)
-        if plugin_existed:
-            prev_plugin_backup = bdir / "previous-traodoi-plugin"
-            _snapshot_tree(plugin_dir, prev_plugin_backup)
-        if sidecar_existed and sidecar_dir is not None:
-            prev_sidecar_backup = bdir / "previous-traodoi-sidecar"
-            _snapshot_tree(sidecar_dir, prev_sidecar_backup)
-        if before_config is not None:
-            (bdir / "gemini-config.snapshot.json").write_bytes(before_config)
+        bdir_existed_before = bdir.exists()
+        manifest_existed_before = (bdir / _ANTIGRAVITY_BACKUP_MANIFEST).exists()
+        try:
+            bdir.mkdir(parents=True, exist_ok=True)
+            if plugin_existed and before_plugin_snap is not None:
+                prev_plugin_backup = bdir / "previous-traodoi-plugin"
+                _sync_dir_in_place(prev_plugin_backup, before_plugin_snap[0], write_fn=_write_bytes_atomic_direct)
+            if sidecar_existed and sidecar_dir is not None and before_sidecar_snap is not None:
+                prev_sidecar_backup = bdir / "previous-traodoi-sidecar"
+                _sync_dir_in_place(prev_sidecar_backup, before_sidecar_snap[0], write_fn=_write_bytes_atomic_direct)
+            if before_config is not None:
+                _write_bytes_atomic_direct(bdir / "gemini-config.snapshot.json", before_config)
+        except BaseException:
+            if not bdir_existed_before:
+                _remove_dir_contents_best_effort(bdir)
+            raise
 
     manifest = {
         "schema": 1,
@@ -1608,17 +1701,60 @@ def install_antigravity_plugin(command, *, scope="project", project=None, config
         "config_touched": config_touched,
         "config_restore": config_restore,
     }
-    if backup_dir is not None:
-        manifest_path = Path(backup_dir).resolve() / _ANTIGRAVITY_BACKUP_MANIFEST
-        _atomic_write(manifest_path, (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+    if backup_dir is not None and bdir is not None:
+        manifest_path = bdir / _ANTIGRAVITY_BACKUP_MANIFEST
+        try:
+            _atomic_write(manifest_path, (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+        except BaseException:
+            if not manifest_existed_before:
+                manifest_path.unlink(missing_ok=True)
+            if not bdir_existed_before:
+                _remove_dir_contents_best_effort(bdir)
+            raise
         manifest["backup_manifest"] = str(manifest_path)
 
-    _sync_dir_in_place(plugin_dir, files)
-    if standalone_sidecar and sidecar_dir is not None and sidecar_payload is not None:
-        sidecar_dir.mkdir(parents=True, exist_ok=True)
-        _atomic_write(sidecar_dir / "sidecar.json", sidecar_payload)
-    if config_touched and config_file is not None and after_config is not None:
-        _write_if_unchanged(config_file, before_config, after_config)
+    config_written = False
+    try:
+        _sync_dir_in_place(plugin_dir, files)
+        if standalone_sidecar and sidecar_dir is not None and sidecar_payload is not None:
+            sidecar_dir.mkdir(parents=True, exist_ok=True)
+            _atomic_write(sidecar_dir / "sidecar.json", sidecar_payload)
+        if config_touched and config_file is not None and after_config is not None:
+            _write_if_unchanged(config_file, before_config, after_config)
+            config_written = True
+    except BaseException:
+        try:
+            _restore_tree_from_snapshot(
+                plugin_dir, plugin_existed, before_plugin_snap,
+                cleanup_parents=cleanup_plugin_parents,
+            )
+        except OSError:
+            pass
+        if standalone_sidecar and sidecar_dir is not None:
+            try:
+                _restore_tree_from_snapshot(
+                    sidecar_dir, sidecar_existed, before_sidecar_snap,
+                    cleanup_parents=cleanup_sidecar_parents,
+                )
+            except OSError:
+                pass
+        if config_written and config_file is not None:
+            try:
+                if before_config is None:
+                    config_file.unlink(missing_ok=True)
+                else:
+                    _write_bytes_atomic_direct(config_file, before_config)
+            except OSError:
+                pass
+        if bdir is not None:
+            try:
+                if not bdir_existed_before:
+                    _remove_dir_contents_best_effort(bdir)
+                elif manifest_path is not None and not manifest_existed_before:
+                    manifest_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
     if sidecar_spec_obj is not None and "agent_permissions" in sidecar_spec_obj:
         manifest["agent_permissions"] = sidecar_spec_obj["agent_permissions"]
     return manifest
