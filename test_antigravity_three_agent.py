@@ -168,7 +168,8 @@ def _write_agy_transcript(app_data: Path, session: str, rows: list[dict]) -> Pat
 
 
 def _native_metadata_payload(project: Path, project_id: str, *, created_at: str | None = None,
-                             nesting_depth: int = 0, session: str | None = None) -> dict:
+                             nesting_depth: int = 0, session: str | None = None,
+                             sidecar_id: str | None = None) -> dict:
     uri = project.resolve().as_uri()
     encoded_uri = re.sub(r'^file:///([A-Za-z]):/', r'file:///\1%3A/', uri) if os.name == "nt" else uri
     meta = {
@@ -180,6 +181,8 @@ def _native_metadata_payload(project: Path, project_id: str, *, created_at: str 
     }
     if session:
         meta["conversationId"] = session
+    if sidecar_id is not None:
+        meta["sourceMetadata"] = {"sidecar": {"sidecarId": sidecar_id}}
     return {"response": {"conversationMetadata": {"metadata": meta}}}
 
 
@@ -730,8 +733,12 @@ class TransportReadyAndRoutingTests(unittest.TestCase):
                 self.owner = owner_mod.OwnerActions(traodoi)
                 cfg = self.root / f"cfg-{kind}"
                 if kind == "ambiguous":
-                    _make_project_config(cfg, self.project, "proj-1", "p1.json")
-                    _make_project_config(cfg, self.project, "proj-2", "p2.json")
+                    sid_a, _, _ = _make_managed_sidecar_config(cfg, sub_home, self.project, "proj-1")
+                    (cfg / "projects" / "p2.json").write_text(json.dumps({
+                        "id": "proj-2",
+                        "projectResources": {"resources": [{"folderUri": self.project.resolve().as_uri()}]},
+                        "sidecar": {"sidecarId": sid_a},
+                    }), encoding="utf-8")
                 wf, _ = self._start_agy_launch()
                 calls = []
                 def runner(command, **kwargs):
@@ -953,7 +960,7 @@ class TransportReadyAndRoutingTests(unittest.TestCase):
                     bridge_mod.bind_session(self.paths, a, self.project, f"{a}-old")
                 self.owner = owner_mod.OwnerActions(traodoi)
                 cfg = self.root / f"cfg-{scen}"
-                _make_project_config(cfg, self.project, "proj-unique")
+                sid_c4, _, _ = _make_managed_sidecar_config(cfg, sub_home, self.project, "proj-unique")
                 wf, req = self._start_agy_launch()
                 cid = "11111111-2222-3333-4444-555555555555"
 
@@ -983,7 +990,9 @@ class TransportReadyAndRoutingTests(unittest.TestCase):
                     if subcmd == "get-conversation-metadata":
                         return subprocess.CompletedProcess(
                             command, 0,
-                            stdout=json.dumps(_native_metadata_payload(wrong_project, "proj-unique", session=cid)),
+                            stdout=json.dumps(_native_metadata_payload(
+                                wrong_project, "proj-unique", session=cid, sidecar_id=sid_c4,
+                            )),
                             stderr="",
                         )
                     raise AssertionError(f"Unexpected subcommand: {subcmd}")
@@ -1003,7 +1012,7 @@ class TransportReadyAndRoutingTests(unittest.TestCase):
 
     def test_happy_path_verified_launch_and_ready_rejects_spoofed_workspace(self):
         cfg = self.root / "cfg-ok"
-        _make_project_config(cfg, self.project, "proj-ok")
+        sid_ok, _, _ = _make_managed_sidecar_config(cfg, self.home, self.project, "proj-ok")
         wf, req = self._start_agy_launch()
         cid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
         app_data = self.root / "agy-data"
@@ -1019,7 +1028,9 @@ class TransportReadyAndRoutingTests(unittest.TestCase):
             if subcmd == "get-conversation-metadata":
                 return subprocess.CompletedProcess(
                     command, 0,
-                    stdout=json.dumps(_native_metadata_payload(self.project, "proj-ok", session=cid)),
+                    stdout=json.dumps(_native_metadata_payload(
+                        self.project, "proj-ok", session=cid, sidecar_id=sid_ok,
+                    )),
                     stderr="",
                 )
             raise AssertionError(f"Unexpected: {subcmd}")
@@ -1207,7 +1218,7 @@ class TransportReadyAndRoutingTests(unittest.TestCase):
     def test_b3_collect_surfaces_antigravity_permission_denial_early_without_retry(self):
         """B3: collect() surfaces child permission denial from ERROR rows early into dispatch.verify & UI progress, fail-closed uncertain with no retry."""
         cfg = self.root / "cfg-b3"
-        _make_project_config(cfg, self.project, "proj-b3")
+        sid_b3, _, _ = _make_managed_sidecar_config(cfg, self.home, self.project, "proj-b3")
         wf, req = self._start_agy_launch()
         cid = "43c3b636-0000-49e6-9379-0000000000b3"
         app_data = self.root / "agy-b3"
@@ -1223,7 +1234,9 @@ class TransportReadyAndRoutingTests(unittest.TestCase):
             if subcmd == "get-conversation-metadata":
                 return subprocess.CompletedProcess(
                     command, 0,
-                    stdout=json.dumps(_native_metadata_payload(self.project, "proj-b3", session=cid)),
+                    stdout=json.dumps(_native_metadata_payload(
+                        self.project, "proj-b3", session=cid, sidecar_id=sid_b3,
+                    )),
                     stderr="",
                 )
             raise AssertionError(f"Unexpected: {subcmd}")
@@ -1353,7 +1366,7 @@ class TransportReadyAndRoutingTests(unittest.TestCase):
     def test_f1_b3_denial_then_late_ready_before_turn_end_becomes_ready(self):
         """F1(a): a permission denial during bootstrap followed by ready.json before turn end still succeeds as READY."""
         cfg = self.root / "cfg-f1a"
-        _make_project_config(cfg, self.project, "proj-f1a")
+        sid_f1a, _, _ = _make_managed_sidecar_config(cfg, self.home, self.project, "proj-f1a")
         wf, req = self._start_agy_launch()
         cid = "43c3b636-0000-49e6-9379-000000000f1a"
         app_data = self.root / "agy-f1a"
@@ -1369,7 +1382,9 @@ class TransportReadyAndRoutingTests(unittest.TestCase):
             if subcmd == "get-conversation-metadata":
                 return subprocess.CompletedProcess(
                     command, 0,
-                    stdout=json.dumps(_native_metadata_payload(self.project, "proj-f1a", session=cid)),
+                    stdout=json.dumps(_native_metadata_payload(
+                        self.project, "proj-f1a", session=cid, sidecar_id=sid_f1a,
+                    )),
                     stderr="",
                 )
             raise AssertionError(f"Unexpected: {subcmd}")
@@ -1542,6 +1557,189 @@ class TransportReadyAndRoutingTests(unittest.TestCase):
         r_mis = agy_mod.resolve_antigravity_sidecar_managed_project(self.home, self.project, config_dir=cfg_mis)
         self.assertEqual("mismatch", r_mis["status"])
         self.assertIsNone(r_mis["project_id"])
+
+    def test_h1b_sidecar_launches_new_and_audit_in_managed_project_and_verifies_sidecar_id(self):
+        """H1-b: Sidecar creates both new-work (b) and audit bootstrap (a) in managed projectId; verifies sourceMetadata.sidecar.sidecarId & workspace P; rejects spoofs."""
+        human_id = "e9e45992-0f70-46dc-99a4-09d2e37575b5"
+        managed_id = "c66222c6-74cd-44f3-9201-507754bfa782"
+        other_proj = self.root / "other-h1b"
+        other_proj.mkdir()
+
+        # 1. Human project ONLY (no managed sidecar project) -> Sidecar refuses launch without calling agentapi!
+        cfg_human_only = self.root / "cfg-h1b-human-only"
+        _make_project_config(cfg_human_only, self.project, human_id)
+        wf0, req0 = self._start_agy_launch()
+        calls0 = []
+        agy_mod.process_sidecar_once(
+            self.paths, runner=lambda cmd, **kw: calls0.append(cmd),
+            env={"ANTIGRAVITY_AGENTAPI_EXE": str(self.fake_exe)},
+            config_dir=cfg_human_only, core=traodoi,
+        )
+        self.assertEqual(0, len(calls0))
+        self.assertEqual("failed", wf0.dispatch.manager._read(self.project)["agents"]["antigravity"]["status"])
+        wf0.cancel(req0)
+
+        # 2. Both human & managed projects exist -> new-work (b) launches into managed_id (NEVER human_id) and verifies sidecarId + workspace P!
+        cfg = self.root / "cfg-h1b-ok"
+        _make_project_config(cfg, self.project, human_id)
+        sid, _, _ = _make_managed_sidecar_config(cfg, self.home, self.project, managed_id, sidecar_id="traodoi-bridge")
+        wf, req = self._start_agy_launch()
+        cid_new = "bbbbbbbb-1111-2222-3333-444444444444"
+        seen_envs = []
+
+        def runner_new(command, **kwargs):
+            subcmd = command[2]
+            if subcmd == "new-conversation":
+                seen_envs.append(kwargs["env"]["ANTIGRAVITY_PROJECT_ID"])
+                return subprocess.CompletedProcess(
+                    command, 0,
+                    stdout=json.dumps({"response": {"newConversation": {"conversationId": cid_new}}}),
+                    stderr="",
+                )
+            if subcmd == "get-conversation-metadata":
+                return subprocess.CompletedProcess(
+                    command, 0,
+                    stdout=json.dumps(_native_metadata_payload(
+                        self.project, managed_id, session=cid_new, sidecar_id=sid,
+                    )),
+                    stderr="",
+                )
+            raise AssertionError(f"Unexpected: {subcmd}")
+
+        stats = agy_mod.process_sidecar_once(
+            self.paths, runner=runner_new,
+            env={"ANTIGRAVITY_AGENTAPI_EXE": str(self.fake_exe), "ANTIGRAVITY_PROJECT_ID": human_id},
+            config_dir=cfg, core=traodoi,
+        )
+        self.assertEqual(1, stats["launches_started"])
+        self.assertEqual([managed_id], seen_envs)
+        rec = wf.dispatch.manager._read(self.project)
+        item = rec["agents"]["antigravity"]
+        dispatch = item["dispatch"]
+        result_data = bridge_mod.read_mapping(Path(dispatch["result_file"]))
+        self.assertEqual(managed_id, result_data["project_id"])
+        self.assertEqual(sid, result_data["sidecar_id"])
+
+        app_data = self.root / "agy-h1b"
+        bootstrap = bridge_mod.read_mapping(dispatch["bootstrap_file"])["text"]
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        _write_agy_transcript(app_data, cid_new, [
+            {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE", "created_at": now_iso,
+             "content": f"<USER_REQUEST>\n{bootstrap}\n</USER_REQUEST>"},
+            {"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": now_iso,
+             "content": "READY_OK"},
+        ])
+
+        # 3. Verifier fail-closed checks on sidecarId / projectId / workspace:
+        for label, bad_meta in (
+            ("missing_sidecar_id", _native_metadata_payload(self.project, managed_id, session=cid_new, sidecar_id=None)),
+            ("wrong_sidecar_id", _native_metadata_payload(self.project, managed_id, session=cid_new, sidecar_id="swarm/swarm_board")),
+            ("human_project_id", _native_metadata_payload(self.project, human_id, session=cid_new, sidecar_id=sid)),
+            ("wrong_workspace", _native_metadata_payload(other_proj, managed_id, session=cid_new, sidecar_id=sid)),
+        ):
+            with self.subTest(bad_case=label):
+                with self.assertRaises(ValueError):
+                    launch_native_mod.verify_antigravity_desktop_context(
+                        str(self.project), cid_new, bootstrap_text=bootstrap,
+                        created_at=dispatch["claimed_at"], deadline=rec["deadline"],
+                        app_data_dir=app_data, metadata=bad_meta,
+                        expected_project_id=managed_id, expected_sidecar_id=sid,
+                        config_dir=cfg, home=self.home,
+                    )
+
+        # Valid READY collects cleanly with managed project_id + sidecar_id proof!
+        bridge_mod.write_mapping_atomic(Path(dispatch["ready_file"]), {
+            "request_id": rec["request_id"], "agent": "antigravity",
+            "attempt_id": item["attempt_id"], "project": bridge_mod.canonical_project(self.project),
+            "work_id": rec["work_id"], "binding_revision": rec["binding_revision"],
+            "session_id": cid_new, "bootstrap_received": True,
+        })
+        collected = wf.dispatch.collect(self.project, rec["request_id"], antigravity_app_data=app_data)
+        self.assertEqual("ready", collected["agents"]["antigravity"]["status"])
+        proof = collected["agents"]["antigravity"]["dispatch"]["native_proof"]
+        self.assertEqual(managed_id, proof["project_id"])
+        self.assertEqual(sid, proof["sidecar_id"])
+        self.assertTrue(proof["workspace_verified"])
+        polled = wf.poll(req, antigravity_app_data=app_data)
+        self.assertEqual("saved", polled["status"])
+
+        # 4. Audit child bootstrap (a) ALSO launches strictly into managed_id and verifies sidecarId!
+        tid = bridge_mod._read_app(self.paths, self.project)["channel"]
+        r_aud = self.owner.prepare(
+            self.project, tid, "discussion", body="Audit H1-b", audit_level=2,
+        )
+        self.owner.execute(r_aud, confirmation=r_aud["confirmation"])
+        from traodoi_audit_dispatch import AuditDispatcher
+        adisp = AuditDispatcher(self.paths, core=traodoi)
+        adisp.prepare(self.project, tid, "discussion")
+        cid_aud = "cccccccc-1111-2222-3333-555555555555"
+        audit_envs = []
+
+        def runner_aud(command, **kwargs):
+            subcmd = command[2]
+            if subcmd == "new-conversation":
+                audit_envs.append(kwargs["env"]["ANTIGRAVITY_PROJECT_ID"])
+                return subprocess.CompletedProcess(
+                    command, 0,
+                    stdout=json.dumps({"response": {"newConversation": {"conversationId": cid_aud}}}),
+                    stderr="",
+                )
+            if subcmd == "get-conversation-metadata":
+                return subprocess.CompletedProcess(
+                    command, 0,
+                    stdout=json.dumps(_native_metadata_payload(
+                        self.project, managed_id, session=cid_aud, sidecar_id=sid,
+                    )),
+                    stderr="",
+                )
+            raise AssertionError(f"Unexpected: {subcmd}")
+
+        stats_aud = agy_mod.process_sidecar_once(
+            self.paths, runner=runner_aud,
+            env={"ANTIGRAVITY_AGENTAPI_EXE": str(self.fake_exe), "ANTIGRAVITY_PROJECT_ID": human_id},
+            config_dir=cfg, core=traodoi,
+        )
+        self.assertEqual(1, stats_aud["launches_started"])
+        self.assertEqual([managed_id], audit_envs)
+        aud_rec = adisp.manager._read(self.project)
+        self.assertEqual("created", aud_rec["agents"]["antigravity"]["dispatch"]["state"])
+        self.assertEqual(cid_aud, aud_rec["agents"]["antigravity"]["dispatch"]["session_id"])
+
+        # 5. Sidecar marks launch uncertain (no_send=False) when metadata returns wrong sidecarId!
+        adisp.manager.cancel(self.project, aud_rec["request_id"])
+        r_aud2 = self.owner.prepare(
+            self.project, tid, "discussion", body="Audit H1-b wrong sidecar", audit_level=2,
+        )
+        self.owner.execute(r_aud2, confirmation=r_aud2["confirmation"])
+        adisp.prepare(self.project, tid, "discussion")
+        cid_bad = "dddddddd-1111-2222-3333-666666666666"
+
+        def runner_bad_sid(command, **kwargs):
+            subcmd = command[2]
+            if subcmd == "new-conversation":
+                return subprocess.CompletedProcess(
+                    command, 0,
+                    stdout=json.dumps({"response": {"newConversation": {"conversationId": cid_bad}}}),
+                    stderr="",
+                )
+            if subcmd == "get-conversation-metadata":
+                return subprocess.CompletedProcess(
+                    command, 0,
+                    stdout=json.dumps(_native_metadata_payload(
+                        self.project, managed_id, session=cid_bad, sidecar_id="swarm/swarm_board",
+                    )),
+                    stderr="",
+                )
+            raise AssertionError(f"Unexpected: {subcmd}")
+
+        stats_bad = agy_mod.process_sidecar_once(
+            self.paths, runner=runner_bad_sid,
+            env={"ANTIGRAVITY_AGENTAPI_EXE": str(self.fake_exe)},
+            config_dir=cfg, core=traodoi,
+        )
+        self.assertEqual(0, stats_bad["launches_started"])
+        bad_rec = adisp.manager._read(self.project)
+        self.assertEqual("uncertain", bad_rec["agents"]["antigravity"]["status"])
 
 
 class SidecarAndAuditQueueTests(unittest.TestCase):

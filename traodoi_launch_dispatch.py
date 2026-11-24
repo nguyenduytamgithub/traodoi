@@ -490,6 +490,7 @@ class LaunchDispatcher:
                             metadata=result_data.get('native_metadata'),
                             metadata_fetcher=metadata_fetcher,
                             expected_project_id=result_data.get('project_id'),
+                            expected_sidecar_id=result_data.get('sidecar_id'),
                             **arguments)
                     else:
                         proof = verify_claude_desktop_context(project, ready['session_id'],

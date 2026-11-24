@@ -342,10 +342,12 @@ def _unwrap_antigravity_metadata(raw):
 
 
 def verify_antigravity_metadata_scope(project, session, metadata, *, expected_project_id=None,
-                                      config_dir=None, created_at=None, deadline=None):
+                                      expected_sidecar_id=None, config_dir=None, home=None,
+                                      created_at=None, deadline=None):
     """Verify native Antigravity conversation metadata matches project/workspace and scope.
 
-    Prompt text alone never proves project/workspace identity.
+    Prompt text alone never proves project/workspace identity. When ``expected_sidecar_id``
+    is provided (H1 managed sidecar launch), also verifies ``sourceMetadata.sidecar.sidecarId``.
     """
     target_project = canonical_project(project)
     meta = _unwrap_antigravity_metadata(metadata)
@@ -365,11 +367,60 @@ def verify_antigravity_metadata_scope(project, session, metadata, *, expected_pr
     project_id = project_id.strip()
     if expected_project_id is not None and project_id != expected_project_id:
         raise ValueError('projectId native Antigravity không khớp dự án đã khóa.')
+
+    verified_sidecar_id = None
+    if expected_sidecar_id is not None:
+        if not isinstance(expected_sidecar_id, str) or not expected_sidecar_id.strip():
+            raise ValueError('expected_sidecar_id không hợp lệ để xác minh phiên sidecar.')
+        expected_sid = expected_sidecar_id.strip()
+        source_meta = meta.get('sourceMetadata')
+        sidecar_meta = source_meta.get('sidecar') if isinstance(source_meta, dict) else None
+        actual_sid = sidecar_meta.get('sidecarId') if isinstance(sidecar_meta, dict) else None
+        if not isinstance(actual_sid, str) or actual_sid.strip() != expected_sid:
+            raise ValueError('sourceMetadata.sidecar.sidecarId native Antigravity không khớp sidecar TraoDoi đã khóa.')
+        verified_sidecar_id = actual_sid.strip()
+
     if config_dir is not None:
-        from traodoi_antigravity import resolve_antigravity_project_mapping
-        mapping = resolve_antigravity_project_mapping(target_project, config_dir=config_dir)
-        if mapping['status'] != 'unique' or mapping['project_id'] != project_id:
-            raise ValueError('projectId native Antigravity không khớp mapping dự án duy nhất.')
+        if expected_sidecar_id is not None:
+            if home is not None:
+                from traodoi_antigravity import resolve_antigravity_sidecar_managed_project
+                managed = resolve_antigravity_sidecar_managed_project(home, target_project, config_dir=config_dir)
+                if (managed['status'] != 'unique' or managed['project_id'] != project_id
+                        or managed['sidecar_id'] != verified_sidecar_id):
+                    raise ValueError('projectId/sidecarId native Antigravity không khớp project managed duy nhất.')
+            else:
+                from traodoi_antigravity import _file_uri_to_path, _is_managed_sidecar_project, _resource_uris
+                projects_dir = Path(config_dir) / 'projects'
+                matched_ids = set()
+                if projects_dir.is_dir():
+                    for pfile in sorted(projects_dir.glob('*.json')):
+                        try:
+                            pdata = read_mapping(pfile)
+                        except (InvalidStateError, OSError, ValueError):
+                            continue
+                        if (not _is_managed_sidecar_project(pdata)
+                                or pdata['sidecar']['sidecarId'].strip() != verified_sidecar_id):
+                            continue
+                        pr = pdata.get('projectResources')
+                        resources = pr.get('resources') if isinstance(pr, dict) else None
+                        if not isinstance(resources, list) or not resources:
+                            continue
+                        uris = [u for item in resources if isinstance(item, dict) for u in _resource_uris(item)]
+                        if not uris or len(resources) != sum(1 for item in resources if isinstance(item, dict) and _resource_uris(item)):
+                            continue
+                        try:
+                            resolved_set = {canonical_project(_file_uri_to_path(u) or '') for u in uris}
+                        except (InvalidStateError, OSError, ValueError):
+                            continue
+                        if resolved_set == {target_project} and isinstance(pdata.get('id'), str) and pdata['id'].strip():
+                            matched_ids.add(pdata['id'].strip())
+                if matched_ids != {project_id}:
+                    raise ValueError('projectId native Antigravity không khớp project managed duy nhất trong cấu hình.')
+        else:
+            from traodoi_antigravity import resolve_antigravity_project_mapping
+            mapping = resolve_antigravity_project_mapping(target_project, config_dir=config_dir)
+            if mapping['status'] != 'unique' or mapping['project_id'] != project_id:
+                raise ValueError('projectId native Antigravity không khớp mapping dự án duy nhất.')
 
     raw_paths = []
     workspaces = meta.get('workspaces')
@@ -407,7 +458,10 @@ def verify_antigravity_metadata_scope(project, session, metadata, *, expected_pr
         meta_born = _agy_parse_iso(meta_created)
         if not (created_at - 2) <= meta_born.timestamp() <= deadline:
             raise ValueError('Thời điểm tạo trong metadata native Antigravity nằm ngoài thời hạn.')
-    return {'project_id': project_id, 'workspaces': sorted(canonical_paths)}
+    result = {'project_id': project_id, 'workspaces': sorted(canonical_paths)}
+    if verified_sidecar_id is not None:
+        result['sidecar_id'] = verified_sidecar_id
+    return result
 
 
 _AGY_SESSION_START_PREFIX = (
@@ -540,7 +594,8 @@ def inspect_antigravity_permission_denials(session, *, app_data_dir=None):
 
 def verify_antigravity_desktop_context(project, session, *, bootstrap_text,
         created_at, deadline, app_data_dir=None, software_input=None,
-        metadata=None, metadata_fetcher=None, expected_project_id=None, config_dir=None):
+        metadata=None, metadata_fetcher=None, expected_project_id=None,
+        expected_sidecar_id=None, config_dir=None, home=None):
     """Verify a fresh Antigravity conversation launched with the exact bootstrap and workspace."""
     if (not isinstance(session, str) or not _SESSION.fullmatch(session)
             or not isinstance(bootstrap_text, str) or not bootstrap_text.strip()
@@ -555,7 +610,9 @@ def verify_antigravity_desktop_context(project, session, *, bootstrap_text,
     scope_proof = verify_antigravity_metadata_scope(
         project, session, raw_metadata,
         expected_project_id=expected_project_id,
+        expected_sidecar_id=expected_sidecar_id,
         config_dir=config_dir,
+        home=home,
         created_at=created_at,
         deadline=deadline,
     )
@@ -608,7 +665,7 @@ def verify_antigravity_desktop_context(project, session, *, bootstrap_text,
             raise ValueError('Chưa thấy bootstrap native Antigravity đúng yêu cầu.')
     except (OSError, UnicodeError, KeyError, TypeError, json.JSONDecodeError) as error:
         raise ValueError('Không đọc/xác minh được transcript native Antigravity mới.') from error
-    return dict(
+    proof = dict(
         session_id=session,
         project=project,
         project_id=scope_proof['project_id'],
@@ -618,3 +675,6 @@ def verify_antigravity_desktop_context(project, session, *, bootstrap_text,
         native_transcript_sha256=hashlib.sha256(raw).hexdigest(),
         native_created_at=born.timestamp(),
     )
+    if 'sidecar_id' in scope_proof:
+        proof['sidecar_id'] = scope_proof['sidecar_id']
+    return proof

@@ -1023,24 +1023,29 @@ def _dispatch_antigravity_launches(paths: RuntimePaths, cmd: list[str], *,
             _record_sidecar_error(paths, stats, 'launch_claim', f'{request_id}: {exc}')
             continue
 
-        # Strict routing gate BEFORE any API call: require a unique verified project mapping.
+        # Strict routing gate BEFORE any API call (H1-b): require the unique owned managed project of TraoDoi's Sidecar.
         try:
-            mapping = resolve_antigravity_project_mapping(project, config_dir=config_dir)
+            mapping = resolve_antigravity_sidecar_managed_project(paths.home, project, config_dir=config_dir)
         except (InvalidStateError, OSError, ValueError) as exc:
-            mapping = {'status': 'missing', 'project_id': None, 'matches': [], 'error': str(exc)}
+            mapping = {'status': 'missing', 'project_id': None, 'sidecar_id': None, 'matches': [], 'reason': str(exc)}
         if mapping['status'] != 'unique':
-            reason = (
-                'Thiếu mapping project Antigravity duy nhất cho thư mục dự án; chưa gọi new-conversation.'
-                if mapping['status'] == 'missing'
-                else f"Mapping project Antigravity nhập nhằng ({len(mapping['matches'])} dự án); chưa gọi new-conversation."
-            )
+            base_reason = (mapping.get('reason') or '').strip()
+            if not base_reason:
+                base_reason = (
+                    'Thiếu project managed Antigravity duy nhất của sidecar TraoDoi cho thư mục dự án.'
+                    if mapping['status'] == 'missing'
+                    else f"Mapping project managed Antigravity nhập nhằng ({len(mapping['matches'])} dự án)."
+                )
+            reason = f'{base_reason} Chưa gọi new-conversation.'
             result_payload = {'status': 'failed', 'session_id': None, 'no_send': True, 'message': reason}
             _record_sidecar_error(paths, stats, 'launch_routing', reason)
         else:
+            managed_project_id = mapping['project_id']
+            expected_sidecar_id = mapping['sidecar_id']
             bootstrap_text = read_mapping(Path(claimed['bootstrap_file'])).get('text', '')
             title = f"TraoDoi {raw.get('work_id', '')[:24]}".strip()
             child_env = dict(env_map)
-            child_env['ANTIGRAVITY_PROJECT_ID'] = mapping['project_id']
+            child_env['ANTIGRAVITY_PROJECT_ID'] = managed_project_id
             try:
                 proc = runner(
                     [*cmd, 'new-conversation', f'--title={title}', bootstrap_text],
@@ -1081,16 +1086,19 @@ def _dispatch_antigravity_launches(paths: RuntimePaths, cmd: list[str], *,
                     meta = fetch_conversation_metadata(cmd, conv_id, runner=runner, env_map=child_env)
                     try:
                         verify_antigravity_metadata_scope(
-                            project, conv_id, meta, expected_project_id=mapping['project_id'],
+                            project, conv_id, meta,
+                            expected_project_id=managed_project_id,
+                            expected_sidecar_id=expected_sidecar_id,
                         )
                     except ValueError as verify_err:
                         result_payload = {
                             'status': 'uncertain',
                             'session_id': conv_id,
-                            'project_id': mapping['project_id'],
+                            'project_id': managed_project_id,
+                            'sidecar_id': expected_sidecar_id,
                             'no_send': False,
                             'message': (
-                                f'Phiên Antigravity {conv_id} đã tạo nhưng chưa xác minh khớp workspace/projectId '
+                                f'Phiên Antigravity {conv_id} đã tạo nhưng chưa xác minh khớp workspace/projectId/sidecarId '
                                 f'({verify_err}); cần đối soát, không tự gửi lại.'
                             ),
                         }
@@ -1099,9 +1107,10 @@ def _dispatch_antigravity_launches(paths: RuntimePaths, cmd: list[str], *,
                         result_payload = {
                             'status': 'created',
                             'session_id': conv_id,
-                            'project_id': mapping['project_id'],
+                            'project_id': managed_project_id,
+                            'sidecar_id': expected_sidecar_id,
                             'native_metadata': meta,
-                            'message': 'Đã mở và xác minh project/workspace phiên Antigravity mới qua Sidecar.',
+                            'message': 'Đã mở và xác minh project managed/sidecarId/workspace phiên Antigravity mới qua Sidecar.',
                         }
                         started += 1
                 elif proc.returncode == 0:
