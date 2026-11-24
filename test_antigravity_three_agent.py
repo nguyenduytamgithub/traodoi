@@ -6592,6 +6592,217 @@ class AntigravityNarrowAllowlistTests(unittest.TestCase):
         self.assertEqual(cfg_before, (cfg_dir / "config.json").read_bytes())
         self.assertIsNotNone(installer.read_antigravity_approval(self.home, proj_a))
 
+    def test_n13_enable_updates_plugin_and_sidecar_in_place_under_locked_directory(self):
+        """N13: enable updates CLI-installed plugin and sidecar in-place even when rmtree/rmdir fail with PermissionError."""
+        import install as installer
+
+        cfg_dir = self.root / "gemini-n13-inplace"
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        (cfg_dir / "config.json").write_text(json.dumps({"theme": "keep-n13"}) + "\n", encoding="utf-8")
+
+        app_dir = self.root / "Local" / "TraoDoi" / "app"
+        app_dir.mkdir(parents=True, exist_ok=True)
+        exe_path = app_dir / "TraoDoi.exe"
+        exe_path.write_bytes(b"exe")
+        cmd = installer.command_spec(exe_path, self.home)
+
+        proj = self.root / "proj_n13_inplace"
+        proj.mkdir(parents=True, exist_ok=True)
+
+        cli_man = installer.install_antigravity_plugin(
+            cmd, scope="project", project=str(proj), config_dir=str(cfg_dir), enable_sidecar=True,
+        )
+        sc_id = cli_man["sidecar_id"]
+        sc_dir = cfg_dir / "sidecars" / sc_id
+        p_dir = proj / ".agents" / "plugins" / "traodoi"
+        stale_file = p_dir / "stale-obsolete.txt"
+        stale_file.write_text("old", encoding="utf-8")
+
+        real_rmdir = os.rmdir
+        locked_targets = {os.path.normcase(str(sc_dir.resolve())), os.path.normcase(str(p_dir.resolve()))}
+
+        def guarded_rmdir(target, *a, **kw):
+            if os.path.normcase(str(Path(target).resolve())) in locked_targets:
+                raise PermissionError(f"locked dir: {target}")
+            return real_rmdir(target, *a, **kw)
+
+        with patch("shutil.rmtree", side_effect=PermissionError("locked rmtree")), \
+             patch("os.rmdir", side_effect=guarded_rmdir):
+            res = installer.enable_antigravity_for_project(
+                cmd, str(proj), config_dir=str(cfg_dir), full_access=True, wait_timeout=0.0,
+            )
+            self.assertTrue(res["installed"])
+            self.assertFalse(stale_file.exists())
+            self.assertTrue((p_dir / "plugin.json").is_file())
+            self.assertTrue((p_dir / "hooks.json").is_file())
+            self.assertTrue((p_dir / "rules" / "AGENTS.md").is_file())
+            sc_data = json.loads((sc_dir / "sidecar.json").read_text(encoding="utf-8"))
+            self.assertIn("command(*)", sc_data["agent_permissions"]["access_grants"])
+            self.assertIsNotNone(installer.read_antigravity_approval(self.home, proj))
+
+            # Second enable (reuse_existing_backup=True, backup_dir=None) also updates cleanly in-place.
+            res2 = installer.enable_antigravity_for_project(
+                cmd, str(proj), config_dir=str(cfg_dir), full_access=True, wait_timeout=0.0,
+            )
+            self.assertTrue(res2["installed"])
+            self.assertTrue((sc_dir / "sidecar.json").is_file())
+
+    def test_n13_mid_install_atomic_write_or_config_race_rolls_back_exact_bytes(self):
+        """N13: mid-transaction _atomic_write failure or config.json race restores exact prior bytes and leaves no empty dirs."""
+        import install as installer
+
+        cfg_dir = self.root / "gemini-n13-tx"
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        cfg_path = cfg_dir / "config.json"
+        cfg_path.write_text(json.dumps({"theme": "keep-n13-tx"}) + "\n", encoding="utf-8")
+
+        app_dir = self.root / "Local" / "TraoDoi" / "app"
+        app_dir.mkdir(parents=True, exist_ok=True)
+        exe_path = app_dir / "TraoDoi.exe"
+        exe_path.write_bytes(b"exe")
+        cmd = installer.command_spec(exe_path, self.home)
+
+        proj = self.root / "proj_n13_tx"
+        proj.mkdir(parents=True, exist_ok=True)
+        cli_man = installer.install_antigravity_plugin(
+            cmd, scope="project", project=str(proj), config_dir=str(cfg_dir), enable_sidecar=True,
+        )
+        sc_id = cli_man["sidecar_id"]
+        sc_dir = cfg_dir / "sidecars" / sc_id
+        p_dir = proj / ".agents" / "plugins" / "traodoi"
+
+        def snap_bytes(directory):
+            return {
+                p.relative_to(directory).as_posix(): p.read_bytes()
+                for p in sorted(directory.rglob("*")) if p.is_file()
+            }
+
+        before_plugin = snap_bytes(p_dir)
+        before_sidecar = (sc_dir / "sidecar.json").read_bytes()
+        before_cfg = cfg_path.read_bytes()
+
+        # Case A: _atomic_write fails on sidecar.json AFTER plugin_dir was already written in-place.
+        real_atomic = installer._atomic_write
+
+        def fail_on_sidecar(path, payload):
+            if Path(path).name == "sidecar.json":
+                raise OSError("boom sidecar atomic_write")
+            return real_atomic(path, payload)
+
+        with patch.object(installer, "_atomic_write", side_effect=fail_on_sidecar), \
+             self.assertRaisesRegex(OSError, "boom sidecar atomic_write"):
+            installer.enable_antigravity_for_project(
+                cmd, str(proj), config_dir=str(cfg_dir), full_access=True, wait_timeout=0.0,
+            )
+
+        self.assertEqual(before_plugin, snap_bytes(p_dir))
+        self.assertEqual(before_sidecar, (sc_dir / "sidecar.json").read_bytes())
+        self.assertEqual(before_cfg, cfg_path.read_bytes())
+        self.assertFalse((sc_dir / "sidecar.json.tmp").exists())
+        self.assertIsNone(installer.read_antigravity_approval(self.home, proj))
+        self.assertFalse(installer.antigravity_project_backup_dir(self.home, proj).exists())
+
+        # Case B: external config.json edit races after sidecar.json write -> InstallError rolls back plugin & sidecar while keeping external config edit.
+        concurrent_cfg = None
+
+        def mutate_cfg_after_sidecar(path, payload):
+            nonlocal concurrent_cfg
+            res = real_atomic(path, payload)
+            if Path(path).name == "sidecar.json":
+                cur = json.loads(cfg_path.read_text(encoding="utf-8"))
+                cur["externalEdit"] = True
+                concurrent_cfg = (json.dumps(cur, indent=2) + "\n").encode("utf-8")
+                cfg_path.write_bytes(concurrent_cfg)
+            return res
+
+        with patch.object(installer, "_atomic_write", side_effect=mutate_cfg_after_sidecar), \
+             self.assertRaisesRegex(installer.InstallError, "vừa thay đổi sau preflight"):
+            installer.install_antigravity_plugin(
+                cmd, scope="project", project=str(proj), config_dir=str(cfg_dir),
+                backup_dir=None, enable_sidecar=True, include_full_access_permissions=True,
+            )
+
+        self.assertEqual(before_plugin, snap_bytes(p_dir))
+        self.assertEqual(before_sidecar, (sc_dir / "sidecar.json").read_bytes())
+        self.assertEqual(concurrent_cfg, cfg_path.read_bytes())
+
+        # Case C: fresh install failing on sidecar.json leaves NO empty plugin_dir or sidecar_dir behind.
+        proj_fresh = self.root / "proj_n13_fresh"
+        proj_fresh.mkdir(parents=True, exist_ok=True)
+        sc_fresh_dir = cfg_dir / "sidecars" / installer.standalone_sidecar_id(self.home, proj_fresh)
+        with patch.object(installer, "_atomic_write", side_effect=fail_on_sidecar), \
+             self.assertRaisesRegex(OSError, "boom sidecar atomic_write"):
+            installer.enable_antigravity_for_project(
+                cmd, str(proj_fresh), config_dir=str(cfg_dir), full_access=True, wait_timeout=0.0,
+            )
+        self.assertFalse(sc_fresh_dir.exists())
+        self.assertFalse((proj_fresh / ".agents" / "plugins" / "traodoi").exists())
+        self.assertFalse((proj_fresh / ".agents").exists())
+        self.assertEqual(concurrent_cfg, cfg_path.read_bytes())
+
+    def test_n13_rollback_in_place_and_disable_under_locked_directories(self):
+        """N13: rollback restores previous plugin/sidecar in-place when dirs are locked, and disable deletes files first and tolerates locked rmdir."""
+        import install as installer
+        import traodoi_autonomy as auto_mod
+
+        cfg_dir = self.root / "gemini-n13-rb"
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        (cfg_dir / "config.json").write_text(json.dumps({"theme": "keep-rb"}) + "\n", encoding="utf-8")
+
+        app_dir = self.root / "Local" / "TraoDoi" / "app"
+        app_dir.mkdir(parents=True, exist_ok=True)
+        exe_path = app_dir / "TraoDoi.exe"
+        exe_path.write_bytes(b"exe")
+        cmd = installer.command_spec(exe_path, self.home)
+
+        proj = self.root / "proj_n13_rb"
+        proj.mkdir(parents=True, exist_ok=True)
+        cli_man = installer.install_antigravity_plugin(
+            cmd, scope="project", project=str(proj), config_dir=str(cfg_dir), enable_sidecar=True,
+        )
+        sc_id = cli_man["sidecar_id"]
+        sc_dir = cfg_dir / "sidecars" / sc_id
+        p_dir = proj / ".agents" / "plugins" / "traodoi"
+        cli_sc_bytes = (sc_dir / "sidecar.json").read_bytes()
+        cli_rules_bytes = (p_dir / "rules" / "AGENTS.md").read_bytes()
+
+        res_en = installer.enable_antigravity_for_project(
+            cmd, str(proj), config_dir=str(cfg_dir), full_access=True, wait_timeout=0.0,
+        )
+        self.assertNotEqual(cli_sc_bytes, (sc_dir / "sidecar.json").read_bytes())
+
+        real_rmdir = os.rmdir
+        locked_targets = {os.path.normcase(str(sc_dir.resolve())), os.path.normcase(str(p_dir.resolve()))}
+
+        def locked_rmdir(target, *a, **kw):
+            if os.path.normcase(str(Path(target).resolve())) in locked_targets:
+                raise PermissionError(f"locked dir: {target}")
+            return real_rmdir(target, *a, **kw)
+
+        # Rollback back to CLI v1 while sidecar_dir and plugin_dir are locked by Antigravity.
+        with patch("shutil.rmtree", side_effect=PermissionError("locked rmtree")), \
+             patch("os.rmdir", side_effect=locked_rmdir):
+            rb = installer.rollback_antigravity_plugin(
+                res_en["backup_manifest"], home=self.home, allow_active_antigravity=True,
+            )
+            self.assertTrue(rb["rolled_back"])
+            self.assertEqual(cli_sc_bytes, (sc_dir / "sidecar.json").read_bytes())
+            self.assertEqual(cli_rules_bytes, (p_dir / "rules" / "AGENTS.md").read_bytes())
+
+            # Disable while directories remain locked -> deletes files first, updates config/approval cleanly, tolerates locked rmdir.
+            dis = installer.disable_antigravity_for_project(
+                self.home, proj, config_dir=str(cfg_dir), allow_active_antigravity=True,
+            )
+            self.assertTrue(dis["disabled"])
+            self.assertTrue(dis["plugin_removed"])
+            self.assertFalse((sc_dir / "sidecar.json").exists())
+            self.assertFalse((p_dir / "plugin.json").exists())
+            self.assertFalse((p_dir / "hooks.json").exists())
+            self.assertIsNone(installer.read_antigravity_approval(self.home, proj))
+            cfg_after = json.loads((cfg_dir / "config.json").read_text(encoding="utf-8"))
+            self.assertNotIn(sc_id, cfg_after.get("sidecars", {}))
+            self.assertEqual([], auto_mod.installed_antigravity_plugins(self.home, config_dir=cfg_dir, projects=[proj]))
+
 
 if __name__ == "__main__":
     unittest.main()
