@@ -436,6 +436,84 @@ def _antigravity_session_start_hook_message(row, project, session):
     return first_line == f'TRAODOI ANTIGRAVITY CONTEXT | project={project} | session={session}'
 
 
+_AGY_PERM_CHECK_RE = re.compile(
+    r'permission check failed for\s+([A-Za-z0-9_]+)\s+"([^"]+)"', re.IGNORECASE,
+)
+
+
+def _antigravity_transcript_candidates(session, *, app_data_dir=None):
+    roots = []
+    for raw in (app_data_dir, os.environ.get('ANTIGRAVITY_APP_DATA_DIR')):
+        if raw:
+            roots.append(Path(raw).expanduser())
+    gemini = Path.home() / '.gemini'
+    for name in ('antigravity', 'antigravity-ide', 'antigravity-cli'):
+        roots.append(gemini / name)
+    candidates = []
+    seen = set()
+    for root in roots:
+        candidate = root / 'brain' / session / '.system_generated' / 'logs' / 'transcript.jsonl'
+        key = str(candidate).casefold() if os.name == 'nt' else str(candidate)
+        if key not in seen and candidate.is_file():
+            seen.add(key)
+            candidates.append(candidate)
+    return candidates
+
+
+def inspect_antigravity_permission_denials(session, *, app_data_dir=None):
+    """Read-only inspection of native ERROR rows reporting permission denial in a child transcript.
+
+    Returns a deduplicated list of concise denied-operation labels, or [] if none/unreadable.
+    Never modifies the transcript, never parses untrusted USER_INPUT/PLANNER_RESPONSE prose.
+    """
+    if not isinstance(session, str) or not _SESSION.fullmatch(session):
+        return []
+    candidates = _antigravity_transcript_candidates(session, app_data_dir=app_data_dir)
+    if len(candidates) != 1:
+        return []
+    try:
+        with candidates[0].open('rb') as stream:
+            raw = stream.read(_MAX_NATIVE_BYTES + 1)
+        if len(raw) > _MAX_NATIVE_BYTES:
+            return []
+        rows = [json.loads(line) for line in raw.splitlines() if line.strip()]
+    except (OSError, UnicodeError, ValueError):
+        return []
+    denials = []
+    seen = set()
+    for row in rows:
+        if not isinstance(row, dict) or row.get('status') != 'ERROR':
+            continue
+        err = row.get('error')
+        if not isinstance(err, str) or not err.strip():
+            err = row.get('content')
+        if not isinstance(err, str) or not err.strip():
+            continue
+        lowered = err.lower()
+        if 'permission check failed' not in lowered and 'user denied permission' not in lowered:
+            continue
+        match = _AGY_PERM_CHECK_RE.search(err)
+        if match:
+            kind = match.group(1).lower()
+            target = ' '.join(match.group(2).split())
+            if kind in ('unsandboxed', 'command'):
+                label = f'run_command {target[:100]}'
+            else:
+                norm_target = target.replace('\\', '/')
+                if len(norm_target) > 50 and '/' in norm_target:
+                    tail = norm_target.rsplit('/', 1)[-1]
+                    label = f'{kind} .../{tail}'
+                else:
+                    label = f'{kind} {target[:100]}'
+        else:
+            first_line = next((ln.strip() for ln in err.splitlines() if ln.strip()), '')
+            label = ' '.join(first_line.split())[:100] or 'user denied permission'
+        if label not in seen:
+            seen.add(label)
+            denials.append(label)
+    return denials
+
+
 def verify_antigravity_desktop_context(project, session, *, bootstrap_text,
         created_at, deadline, app_data_dir=None, software_input=None,
         metadata=None, metadata_fetcher=None, expected_project_id=None, config_dir=None):
@@ -457,21 +535,7 @@ def verify_antigravity_desktop_context(project, session, *, bootstrap_text,
         created_at=created_at,
         deadline=deadline,
     )
-    roots = []
-    for raw in (app_data_dir, os.environ.get('ANTIGRAVITY_APP_DATA_DIR')):
-        if raw:
-            roots.append(Path(raw).expanduser())
-    gemini = Path.home() / '.gemini'
-    for name in ('antigravity', 'antigravity-ide', 'antigravity-cli'):
-        roots.append(gemini / name)
-    candidates = []
-    seen = set()
-    for root in roots:
-        candidate = root / 'brain' / session / '.system_generated' / 'logs' / 'transcript.jsonl'
-        key = str(candidate).casefold() if os.name == 'nt' else str(candidate)
-        if key not in seen and candidate.is_file():
-            seen.add(key)
-            candidates.append(candidate)
+    candidates = _antigravity_transcript_candidates(session, app_data_dir=app_data_dir)
     if len(candidates) != 1:
         raise ValueError('Chưa xác định được duy nhất transcript native Antigravity mới.')
     try:

@@ -1143,6 +1143,103 @@ class TransportReadyAndRoutingTests(unittest.TestCase):
                         metadata=meta, expected_project_id="e9e45992-0f70-46dc-99a4-09d2e37575b5",
                     )
 
+    def test_b3_collect_surfaces_antigravity_permission_denial_early_without_retry(self):
+        """B3: collect() surfaces child permission denial from ERROR rows early into dispatch.verify & UI progress, fail-closed uncertain with no retry."""
+        cfg = self.root / "cfg-b3"
+        _make_project_config(cfg, self.project, "proj-b3")
+        wf, req = self._start_agy_launch()
+        cid = "43c3b636-0000-49e6-9379-0000000000b3"
+        app_data = self.root / "agy-b3"
+
+        def runner(command, **kwargs):
+            subcmd = command[2]
+            if subcmd == "new-conversation":
+                return subprocess.CompletedProcess(
+                    command, 0,
+                    stdout=json.dumps({"response": {"newConversation": {"conversationId": cid}}}),
+                    stderr="",
+                )
+            if subcmd == "get-conversation-metadata":
+                return subprocess.CompletedProcess(
+                    command, 0,
+                    stdout=json.dumps(_native_metadata_payload(self.project, "proj-b3", session=cid)),
+                    stderr="",
+                )
+            raise AssertionError(f"Unexpected: {subcmd}")
+
+        stats = agy_mod.process_sidecar_once(
+            self.paths, runner=runner,
+            env={"ANTIGRAVITY_AGENTAPI_EXE": str(self.fake_exe)},
+            config_dir=cfg, core=traodoi,
+        )
+        self.assertEqual(1, stats["launches_started"])
+        rec = wf.dispatch.manager._read(self.project)
+        dispatch = rec["agents"]["antigravity"]["dispatch"]
+        bootstrap = bridge_mod.read_mapping(dispatch["bootstrap_file"])["text"]
+        ready_posix = dispatch["ready_file"].replace("\\", "/")
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        canon_proj = bridge_mod.canonical_project(self.project)
+
+        # Control: untrusted prose mentioning "user denied permission" in PLANNER_RESPONSE (no ERROR row) MUST NOT trigger B3!
+        _write_agy_transcript(app_data, cid, [
+            {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE", "created_at": now_iso,
+             "content": f"<USER_REQUEST>\n{bootstrap}\n</USER_REQUEST>"},
+            {"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": now_iso,
+             "content": "Discussing user denied permission prose only"},
+        ])
+        polled_ctrl = wf.poll(req, antigravity_app_data=app_data)
+        self.assertEqual("preparing", polled_ctrl["status"])
+        self.assertEqual("pending", wf.dispatch.manager._read(self.project)["agents"]["antigravity"]["status"])
+
+        # Exact transcript shape matching native child 43c3b636 with SessionStart + 2 permission-denied ERROR rows.
+        _write_agy_transcript(app_data, cid, [
+            {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE", "created_at": now_iso,
+             "content": f"<USER_REQUEST>\n{bootstrap}\n</USER_REQUEST>"},
+            {"step_index": 1, "source": "SYSTEM_SDK", "type": "SYSTEM_MESSAGE", "status": "DONE", "created_at": now_iso,
+             "content": (
+                 "The following is a <SYSTEM_MESSAGE> not actually sent by the user. "
+                 "It is provided by the system as important information to pay attention to.\n\n"
+                 "<SYSTEM_MESSAGE>\nThe following system message was injected by a SessionStart hook:\n"
+                 f"TRAODOI ANTIGRAVITY CONTEXT | project={canon_proj} | session={cid}\n</SYSTEM_MESSAGE>"
+             )},
+            {"step_index": 3, "source": "MODEL", "type": "GENERIC", "status": "ERROR", "created_at": now_iso,
+             "error": (
+                 'permission check failed for unsandboxed "(Get-Location).Path": '
+                 "user denied permission to run command:\n(Get-Location).Path\nDo not attempt to circumvent..."
+             ),
+             "content": 'Encountered error in step execution: permission check failed for unsandboxed "(Get-Location).Path"'},
+            {"step_index": 5, "source": "MODEL", "type": "GENERIC", "status": "ERROR", "created_at": now_iso,
+             "error": (
+                 f'permission check failed for write_file "{ready_posix}": '
+                 f"user denied permission for write_file({ready_posix})\nDo not attempt to circumvent..."
+             ),
+             "content": f'Encountered error in step execution: permission check failed for write_file "{ready_posix}"'},
+            {"step_index": 6, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": now_iso,
+             "content": "Không thể ghi tệp xác nhận sẵn sàng do bị chặn quyền thực thi công cụ."},
+        ])
+        polled = wf.poll(req, antigravity_app_data=app_data)
+        self.assertEqual("uncertain", polled["status"])
+        self.assertIn("bị từ chối quyền", polled["message"])
+        self.assertIn("run_command (Get-Location).Path", polled["message"])
+        self.assertIn("write_file .../ready.json", polled["message"])
+        self.assertIn("không tự gửi lại", polled["message"])
+        self.assertNotIn("đang chờ Desktop", polled["message"])
+        self.assertNotIn("app đang kiểm lại", polled["message"])
+
+        saved = wf.dispatch.manager._read(self.project)
+        item = saved["agents"]["antigravity"]
+        self.assertEqual("uncertain", item["status"])
+        self.assertEqual("permission_denied", item["dispatch"]["verify"]["kind"])
+        self.assertFalse(Path(dispatch["ready_file"]).exists())
+
+        # Must refuse retry (fail-closed C4) and stay idempotent across repeated poll().
+        with self.assertRaises(ValueError):
+            wf.dispatch.manager.retry(self.project, req["action_id"], "antigravity")
+        verify_log_len = len(item["dispatch"]["verify_log"])
+        polled_again = wf.poll(req, antigravity_app_data=app_data)
+        self.assertEqual("uncertain", polled_again["status"])
+        self.assertEqual(verify_log_len, len(wf.dispatch.manager._read(self.project)["agents"]["antigravity"]["dispatch"]["verify_log"]))
+
 
 class SidecarAndAuditQueueTests(unittest.TestCase):
     """Verify C5: per-project liveness, single-claim live race, STOP/close/rebind, crash recovery, error logging."""

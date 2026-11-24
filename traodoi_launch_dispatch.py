@@ -11,8 +11,8 @@ from traodoi_agents import AI_AGENTS
 from traodoi_bridge import (InvalidStateError, _project_state_transaction, _read_app, canonical_project,
     read_mapping, write_mapping_atomic)
 from traodoi_launch import LaunchManager, LaunchExpired
-from traodoi_launch_native import (CLAUDE_CARD_BACKGROUND, verify_antigravity_desktop_context,
-    verify_claude_desktop_context, verify_codex_desktop_context)
+from traodoi_launch_native import (CLAUDE_CARD_BACKGROUND, inspect_antigravity_permission_denials,
+    verify_antigravity_desktop_context, verify_claude_desktop_context, verify_codex_desktop_context)
 from traodoi_owner import LAUNCH_MODE_AGENTS, digest, launch_mode_agents
 
 DESKTOP_LAUNCH_MODES=(('Phiên hiện tại','current'),('Claude mới','claude'),
@@ -454,6 +454,18 @@ class LaunchDispatcher:
                 if not ready or wrong:
                     if wrong:
                         self._note_rejection(project,record,dispatch,kind='envelope',keys=wrong)
+                    elif not present and agent=='antigravity' and dispatch.get('session_id'):
+                        denials = inspect_antigravity_permission_denials(
+                            dispatch['session_id'], app_data_dir=antigravity_app_data)
+                        if denials:
+                            reason = ('Phiên con Antigravity bị từ chối quyền: '
+                                + '; '.join(denials) + '; không tự gửi lại.')
+                            if item['status']=='pending':
+                                record = self.manager.fail(project, request_id, agent, item['attempt_id'],
+                                    reason, uncertain=True)
+                                item = record['agents'][agent]
+                                dispatch = self._dispatch(record, agent, item)
+                            self._note_rejection(project,record,dispatch,kind='permission_denied',message=reason)
                     self._lost_ready(project,record,item)
                     continue
                 bootstrap = self._read_result(dispatch['bootstrap_file']).get('text')
@@ -656,7 +668,14 @@ class DesktopLaunchWorkflow:
                 'failed':'lỗi, chưa gửi','uncertain':'chưa rõ, không gửi lại'}
         details='; '.join(agent+': '+labels[item['status']]+(
             ' — '+item['error'] if item.get('error') else '') for agent,item in record['agents'].items())
-        checking=verify_reasons(record,'Chưa xác minh được phiên')
+        checking=[
+            'Chưa xác minh được phiên '+agent.title()+': '+verify_reason_text(item['dispatch']['verify'])
+            for agent,item in record['agents'].items()
+            if item['status']!='ready' and isinstance(item.get('dispatch'),dict) and item['dispatch'].get('verify')
+            and not (item['status']=='uncertain'
+                     and item['dispatch']['verify'].get('kind')=='permission_denied'
+                     and item.get('error'))
+        ]
         if checking:
             details+='; '+'; '.join(checking)+'; app đang kiểm lại'
         manual=self._manual_start(record)
@@ -718,7 +737,7 @@ class DesktopLaunchWorkflow:
         except (InvalidStateError,OSError,ValueError) as error:
             return self._answer(req,'rejected',str(error))
 
-    def poll(self,req,*,codex_home=None,claude_home=None):
+    def poll(self,req,*,codex_home=None,claude_home=None,antigravity_app_data=None):
         try:
             if req.get('fingerprint')!=self.owner._fingerprint(req):
                 raise ValueError('Bản xem trước đã thay đổi; giữ nháp.')
@@ -735,7 +754,8 @@ class DesktopLaunchWorkflow:
                 return self._answer(req,'expired','; '.join(reasons) if reasons else
                     'Hết hạn chuẩn bị phiên Desktop; giữ bản nháp và việc/kết nối cũ.')
             record=self.dispatch.collect(req['project'],req['action_id'],
-                codex_home=codex_home,claude_home=claude_home)
+                codex_home=codex_home,claude_home=claude_home,
+                antigravity_app_data=antigravity_app_data)
             if record['status']=='ready':
                 return self._controls(req,self.owner.publish_launch(req,confirmation=req['confirmation']))
             # SPEC 4.0.3 M2: press the owner-granted Claude card at most once, only when safe.
@@ -759,13 +779,14 @@ class DesktopLaunchWorkflow:
         except (InvalidStateError,OSError,ValueError) as error:
             return self._answer(req,'rejected',str(error))
 
-    def retry_publication(self,req,*,confirmation=None,codex_home=None,claude_home=None):
+    def retry_publication(self,req,*,confirmation=None,codex_home=None,claude_home=None,antigravity_app_data=None):
         import secrets
         if not secrets.compare_digest(str(confirmation or ''),str(req.get('confirmation',''))):
             return self._answer(req,'needs_confirmation','Xác nhận thử lưu lại; không mở/gửi lại phiên.')
         try:
             self._validate(req)
-            record=self.dispatch.collect(req['project'],req['action_id'],codex_home=codex_home,claude_home=claude_home)
+            record=self.dispatch.collect(req['project'],req['action_id'],codex_home=codex_home,
+                claude_home=claude_home,antigravity_app_data=antigravity_app_data)
             if record['status']!='ready':
                 return self._progress(req,record)
             return self._controls(req,self.owner.retry_launch_publication(req,confirmation=confirmation))
