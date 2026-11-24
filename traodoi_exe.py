@@ -218,7 +218,7 @@ def install_exe_cli(argv):
     try:
         result = install.install_exe(
             payload, install.layout(source=payload), printer=_best_effort_print,
-            lifecycle=True,
+            lifecycle=True, record_error=True, error_mode="silent",
         )
     except install.InstallError as exc:
         _best_effort_print(f"[LỖI] {exc}", file=sys.stderr)
@@ -243,7 +243,7 @@ def install_exe_ui(argv):
         install.install_exe(
             payload, install.layout(source=payload), printer=_best_effort_print,
             confirm=lambda message: _confirm_install(message, parent_hwnd),
-            lifecycle=True,
+            lifecycle=True, record_error=True, error_mode="ui",
         )
     except install.InstallCancelled:
         return 3

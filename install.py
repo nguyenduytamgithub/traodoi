@@ -31,10 +31,17 @@ RUNTIME_FILES = ("traodoi.py", "traodoi_agents.py", "traodoi_antigravity.py", "t
                  *("vendor/tkdnd/" + _name for _name in _TKDND_PINNED))
 CODEX_START = "<!-- TRAODOI_CONNECT_START -->"
 CODEX_END = "<!-- TRAODOI_CONNECT_END -->"
+SETUP_LAST_ERROR_NAME = "setup-last-error.json"
 
 
 class InstallError(RuntimeError):
-    pass
+    def __init__(self, message, *, problem=None, action=None, code=None, r5_blockers=None, version=None):
+        super().__init__(message)
+        self.problem = problem if problem is not None else str(message)
+        self.action = action
+        self.code = code
+        self.r5_blockers = r5_blockers
+        self.version = version
 
 
 class InstallCancelled(InstallError):
@@ -48,8 +55,82 @@ class CommandSpec:
     home: Path
 
 
-def _fail(problem, action):
-    raise InstallError(f"{problem}. Cách xử lý: {action}.")
+def _fail(problem, action, *, code=None, r5_blockers=None):
+    raise InstallError(
+        f"{problem}. Cách xử lý: {action}.",
+        problem=problem,
+        action=action,
+        code=code,
+        r5_blockers=r5_blockers,
+    )
+
+
+def setup_last_error_path(paths):
+    """Fixed per-user path for structured Setup failure diagnostics (%LOCALAPPDATA%\\TraoDoi\\setup-last-error.json)."""
+    return _lexical_absolute(paths["app"]).parent / SETUP_LAST_ERROR_NAME
+
+
+def _sanitize_r5_blockers(blockers):
+    if not isinstance(blockers, dict):
+        return None
+    allowed_fields = ("thread", "project", "path", "scope", "kind", "id", "key", "unreadable", "reason")
+    sanitized = {}
+    for section in ("active_works", "policy_guards", "installed_plugins"):
+        items = blockers.get(section)
+        if not isinstance(items, list):
+            continue
+        cleaned = []
+        for item in items:
+            if isinstance(item, dict):
+                cleaned.append({k: item[k] for k in allowed_fields if k in item})
+            elif isinstance(item, str):
+                cleaned.append(item)
+        sanitized[section] = cleaned
+    return sanitized if sanitized else None
+
+
+def write_setup_last_error(paths, exc, *, mode="silent", exit_code=1, version=None):
+    """Best-effort UTF-8 structured error record for Setup failures.
+
+    Never alters the caller's exit code on failure and never records environment
+    variables, tokens, or secret contents.
+    """
+    try:
+        target = setup_last_error_path(paths)
+        parent = target.parent
+        if parent.is_symlink() or (hasattr(parent, "is_junction") and parent.is_junction()):
+            return None
+        if target.is_symlink():
+            return None
+        record = {
+            "schema": 1,
+            "version": str(version or getattr(exc, "version", None) or VERSION),
+            "mode": str(mode or "exe"),
+            "code": getattr(exc, "code", None) or ("install_error" if isinstance(exc, InstallError) else "unexpected_error"),
+            "exit_code": int(exit_code),
+            "message": str(exc),
+            "problem": getattr(exc, "problem", None) or str(exc),
+            "action": getattr(exc, "action", None),
+            "r5_blockers": _sanitize_r5_blockers(getattr(exc, "r5_blockers", None)),
+            "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        }
+        payload = (json.dumps(record, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        _atomic_write(target, payload)
+        return target
+    except Exception:
+        return None
+
+
+def clear_setup_last_error(paths):
+    """Remove any stale setup-last-error.json after a successful install."""
+    try:
+        target = setup_last_error_path(paths)
+        if target.exists() and not target.is_symlink() and target.is_file():
+            target.unlink(missing_ok=True)
+            return True
+        return False
+    except Exception:
+        return False
 
 
 def _desktop(user, env):
@@ -1102,6 +1183,8 @@ def _require_safe_downgrade_target(home, target_version, *, config_dir=None, pro
         _fail(
             f"Không thể {action_label} về runtime cũ ({ver_label}) khi còn trạng thái Antigravity: {detail}",
             "đóng mọi công việc Antigravity trong TraoDoi 4.1.0 (hoàn trả guard chính sách) và gỡ plugin Antigravity trước",
+            code="r5_downgrade_blocked",
+            r5_blockers=blockers,
         )
 
 
@@ -1675,51 +1758,61 @@ def preflight_exe(payload, paths, *, executable_name="TraoDoi.exe",
     if payload == app:
         _fail("Setup đang chạy từ thư mục đã cài", "chạy lại tệp Setup tải về")
     manifest = _verify_exe_runtime(payload)
-    current = _valid_exe_runtime(app) if app.is_dir() else None
     try:
-        incoming_version = version_tuple(manifest.get("version"))
-        if current and version_tuple(current.get("version")) > incoming_version:
-            _fail(f"Không cho phép hạ phiên bản: đang có {current['version']}, "
-                  f"bộ cài này là {manifest['version']}", "dùng bộ cài bằng hoặc mới hơn bản đang có")
-    except ValueError as exc:
-        _fail(str(exc), "dùng bộ cài có số phiên bản hợp lệ")
-    for required_executable in (executable_name, gui_executable_name):
-        if (required_executable not in manifest["files"]
-                or not (payload / required_executable).is_file()):
-            _fail(f"Runtime thiếu {required_executable}", "dùng lại Gói Setup nguyên vẹn")
+        current = _valid_exe_runtime(app) if app.is_dir() else None
+        try:
+            incoming_version = version_tuple(manifest.get("version"))
+            if current and version_tuple(current.get("version")) > incoming_version:
+                _fail(f"Không cho phép hạ phiên bản: đang có {current['version']}, "
+                      f"bộ cài này là {manifest['version']}", "dùng bộ cài bằng hoặc mới hơn bản đang có",
+                      code="downgrade_blocked")
+        except ValueError as exc:
+            _fail(str(exc), "dùng bộ cài có số phiên bản hợp lệ", code="invalid_version")
+        for required_executable in (executable_name, gui_executable_name):
+            if (required_executable not in manifest["files"]
+                    or not (payload / required_executable).is_file()):
+                _fail(f"Runtime thiếu {required_executable}", "dùng lại Gói Setup nguyên vẹn",
+                      code="missing_executable")
 
-    raw = {key: _current_bytes(paths[key]) for key in ("claude", "codex", "shortcut")}
-    from traodoi_autonomy import claude_hooks_runtime_version, runtime_version_for_path
-    existing_ver = (
-        (version_tuple(current["version"]) if current else runtime_version_for_path(app))
-        if app.is_dir() else None
-    )
-    _require_safe_downgrade_target(
-        paths["home"], existing_ver,
-        config_dir=_antigravity_config_dir(paths),
-        action_label="nâng cấp có khả năng rollback",
-    )
-    hook_rollback_ver = claude_hooks_runtime_version(raw["claude"], paths["home"])
-    _require_safe_downgrade_target(
-        paths["home"], hook_rollback_ver,
-        config_dir=_antigravity_config_dir(paths),
-        action_label="giao dịch có khả năng khôi phục hook Claude cũ",
-    )
-    command = command_spec(app / executable_name, paths["home"])
-    payloads = {
-        "claude": merge_claude_command(raw["claude"], command),
-        "codex": merge_codex_command(raw["codex"], command),
-    }
-    codex = (codex_probe or (lambda: _codex_exe(paths["local"])))()
-    if not codex:
-        _fail("Không tìm thấy Codex executable", "cài hoặc mở Codex rồi chạy lại")
-    shell = (shell_probe or (lambda: shutil.which("powershell")))()
-    if not shell:
-        _fail("Không tìm thấy PowerShell", "bật lại Windows PowerShell rồi chạy lại")
-    for path in (app.parent, paths["home"], paths["claude"].parent,
-                 paths["codex"].parent, paths["shortcut"].parent):
-        if not writable_probe(path):
-            _fail(f"Không có quyền ghi tại {path}", "chọn tài khoản có quyền ghi rồi chạy lại")
+        raw = {key: _current_bytes(paths[key]) for key in ("claude", "codex", "shortcut")}
+        from traodoi_autonomy import claude_hooks_runtime_version, runtime_version_for_path
+        existing_ver = (
+            (version_tuple(current["version"]) if current else runtime_version_for_path(app))
+            if app.is_dir() else None
+        )
+        _require_safe_downgrade_target(
+            paths["home"], existing_ver,
+            config_dir=_antigravity_config_dir(paths),
+            action_label="nâng cấp có khả năng rollback",
+        )
+        hook_rollback_ver = claude_hooks_runtime_version(raw["claude"], paths["home"])
+        _require_safe_downgrade_target(
+            paths["home"], hook_rollback_ver,
+            config_dir=_antigravity_config_dir(paths),
+            action_label="giao dịch có khả năng khôi phục hook Claude cũ",
+        )
+        command = command_spec(app / executable_name, paths["home"])
+        payloads = {
+            "claude": merge_claude_command(raw["claude"], command),
+            "codex": merge_codex_command(raw["codex"], command),
+        }
+        codex = (codex_probe or (lambda: _codex_exe(paths["local"])))()
+        if not codex:
+            _fail("Không tìm thấy Codex executable", "cài hoặc mở Codex rồi chạy lại",
+                  code="codex_not_found")
+        shell = (shell_probe or (lambda: shutil.which("powershell")))()
+        if not shell:
+            _fail("Không tìm thấy PowerShell", "bật lại Windows PowerShell rồi chạy lại",
+                  code="powershell_not_found")
+        for path in (app.parent, paths["home"], paths["claude"].parent,
+                     paths["codex"].parent, paths["shortcut"].parent):
+            if not writable_probe(path):
+                _fail(f"Không có quyền ghi tại {path}", "chọn tài khoản có quyền ghi rồi chạy lại",
+                      code="path_not_writable")
+    except InstallError as exc:
+        if not exc.version and isinstance(manifest.get("version"), str):
+            exc.version = manifest["version"]
+        raise
     return {
         "payload": payload,
         "manifest": manifest,
@@ -1866,7 +1959,7 @@ def _rollback_exe_install(paths, *, original_runtime, incoming_runtime,
 def install_exe(payload, paths, *, executable_name="TraoDoi.exe",
                 gui_executable_name="TraoDoi-GUI.exe", step_hook=None,
                 shortcut_writer=None, printer=print, probes=None, remove_runtime=None,
-                confirm=None, lifecycle=None):
+                confirm=None, lifecycle=None, record_error=False, error_mode="silent"):
     if lifecycle is True:
         from traodoi_install_session import installer_session, SessionError
         try:
@@ -1876,136 +1969,171 @@ def install_exe(payload, paths, *, executable_name="TraoDoi.exe",
                     gui_executable_name=gui_executable_name, step_hook=step_hook,
                     shortcut_writer=shortcut_writer, printer=printer, probes=probes,
                     remove_runtime=remove_runtime, confirm=confirm, lifecycle=session,
+                    record_error=record_error, error_mode=error_mode,
                 )
         except (SessionError, OSError) as exc:
-            raise InstallError(str(exc)) from exc
-    probes = {} if probes is None else probes
-    checks = preflight_exe(
-        payload,
-        paths,
-        executable_name=executable_name,
-        gui_executable_name=gui_executable_name,
-        **probes,
-    )
-    app, _staging, previous = _runtime_locations(paths)
-    remove_runtime = _remove_runtime_dir if remove_runtime is None else remove_runtime
-    current = checks["current_manifest"]
-    old_version = current["version"] if current else "chưa có bản EXE được xác minh"
-    summary = (f"Đang có: {old_version}\nSẽ cài: {checks['manifest']['version']}\n\n"
-               "Lịch sử trao đổi và cấu hình khác được giữ nguyên.")
-    printer(summary)
-    if confirm is not None and not confirm(summary):
-        raise InstallCancelled("Bạn đã hủy cài đặt; bản đang dùng được giữ nguyên.")
-    same_build = current == checks["manifest"]
-    for key, expected in checks["raw"].items():
-        if _current_bytes(paths[key]) != expected:
-            _fail(f"Cấu hình vừa thay đổi sau preflight: {paths[key]}", "giữ thay đổi và chạy lại Setup")
-
-    if previous.exists() and not same_build:
-        if not app.is_dir() or (current is None and not _runtime_valid(app)):
-            _fail("Runtime hiện tại và bản phục hồi đều không rõ trạng thái",
-                  "giữ nguyên hai thư mục và kiểm tra thủ công")
-        try:
-            remove_runtime(paths, previous)
-        except PermissionError as exc:
-            _fail(f"Bản cũ đang bị khóa ({exc})", "đóng TraoDoi rồi chạy lại Setup")
-
-    original_runtime = _runtime_tree_snapshot(app)
-    incoming_runtime = _runtime_tree_snapshot(checks["payload"])
-    backup = backup_globals(paths, checks["raw"], printer)
-    promoted = False
-    written = {}
-    step = "runtime"
-    shortcut_writer = create_command_shortcut if shortcut_writer is None else shortcut_writer
+            err = InstallError(str(exc), code="session_error")
+            if record_error:
+                write_setup_last_error(paths, err, mode=error_mode, exit_code=1)
+            raise err from exc
+    target_version = None
     try:
-        if lifecycle is not None:
-            step = "đóng cửa sổ và chờ worker"
-            lifecycle.accept_current_manifest(checks["current_manifest"])
-            lifecycle.capture()
-            if not same_build:
-                lifecycle.close_and_drain()
-                lifecycle.assert_quiet()
-        step = "runtime"
-        if not same_build:
-            _stage_exe_runtime(
-                checks["payload"], paths, checks["manifest"], remove_runtime=remove_runtime,
-                before_promote=lifecycle.assert_quiet if lifecycle is not None else None,
-            )
-            promoted = True
-            if lifecycle is not None:
-                lifecycle.promoted_at = time.time()
-        verified_manifest = _verify_installed_exe(app, checks["manifest"])
-        for step in ("claude", "codex"):
-            if step_hook:
-                step_hook(step, paths[step])
-            _write_if_unchanged(paths[step], checks["raw"][step], checks["payloads"][step])
-            written[step] = checks["payloads"][step]
-        step = "shortcut"
-        if step_hook:
-            step_hook(step, paths["shortcut"])
-        if _current_bytes(paths["shortcut"]) != checks["raw"]["shortcut"]:
-            _fail("Shortcut vừa thay đổi sau preflight", "giữ shortcut mới và chạy lại Setup")
-        shortcut_writer(
-            paths["shortcut"], app / gui_executable_name,
-            ["--home", str(paths["home"]), "view"], app,
-            powershell=checks["powershell"],
+        probes = {} if probes is None else probes
+        checks = preflight_exe(
+            payload,
+            paths,
+            executable_name=executable_name,
+            gui_executable_name=gui_executable_name,
+            **probes,
         )
-        written["shortcut"] = _current_bytes(paths["shortcut"])
-        if lifecycle is not None:
-            step = "mở lại cửa sổ"
-            lifecycle.reopen(app / gui_executable_name, fresh=not lifecycle.views)
-            verified_manifest = _verify_installed_exe(app, checks["manifest"])
-    except Exception as exc:
-        rollback_complete = False
-        try:
-            if lifecycle is not None and lifecycle.attempts:
-                lifecycle.close_reopened()
-            if lifecycle is not None and promoted:
-                lifecycle.assert_quiet()
-            _rollback_exe_install(
-                paths, original_runtime=original_runtime, incoming_runtime=incoming_runtime,
-                promoted=promoted, raw=checks["raw"], written=written,
-                remove_runtime=remove_runtime,
-            )
-            if lifecycle is not None:
-                lifecycle.restore_closed(app / gui_executable_name)
-            rollback_complete = True
-            recovery = "Đã khôi phục runtime và cấu hình trước cài"
-        except Exception as recovery_error:
-            recovery = f"Không thể khôi phục an toàn: {recovery_error}; giữ runtime và backup để kiểm tra"
-        message = f"Bước {step} thất bại: {exc}. {recovery}. Backup: {backup}"
-        printer(f"[LỖI] {message}")
-        error = InstallError(message)
-        error.rollback_complete = rollback_complete
-        error.backup = backup
-        raise error from exc
-    finally:
-        if lifecycle is not None:
-            lifecycle.release()
-            try:
-                lifecycle.save_evidence(backup / "view-lifecycle.json")
-            except OSError as log_error:
-                printer(f"Không ghi được nhật ký cửa sổ: {log_error}")
+        target_version = checks["manifest"].get("version") or VERSION
+        app, _staging, previous = _runtime_locations(paths)
+        remove_runtime = _remove_runtime_dir if remove_runtime is None else remove_runtime
+        current = checks["current_manifest"]
+        old_version = current["version"] if current else "chưa có bản EXE được xác minh"
+        summary = (f"Đang có: {old_version}\nSẽ cài: {checks['manifest']['version']}\n\n"
+                   "Lịch sử trao đổi và cấu hình khác được giữ nguyên.")
+        printer(summary)
+        if confirm is not None and not confirm(summary):
+            raise InstallCancelled("Bạn đã hủy cài đặt; bản đang dùng được giữ nguyên.")
+        same_build = current == checks["manifest"]
+        for key, expected in checks["raw"].items():
+            if _current_bytes(paths[key]) != expected:
+                _fail(f"Cấu hình vừa thay đổi sau preflight: {paths[key]}", "giữ thay đổi và chạy lại Setup",
+                      code="config_changed_after_preflight")
 
-    _remove_owned_legacy_shortcut(paths, backup, powershell=checks["powershell"], printer=printer)
-    cleanup_pending = False
-    if previous.exists():
+        if previous.exists() and not same_build:
+            if not app.is_dir() or (current is None and not _runtime_valid(app)):
+                _fail("Runtime hiện tại và bản phục hồi đều không rõ trạng thái",
+                      "giữ nguyên hai thư mục và kiểm tra thủ công",
+                      code="runtime_state_uncertain")
+            try:
+                remove_runtime(paths, previous)
+            except PermissionError as exc:
+                _fail(f"Bản cũ đang bị khóa ({exc})", "đóng TraoDoi rồi chạy lại Setup",
+                      code="previous_runtime_locked")
+
+        original_runtime = _runtime_tree_snapshot(app)
+        incoming_runtime = _runtime_tree_snapshot(checks["payload"])
+        backup = backup_globals(paths, checks["raw"], printer)
+        promoted = False
+        written = {}
+        step = "runtime"
+        shortcut_writer = create_command_shortcut if shortcut_writer is None else shortcut_writer
         try:
-            cleanup_pending = remove_runtime(paths, previous) is False
-        except PermissionError:
-            cleanup_pending = True
-        if cleanup_pending:
-            printer("Bản cũ đang được một phiên Claude giữ; sẽ dọn ở lần cài sau.")
-    return {
-        "app": app,
-        "backup": backup,
-        "build_id": checks["manifest"]["build_id"],
-        "cleanup_pending": cleanup_pending,
-        "manifest": checks["manifest"],
-        "same_build": same_build,
-        "verified": True,
-        "verified_build_id": verified_manifest["build_id"],
-    }
+            if lifecycle is not None:
+                step = "đóng cửa sổ và chờ worker"
+                lifecycle.accept_current_manifest(checks["current_manifest"])
+                lifecycle.capture()
+                if not same_build:
+                    lifecycle.close_and_drain()
+                    lifecycle.assert_quiet()
+            step = "runtime"
+            if not same_build:
+                _stage_exe_runtime(
+                    checks["payload"], paths, checks["manifest"], remove_runtime=remove_runtime,
+                    before_promote=lifecycle.assert_quiet if lifecycle is not None else None,
+                )
+                promoted = True
+                if lifecycle is not None:
+                    lifecycle.promoted_at = time.time()
+            verified_manifest = _verify_installed_exe(app, checks["manifest"])
+            for step in ("claude", "codex"):
+                if step_hook:
+                    step_hook(step, paths[step])
+                _write_if_unchanged(paths[step], checks["raw"][step], checks["payloads"][step])
+                written[step] = checks["payloads"][step]
+            step = "shortcut"
+            if step_hook:
+                step_hook(step, paths["shortcut"])
+            if _current_bytes(paths["shortcut"]) != checks["raw"]["shortcut"]:
+                _fail("Shortcut vừa thay đổi sau preflight", "giữ shortcut mới và chạy lại Setup",
+                      code="shortcut_changed_after_preflight")
+            shortcut_writer(
+                paths["shortcut"], app / gui_executable_name,
+                ["--home", str(paths["home"]), "view"], app,
+                powershell=checks["powershell"],
+            )
+            written["shortcut"] = _current_bytes(paths["shortcut"])
+            if lifecycle is not None:
+                step = "mở lại cửa sổ"
+                lifecycle.reopen(app / gui_executable_name, fresh=not lifecycle.views)
+                verified_manifest = _verify_installed_exe(app, checks["manifest"])
+        except Exception as exc:
+            rollback_complete = False
+            try:
+                if lifecycle is not None and lifecycle.attempts:
+                    lifecycle.close_reopened()
+                if lifecycle is not None and promoted:
+                    lifecycle.assert_quiet()
+                _rollback_exe_install(
+                    paths, original_runtime=original_runtime, incoming_runtime=incoming_runtime,
+                    promoted=promoted, raw=checks["raw"], written=written,
+                    remove_runtime=remove_runtime,
+                )
+                if lifecycle is not None:
+                    lifecycle.restore_closed(app / gui_executable_name)
+                rollback_complete = True
+                recovery = "Đã khôi phục runtime và cấu hình trước cài"
+            except Exception as recovery_error:
+                recovery = f"Không thể khôi phục an toàn: {recovery_error}; giữ runtime và backup để kiểm tra"
+            message = f"Bước {step} thất bại: {exc}. {recovery}. Backup: {backup}"
+            printer(f"[LỖI] {message}")
+            error = InstallError(
+                message,
+                problem=f"Bước {step} thất bại: {exc}",
+                action=getattr(exc, "action", None) or recovery,
+                code=getattr(exc, "code", None) or "install_step_failed",
+                r5_blockers=getattr(exc, "r5_blockers", None),
+                version=target_version,
+            )
+            error.rollback_complete = rollback_complete
+            error.backup = backup
+            raise error from exc
+        finally:
+            if lifecycle is not None:
+                lifecycle.release()
+                try:
+                    lifecycle.save_evidence(backup / "view-lifecycle.json")
+                except OSError as log_error:
+                    printer(f"Không ghi được nhật ký cửa sổ: {log_error}")
+
+        _remove_owned_legacy_shortcut(paths, backup, powershell=checks["powershell"], printer=printer)
+        cleanup_pending = False
+        if previous.exists():
+            try:
+                cleanup_pending = remove_runtime(paths, previous) is False
+            except PermissionError:
+                cleanup_pending = True
+            if cleanup_pending:
+                printer("Bản cũ đang được một phiên Claude giữ; sẽ dọn ở lần cài sau.")
+        clear_setup_last_error(paths)
+        return {
+            "app": app,
+            "backup": backup,
+            "build_id": checks["manifest"]["build_id"],
+            "cleanup_pending": cleanup_pending,
+            "manifest": checks["manifest"],
+            "same_build": same_build,
+            "verified": True,
+            "verified_build_id": verified_manifest["build_id"],
+        }
+    except InstallCancelled:
+        raise
+    except InstallError as exc:
+        if record_error:
+            write_setup_last_error(
+                paths, exc, mode=error_mode, exit_code=1,
+                version=target_version or getattr(exc, "version", None) or VERSION,
+            )
+        raise
+    except Exception as exc:
+        if record_error:
+            write_setup_last_error(
+                paths, exc, mode=error_mode, exit_code=2,
+                version=target_version or VERSION,
+            )
+        raise
 
 
 def _remove_owned_legacy_shortcut(paths, backup, *, powershell='powershell.exe', printer=print):

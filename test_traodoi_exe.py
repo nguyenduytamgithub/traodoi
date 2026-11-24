@@ -4,6 +4,7 @@ import inspect
 import io
 import json
 import base64
+import os
 import re
 from contextlib import redirect_stderr
 from pathlib import Path
@@ -1392,6 +1393,112 @@ class ExeInstallTransactionTests(unittest.TestCase):
         self.assertEqual(1, result)
         show_error.assert_not_called()
 
+    def _seed_r5_blocked_409_state(self):
+        self.write_payload("old-409", version="4.0.9")
+        self.install()
+        self.write_payload("new-410", version="4.1.0")
+        project_dir = self.root / "proj-agy"
+        project_dir.mkdir(parents=True, exist_ok=True)
+        cfg_dir = self.paths["claude"].parent.parent / ".gemini" / "config"
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        cmd = self.installer.command_spec(self.paths["app"] / "TraoDoi.exe", self.home)
+        backup_dir = self.root / "agy-backup"
+        manifest = self.installer.install_antigravity_plugin(
+            cmd,
+            scope="project",
+            project=str(project_dir),
+            config_dir=str(cfg_dir),
+            backup_dir=str(backup_dir),
+            enable_sidecar=True,
+        )
+        return project_dir, cfg_dir, manifest
+
+    def test_silent_exe_install_r5_blocker_writes_structured_error_and_success_clears_it(self):
+        from contextlib import nullcontext
+
+        _project_dir, _cfg_dir, agy_manifest = self._seed_r5_blocked_409_state()
+        err_path = self.installer.setup_last_error_path(self.paths)
+        self.assertEqual(self.paths["app"].parent / "setup-last-error.json", err_path)
+        self.assertFalse(err_path.exists())
+
+        with patch.object(self.installer, "layout", return_value=self.paths), patch(
+            "traodoi_install_session.installer_session", return_value=nullcontext(None),
+        ), patch.dict(os.environ, {"TRAODOI_SECRET_PROBE_TOKEN": "top-secret-token-xyz"}):
+            code = self.traodoi_exe.install_exe_cli([str(self.payload)])
+
+        self.assertEqual(1, code)
+        self.assertTrue(err_path.is_file())
+        raw_text = err_path.read_text(encoding="utf-8")
+        self.assertNotIn("top-secret-token-xyz", raw_text)
+        record = json.loads(raw_text)
+        self.assertEqual(1, record["schema"])
+        self.assertEqual("4.1.0", record["version"])
+        self.assertEqual("silent", record["mode"])
+        self.assertEqual("r5_downgrade_blocked", record["code"])
+        self.assertEqual(1, record["exit_code"])
+        self.assertIn("4.0.9", record["message"])
+        self.assertTrue(record["action"])
+        self.assertIsInstance(record["r5_blockers"], dict)
+        installed_plugins = record["r5_blockers"].get("installed_plugins") or []
+        self.assertTrue(
+            any(agy_manifest["sidecar_id"] in str(item.get("path", "")) or item.get("key") == agy_manifest["sidecar_id"]
+                for item in installed_plugins),
+            record["r5_blockers"],
+        )
+
+        # After cleaning AGY state, a successful install clears the stale error record.
+        self.installer.rollback_antigravity_plugin(agy_manifest["backup_manifest"], home=self.home)
+        self.install()
+        self.assertFalse(err_path.exists())
+
+    def test_ui_exe_install_cancel_does_not_write_setup_last_error(self):
+        from contextlib import nullcontext
+
+        err_path = self.installer.setup_last_error_path(self.paths)
+        self.write_payload("v-ui", version="4.1.0")
+        with patch.object(self.installer, "layout", return_value=self.paths), patch(
+            "traodoi_install_session.installer_session", return_value=nullcontext(None),
+        ), patch.object(
+            self.installer, "_codex_exe", return_value="codex.exe",
+        ), patch.object(
+            self.installer.shutil, "which", return_value="powershell.exe",
+        ), patch.object(self.traodoi_exe, "_confirm_install", return_value=False):
+            code = self.traodoi_exe.install_exe_ui([str(self.payload), "4660"])
+        self.assertEqual(3, code)
+        self.assertFalse(err_path.exists())
+
+    def test_ui_exe_install_r5_blocker_writes_structured_error(self):
+        from contextlib import nullcontext
+
+        err_path = self.installer.setup_last_error_path(self.paths)
+        self._seed_r5_blocked_409_state()
+        with patch.object(self.installer, "layout", return_value=self.paths), patch(
+            "traodoi_install_session.installer_session", return_value=nullcontext(None),
+        ), patch.object(self.traodoi_exe, "_show_install_error_dialog", return_value=True):
+            code = self.traodoi_exe.install_exe_ui([str(self.payload), "4660"])
+        self.assertEqual(1, code)
+        self.assertTrue(err_path.is_file())
+        record = json.loads(err_path.read_text(encoding="utf-8"))
+        self.assertEqual("ui", record["mode"])
+        self.assertEqual("4.1.0", record["version"])
+        self.assertEqual("r5_downgrade_blocked", record["code"])
+        self.assertEqual(1, record["exit_code"])
+        self.assertIsInstance(record["r5_blockers"], dict)
+
+    def test_setup_last_error_write_failure_does_not_alter_exit_code(self):
+        from contextlib import nullcontext
+
+        self._seed_r5_blocked_409_state()
+        err_path = self.installer.setup_last_error_path(self.paths)
+        # Occupy setup-last-error.json with a directory so writing it fails with OSError.
+        err_path.mkdir(parents=True, exist_ok=True)
+        with patch.object(self.installer, "layout", return_value=self.paths), patch(
+            "traodoi_install_session.installer_session", return_value=nullcontext(None),
+        ):
+            code = self.traodoi_exe.install_exe_cli([str(self.payload)])
+        self.assertEqual(1, code)
+        self.assertTrue(err_path.is_dir())
+
     def test_install_error_dialog_uses_owner_wide_text_and_attention_flags(self):
         self.assertTrue(hasattr(self.traodoi_exe, "_show_install_error_dialog"))
         calls = []
@@ -1813,6 +1920,18 @@ class NsisContractTests(unittest.TestCase):
         self.assertNotIn("MessageBox", silent)
         self.assertIn('StrCmp $0 "error" silent_launch_failed', silent)
         self.assertIn('StrCmp $0 "timeout" silent_launch_failed', silent)
+
+    def test_silent_nonzero_exit_logs_failure_and_points_to_structured_error_record(self):
+        self.assertIn(r"detail=$LOCALAPPDATA\TraoDoi\setup-last-error.json", self.script)
+        silent = self.script.split("silent_install:", 1)[1].split(
+            "silent_launch_failed:", 1,
+        )[0]
+        self.assertNotIn("MessageBox", silent)
+        self.assertIn("Call RecordSetupFailure", silent)
+        self.assertLess(
+            silent.index("Call RecordSetupFailure"),
+            silent.index("SetErrorLevel $0"),
+        )
 
     def test_interactive_helper_error_has_no_second_dialog(self):
         self.assertIn("interactive_install:", self.script)

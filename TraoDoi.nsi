@@ -59,7 +59,8 @@ write_error:
   FileOpen $1 "$SetupErrorLog" a
   IfErrors log_unavailable
   FileWriteUTF16LE $1 "version=${VERSION}; result=$0$\r$\n$SetupErrorText$\r$\n"
-  FileWriteUTF16LE $1 "helper=$PLUGINSDIR\TraoDoiRuntime\TraoDoi.exe$\r$\n$\r$\n"
+  FileWriteUTF16LE $1 "helper=$PLUGINSDIR\TraoDoiRuntime\TraoDoi.exe$\r$\n"
+  FileWriteUTF16LE $1 "detail=$LOCALAPPDATA\TraoDoi\setup-last-error.json$\r$\n$\r$\n"
   IfErrors log_write_failed
   FileClose $1
   Goto log_done
@@ -88,6 +89,7 @@ silent_install:
   StrCmp $0 "0" install_ok
   StrCmp $0 "error" silent_launch_failed
   StrCmp $0 "timeout" silent_launch_failed
+  Call RecordSetupFailure
   SetErrorLevel $0
   Quit
 
