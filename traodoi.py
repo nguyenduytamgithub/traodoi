@@ -4952,6 +4952,87 @@ def cmd_view(args):
     group_selector = ttk.Combobox(mode_row, textvariable=group_var, state="readonly",
         values=[label for label, _ in PARTICIPANT_GROUP_CHOICES], width=19)
     group_selector.pack(side="left")
+    presence_frame = tk.Frame(mode_row)
+    tk.Label(presence_frame, text="Thành viên:").pack(side="left", padx=(6, 2))
+    presence_vars = {agent: tk.BooleanVar(value=True) for agent in AI_AGENTS}
+    presence_badge_var = tk.StringVar(value="")
+
+    def _toggle_member_presence(agent):
+        thread_id = state_ref.get("current")
+        if not thread_id or state_ref.get("pending_new"):
+            presence_vars[agent].set(True)
+            return
+        want_active = bool(presence_vars[agent].get())
+        from traodoi_owner import OwnerActions
+        owner = OwnerActions(sys.modules[__name__])
+        try:
+            req = owner.prepare(
+                state_ref["project"], thread_id, "member_presence",
+                agent=agent, on=want_active,
+            )
+        except (ValueError, SystemExit, OSError) as exc:
+            presence_vars[agent].set(not want_active)
+            chat_msg.configure(fg=colors["warn"])
+            chat_msg_var.set(str(exc))
+            msg_var.set(str(exc))
+            return
+        impact = req["payload"].get("impact") or []
+        title = (
+            f"Bật lại {AGENT_DISPLAY[agent]}?"
+            if want_active else f"Đặt {AGENT_DISPLAY[agent]} tạm vắng?"
+        )
+        intro = (
+            f"Bật lại {AGENT_DISPLAY[agent]} tham gia công việc này."
+            if want_active else
+            f"Đặt {AGENT_DISPLAY[agent]} tạm vắng: TraoDoi sẽ không chờ phản hồi, review, rà hay đánh thức {AGENT_DISPLAY[agent]}."
+        )
+        details = ("\n\n" + "\n".join(f"• {line}" for line in impact)) if impact else ""
+        if not messagebox.askyesno(
+            title,
+            intro + details + "\n\nXác nhận thay đổi trạng thái thành viên?",
+            parent=root,
+            default="no",
+        ):
+            presence_vars[agent].set(not want_active)
+            return
+        answer = owner.execute(req, confirmation=req["confirmation"])
+        if answer.get("status") != "saved":
+            presence_vars[agent].set(not want_active)
+            chat_msg.configure(fg=colors["warn"])
+            chat_msg_var.set(answer.get("message", "Không lưu được thay đổi tạm vắng."))
+            msg_var.set(answer.get("message", "Không lưu được thay đổi tạm vắng."))
+            return
+        state_ref["ids"] = []
+        state_ref["sig"] = None
+        updated = fold(_read_events(thread_id))
+        apply_item_controls(updated)
+        chat_msg.configure(fg=colors["user"])
+        note = (
+            f"Đã bật lại {AGENT_DISPLAY[agent]} từ lượt/đợt tiếp theo."
+            if want_active else
+            f"Đã đặt {AGENT_DISPLAY[agent]} tạm vắng."
+        )
+        chat_msg_var.set(note)
+        msg_var.set(note)
+
+    presence_boxes = {}
+    for _agent in AI_AGENTS:
+        cb = tk.Checkbutton(
+            presence_frame,
+            name=f"presence_{_agent}",
+            text=AGENT_DISPLAY[_agent],
+            variable=presence_vars[_agent],
+            command=lambda a=_agent: _toggle_member_presence(a),
+        )
+        cb.pack(side="left", padx=(2, 2))
+        presence_boxes[_agent] = cb
+    presence_badge = tk.Label(
+        presence_frame,
+        textvariable=presence_badge_var,
+        fg=colors["warn"],
+        font=("Segoe UI", 9, "bold"),
+    )
+    presence_badge.pack(side="left", padx=(4, 0))
     mode_hint = tk.Label(mode_row, anchor="w", justify="left", font=("Segoe UI", 9))
     mode_hint.pack(side="left", fill="x", expand=True, padx=(8, 0))
     mode_hint.bind("<Configure>", lambda event: mode_hint.configure(
@@ -5499,10 +5580,11 @@ def cmd_view(args):
             msg_var.set("Nhập lý do / phạm vi trước khi chốt.")
             return
         try:
-            active_group = state_ref.get('participants')
-            if active_group is None:
-                thread_events = _read_events(thread_id)
-                active_group = work_participants(thread_events, fallback=LEGACY_AI_AGENTS) if thread_events is not None else LEGACY_AI_AGENTS
+            thread_events = _read_events(thread_id)
+            if thread_events is not None:
+                active_group = active_work_participants(thread_events, fallback=LEGACY_AI_AGENTS)
+            else:
+                active_group = state_ref.get('participants') or LEGACY_AI_AGENTS
             full = decision_payload(body_text, plan.get(), doer.get(),
                                     {'text': decision_suffix.text, 'enabled': decision_suffix.enabled.get()},
                                     participants=active_group)
@@ -5799,7 +5881,7 @@ def cmd_view(args):
         draft_thread, is_new = draft_key
         if not is_new and draft_thread:
             ev = _read_events(draft_thread)
-            group = work_participants(ev, fallback=LEGACY_AI_AGENTS) if ev is not None else LEGACY_AI_AGENTS
+            group = active_work_participants(ev, fallback=LEGACY_AI_AGENTS) if ev is not None else LEGACY_AI_AGENTS
         else:
             group = normalize_group(state_ref.get("participants")) or LEGACY_AI_AGENTS
         return default_decision_plan(group), default_decision_assignee(group)
@@ -6063,13 +6145,37 @@ def cmd_view(args):
         debate_btn.configure(state="disabled" if closed else "normal")
         if state_ref.get("pending_new"):
             group_selector.configure(state="disabled" if state_ref.get("desktop_request") else "readonly")
+            presence_frame.pack_forget()
+            presence_badge_var.set("")
+            _sync_group_widgets(state_ref.get("participants"))
         else:
+            effective_group = state_ref.get("participants")
             if state:
-                target_label = format_group_label(work_participants(state.get("events"))) or "Claude + Codex"
+                frozen_group = work_participants(state.get("events"))
+                effective_group = active_work_participants(state.get("events"))
+                absent = absent_participants(state.get("events"))
+                target_label = format_group_label(frozen_group) or "Claude + Codex"
                 if group_var.get() != target_label:
                     group_var.set(target_label)
+                if len(frozen_group) == 3:
+                    for _agent in AI_AGENTS:
+                        presence_vars[_agent].set(_agent not in absent)
+                        presence_boxes[_agent].configure(
+                            state="disabled" if (closed or state_ref.get("desktop_request")) else "normal",
+                        )
+                    presence_badge_var.set(" · ".join(f"{a.upper()}: TẠM VẮNG" for a in absent))
+                    if not presence_frame.winfo_ismapped():
+                        presence_frame.pack(side="left", padx=(6, 0), before=mode_hint)
+                else:
+                    presence_frame.pack_forget()
+                    presence_badge_var.set("")
+                if mode_var.get() != "decision":
+                    composer.configure(text=composer_say_label(effective_group))
+            else:
+                presence_frame.pack_forget()
+                presence_badge_var.set("")
             group_selector.configure(state="disabled")
-        _sync_group_widgets(state_ref.get("participants"))
+            _sync_group_widgets(effective_group)
         active_elsewhere = bool(
             closed and active_thread_ids(
                 state_ref["project"], exclude=state.get("id"),
@@ -6247,7 +6353,10 @@ def cmd_view(args):
                 if agy_queued.status == "WAKE_ERROR" or agy_err:
                     agy_wake_error = agy_err or True
         agy_status = ""
-        if app_state.get("antigravity_session") or sidecar_is_live(bridge_paths, project=state_ref["project"]):
+        current_absent = absent_participants(_read_events(thread_id) or ()) if thread_id else ()
+        if (app_state.get("antigravity_session")
+                or sidecar_is_live(bridge_paths, project=state_ref["project"])
+                or "antigravity" in current_absent):
             agy_label = listener_status(
                 bridge_paths, "antigravity", state_ref["project"],
                 baseline=baselines["antigravity"], wake_error=agy_wake_error)
@@ -6267,6 +6376,7 @@ def cmd_view(args):
             sig = (
                 thread_id, len(st["messages"]), len(st["reports"]), st["status"],
                 st.get("debate_allowed"), discussion_request(st), bool(state_ref.get("pending_new")),
+                absent_participants(st["events"]),
                 tuple(get_presence(a, state_ref['project']).get("state") for a in AI_AGENTS),
             )
             if sig == state_ref.get("sig"):
@@ -6286,6 +6396,9 @@ def cmd_view(args):
             state_ref["sig"] = sig
             meta = (f"{thread_id}  |  {st['status']}  |  {round_limit_label(st)}  |  người chốt: "
                     f"{st['decider']}")
+            absent_now = absent_participants(st["events"])
+            if absent_now:
+                meta += "  |  " + format_absent_summary(absent_now)
             if iterative_state(st["events"]):
                 meta += "  |  " + work_item_mark(st)
             elif st["reports"]:
@@ -6306,7 +6419,7 @@ def cmd_view(args):
                 debate_btn.configure(text="DỪNG TRAO ĐỔI")
             else:
                 debate_btn.configure(text="CHO HAI ĐỨA TRAO ĐỔI")
-                group = work_participants(st["events"])
+                group = active_work_participants(st["events"])
                 subject = "Hai agent" if group == LEGACY_AI_AGENTS else _participants_phrase(group)
                 footer.append(f">>> {subject} CHƯA được phép phản biện nhau; chúng chỉ trả lời bạn. <<<")
             if st["status"] == "awaiting_decision" and not discussion_active(st):

@@ -423,6 +423,119 @@ class LaunchViewTests(unittest.TestCase):
         self.assertTrue(res['auto_after_on'])
         self.assertFalse(res['auto_after_off'])
 
+    def test_n8b_member_presence_toggles_and_filtered_combos_in_desktop_view(self):
+        import json, os, sys
+        import traodoi_antigravity as agy_mod
+        import traodoi_agents as agents_mod
+        from traodoi_owner import OwnerActions
+        self.bind()
+        cfg_dir = self.home.parent / 'gemini-n8b-ui'
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        (cfg_dir / 'config.json').write_text('{}\n', encoding='utf-8')
+        proj_cfg_dir = cfg_dir / 'projects'
+        proj_cfg_dir.mkdir(parents=True, exist_ok=True)
+        exe_path = self.home.parent / 'app-n8b' / 'TraoDoi.exe'
+        exe_path.parent.mkdir(parents=True, exist_ok=True)
+        exe_path.write_bytes(b'exe')
+        import install as installer
+        res_en = installer.enable_antigravity_for_project(
+            installer.command_spec(exe_path, self.home), self.project,
+            config_dir=cfg_dir, full_access=True, wait_timeout=0.0,
+        )
+        sc_id = res_en['sidecar_id']
+        ap = json.loads((cfg_dir / 'sidecars' / sc_id / 'sidecar.json').read_text(encoding='utf-8'))['agent_permissions']
+        cfg_now = json.loads((cfg_dir / 'config.json').read_text(encoding='utf-8'))
+        cfg_now['sidecars'][sc_id]['projectId'] = 'managed-n8b'
+        cfg_now['sidecars'][sc_id]['resolvedPermissions'] = {
+            'workspaceUris': ap['workspace_uris'],
+            'accessGrants': ap['access_grants'],
+        }
+        (cfg_dir / 'config.json').write_text(json.dumps(cfg_now, indent=2), encoding='utf-8')
+        (proj_cfg_dir / 'managed-n8b.json').write_text(json.dumps({
+            'id': 'managed-n8b',
+            'name': sc_id,
+            'projectResources': {'resources': [{'folderUri': ap['workspace_uris'][0]}]},
+            'sidecar': {'sidecarId': sc_id},
+            'permissionGrants': {'permissionGrants': {'allow': ap['access_grants']}},
+        }), encoding='utf-8')
+        agy_mod.touch_sidecar(self.paths, project=self.project, pid=os.getpid(), agentapi_ready=True)
+        bind_session(self.paths, 'antigravity', self.project, 'antigravity-1')
+
+        # Create a 2-agent work first and check toggles are hidden; then a 3-agent work!
+        observed = {}
+
+        def check_two_agent(root):
+            widgets = list(self._walk_widgets(root))
+            cb_codex = next(w for w in widgets if w.winfo_name() == 'presence_codex')
+            observed['two_agent_mapped'] = bool(cb_codex.winfo_ismapped())
+            return observed
+
+        prev_cfg = getattr(core, 'ANTIGRAVITY_CONFIG_DIR', None)
+        core.ANTIGRAVITY_CONFIG_DIR = str(cfg_dir)
+        try:
+            self._drive_view([(500, check_two_agent)])
+            self.assertFalse(observed['two_agent_mapped'])
+
+            # Now create a 3-agent work as the newest open item.
+            owner = OwnerActions(core)
+            req3 = owner.prepare(str(self.project), None, 'new', body='Ba thanh vien N8-b',
+                                 discussion=True, participants=('claude', 'codex', 'antigravity'))
+            res3 = owner.execute(req3, confirmation=req3['confirmation'])
+            self.assertEqual('saved', res3['status'])
+            tid3 = res3['thread']
+
+            def toggle_three_agent(root):
+                widgets = list(self._walk_widgets(root))
+                cb_codex = next(w for w in widgets if w.winfo_name() == 'presence_codex')
+                combos = [w for w in widgets if w.winfo_class() == 'TCombobox']
+                plan_cb = next(w for w in combos if 'Tôi tự quyết' in tuple(w.cget('values')))
+                doer_cb = next(w for w in combos if 'Chưa giao - chỉ ghi nhận' in tuple(w.cget('values')))
+                launch_cb = next(w for w in combos if 'Phiên hiện tại' in tuple(w.cget('values')))
+                labels = [w for w in widgets if w.winfo_class() == 'Label']
+
+                observed['three_agent_mapped'] = bool(cb_codex.winfo_ismapped())
+                observed['plan_before'] = tuple(plan_cb.cget('values'))
+                observed['doer_before'] = tuple(doer_cb.cget('values'))
+                observed['launch_before'] = tuple(launch_cb.cget('values'))
+
+                # Toggle Codex OFF
+                cb_codex.invoke()
+                root.update_idletasks()
+                observed['plan_absent'] = tuple(plan_cb.cget('values'))
+                observed['doer_absent'] = tuple(doer_cb.cget('values'))
+                observed['launch_absent'] = tuple(launch_cb.cget('values'))
+                observed['labels_absent'] = [str(w.cget('text')) for w in labels]
+                observed['absent_after_off'] = agents_mod.absent_participants(core._read_events(tid3))
+
+                # Toggle Codex back ON
+                cb_codex.invoke()
+                root.update_idletasks()
+                observed['plan_restored'] = tuple(plan_cb.cget('values'))
+                observed['absent_after_on'] = agents_mod.absent_participants(core._read_events(tid3))
+                return observed
+
+            with patch('tkinter.messagebox.askyesno', return_value=True):
+                self._drive_view([(600, toggle_three_agent)])
+        finally:
+            core.ANTIGRAVITY_CONFIG_DIR = prev_cfg
+
+        self.assertTrue(observed['three_agent_mapped'])
+        self.assertIn('Codex', observed['plan_before'])
+        self.assertIn('Kết hợp cả ba', observed['plan_before'])
+        self.assertIn('Cả ba mới', observed['launch_before'])
+        self.assertEqual(('codex',), observed['absent_after_off'])
+        self.assertNotIn('Codex', observed['plan_absent'])
+        self.assertNotIn('Kết hợp cả ba', observed['plan_absent'])
+        self.assertIn('Kết hợp cả hai', observed['plan_absent'])
+        self.assertNotIn('Codex', observed['doer_absent'])
+        self.assertNotIn('Cả ba', observed['doer_absent'])
+        self.assertNotIn('Codex mới', observed['launch_absent'])
+        self.assertNotIn('Cả ba mới', observed['launch_absent'])
+        self.assertTrue(any('CODEX: TẠM VẮNG' in text for text in observed['labels_absent']))
+        self.assertEqual((), observed['absent_after_on'])
+        self.assertIn('Codex', observed['plan_restored'])
+        self.assertIn('Kết hợp cả ba', observed['plan_restored'])
+
 
 if __name__=='__main__':
     unittest.main()

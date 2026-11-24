@@ -8,6 +8,7 @@ import time
 import unicodedata
 
 from traodoi_agents import (AI_AGENTS, HISTORY_KINDS, PARTICIPANT_GROUP_CHOICES,
+    absent_participants, active_work_participants, format_absent_summary,
     format_group_label, normalize_group, resolve_assignee_for_group, work_participants)
 from traodoi_bridge import RuntimePaths, canonical_project, session_lock, listener_status
 from traodoi_owner import (ASSIGNEES, OwnerActions, PLANS, decision_plan_choices,
@@ -159,7 +160,12 @@ class TelegramController:
     def _panel(self):
         context = self._context()
         title = self._thread_title(context['thread']) if context['thread'] else '(chưa chọn)'
-        self._emit(f"Dự án: {Path(context['project']).name}\nViệc: {title}\n"
+        absent_line = ''
+        if context['thread']:
+            absent = absent_participants(self.core._read_events(context['thread']) or [])
+            if absent:
+                absent_line = f"\nTạm vắng: {format_absent_summary(absent)}"
+        self._emit(f"Dự án: {Path(context['project']).name}\nViệc: {title}{absent_line}\n"
             'Gửi tin nhắn để Chat. Chọn nút bên dưới để thao tác.', persistent=True)
 
     def _thread_title(self, thread):
@@ -272,7 +278,7 @@ class TelegramController:
         if draft['kind'] == 'decision':
             group = normalize_group(draft.get('participants'))
             if group is None and context.get('thread'):
-                group = work_participants(self.owner._state(context['project'], context['thread'])['events'])
+                group = active_work_participants(self.owner._state(context['project'], context['thread'])['events'])
             self._emit('Chọn phương án:', [(p, 'plan', p) for p in decision_plan_choices(group)])
         elif draft['kind'] == 'new':
             from traodoi_launch_dispatch import DESKTOP_LAUNCH_MODES
@@ -502,7 +508,7 @@ class TelegramController:
             context = self._context()
             group = normalize_group(s['draft'].get('participants'))
             if group is None and context.get('thread'):
-                group = work_participants(self.owner._state(context['project'], context['thread'])['events'])
+                group = active_work_participants(self.owner._state(context['project'], context['thread'])['events'])
             choices = [
                 p for p in ASSIGNEES
                 if group is None or resolve_assignee_for_group(ASSIGNEES[p], group) is not None
@@ -1005,19 +1011,26 @@ class TelegramController:
         connections = {agent: listener_status(paths, agent, c['project']) for agent in AI_AGENTS}
         from traodoi_antigravity import sidecar_is_live
         show_agy = connections['antigravity'] != 'CHƯA KẾT NỐI' or sidecar_is_live(paths, project=c['project'])
+        absent = absent_participants(state.get('events', []))
         workflow = self.core.iterative_state(state.get('events', []))
         lines = [f"TraoDoi {getattr(self.core, 'VERSION', '')}", f"Mã build: {release_info().get('build_id')}",
             f"Dự án: {c['project']}", f"Công việc: {c['thread'] or 'Chưa chọn'}",
             'Giao diện PC: đang kết nối',
             f"Claude: {connections['claude']}", f"Codex: {connections['codex']}",
             *([f"Antigravity: {connections['antigravity']}"] if show_agy else []),
+            *([f"Thành viên tạm vắng: {format_absent_summary(absent)}"] if absent else []),
             'Kết nối không chứng minh agent đã thực hiện hoặc hoàn thành công việc.']
         if workflow:
             labels = {'execution': 'Chờ báo cáo thực hiện', 'review': 'Chờ review',
                 'needs_user': 'Cần chủ dự án xử lý', 'complete': 'Đã có đủ báo cáo thực hiện và review đạt',
                 'cancelled': 'Vòng thực hiện đã dừng do đóng hoặc đổi điều phối'}
             phase = workflow['phase']
-            lines.extend([f"Vòng: {workflow['cycle']}", 'Tiến độ theo lịch sử: ' + labels.get(phase, phase)])
+            status_label = labels.get(phase, phase)
+            if phase == 'complete' and workflow.get('absent_reviewers'):
+                total_n = len(work_participants(state.get('events', [])))
+                active_n = max(0, total_n - len(workflow['absent_reviewers']))
+                status_label += f" (đạt {active_n}/{total_n}, {format_absent_summary(workflow['absent_reviewers'])})"
+            lines.extend([f"Vòng: {workflow['cycle']}", 'Tiến độ theo lịch sử: ' + status_label])
             if phase in ('execution', 'review'):
                 agents = workflow['assignees' if phase == 'execution' else 'reviewers']
                 done = workflow['executions' if phase == 'execution' else 'reviews']

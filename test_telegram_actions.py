@@ -268,6 +268,89 @@ class Actions(ControllerFixture):
         latest = max((v for _, v in self.store.records('out-')), key=lambda v: v['order'])
         self.assertNotIn('Thêm 3 lượt', str(latest['parameters']))
 
+    def test_n8b_telegram_shows_absent_status_and_filters_chot_buttons(self):
+        import json, os
+        import traodoi_antigravity as agy_mod
+        from traodoi_bridge import RuntimePaths, bind_session, touch_app
+        from traodoi_telegram import project_key
+        import install as installer
+        paths = RuntimePaths(self.home)
+        cfg_dir = self.home.parent / 'gemini-n8b-tg'
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        (cfg_dir / 'config.json').write_text('{}\n', encoding='utf-8')
+        proj_cfg_dir = cfg_dir / 'projects'
+        proj_cfg_dir.mkdir(parents=True, exist_ok=True)
+        exe_path = self.home.parent / 'app-n8b-tg' / 'TraoDoi.exe'
+        exe_path.parent.mkdir(parents=True, exist_ok=True)
+        exe_path.write_bytes(b'exe')
+        res_en = installer.enable_antigravity_for_project(
+            installer.command_spec(exe_path, self.home), self.project,
+            config_dir=cfg_dir, full_access=True, wait_timeout=0.0,
+        )
+        sc_id = res_en['sidecar_id']
+        ap = json.loads((cfg_dir / 'sidecars' / sc_id / 'sidecar.json').read_text(encoding='utf-8'))['agent_permissions']
+        cfg_now = json.loads((cfg_dir / 'config.json').read_text(encoding='utf-8'))
+        cfg_now['sidecars'][sc_id]['projectId'] = 'managed-tg-n8b'
+        cfg_now['sidecars'][sc_id]['resolvedPermissions'] = {
+            'workspaceUris': ap['workspace_uris'],
+            'accessGrants': ap['access_grants'],
+        }
+        (cfg_dir / 'config.json').write_text(json.dumps(cfg_now, indent=2), encoding='utf-8')
+        (proj_cfg_dir / 'managed-tg-n8b.json').write_text(json.dumps({
+            'id': 'managed-tg-n8b',
+            'name': sc_id,
+            'projectResources': {'resources': [{'folderUri': ap['workspace_uris'][0]}]},
+            'sidecar': {'sidecarId': sc_id},
+            'permissionGrants': {'permissionGrants': {'allow': ap['access_grants']}},
+        }), encoding='utf-8')
+        agy_mod.touch_sidecar(paths, project=self.project, pid=os.getpid(), agentapi_ready=True)
+        bind_session(paths, 'antigravity', self.project, 'antigravity-tg')
+
+        prev_cfg = getattr(core, 'ANTIGRAVITY_CONFIG_DIR', None)
+        core.ANTIGRAVITY_CONFIG_DIR = str(cfg_dir)
+        try:
+            owner = OwnerActions(core)
+            req3 = owner.prepare(str(self.project), None, 'new', body='Three agent TG',
+                                 discussion=True, participants=('claude', 'codex', 'antigravity'))
+            res3 = owner.execute(req3, confirmation=req3['confirmation'])
+            self.assertEqual('saved', res3['status'])
+            tid3 = res3['thread']
+            p_off = owner.prepare(str(self.project), tid3, 'member_presence', agent='codex', on=False)
+            self.assertEqual('saved', owner.execute(p_off, confirmation=p_off['confirmation'])['status'])
+            touch_app(paths, self.project, tid3, pid=os.getpid())
+
+            self.store.write('view-' + project_key(self.project), {
+                **self.view, 'thread': tid3, 'selection': tid3,
+            })
+            self.select()
+            self.text('/status')
+            status_out = max((v for _, v in self.store.records('out-')), key=lambda v: v['order'])
+            status_txt = status_out['parameters'].get('text', '')
+            self.assertIn('Codex: TẠM VẮNG', status_txt)
+            self.assertIn('Codex tạm vắng', status_txt)
+
+            self.button('CHỐT')
+            self.text('Chốt bỏ qua Codex tạm vắng')
+            self.button('Xem trước')
+            plan_out = max((v for _, v in self.store.records('out-')), key=lambda v: v['order'])
+            plan_labels = [btn['text'] for row in plan_out['parameters']['reply_markup']['inline_keyboard'] for btn in row]
+            self.assertIn('Claude', plan_labels)
+            self.assertIn('Antigravity', plan_labels)
+            self.assertIn('Kết hợp cả hai', plan_labels)
+            self.assertNotIn('Codex', plan_labels)
+            self.assertNotIn('Kết hợp cả ba', plan_labels)
+
+            self.button('Claude')
+            doer_out = max((v for _, v in self.store.records('out-')), key=lambda v: v['order'])
+            doer_labels = [btn['text'] for row in doer_out['parameters']['reply_markup']['inline_keyboard'] for btn in row]
+            self.assertIn('Claude', doer_labels)
+            self.assertIn('Antigravity', doer_labels)
+            self.assertIn('Claude + Antigravity', doer_labels)
+            self.assertNotIn('Codex', doer_labels)
+            self.assertNotIn('Cả ba', doer_labels)
+        finally:
+            core.ANTIGRAVITY_CONFIG_DIR = prev_cfg
+
 
 if __name__ == '__main__':
     unittest.main()
