@@ -6104,6 +6104,7 @@ def cmd_agy_readiness(args):
         ANTIGRAVITY_H1_LIMITATION,
         antigravity_downgrade_blockers,
         check_antigravity_runtime_ready,
+        check_duplicate_claude_hooks,
     )
     blockers = check_antigravity_runtime_ready(
         BUS,
@@ -6111,6 +6112,10 @@ def cmd_agy_readiness(args):
         claude_settings=getattr(args, "claude_settings", None),
         antigravity_config_dir=getattr(args, "config_dir", None),
         require_full_loop=True if getattr(args, "full_loop", False) else None,
+    )
+    warnings = check_duplicate_claude_hooks(
+        BUS,
+        claude_settings=getattr(args, "claude_settings", None),
     )
     downgrade = antigravity_downgrade_blockers(
         BUS,
@@ -6120,6 +6125,7 @@ def cmd_agy_readiness(args):
     payload = {
         "ready": not blockers,
         "blockers": blockers,
+        "warnings": warnings,
         "downgrade_blockers": downgrade,
         "limitations": [ANTIGRAVITY_H1_LIMITATION],
     }

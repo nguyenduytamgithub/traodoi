@@ -5223,6 +5223,128 @@ class AntigravityNarrowAllowlistTests(unittest.TestCase):
         self.assertTrue(dir_p.is_dir())
         self.assertEqual([], list(dir_p.iterdir()))
 
+    def test_n5b_agy_readiness_warns_foreign_same_home_claude_hooks_without_mutating(self):
+        """N5-b: agy-readiness surfaces foreign same-home TraoDoi Claude hooks in warnings without modifying settings.json."""
+        src_dir = self.root / "foreign-src"
+        src_dir.mkdir(parents=True, exist_ok=True)
+        (src_dir / "traodoi.py").write_text("# foreign source\n", encoding="utf-8")
+        (src_dir / "traodoi_version.py").write_text('VERSION = "4.1.0"\n', encoding="utf-8")
+
+        app_dir = self.root / "Local" / "TraoDoi" / "app"
+        app_dir.mkdir(parents=True, exist_ok=True)
+        exe_path = app_dir / "TraoDoi.exe"
+        exe_path.write_bytes(b"exe")
+        (app_dir / "runtime-manifest.json").write_text(
+            json.dumps({"version": "4.1.0", "build_id": "b1", "files": {}}), encoding="utf-8",
+        )
+
+        settings_path = self.root / "claude-settings.json"
+        foreign_entries = {
+            ev: {
+                "type": "command",
+                "command": r"C:\py314\Scripts\python.exe",
+                "args": [str(src_dir / "traodoi.py"), "--home", str(self.home), "hook"],
+            }
+            for ev in ("SessionStart", "Stop", "UserPromptSubmit", "PreToolUse")
+        }
+        owned_entries = {
+            ev: {
+                "type": "command",
+                "command": str(exe_path),
+                "args": ["--home", str(self.home), "hook"],
+            }
+            for ev in ("SessionStart", "Stop", "UserPromptSubmit", "PreToolUse")
+        }
+        other_home_entry = {
+            "type": "command",
+            "command": r"C:\py314\Scripts\python.exe",
+            "args": [str(src_dir / "traodoi.py"), "--home", str(self.root / "other-home"), "hook"],
+        }
+        non_traodoi_entry = {
+            "type": "command",
+            "command": r"C:\py314\Scripts\python.exe",
+            "args": [str(src_dir / "other_script.py"), "--home", str(self.home), "hook"],
+        }
+        settings_obj = {
+            "hooks": {
+                ev: [
+                    {"hooks": [foreign_entries[ev], owned_entries[ev]]},
+                    *([{"hooks": [other_home_entry, non_traodoi_entry]}] if ev == "SessionStart" else []),
+                ]
+                for ev in ("SessionStart", "Stop", "UserPromptSubmit", "PreToolUse")
+            },
+        }
+        before_bytes = json.dumps(settings_obj, ensure_ascii=False, indent=2).encode("utf-8")
+        settings_path.write_bytes(before_bytes)
+
+        # Configure valid READY sidecar permissions so blockers == [] and ready == True.
+        cfg_dir = self.root / "gemini-config"
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        import install as installer
+        import traodoi_antigravity as agy_mod
+        cmd = installer.command_spec(exe_path, self.home)
+        sc_id = installer.standalone_sidecar_id(self.home, self.proj_p)
+        ready_perms = agy_mod.antigravity_ready_permissions(self.home, self.proj_p)
+        sc_dir = cfg_dir / "sidecars" / sc_id
+        sc_dir.mkdir(parents=True, exist_ok=True)
+        (sc_dir / "sidecar.json").write_text(
+            json.dumps(installer.antigravity_sidecar_spec(cmd, project=str(self.proj_p))),
+            encoding="utf-8",
+        )
+        (cfg_dir / "config.json").write_text(
+            json.dumps({
+                "sidecars": {
+                    sc_id: {
+                        "enabled": True,
+                        "projectId": "managed-n5b",
+                        "resolvedPermissions": {
+                            "workspaceUris": ready_perms["workspace_uris"],
+                            "accessGrants": ready_perms["access_grants"],
+                        },
+                    },
+                },
+            }),
+            encoding="utf-8",
+        )
+        proj_cfg_dir = cfg_dir / "projects"
+        proj_cfg_dir.mkdir(parents=True, exist_ok=True)
+        (proj_cfg_dir / "managed-n5b.json").write_text(
+            json.dumps({
+                "id": "managed-n5b",
+                "name": sc_id,
+                "projectResources": {"resources": [{"folderUri": ready_perms["workspace_uris"][0]}]},
+                "sidecar": {"sidecarId": sc_id},
+                "permissionGrants": {"permissionGrants": {"allow": ready_perms["access_grants"]}},
+            }),
+            encoding="utf-8",
+        )
+
+        from contextlib import redirect_stdout
+        out = io.StringIO()
+        with redirect_stdout(out):
+            rc = traodoi.main([
+                "--home", str(self.home), "agy-readiness",
+                "--project", str(self.proj_p),
+                "--claude-settings", str(settings_path),
+                "--config-dir", str(cfg_dir),
+            ])
+        self.assertEqual(0, rc, out.getvalue())
+        payload = json.loads(out.getvalue())
+        self.assertTrue(payload["ready"])
+        self.assertEqual([], payload["blockers"])
+        warnings = payload["warnings"]
+        self.assertEqual(4, len(warnings), warnings)
+        self.assertEqual(
+            {"PreToolUse", "SessionStart", "Stop", "UserPromptSubmit"},
+            {w["event"] for w in warnings},
+        )
+        for w in warnings:
+            self.assertEqual("duplicate_foreign_claude_hook", w["kind"])
+            self.assertEqual(str(settings_path), w["settings_path"])
+            self.assertEqual(str(src_dir / "traodoi.py"), w["target"])
+        # Read-only guarantee: settings.json must remain byte-unchanged.
+        self.assertEqual(before_bytes, settings_path.read_bytes())
+
 
 if __name__ == "__main__":
     unittest.main()

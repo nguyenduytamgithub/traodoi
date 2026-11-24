@@ -218,6 +218,109 @@ def owned_claude_hook(hook):
     )
 
 
+def _foreign_same_home_claude_hook_target(hook, target_home_norm, *, is_owned):
+    if not isinstance(hook, dict) or hook.get("type") != "command":
+        return None
+    if is_owned(hook):
+        return None
+    executable = hook.get("command")
+    args = hook.get("args")
+    if not isinstance(executable, str) or not executable.strip():
+        return None
+    if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
+        return None
+    exe_name = PureWindowsPath(executable).name.casefold()
+    hook_home = None
+    target = None
+    if exe_name == "traodoi.exe":
+        if (len(args) in (3, 4)
+                and args[0] == "--home"
+                and args[1].strip()
+                and args[2] == "hook"
+                and args[3:] in ([], ["--listen"])):
+            hook_home = args[1]
+            target = executable
+    elif exe_name.startswith("python") and (exe_name.endswith(".exe") or os.name != "nt"):
+        tail = args[2:] if len(args) >= 2 and args[0] == "-X" and args[1].casefold() == "utf8" else args
+        if (len(tail) in (4, 5)
+                and PureWindowsPath(tail[0]).name.casefold() == "traodoi.py"
+                and tail[1] == "--home"
+                and tail[2].strip()
+                and tail[3] == "hook"
+                and tail[4:] in ([], ["--listen"])):
+            hook_home = tail[2]
+            target = tail[0]
+    if not hook_home or not target:
+        return None
+    if not (PureWindowsPath(hook_home).is_absolute() or Path(hook_home).is_absolute()):
+        return None
+    if _norm_path(hook_home) != target_home_norm:
+        return None
+    return hook_home, target
+
+
+def find_foreign_same_home_claude_hooks(raw, home, *, settings_path=None, owned=None):
+    """Detect non-owned TraoDoi Claude hooks targeting the same ``home`` (warn-only; never deletes)."""
+    if raw is None:
+        return []
+    if isinstance(raw, (bytes, bytearray)):
+        try:
+            data = json.loads(raw.decode("utf-8-sig"))
+        except (UnicodeDecodeError, ValueError):
+            return []
+    elif isinstance(raw, dict):
+        data = raw
+    else:
+        return []
+    if not isinstance(data, dict):
+        return []
+    hooks_map = data.get("hooks")
+    if not isinstance(hooks_map, dict):
+        return []
+    is_owned = owned or owned_claude_hook
+    target_home_norm = _norm_path(home)
+    findings = []
+    for event_name in sorted(hooks_map):
+        groups = hooks_map[event_name]
+        if not isinstance(groups, list):
+            continue
+        for group in groups:
+            entries = group.get("hooks") if isinstance(group, dict) else None
+            if not isinstance(entries, list):
+                continue
+            for entry in entries:
+                matched = _foreign_same_home_claude_hook_target(
+                    entry, target_home_norm, is_owned=is_owned,
+                )
+                if matched is None:
+                    continue
+                hook_home, target = matched
+                findings.append({
+                    "kind": "duplicate_foreign_claude_hook",
+                    "settings_path": str(settings_path) if settings_path is not None else None,
+                    "event": str(event_name),
+                    "command": entry["command"],
+                    "args": list(entry["args"]),
+                    "home": hook_home,
+                    "target": target,
+                })
+    return findings
+
+
+def format_foreign_claude_hook_warnings(findings, *, settings_path=None):
+    if not findings:
+        return []
+    resolved_path = settings_path or findings[0].get("settings_path") or "~/.claude/settings.json"
+    lines = [
+        f"[CẢNH BÁO] Phát hiện {len(findings)} hook TraoDoi ngoài bản cài đặt cho cùng TRAODOI_HOME "
+        f"trong {resolved_path} (đã giữ nguyên, không tự xóa để tránh làm thay đổi hook ngoài phạm vi):"
+    ]
+    for item in findings:
+        args_text = " ".join(item.get("args") or ())
+        lines.append(f"  - [{item.get('event')}] {item.get('command')} {args_text}".rstrip())
+    return lines
+
+
 def _claude_hook_command(command, *, stop=False):
     hook = {
         "type": "command",
@@ -1792,6 +1895,9 @@ def preflight_exe(payload, paths, *, executable_name="TraoDoi.exe",
             action_label="giao dịch có khả năng khôi phục hook Claude cũ",
         )
         command = command_spec(app / executable_name, paths["home"])
+        foreign_claude_hooks = find_foreign_same_home_claude_hooks(
+            raw["claude"], paths["home"], settings_path=paths["claude"],
+        )
         payloads = {
             "claude": merge_claude_command(raw["claude"], command),
             "codex": merge_codex_command(raw["codex"], command),
@@ -1821,6 +1927,7 @@ def preflight_exe(payload, paths, *, executable_name="TraoDoi.exe",
         "powershell": shell,
         "command": command,
         "current_manifest": current,
+        "foreign_claude_hooks": foreign_claude_hooks,
     }
 
 
@@ -2108,15 +2215,22 @@ def install_exe(payload, paths, *, executable_name="TraoDoi.exe",
             if cleanup_pending:
                 printer("Bản cũ đang được một phiên Claude giữ; sẽ dọn ở lần cài sau.")
         clear_setup_last_error(paths)
+        warning_lines = format_foreign_claude_hook_warnings(
+            checks["foreign_claude_hooks"], settings_path=paths["claude"],
+        )
+        for warning in warning_lines:
+            printer(warning)
         return {
             "app": app,
             "backup": backup,
             "build_id": checks["manifest"]["build_id"],
             "cleanup_pending": cleanup_pending,
+            "duplicate_claude_hooks": checks["foreign_claude_hooks"],
             "manifest": checks["manifest"],
             "same_build": same_build,
             "verified": True,
             "verified_build_id": verified_manifest["build_id"],
+            "warnings": warning_lines,
         }
     except InstallCancelled:
         raise
@@ -2308,7 +2422,17 @@ def install(paths, *, python_exe=Path(sys.executable), probes=None, step_hook=No
         if isinstance(exc, InstallError):
             raise
         raise InstallError(str(exc)) from exc
-    return {"backup": backup, "manifest": runtime["manifest"]}
+    warning_lines = format_foreign_claude_hook_warnings(
+        checks["foreign_claude_hooks"], settings_path=paths["claude"],
+    )
+    for warning in warning_lines:
+        printer(warning)
+    return {
+        "backup": backup,
+        "duplicate_claude_hooks": checks["foreign_claude_hooks"],
+        "manifest": runtime["manifest"],
+        "warnings": warning_lines,
+    }
 
 
 def preflight(paths, *, tk_probe=_tk_ok, codex_probe=None, shell_probe=None,
@@ -2332,6 +2456,9 @@ def preflight(paths, *, tk_probe=_tk_ok, codex_probe=None, shell_probe=None,
         action_label="cài đặt có khả năng giữ hook Claude cũ",
     )
     target = paths["app"] / "traodoi.py"
+    foreign_claude_hooks = find_foreign_same_home_claude_hooks(
+        raw["claude"], paths["home"], settings_path=paths["claude"],
+    )
     merge_claude(raw["claude"], python_exe, target, paths["home"])
     merge_codex(raw["codex"], python_exe, target, paths["home"])
     for name in RUNTIME_FILES:
@@ -2350,7 +2477,12 @@ def preflight(paths, *, tk_probe=_tk_ok, codex_probe=None, shell_probe=None,
                  paths["codex"].parent, paths["shortcut"].parent):
         if not writable_probe(path):
             _fail(f"Không có quyền ghi tại {path}", "chọn tài khoản có quyền ghi rồi chạy lại")
-    return {"raw": raw, "codex_exe": codex, "powershell": shell}
+    return {
+        "raw": raw,
+        "codex_exe": codex,
+        "powershell": shell,
+        "foreign_claude_hooks": foreign_claude_hooks,
+    }
 
 
 def main(argv=None):

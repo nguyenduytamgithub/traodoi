@@ -982,6 +982,21 @@ def check_antigravity_permissions_ready(
     }]
 
 
+def check_duplicate_claude_hooks(home, *, claude_settings=None) -> list[dict]:
+    """Read-only warning check for non-owned TraoDoi Claude hooks targeting the same ``home``."""
+    from install import find_foreign_same_home_claude_hooks
+
+    explicit_settings = claude_settings is not None
+    settings_path = Path(claude_settings) if explicit_settings else (Path.home() / ".claude" / "settings.json")
+    if not settings_path.is_file():
+        return []
+    try:
+        raw = settings_path.read_bytes()
+    except OSError:
+        return []
+    return find_foreign_same_home_claude_hooks(raw, home, settings_path=settings_path)
+
+
 def check_antigravity_runtime_ready(
     home,
     project,

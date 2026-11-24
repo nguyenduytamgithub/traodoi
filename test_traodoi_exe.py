@@ -480,6 +480,98 @@ class ExeHookMigrationTests(unittest.TestCase):
             with self.subTest(hook=hook):
                 self.assertFalse(installer.owned_claude_hook(hook))
 
+    def test_detects_foreign_same_home_claude_hooks_and_never_deletes_them(self):
+        import install as installer
+
+        home = "C:/Users/Test/.traodoi"
+        other_home = "C:/Users/Test/.traodoi-other"
+        settings_path = Path("C:/Users/Test/.claude/settings.json")
+
+        foreign_source = {
+            "type": "command",
+            "command": r"C:\py314\Scripts\python.exe",
+            "args": [r"C:\src\traodoi\traodoi.py", "--home", home, "hook"],
+        }
+        foreign_source_listen = {
+            "type": "command",
+            "command": r"C:\py314\Scripts\python.exe",
+            "args": [r"C:\src\traodoi\traodoi.py", "--home", home, "hook", "--listen"],
+        }
+        foreign_exe = {
+            "type": "command",
+            "command": r"C:\Tools\Portable\TraoDoi.exe",
+            "args": ["--home", home, "hook"],
+        }
+        owned_exe = {
+            "type": "command",
+            "command": r"C:\Users\Test\AppData\Local\TraoDoi\app\TraoDoi.exe",
+            "args": ["--home", home, "hook"],
+        }
+        owned_py = {
+            "type": "command",
+            "command": r"C:\Python314\python.exe",
+            "args": [r"C:\Users\Test\AppData\Local\TraoDoi\app\traodoi.py", "--home", home, "hook"],
+        }
+        different_home = {
+            "type": "command",
+            "command": r"C:\py314\Scripts\python.exe",
+            "args": [r"C:\src\traodoi\traodoi.py", "--home", other_home, "hook"],
+        }
+        other_script = {
+            "type": "command",
+            "command": r"C:\py314\Scripts\python.exe",
+            "args": [r"C:\src\traodoi\helper.py", "--home", home, "hook"],
+        }
+        unrelated_cmd = {
+            "type": "command",
+            "command": r"C:\Tools\my-hook.exe",
+            "args": ["--home", home, "hook"],
+        }
+
+        raw = json.dumps({
+            "hooks": {
+                "SessionStart": [
+                    {"hooks": [foreign_source, owned_exe, different_home, other_script]},
+                ],
+                "Stop": [
+                    {"hooks": [foreign_source_listen, owned_py, unrelated_cmd]},
+                ],
+                "PreToolUse": [
+                    {"hooks": [foreign_exe]},
+                ],
+            },
+        }).encode("utf-8")
+
+        findings = installer.find_foreign_same_home_claude_hooks(
+            raw, home, settings_path=settings_path,
+        )
+        self.assertEqual(3, len(findings))
+        self.assertEqual(
+            [("PreToolUse", foreign_exe["command"]),
+             ("SessionStart", foreign_source["command"]),
+             ("Stop", foreign_source_listen["command"])],
+            [(f["event"], f["command"]) for f in findings],
+        )
+        for item in findings:
+            self.assertEqual("duplicate_foreign_claude_hook", item["kind"])
+            self.assertEqual(str(settings_path), item["settings_path"])
+
+        # Verifier contract: merge_claude_command MUST NOT remove foreign hooks.
+        cmd = installer.command_spec(
+            Path("C:/Users/Test/AppData/Local/TraoDoi/app/TraoDoi.exe"),
+            Path(home),
+        )
+        merged = json.loads(installer.merge_claude_command(raw, cmd).decode("utf-8"))
+        session_entries = [h for g in merged["hooks"]["SessionStart"] for h in g.get("hooks", [])]
+        stop_entries = [h for g in merged["hooks"]["Stop"] for h in g.get("hooks", [])]
+        pre_entries = [h for g in merged["hooks"]["PreToolUse"] for h in g.get("hooks", [])]
+        self.assertIn(foreign_source, session_entries)
+        self.assertIn(foreign_source_listen, stop_entries)
+        self.assertIn(foreign_exe, pre_entries)
+        self.assertIn(different_home, session_entries)
+        self.assertIn(other_script, session_entries)
+        self.assertIn(unrelated_cmd, stop_entries)
+
 
 class ExeShortcutTests(unittest.TestCase):
     @staticmethod
@@ -1498,6 +1590,46 @@ class ExeInstallTransactionTests(unittest.TestCase):
             code = self.traodoi_exe.install_exe_cli([str(self.payload)])
         self.assertEqual(1, code)
         self.assertTrue(err_path.is_dir())
+
+    def test_install_exe_warns_foreign_same_home_claude_hooks_without_deleting_them(self):
+        self.write_payload("v-warn", version="4.1.0")
+        src_dir = self.root / "foreign-source"
+        src_dir.mkdir(parents=True, exist_ok=True)
+        (src_dir / "traodoi.py").write_text("# foreign source\n", encoding="utf-8")
+        (src_dir / "traodoi_version.py").write_text('VERSION = "4.1.0"\n', encoding="utf-8")
+        foreign_hook = {
+            "type": "command",
+            "command": r"C:\py314\Scripts\python.exe",
+            "args": [str(src_dir / "traodoi.py"), "--home", str(self.home), "hook"],
+        }
+        other_home_hook = {
+            "type": "command",
+            "command": r"C:\py314\Scripts\python.exe",
+            "args": [str(src_dir / "traodoi.py"), "--home", str(self.root / "other-home"), "hook"],
+        }
+        settings_data = json.loads(self.paths["claude"].read_text(encoding="utf-8"))
+        settings_data["hooks"]["SessionStart"].append({"hooks": [foreign_hook, other_home_hook]})
+        self.paths["claude"].write_text(json.dumps(settings_data, ensure_ascii=False), encoding="utf-8")
+
+        printed = []
+        result = self.install(printer=printed.append)
+
+        dups = result.get("duplicate_claude_hooks") or []
+        self.assertEqual(1, len(dups))
+        self.assertEqual("SessionStart", dups[0]["event"])
+        self.assertEqual(str(self.paths["claude"]), dups[0]["settings_path"])
+        self.assertEqual(foreign_hook["args"], dups[0]["args"])
+        joined_out = "\n".join(printed)
+        self.assertIn(str(self.paths["claude"]), joined_out)
+        self.assertIn("SessionStart", joined_out)
+        self.assertIn(str(src_dir / "traodoi.py"), joined_out)
+
+        # Foreign hook MUST remain intact in settings.json alongside the newly installed EXE hook.
+        after = json.loads(self.paths["claude"].read_text(encoding="utf-8"))
+        session_entries = [h for g in after["hooks"]["SessionStart"] for h in g.get("hooks", [])]
+        self.assertIn(foreign_hook, session_entries)
+        self.assertIn(other_home_hook, session_entries)
+        self.assertTrue(any(self.installer.owned_claude_hook(h) for h in session_entries))
 
     def test_install_error_dialog_uses_owner_wide_text_and_attention_flags(self):
         self.assertTrue(hasattr(self.traodoi_exe, "_show_install_error_dialog"))
