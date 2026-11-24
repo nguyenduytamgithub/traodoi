@@ -1145,7 +1145,8 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         visible_copy = "\n".join(
             node.value
             for function_name in (
-                "cmd_view", "cmd_join", "work_item_mark", "replacement_warning", "round_limit_label", "decision_payload",
+                "cmd_view", "cmd_join", "work_item_mark", "replacement_warning", "round_limit_label",
+                "decision_payload", "decision_plan_choices", "decision_assignee_choices",
             )
             for node in ast.walk(functions[function_name])
             if isinstance(node, ast.Constant) and isinstance(node.value, str)
