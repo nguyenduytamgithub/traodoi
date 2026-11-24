@@ -5077,6 +5077,8 @@ def cmd_view(args):
     discussion_audit=AuditLevelChoice(chat_tools,'discussion')
     discussion_audit.frame.pack(side='left',before=discussion_suffix.frame)
     state_ref['desktop_request']=None
+    state_ref['agy_auto_enable_busy']=False
+    state_ref['agy_auto_enable_cancel']=None
     desktop_mode=tk.StringVar(value='Phiên hiện tại')
     desktop_panel=tk.Frame(composer_holder)
 
@@ -5085,12 +5087,17 @@ def cmd_view(args):
             state_ref['desktop_answer']=answer
         else:
             answer=state_ref.get('desktop_answer')
-        busy=state_ref.get('desktop_request') is not None
+        req_busy=state_ref.get('desktop_request') is not None
+        auto_busy=bool(state_ref.get('agy_auto_enable_busy'))
+        busy=req_busy or auto_busy
         launch_selector.configure(state='disabled' if busy else 'readonly')
         # SPEC 4.0.3 M2: a pending request shows its own confirmed Tự Start; only a new draft changes it.
         launch_auto.lock(state_ref.get('desktop_request'))
-        if busy:
+        if req_busy:
             desktop_panel.pack(side='bottom',fill='x',before=composer)
+        else:
+            desktop_panel.pack_forget()
+        if busy:
             say.configure(state='disabled')
             chat_attachments.set_enabled(False)
             send_btn.configure(state='disabled')
@@ -5098,13 +5105,12 @@ def cmd_view(args):
             decide_btn.configure(state='disabled')
             entry.configure(state='disabled')
         else:
-            desktop_panel.pack_forget()
             entry.configure(state='normal')
         agents=(answer or {}).get('agents',{})
         for agent,button in desktop_retry.items():
-            button.configure(state='normal' if busy and agents.get(agent)=='failed' else 'disabled')
-        desktop_publish_retry.configure(state='normal' if busy and (answer or {}).get('can_retry_publication') else 'disabled')
-        desktop_open_parent.configure(state='normal' if busy and (answer or {}).get('open_parent') else 'disabled')
+            button.configure(state='normal' if req_busy and agents.get(agent)=='failed' else 'disabled')
+        desktop_publish_retry.configure(state='normal' if req_busy and (answer or {}).get('can_retry_publication') else 'disabled')
+        desktop_open_parent.configure(state='normal' if req_busy and (answer or {}).get('open_parent') else 'disabled')
 
     def desktop_answer(req,answer):
         if answer['status']=='saved':
@@ -5130,11 +5136,8 @@ def cmd_view(args):
             chat_msg.configure(fg=colors['warn'] if answer['status'] in ('failed','uncertain','rejected','expired') else colors['user'])
         desktop_controls(answer)
 
-    def begin_desktop_new(body,discussion):
+    def _prepare_and_start_desktop_new(body,discussion):
         from traodoi_owner import OwnerActions
-        selected_group = state_ref.get('participants')
-        if uses_antigravity(selected_group):
-            _ensure_antigravity_auto_enabled_desktop(args, state_ref['project'])
         owner=OwnerActions(sys.modules[__name__])
         mode=dict(DESKTOP_LAUNCH_MODES)[desktop_mode.get()]
         req=owner.prepare(state_ref['project'],None,'new',body=body,
@@ -5157,6 +5160,65 @@ def cmd_view(args):
         if mode!='current' and desktop_launch.pending(state_ref['project'],source='local')==req:
             state_ref['desktop_request']=req
         desktop_answer(req,answer)
+
+    def begin_desktop_new(body,discussion):
+        import threading
+        import install as installer
+        if state_ref.get('agy_auto_enable_busy'):
+            chat_msg.configure(fg=colors['user'])
+            chat_msg_var.set('Đang bật Antigravity…')
+            return
+        selected_group = state_ref.get('participants')
+        if uses_antigravity(selected_group) and installer.read_antigravity_auto_enable(BUS).get('enabled'):
+            cancel_ev = threading.Event()
+            state_ref['agy_auto_enable_busy'] = True
+            state_ref['agy_auto_enable_cancel'] = cancel_ev
+            chat_msg.configure(fg=colors['user'])
+            chat_msg_var.set('Đang bật Antigravity…')
+            agy_auto_stop_btn.configure(state='normal', command=cancel_ev.set)
+            if not agy_auto_stop_btn.winfo_manager():
+                agy_auto_stop_btn.pack(side='right', padx=(6, 0))
+            desktop_controls()
+            group_selector.configure(state='disabled')
+            target_project = state_ref['project']
+
+            def worker():
+                try:
+                    res = _ensure_antigravity_auto_enabled_desktop(
+                        args, target_project, cancel_event=cancel_ev,
+                    )
+                    err = None
+                except Exception as exc:
+                    res, err = None, exc
+
+                def finish():
+                    if not root.winfo_exists():
+                        return
+                    state_ref['agy_auto_enable_busy'] = False
+                    state_ref['agy_auto_enable_cancel'] = None
+                    agy_auto_stop_btn.pack_forget()
+                    apply_item_controls(fold(_read_events(state_ref['current'])) if state_ref['current'] else None)
+                    desktop_controls()
+                    refresh_agy_button()
+                    if err is not None:
+                        chat_msg.configure(fg=colors['warn'])
+                        chat_msg_var.set(f'LỖI: {err}')
+                        return
+                    if isinstance(res, dict) and res.get('cancelled'):
+                        chat_msg.configure(fg=colors['warn'])
+                        chat_msg_var.set('Đã dừng bật Antigravity; giữ nguyên bản nháp và chưa tạo việc mới.')
+                        return
+                    try:
+                        _prepare_and_start_desktop_new(body, discussion)
+                    except (InvalidStateError, ValueError, OSError, SystemExit) as error:
+                        chat_msg.configure(fg=colors['warn'])
+                        chat_msg_var.set('LỖI: ' + str(error))
+
+                root.after(0, finish)
+
+            threading.Thread(target=worker, daemon=True).start()
+            return
+        _prepare_and_start_desktop_new(body, discussion)
 
     def cancel_desktop_new():
         req=state_ref.get('desktop_request')
@@ -5223,6 +5285,9 @@ def cmd_view(args):
 
     def send_say(_event=None, *, discussion=False):
         """Enter = gui. Shift+Enter = xuong dong."""
+        if state_ref.get('agy_auto_enable_busy'):
+            chat_msg_var.set('Đang bật Antigravity…')
+            return 'break'
         if state_ref.get('desktop_request'):
             chat_msg_var.set('Đang chuẩn bị phiên; hủy mở phiên trước khi sửa/gửi bản nháp.')
             return 'break'
@@ -5339,6 +5404,9 @@ def cmd_view(args):
                          "Bấm lại nút này để hủy.")
 
     def toggle_new():
+        if state_ref.get('agy_auto_enable_busy'):
+            chat_msg_var.set('Đang bật Antigravity…')
+            return
         if state_ref.get('desktop_request'):
             chat_msg_var.set('Hủy mở phiên trước khi đổi chế độ Việc mới; bản nháp vẫn được giữ.')
             return
@@ -5365,6 +5433,7 @@ def cmd_view(args):
     chat_msg.pack(side="left", fill="x", expand=True)
     chat_msg.bind("<Configure>", lambda event: chat_msg.configure(
         wraplength=max(200, event.width - 4)), add="+")
+    agy_auto_stop_btn = tk.Button(status_row, text="Dừng", name="agy_auto_enable_stop")
 
     # Hai lua chon RIENG: theo phuong an cua ai, va giao cho ai lam. Truoc day
     # chi co mot o "nguoi quyet dinh" - de nham la nguoi thuc hien.
@@ -6126,12 +6195,13 @@ def cmd_view(args):
         controls = work_item_controls(
             state, pending_new=bool(state_ref.get("pending_new")),
         )
-        say.configure(state="normal" if controls["chat"] else "disabled")
-        chat_attachments.set_enabled(controls["chat"])
+        auto_busy = bool(state_ref.get("agy_auto_enable_busy"))
+        say.configure(state="normal" if (controls["chat"] and not auto_busy) else "disabled")
+        chat_attachments.set_enabled(controls["chat"] and not auto_busy)
         decision_attachments.set_enabled(controls["decide"])
-        send_btn.configure(state="normal" if controls["chat"] else "disabled")
+        send_btn.configure(state="normal" if (controls["chat"] and not auto_busy) else "disabled")
         discussion_btn.configure(
-            state="normal" if controls["discussion"] else "disabled",
+            state="normal" if (controls["discussion"] and not auto_busy) else "disabled",
         )
         decide_btn.configure(state="normal" if controls["decide"] else "disabled")
         close_btn.configure(
@@ -6144,7 +6214,7 @@ def cmd_view(args):
         closed = bool(state and state.get("status") == "closed")
         debate_btn.configure(state="disabled" if closed else "normal")
         if state_ref.get("pending_new"):
-            group_selector.configure(state="disabled" if state_ref.get("desktop_request") else "readonly")
+            group_selector.configure(state="disabled" if (state_ref.get("desktop_request") or auto_busy) else "readonly")
             presence_frame.pack_forget()
             presence_badge_var.set("")
             _sync_group_widgets(state_ref.get("participants"))
@@ -6474,6 +6544,9 @@ def cmd_view(args):
             root.after(max(1000, int(args.interval) * 1000), safe_refresh)
 
     def close_view():
+        cancel_ev = state_ref.get("agy_auto_enable_cancel")
+        if cancel_ev is not None:
+            cancel_ev.set()
         try:
             telegram_bridge.close()
             if telegram_dialog[0] and not telegram_dialog[0].closed:
@@ -6617,7 +6690,8 @@ def _antigravity_enable_summary(command, project, *, full_access=True):
 
 
 def _ensure_antigravity_auto_enabled_desktop(args, project, *, config_dir=None, wait_timeout=30.0,
-                                             readiness_fn=None, sleep_fn=time.sleep):
+                                             poll_interval=0.5, readiness_fn=None, sleep_fn=time.sleep,
+                                             cancel_event=None):
     """Desktop-only opt-in auto-enable before OwnerActions.prepare (outside project locks)."""
     import install as installer
     from traodoi_autonomy import check_antigravity_runtime_ready
@@ -6641,12 +6715,16 @@ def _ensure_antigravity_auto_enabled_desktop(args, project, *, config_dir=None, 
             config_dir=eff_cfg,
             full_access=True,
             wait_timeout=wait_timeout,
+            poll_interval=poll_interval,
             readiness_fn=probe,
             sleep_fn=sleep_fn,
+            cancel_event=cancel_event,
             source="desktop",
         )
     except installer.InstallError as exc:
         raise ValueError(f"Tự bật Antigravity thất bại: {exc}") from exc
+    if result.get("cancelled"):
+        return result
     if not result.get("ready"):
         raise ValueError(
             "Đã cài cầu nối Antigravity nhưng hết thời gian chờ nạp; "

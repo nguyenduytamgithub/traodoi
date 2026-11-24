@@ -536,6 +536,163 @@ class LaunchViewTests(unittest.TestCase):
         self.assertIn('Codex', observed['plan_restored'])
         self.assertIn('Kết hợp cả ba', observed['plan_restored'])
 
+    def test_auto_enable_runs_in_worker_without_blocking_tk_supports_stop_and_keeps_draft(self):
+        import threading
+        import time
+        import install as installer
+        self.bind()
+        installer.write_antigravity_auto_enable(self.home, True, source='desktop')
+
+        started = threading.Event()
+        release = threading.Event()
+        seen = {'threads': [], 'cancelled': False}
+        observed = {}
+        say_ref = [None]
+
+        def fake_auto_enable(_args, _project, *, cancel_event=None, **_kwargs):
+            seen['threads'].append(threading.current_thread().ident)
+            started.set()
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                if cancel_event is not None and cancel_event.is_set():
+                    seen['cancelled'] = True
+                    return {'installed': True, 'ready': False, 'cancelled': True}
+                if release.is_set():
+                    return {'installed': True, 'ready': True, 'cancelled': False}
+                time.sleep(0.01)
+            raise ValueError('timeout fake')
+
+        def trigger_and_check_non_blocking(root, _reading):
+            buttons, _selector, editor = self.controls(root)
+            say_ref[0] = editor
+            widgets = list(self._walk_widgets(root))
+            combos = [w for w in widgets if w.winfo_class() == 'TCombobox']
+            group_cb = next(w for w in combos if 'Cả ba' in tuple(w.cget('values')))
+            buttons['Việc mới'].invoke()
+            group_cb.set('Claude + Antigravity')
+            group_cb.event_generate('<<ComboboxSelected>>')
+            root.update_idletasks()
+            editor.insert('1.0', 'Nháp tự bật không đơ')
+
+            t0 = time.monotonic()
+            buttons['GỬI'].invoke()
+            elapsed = time.monotonic() - t0
+            observed['invoke_elapsed'] = elapsed
+            self.assertTrue(started.wait(1.0))
+            root.update_idletasks()
+
+            widgets_now = list(self._walk_widgets(root))
+            stop_btn = next(w for w in widgets_now if w.winfo_name() == 'agy_auto_enable_stop')
+            labels_now = [str(w.cget('text')) for w in widgets_now if w.winfo_class() == 'Label']
+            observed['status_during_wait'] = any('Đang bật Antigravity…' in txt for txt in labels_now)
+            observed['stop_mapped'] = bool(stop_btn.winfo_ismapped())
+            stop_btn.invoke()
+            return observed
+
+        def verify_after_stop(root, _reading):
+            widgets = list(self._walk_widgets(root))
+            stop_btn = next(w for w in widgets if w.winfo_name() == 'agy_auto_enable_stop')
+            say_widget = say_ref[0]
+            observed['draft_after_stop'] = say_widget.get('1.0', 'end-1c')
+            observed['say_state_after_stop'] = str(say_widget.cget('state'))
+            observed['stop_hidden_after'] = not bool(stop_btn.winfo_ismapped())
+            observed['threads_after_stop'] = core.active_thread_ids(str(self.project))
+            return observed
+
+        with patch('traodoi._ensure_antigravity_auto_enabled_desktop', side_effect=fake_auto_enable), \
+                patch('tkinter.messagebox.askyesno', return_value=True):
+            self.drive([(600, trigger_and_check_non_blocking), (950, verify_after_stop)])
+
+        self.assertLess(observed['invoke_elapsed'], 0.3)
+        self.assertNotEqual(threading.main_thread().ident, seen['threads'][0])
+        self.assertTrue(observed['status_during_wait'])
+        self.assertTrue(observed['stop_mapped'])
+        self.assertTrue(seen['cancelled'])
+        self.assertEqual('Nháp tự bật không đơ', observed['draft_after_stop'])
+        self.assertEqual('normal', observed['say_state_after_stop'])
+        self.assertTrue(observed['stop_hidden_after'])
+        self.assertEqual(['long-read'], observed['threads_after_stop'])
+
+    def test_auto_enable_worker_error_keeps_draft_and_success_runs_prepare_on_tk_thread(self):
+        import threading
+        import install as installer
+        from traodoi_owner import OwnerActions
+        self.bind()
+        installer.write_antigravity_auto_enable(self.home, True, source='desktop')
+
+        prepare_threads = []
+        orig_prepare = OwnerActions.prepare
+
+        def spy_prepare(self_owner, *a, **kw):
+            prepare_threads.append(threading.current_thread().ident)
+            return orig_prepare(self_owner, *a, **kw)
+
+        observed = {}
+        say_ref = [None]
+
+        def trigger_error(root):
+            buttons, _selector, editor = self.controls(root)
+            say_ref[0] = editor
+            widgets = list(self._walk_widgets(root))
+            combos = [w for w in widgets if w.winfo_class() == 'TCombobox']
+            group_cb = next(w for w in combos if 'Cả ba' in tuple(w.cget('values')))
+            buttons['Việc mới'].invoke()
+            group_cb.set('Claude + Antigravity')
+            group_cb.event_generate('<<ComboboxSelected>>')
+            root.update_idletasks()
+            editor.insert('1.0', 'Giữ nháp khi lỗi')
+            buttons['GỬI'].invoke()
+            return {}
+
+        def check_error_and_retry_success(root):
+            widgets = list(self._walk_widgets(root))
+            say_widget = say_ref[0]
+            labels_now = [str(w.cget('text')) for w in widgets if w.winfo_class() == 'Label']
+            observed['draft_on_error'] = say_widget.get('1.0', 'end-1c')
+            observed['error_shown'] = any('hết thời gian chờ nạp' in txt for txt in labels_now)
+            observed['prepare_count_on_error'] = len(prepare_threads)
+            return observed
+
+        with patch('traodoi._ensure_antigravity_auto_enabled_desktop',
+                   side_effect=ValueError('Đã cài cầu nối Antigravity nhưng hết thời gian chờ nạp.')), \
+                patch.object(OwnerActions, 'prepare', spy_prepare):
+            self._drive_view([(600, trigger_error), (350, check_error_and_retry_success)])
+
+        self.assertEqual('Giữ nháp khi lỗi', observed['draft_on_error'])
+        self.assertTrue(observed['error_shown'])
+        self.assertEqual(0, observed['prepare_count_on_error'])
+
+        observed2 = {}
+
+        def trigger_success(root):
+            buttons, _selector, editor = self.controls(root)
+            widgets = list(self._walk_widgets(root))
+            combos = [w for w in widgets if w.winfo_class() == 'TCombobox']
+            group_cb = next(w for w in combos if 'Cả ba' in tuple(w.cget('values')))
+            buttons['Việc mới'].invoke()
+            group_cb.set('Claude + Antigravity')
+            group_cb.event_generate('<<ComboboxSelected>>')
+            root.update_idletasks()
+            editor.insert('1.0', 'Việc mới sau tự bật')
+            buttons['GỬI'].invoke()
+            return {}
+
+        def check_success(root):
+            observed2['threads'] = core.active_thread_ids(str(self.project))
+            return observed2
+
+        with patch('traodoi._ensure_antigravity_auto_enabled_desktop',
+                   return_value={'installed': True, 'ready': True}), \
+                patch('traodoi_autonomy.require_antigravity_runtime_ready', return_value=None), \
+                patch.object(OwnerActions, 'prepare', spy_prepare), \
+                patch('tkinter.messagebox.askyesno', return_value=True):
+            self._drive_view([(600, trigger_success), (350, check_success)])
+
+        self.assertEqual(1, len(prepare_threads))
+        self.assertEqual(threading.main_thread().ident, prepare_threads[0])
+        self.assertEqual(1, len(observed2['threads']))
+        self.assertNotEqual('long-read', observed2['threads'][0])
+
 
 if __name__=='__main__':
     unittest.main()
