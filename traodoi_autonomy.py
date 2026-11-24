@@ -825,7 +825,7 @@ def check_antigravity_runtime_ready(
                     or type(pid) is not int or not (0 < pid <= 0xFFFFFFFF)
                     or not isinstance(birth, str) or not birth
                     or not isinstance(rec.get("session"), str) or not rec["session"]
-                    or not isinstance(rec.get("channel"), str) or not rec["channel"]
+                    or not isinstance(rec.get("channel"), str)
                     or not isinstance(token, str) or not re.fullmatch(r"[a-f0-9]{32}", token)
                     or phase not in ("waiting", "exit")):
                 blockers.append({"kind": "listener_record_malformed", "path": str(lpath)})

@@ -2480,6 +2480,43 @@ class AntigravityPluginInstallRollbackTests(unittest.TestCase):
             process_alive_fn=lambda pid: pid == 42424,
             process_birth_fn=lambda pid: "birth-old" if pid == 42424 else "",
         ))
+        # B1 regression: channelless project writes valid "channel": "" in claude_listeners/*.json.
+        empty_ch_rec = {**old_rec, "channel": "", "runtime_version": "4.1.0"}
+        lpath.write_text(json.dumps(empty_ch_rec), encoding="utf-8")
+        self.assertEqual([], auto_mod.check_antigravity_runtime_ready(
+            home, proj_p, claude_settings=settings,
+            process_alive_fn=lambda pid: pid == 42424,
+            process_birth_fn=lambda pid: "birth-old" if pid == 42424 else "",
+        ))
+        # B1 regression: channel="" with old (4.0.9) or missing runtime_version MUST still block.
+        for bad_rv_rec in ({**empty_ch_rec, "runtime_version": "4.0.9"}, {k: v for k, v in empty_ch_rec.items() if k != "runtime_version"}):
+            lpath.write_text(json.dumps(bad_rv_rec), encoding="utf-8")
+            b_old_empty = auto_mod.check_antigravity_runtime_ready(
+                home, proj_p, claude_settings=settings,
+                process_alive_fn=lambda pid: pid == 42424,
+                process_birth_fn=lambda pid: "birth-old" if pid == 42424 else "",
+            )
+            self.assertEqual(["old_listener_alive"], [b["kind"] for b in b_old_empty], bad_rv_rec)
+        # B1 regression: missing, null, or non-string channel MUST still be listener_record_malformed.
+        for bad_ch_rec in (
+            {k: v for k, v in empty_ch_rec.items() if k != "channel"},
+            {**empty_ch_rec, "channel": None},
+            {**empty_ch_rec, "channel": 123},
+        ):
+            lpath.write_text(json.dumps(bad_ch_rec), encoding="utf-8")
+            b_bad_ch = auto_mod.check_antigravity_runtime_ready(
+                home, proj_p, claude_settings=settings,
+                process_alive_fn=lambda pid: pid == 42424,
+                process_birth_fn=lambda pid: "birth-old" if pid == 42424 else "",
+            )
+            self.assertEqual(["listener_record_malformed"], [b["kind"] for b in b_bad_ch], bad_ch_rec)
+        # B1 regression: PID reuse with channel="" still recognized as exited (no blocker).
+        lpath.write_text(json.dumps({k: v for k, v in empty_ch_rec.items() if k != "runtime_version"}), encoding="utf-8")
+        self.assertEqual([], auto_mod.check_antigravity_runtime_ready(
+            home, proj_p, claude_settings=settings,
+            process_alive_fn=lambda pid: pid == 42424,
+            process_birth_fn=lambda pid: "birth-recycled" if pid == 42424 else "",
+        ))
         # Malformed expected listener record fails closed even via bindings.json alone (after apps/<hash>.json removed).
         bridge_mod.touch_app(paths, proj_p, "t1", pid=os.getpid())
         bridge_mod.bind_session(paths, "claude", proj_p, "s-claude")
