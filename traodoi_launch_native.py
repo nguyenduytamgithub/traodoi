@@ -410,6 +410,32 @@ def verify_antigravity_metadata_scope(project, session, metadata, *, expected_pr
     return {'project_id': project_id, 'workspaces': sorted(canonical_paths)}
 
 
+_AGY_SESSION_START_PREFIX = (
+    'The following is a <SYSTEM_MESSAGE> not actually sent by the user. '
+    'It is provided by the system as important information to pay attention to.\n\n'
+    '<SYSTEM_MESSAGE>\n'
+    'The following system message was injected by a SessionStart hook:\n'
+)
+
+
+def _antigravity_session_start_hook_message(row, project, session):
+    """Match ONLY the exact TraoDoi SessionStart hook SYSTEM_MESSAGE for this project/session.
+
+    PreInvocation classifies software bootstraps (<task-notification> / READY_FILE:)
+    as background and never injects during READY, so PreInvocation messages are not accepted.
+    """
+    if row.get('type') != 'SYSTEM_MESSAGE' or row.get('source') != 'SYSTEM_SDK':
+        return False
+    content = row.get('content')
+    if not isinstance(content, str):
+        return False
+    normalized = content.replace('\r\n', '\n')
+    if not normalized.startswith(_AGY_SESSION_START_PREFIX):
+        return False
+    first_line = normalized[len(_AGY_SESSION_START_PREFIX):].split('\n', 1)[0]
+    return first_line == f'TRAODOI ANTIGRAVITY CONTEXT | project={project} | session={session}'
+
+
 def verify_antigravity_desktop_context(project, session, *, bootstrap_text,
         created_at, deadline, app_data_dir=None, software_input=None,
         metadata=None, metadata_fetcher=None, expected_project_id=None, config_dir=None):
@@ -456,10 +482,14 @@ def verify_antigravity_desktop_context(project, session, *, bootstrap_text,
         rows = [json.loads(line) for line in raw.splitlines() if line.strip()]
         if not rows or any(not isinstance(row, dict) for row in rows):
             raise ValueError('Transcript native Antigravity không hợp lệ.')
-        born, notified = None, False
+        born, notified, session_start_seen = None, False, False
         for row in rows:
             row_type = row.get('type')
             if row_type == 'SYSTEM_MESSAGE':
+                if (born is not None and not session_start_seen
+                        and _antigravity_session_start_hook_message(row, project, session)):
+                    session_start_seen = True
+                    continue
                 content = row.get('content', '')
                 if (born is not None and software_input is not None and not notified
                         and isinstance(content, str) and software_input in content):

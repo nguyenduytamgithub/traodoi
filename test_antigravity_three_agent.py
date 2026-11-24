@@ -1014,6 +1014,135 @@ class TransportReadyAndRoutingTests(unittest.TestCase):
         self.assertTrue(collected["agents"]["antigravity"]["dispatch"]["native_proof"]["workspace_verified"])
         self.assertEqual("proj-ok", collected["agents"]["antigravity"]["dispatch"]["native_proof"]["project_id"])
 
+    def test_b2_verify_antigravity_accepts_only_matching_session_start_hook_after_bootstrap(self):
+        """B2: native child transcript with TraoDoi SessionStart SYSTEM_MESSAGE after bootstrap passes; mismatched/foreign/pre-bootstrap fail closed."""
+        canon_proj = bridge_mod.canonical_project(self.project)
+        cid = "43c3b636-0000-49e6-9379-0000000000b2"
+        app_data = self.root / "agy-b2"
+        now_ts = time.time()
+        created_at = now_ts - 5
+        deadline = now_ts + 600
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        bootstrap = (
+            "<task-notification>\n"
+            "TraoDoi: chỉ kiểm định danh phiên Desktop mới do chủ yêu cầu.\n"
+            "READY_FILE: C:\\temp\\ready.json\n"
+            "</task-notification>"
+        )
+        meta = _native_metadata_payload(self.project, "e9e45992-0f70-46dc-99a4-09d2e37575b5", session=cid)
+
+        def _session_start_row(proj_text, sess_text, *, source="SYSTEM_SDK", step_index=1):
+            return {
+                "step_index": step_index,
+                "source": source,
+                "type": "SYSTEM_MESSAGE",
+                "status": "DONE",
+                "created_at": now_iso,
+                "content": (
+                    "The following is a <SYSTEM_MESSAGE> not actually sent by the user. "
+                    "It is provided by the system as important information to pay attention to.\n\n"
+                    "<SYSTEM_MESSAGE>\n"
+                    "The following system message was injected by a SessionStart hook:\n"
+                    f"TRAODOI ANTIGRAVITY CONTEXT | project={proj_text} | session={sess_text}\n"
+                    "Sidecar: ĐANG CHẠY (tự đánh thức tức thì).\n"
+                    "<truncated 1559 bytes>\n"
+                    "</SYSTEM_MESSAGE>"
+                ),
+                "truncated_fields": ["content"],
+            }
+
+        bootstrap_row = {
+            "step_index": 0,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "status": "DONE",
+            "created_at": now_iso,
+            "content": f"<USER_REQUEST>\n{bootstrap}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n</ADDITIONAL_METADATA>",
+        }
+        planner_row = {
+            "step_index": 2,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "created_at": now_iso,
+            "content": "READY_OK",
+        }
+
+        # 1. Exact native shape (like child 43c3b636: bootstrap step 0 + SessionStart hook step 1 + planner) -> PASSES!
+        _write_agy_transcript(app_data, cid, [bootstrap_row, _session_start_row(canon_proj, cid), planner_row])
+        proof = launch_native_mod.verify_antigravity_desktop_context(
+            str(self.project), cid, bootstrap_text=bootstrap,
+            created_at=created_at, deadline=deadline, app_data_dir=app_data,
+            metadata=meta, expected_project_id="e9e45992-0f70-46dc-99a4-09d2e37575b5",
+        )
+        self.assertEqual(cid, proof["session_id"])
+        self.assertTrue(proof["workspace_verified"])
+
+        # 1b. Coexists with a later scoped audit software_input wake!
+        wake = "[TRAODOI_WAKE] Scoped audit read"
+        _write_agy_transcript(app_data, cid, [
+            bootstrap_row,
+            _session_start_row(canon_proj, cid),
+            planner_row,
+            {"step_index": 3, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "created_at": now_iso, "content": wake},
+        ])
+        proof_wake = launch_native_mod.verify_antigravity_desktop_context(
+            str(self.project), cid, bootstrap_text=bootstrap,
+            created_at=created_at, deadline=deadline, app_data_dir=app_data,
+            metadata=meta, expected_project_id="e9e45992-0f70-46dc-99a4-09d2e37575b5",
+            software_input=wake,
+        )
+        self.assertEqual(cid, proof_wake["session_id"])
+
+        # 2. All counterexamples MUST fail closed with ValueError:
+        other_proj = self.root / "other-proj"
+        other_proj.mkdir()
+        bad_cases = {
+            "wrong_project": [bootstrap_row, _session_start_row(bridge_mod.canonical_project(other_proj), cid), planner_row],
+            "wrong_session": [bootstrap_row, _session_start_row(canon_proj, "00000000-0000-0000-0000-000000000000"), planner_row],
+            "wrong_source": [bootstrap_row, _session_start_row(canon_proj, cid, source="SYSTEM"), planner_row],
+            "foreign_system_message": [
+                bootstrap_row,
+                {"step_index": 1, "source": "SYSTEM_SDK", "type": "SYSTEM_MESSAGE", "created_at": now_iso,
+                 "content": "Unrelated system injection"},
+                planner_row,
+            ],
+            "preinvocation_bind_notice": [
+                bootstrap_row,
+                {"step_index": 1, "source": "SYSTEM_SDK", "type": "SYSTEM_MESSAGE", "created_at": now_iso,
+                 "content": (
+                     "The following is a <SYSTEM_MESSAGE> not actually sent by the user. "
+                     "It is provided by the system as important information to pay attention to.\n\n"
+                     "<SYSTEM_MESSAGE>\n"
+                     "The following system message was injected by a PreInvocation hook:\n"
+                     f"TraoDoi: phiên Antigravity ({cid}) đã tự gắn làm phiên nhận tin chính cho dự án {canon_proj}."
+                 )},
+                planner_row,
+            ],
+            "system_message_before_bootstrap": [_session_start_row(canon_proj, cid, step_index=0), dict(bootstrap_row, step_index=1), planner_row],
+            "duplicate_session_start": [
+                bootstrap_row,
+                _session_start_row(canon_proj, cid, step_index=1),
+                _session_start_row(canon_proj, cid, step_index=2),
+                planner_row,
+            ],
+            "second_user_input": [
+                bootstrap_row,
+                _session_start_row(canon_proj, cid, step_index=1),
+                {"step_index": 2, "source": "USER_EXPLICIT", "type": "USER_INPUT", "created_at": now_iso,
+                 "content": "<USER_REQUEST>\nExtra human prompt\n</USER_REQUEST>"},
+            ],
+        }
+        for name, rows in bad_cases.items():
+            with self.subTest(case=name):
+                _write_agy_transcript(app_data, cid, rows)
+                with self.assertRaises(ValueError):
+                    launch_native_mod.verify_antigravity_desktop_context(
+                        str(self.project), cid, bootstrap_text=bootstrap,
+                        created_at=created_at, deadline=deadline, app_data_dir=app_data,
+                        metadata=meta, expected_project_id="e9e45992-0f70-46dc-99a4-09d2e37575b5",
+                    )
+
 
 class SidecarAndAuditQueueTests(unittest.TestCase):
     """Verify C5: per-project liveness, single-claim live race, STOP/close/rebind, crash recovery, error logging."""
