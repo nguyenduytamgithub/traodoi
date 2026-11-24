@@ -4254,6 +4254,130 @@ class AntigravityPluginInstallRollbackTests(unittest.TestCase):
         self.assertEqual({"enabled": True, "foreign": 1}, json.loads(for_cfg.read_text(encoding="utf-8"))["sidecars"]["traodoi-bridge"])
         self.assertEqual([], auto_mod.installed_antigravity_plugins(home, config_dir=cfg_for_leg, projects=[proj_p]))
 
+    def test_h1d_installer_writes_ready_agent_permissions_keeps_full_loop_opt_in_and_preserves_resolved_permissions(self):
+        """H1-d: per-project sidecar.json gets minimal READY agent_permissions only; full-loop list is separate & off by default; rollback/R5/ownership accept platform resolvedPermissions."""
+        import traodoi_autonomy as auto_mod
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        home = root / "home"
+        proj_p = root / "TraoDoi-410-TEST"
+        cfg_dir = root / "gemini-config"
+        for d in (home, proj_p, cfg_dir):
+            d.mkdir(parents=True)
+        cfg_file = cfg_dir / "config.json"
+        swarm_entry = {"projectId": "621bb4bb-392a-455d-9fc7-d048e9f9206b", "resolvedPermissions": {}, "schemaVersion": 1}
+        cfg_file.write_text(json.dumps({"sidecars": {"swarm/swarm_board": swarm_entry}}, indent=2) + "\n", encoding="utf-8")
+
+        cmd = installer.command_spec(Path(sys.executable), home, ROOT / "traodoi.py")
+        man = installer.install_antigravity_plugin(
+            cmd, scope="project", project=proj_p, config_dir=cfg_dir,
+            backup_dir=root / "bk-h1d-1", enable_sidecar=True,
+        )
+        sid = man["sidecar_id"]
+        sdir = cfg_dir / "sidecars" / sid
+        spec = json.loads((sdir / "sidecar.json").read_text(encoding="utf-8"))
+
+        # 1. sidecar.json has minimal READY agent_permissions ONLY (no full-loop grants enabled by default!).
+        self.assertIn("agent_permissions", spec)
+        ap = spec["agent_permissions"]
+        p_hash = hashlib.sha256(bridge_mod.canonical_project(proj_p).encode("utf-8")).hexdigest()
+        expected_uri = agy_mod.antigravity_workspace_uri(proj_p)
+        expected_dispatch = agy_mod.antigravity_grant_path(home / "launches_v2" / p_hash / "dispatch")
+        self.assertEqual([expected_uri], ap["workspace_uris"])
+        self.assertEqual(2, len(ap["access_grants"]))
+        if os.name == "nt":
+            self.assertEqual(r"command(regex:\(Get-Location\)\.Path)", ap["access_grants"][0])
+            self.assertTrue(expected_dispatch.startswith("/"))
+            self.assertNotIn("\\", expected_dispatch)
+            self.assertNotRegex(expected_dispatch, r"^/[A-Za-z]:")
+        else:
+            self.assertEqual("command(regex:^pwd$)", ap["access_grants"][0])
+        self.assertEqual(f"write_file({expected_dispatch})", ap["access_grants"][1])
+        # Verify full-loop grants are NOT enabled by default!
+        joined_default = "\n".join(ap["access_grants"])
+        self.assertNotIn("antigravity_drafts", joined_default)
+        self.assertNotIn("antigravity_wake_instructions", joined_default)
+        self.assertNotIn(" join", joined_default)
+
+        # Cross-platform Windows grant-path formatting check (strips drive letter, switches \ to /).
+        win_path = agy_mod.antigravity_grant_path(
+            r"C:\Users\Admin\.traodoi\launches_v2\9888354f43fc844c819f1b9fc00b61eb551b89d75b88dbdde04c69d2d6a8c965\dispatch",
+            platform_name="nt",
+        )
+        self.assertEqual(
+            "/Users/Admin/.traodoi/launches_v2/9888354f43fc844c819f1b9fc00b61eb551b89d75b88dbdde04c69d2d6a8c965/dispatch",
+            win_path,
+        )
+
+        # 2. Separate full-loop list (opt-in only) covers all 7 subcommands + drafts write + wake read,
+        #    and every command regex matches the actual P1 direct argv CLI command (rejecting other cmds/homes).
+        full_grants = installer.antigravity_full_loop_access_grants(cmd, proj_p)
+        self.assertEqual(9, len(full_grants))
+        expected_drafts = agy_mod.antigravity_grant_path(home / "antigravity_drafts" / p_hash)
+        expected_wake = agy_mod.antigravity_grant_path(home / "antigravity_wake_instructions" / p_hash)
+        self.assertIn(f"write_file({expected_drafts})", full_grants)
+        self.assertIn(f"read_file({expected_wake})", full_grants)
+        prefix = [str(sys.executable), "-X", "utf8", str(ROOT / "traodoi.py")]
+        for subcmd, grant in zip(installer.ANTIGRAVITY_FULL_LOOP_SUBCOMMANDS, full_grants[:7]):
+            self.assertTrue(grant.startswith("command(regex:") and grant.endswith(")"))
+            pat = grant[len("command(regex:"):-1]
+            emitted = traodoi._antigravity_cli_command([*prefix, "--home", str(home), subcmd, "--as", "antigravity"])
+            self.assertIsNotNone(re.search(pat, emitted), f"{subcmd}: {pat} did not match {emitted}")
+            wrong_home = traodoi._antigravity_cli_command([*prefix, "--home", str(root / "other-home"), subcmd])
+            self.assertIsNone(re.search(pat, wrong_home))
+            self.assertIsNone(re.search(pat, "Remove-Item -Recurse C:\\"))
+        # Explicit opt-in includes READY (2) + full-loop (9) = 11 grants; global unscoped sidecar has no agent_permissions.
+        spec_opt_in = installer.antigravity_sidecar_spec(cmd, project=proj_p, include_full_loop_permissions=True)
+        self.assertEqual(11, len(spec_opt_in["agent_permissions"]["access_grants"]))
+        self.assertNotIn("agent_permissions", installer.antigravity_sidecar_spec(cmd, project=None))
+
+        # 3. Ownership, R5, reinstall, and rollback all accept & preserve platform-added resolvedPermissions!
+        s_info = installer.inspect_antigravity_sidecar_dir(sdir)
+        self.assertTrue(s_info["owned"])
+        self.assertEqual(bridge_mod.canonical_project(proj_p), s_info["project"])
+
+        # Simulate Antigravity platform migrating sidecars[sid] with projectId + schemaVersion + resolvedPermissions!
+        resolved_perms = {"accessGrants": list(ap["access_grants"]), "workspaceUris": list(ap["workspace_uris"])}
+        cfg_data = json.loads(cfg_file.read_text(encoding="utf-8"))
+        cfg_data["sidecars"][sid].update({
+            "projectId": "managed-h1d-1",
+            "resolvedPermissions": resolved_perms,
+            "schemaVersion": 1,
+        })
+        cfg_file.write_text(json.dumps(cfg_data, indent=2) + "\n", encoding="utf-8")
+
+        # Reinstall preserves platform-owned resolvedPermissions + projectId + schemaVersion AND foreign swarm!
+        man2 = installer.install_antigravity_plugin(
+            cmd, scope="project", project=proj_p, config_dir=cfg_dir,
+            backup_dir=root / "bk-h1d-2", enable_sidecar=True,
+        )
+        cfg_after_re = json.loads(cfg_file.read_text(encoding="utf-8"))
+        self.assertEqual(
+            {"enabled": True, "projectId": "managed-h1d-1", "resolvedPermissions": resolved_perms, "schemaVersion": 1},
+            cfg_after_re["sidecars"][sid],
+        )
+        self.assertEqual(swarm_entry, cfg_after_re["sidecars"]["swarm/swarm_board"])
+
+        # R5 detects ONLY our sidecar (never swarm/swarm_board with resolvedPermissions).
+        det = auto_mod.installed_antigravity_plugins(home, config_dir=cfg_dir, projects=[proj_p])
+        det_keys = {d.get("key") or d.get("id") for d in det if d["scope"] == "global"}
+        self.assertEqual({sid}, det_keys)
+
+        # Rollback of reinstall restores entry with resolvedPermissions; rollback of initial install removes ONLY our key
+        # while keeping swarm/swarm_board (with resolvedPermissions: {}) completely intact!
+        installer.rollback_antigravity_plugin(man2["backup_manifest"], home=home)
+        cfg_after_rb2 = json.loads(cfg_file.read_text(encoding="utf-8"))
+        self.assertEqual(resolved_perms, cfg_after_rb2["sidecars"][sid]["resolvedPermissions"])
+        self.assertEqual(swarm_entry, cfg_after_rb2["sidecars"]["swarm/swarm_board"])
+
+        installer.rollback_antigravity_plugin(man["backup_manifest"], home=home)
+        self.assertFalse(sdir.exists())
+        cfg_after_rb1 = json.loads(cfg_file.read_text(encoding="utf-8"))
+        self.assertNotIn(sid, cfg_after_rb1["sidecars"])
+        self.assertEqual(swarm_entry, cfg_after_rb1["sidecars"]["swarm/swarm_board"])
+        self.assertEqual([], auto_mod.installed_antigravity_plugins(home, config_dir=cfg_dir, projects=[proj_p]))
+
 
 class AntigravityNarrowAllowlistTests(unittest.TestCase):
     """P1: direct argv commands & per-project draft/wake folders strictly for Antigravity; Claude/Codex byte-identical."""

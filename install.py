@@ -612,24 +612,99 @@ def inspect_antigravity_plugin_dir(plugin_dir):
     return {"owned": True, "home": next(iter(homes))}
 
 
-def antigravity_sidecar_spec(command, *, project=None):
-    """Build the ``sidecar.json`` payload for the TraoDoi Antigravity Sidecar."""
+ANTIGRAVITY_FULL_LOOP_SUBCOMMANDS = (
+    "join", "post", "ack", "report", "audit-read", "audit-discussion", "compose",
+)
+
+
+def antigravity_full_loop_access_grants(command, project, *, platform_name=None):
+    """Separate opt-in full-loop Antigravity access_grants list (NOT enabled by default in sidecar.json).
+
+    Covers strictly:
+    - the 7 direct-argv TraoDoi CLI subcommands for this exact executable + ``--home``;
+    - ``write_file`` into ``<home>/antigravity_drafts/<sha256(canonical P)>``;
+    - ``read_file`` from ``<home>/antigravity_wake_instructions/<sha256(canonical P)>``.
+    """
+    from traodoi import _antigravity_cli_command
+    from traodoi_antigravity import antigravity_grant_path
+    from traodoi_bridge import canonical_project
+
+    is_windows = (os.name == "nt") if platform_name is None else (platform_name == "nt")
+    canon = canonical_project(project)
+    proj_hash = hashlib.sha256(canon.encode("utf-8")).hexdigest()
+    exe_str = str(command.executable)
+    prefix_args = [str(a) for a in command.prefix_args]
+    if not prefix_args and Path(exe_str).name.casefold() in ("traodoi.exe", "traodoi-gui.exe"):
+        cli_prefix = [str(Path(exe_str).with_name("TraoDoi.exe"))]
+    elif prefix_args and Path(prefix_args[0]).name.casefold() == "traodoi.py" and "-X" not in prefix_args:
+        cli_prefix = [exe_str, "-X", "utf8", *prefix_args]
+    else:
+        cli_prefix = [exe_str, *prefix_args]
+
+    home_str = str(command.home)
+    grants = []
+    for subcmd in ANTIGRAVITY_FULL_LOOP_SUBCOMMANDS:
+        rendered = _antigravity_cli_command(
+            [*cli_prefix, "--home", home_str, subcmd],
+            platform_name=platform_name,
+        )
+        if not rendered:
+            _fail(f"Không tạo được mẫu quyền cho lệnh TraoDoi '{subcmd}'", "kiểm tra đường dẫn cài đặt/home")
+        grants.append(f"command(regex:^{re.escape(rendered)}(?:\\s|$))")
+
+    resolved_home = str(Path(command.home).resolve()) if (os.name == "nt") == is_windows else home_str
+    sep = "\\" if is_windows else "/"
+    base = resolved_home.rstrip("/\\")
+    drafts_dir = f"{base}{sep}antigravity_drafts{sep}{proj_hash}"
+    wake_dir = f"{base}{sep}antigravity_wake_instructions{sep}{proj_hash}"
+    grants.append(f"write_file({antigravity_grant_path(drafts_dir, platform_name=platform_name)})")
+    grants.append(f"read_file({antigravity_grant_path(wake_dir, platform_name=platform_name)})")
+    return grants
+
+
+def antigravity_sidecar_spec(command, *, project=None, include_full_loop_permissions=False,
+                             platform_name=None):
+    """Build the ``sidecar.json`` payload for the TraoDoi Antigravity Sidecar.
+
+    For per-project Sidecars (``project is not None``), writes minimal READY
+    ``agent_permissions`` (``workspace_uris`` + cwd command regex + ``write_file``
+    into ``launches_v2/<hash P>/dispatch``). The broader full-loop grant list
+    (``antigravity_full_loop_access_grants``) is intentionally NOT enabled by
+    default and is included only when explicitly opted in via
+    ``include_full_loop_permissions=True``.
+    """
     sidecar_args = [*command.prefix_args, "--home", str(command.home), "agy-sidecar"]
     display_name = "TraoDoi Bridge"
+    agent_permissions = None
     if project is not None:
+        from traodoi_antigravity import antigravity_ready_permissions
         from traodoi_bridge import canonical_project
         canon = canonical_project(project)
         sidecar_args.extend(["--project", canon])
         label = Path(project).resolve().name or Path(canon).name
         if label:
             display_name = f"TraoDoi Bridge ({label})"
-    return {
+        agent_permissions = antigravity_ready_permissions(
+            command.home, project, platform_name=platform_name,
+        )
+        if include_full_loop_permissions:
+            agent_permissions = {
+                "workspace_uris": list(agent_permissions["workspace_uris"]),
+                "access_grants": [
+                    *agent_permissions["access_grants"],
+                    *antigravity_full_loop_access_grants(command, project, platform_name=platform_name),
+                ],
+            }
+    spec = {
         "command": str(command.executable),
         "args": sidecar_args,
         "restart_policy": "always",
         "display_name": display_name,
         "description": "Tự đánh thức phiên Antigravity và mở phiên mới cho TraoDoi qua agentapi.",
     }
+    if agent_permissions is not None:
+        spec["agent_permissions"] = agent_permissions
+    return spec
 
 
 def antigravity_plugin_files(command, *, project=None, include_sidecar=True,
