@@ -1235,10 +1235,111 @@ def merge_antigravity_config(raw, *, remove=False, enable_sidecar=False, restore
     return (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
 
 
+def _is_reparse_point(path):
+    """Return True if ``path`` is a symlink or Windows junction (even when dangling)."""
+    path = Path(path)
+    return path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
+
+
+def _write_bytes_atomic_direct(path, payload):
+    """Atomically write ``payload`` via sibling ``.tmp`` + ``os.replace`` without leaving stale temps."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    try:
+        temporary.write_bytes(payload)
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def _read_tree_snapshot(root_dir, *, label="Thư mục", hint="kiểm tra lại đường dẫn"):
+    """Capture ``(files_by_rel, subdirs)`` from ``root_dir`` and reject symlinks/junctions inside."""
+    root_dir = Path(root_dir)
+    if _is_reparse_point(root_dir):
+        _fail(f"Đường dẫn là liên kết chuyển hướng: {root_dir}", hint)
+    if not root_dir.is_dir():
+        _fail(f"{label} không phải thư mục: {root_dir}", hint)
+    files = {}
+    subdirs = set()
+    for dirpath, dirnames, filenames in os.walk(root_dir, topdown=True, followlinks=False):
+        cur = Path(dirpath)
+        for dname in dirnames:
+            sub = cur / dname
+            if _is_reparse_point(sub):
+                _fail(f"Phát hiện liên kết chuyển hướng bên trong {root_dir}: {sub}", hint)
+            subdirs.add(sub.relative_to(root_dir).as_posix())
+        for fname in filenames:
+            fpath = cur / fname
+            if _is_reparse_point(fpath) or not fpath.is_file():
+                _fail(f"Mục bên trong {root_dir} không phải tệp thường: {fpath}", hint)
+            rel = fpath.relative_to(root_dir).as_posix()
+            files[rel] = fpath.read_bytes()
+    return files, subdirs
+
+
+def _validate_target_rel_paths(root_dir, rel_paths, *, hint="kiểm tra lại đường dẫn"):
+    """Validate that desired relative paths stay inside ``root_dir`` and have no link/type conflicts."""
+    root_dir = Path(root_dir)
+    for rel in rel_paths:
+        rel_path = Path(rel)
+        if rel_path.is_absolute() or ".." in rel_path.parts or not rel_path.parts:
+            _fail(f"Đường dẫn tệp đích không hợp lệ: {rel!r}", hint)
+        probe = root_dir
+        for part in rel_path.parts[:-1]:
+            probe = probe / part
+            if os.path.lexists(probe):
+                if _is_reparse_point(probe):
+                    _fail(f"Đường dẫn đích chứa liên kết chuyển hướng: {probe}", hint)
+                if not probe.is_dir():
+                    _fail(f"Thành phần cha của tệp đích không phải thư mục: {probe}", hint)
+        leaf = root_dir / rel_path
+        if os.path.lexists(leaf):
+            if _is_reparse_point(leaf):
+                _fail(f"Tệp đích là liên kết chuyển hướng: {leaf}", hint)
+            if leaf.is_dir():
+                _fail(f"Đích tệp đang là thư mục: {leaf}", hint)
+
+
+def _sync_dir_in_place(root_dir, desired_files, *, write_fn=None):
+    """Write ``desired_files`` atomically in-place, pruning stale entries only after writes succeed."""
+    root_dir = Path(root_dir)
+    write_fn = write_fn or _atomic_write
+    root_dir.mkdir(parents=True, exist_ok=True)
+    normalized = {Path(rel).as_posix(): content for rel, content in desired_files.items()}
+    for rel, content in normalized.items():
+        write_fn(root_dir / rel, content)
+    expected_rels = set(normalized)
+    expected_dirs = set()
+    for rel in expected_rels:
+        parent = Path(rel).parent
+        while parent != Path("."):
+            expected_dirs.add(parent.as_posix())
+            parent = parent.parent
+    for dirpath, dirnames, filenames in os.walk(root_dir, topdown=False, followlinks=False):
+        cur = Path(dirpath)
+        for fname in filenames:
+            fpath = cur / fname
+            rel = fpath.relative_to(root_dir).as_posix()
+            if rel not in expected_rels:
+                fpath.unlink(missing_ok=True)
+        for dname in dirnames:
+            sub = cur / dname
+            rel = sub.relative_to(root_dir).as_posix()
+            if rel not in expected_dirs:
+                try:
+                    os.rmdir(sub)
+                except OSError:
+                    pass
+
+
 def _snapshot_tree(src, dst):
-    if dst.exists():
-        shutil.rmtree(dst)
-    shutil.copytree(src, dst)
+    files, _ = _read_tree_snapshot(src, label="Thư mục nguồn backup")
+    _sync_dir_in_place(dst, files, write_fn=_write_bytes_atomic_direct)
 
 
 def install_antigravity_plugin(command, *, scope="project", project=None, config_dir=None,
@@ -1278,20 +1379,44 @@ def install_antigravity_plugin(command, *, scope="project", project=None, config
                   "truyền --project trỏ tới thư mục dự án TEST")
         from traodoi_bridge import canonical_project
         canonical_proj = canonical_project(project)
-        plugin_dir = Path(project).resolve() / ".agents" / "plugins" / _ANTIGRAVITY_PLUGIN_NAME
+        proj_root = Path(project).resolve()
+        for rel_parent in (Path(".agents"), Path(".agents") / "plugins"):
+            cand_parent = proj_root / rel_parent
+            if os.path.lexists(cand_parent):
+                if _is_reparse_point(cand_parent):
+                    _fail(f"Đường dẫn plugin chứa liên kết chuyển hướng: {cand_parent}",
+                          "giữ nguyên và kiểm tra thủ công")
+                if not cand_parent.is_dir():
+                    _fail(f"Thành phần đường dẫn plugin không phải thư mục: {cand_parent}",
+                          "kiểm tra lại thư mục .agents/plugins")
+        plugin_dir = proj_root / ".agents" / "plugins" / _ANTIGRAVITY_PLUGIN_NAME
         if standalone_sidecar:
             cfg_root = Path(config_dir or (Path.home() / ".gemini" / "config")).resolve()
             if not cfg_root.is_dir():
                 _fail(f"Không tìm thấy thư mục cấu hình Antigravity: {cfg_root}",
                       "mở Antigravity ít nhất một lần hoặc tắt --enable-sidecar")
-            legacy_dir = cfg_root / "sidecars" / _ANTIGRAVITY_STANDALONE_SIDECAR_ID
+            sidecars_root = cfg_root / "sidecars"
+            if os.path.lexists(sidecars_root):
+                if _is_reparse_point(sidecars_root):
+                    _fail(f"Thư mục sidecars là liên kết chuyển hướng: {sidecars_root}",
+                          "kiểm tra lại ~/.gemini/config/sidecars")
+                if not sidecars_root.is_dir():
+                    _fail(f"Đích sidecars không phải thư mục: {sidecars_root}",
+                          "kiểm tra lại ~/.gemini/config/sidecars")
+            legacy_dir = sidecars_root / _ANTIGRAVITY_STANDALONE_SIDECAR_ID
             per_proj_id = standalone_sidecar_id(command.home, project)
-            per_proj_dir = cfg_root / "sidecars" / per_proj_id
+            per_proj_dir = sidecars_root / per_proj_id
             use_legacy = False
-            if legacy_dir.exists():
+            if legacy_dir.exists() and not _is_reparse_point(legacy_dir) and legacy_dir.is_dir():
                 legacy_info = inspect_antigravity_sidecar_dir(legacy_dir)
                 if legacy_info["owned"] and legacy_info["home"] == norm_cmd_home and legacy_info["project"] == canonical_proj:
-                    if per_proj_dir.exists():
+                    if os.path.lexists(per_proj_dir):
+                        if _is_reparse_point(per_proj_dir):
+                            _fail(f"Đường dẫn sidecar là liên kết chuyển hướng: {per_proj_dir}",
+                                  "giữ nguyên và kiểm tra thủ công")
+                        if not per_proj_dir.is_dir():
+                            _fail(f"Đích sidecar không phải thư mục: {per_proj_dir}",
+                                  "giữ nguyên và kiểm tra thủ công")
                         per_info = inspect_antigravity_sidecar_dir(per_proj_dir)
                         if per_info["owned"] and per_info["home"] == norm_cmd_home and per_info["project"] == canonical_proj:
                             _fail(
@@ -1314,12 +1439,26 @@ def install_antigravity_plugin(command, *, scope="project", project=None, config
         if not cfg_root.is_dir():
             _fail(f"Không tìm thấy thư mục cấu hình Antigravity: {cfg_root}",
                   "mở Antigravity ít nhất một lần hoặc dùng phạm vi project")
-        plugin_dir = cfg_root / "plugins" / _ANTIGRAVITY_PLUGIN_NAME
+        plugins_root = cfg_root / "plugins"
+        if os.path.lexists(plugins_root):
+            if _is_reparse_point(plugins_root):
+                _fail(f"Thư mục plugins là liên kết chuyển hướng: {plugins_root}",
+                      "kiểm tra lại ~/.gemini/config/plugins")
+            if not plugins_root.is_dir():
+                _fail(f"Đích plugins không phải thư mục: {plugins_root}",
+                      "kiểm tra lại ~/.gemini/config/plugins")
+        plugin_dir = plugins_root / _ANTIGRAVITY_PLUGIN_NAME
         config_file = cfg_root / "config.json"
         config_touched = True
 
+    if _is_reparse_point(plugin_dir):
+        _fail(f"Đường dẫn plugin là liên kết chuyển hướng: {plugin_dir}; từ chối ghi đè",
+              "giữ nguyên và kiểm tra thủ công")
     plugin_existed = plugin_dir.exists()
     if plugin_existed:
+        if not plugin_dir.is_dir():
+            _fail(f"Đích plugin không phải thư mục: {plugin_dir}; từ chối ghi đè",
+                  "giữ nguyên mục hiện có và kiểm tra thủ công")
         p_info = inspect_antigravity_plugin_dir(plugin_dir)
         if not p_info["owned"]:
             _fail(
@@ -1331,29 +1470,49 @@ def install_antigravity_plugin(command, *, scope="project", project=None, config
                 f"Plugin TraoDoi tại {plugin_dir} đang gắn với TRAODOI_HOME khác; từ chối ghi đè",
                 "gỡ/rollback plugin của môi trường cũ trước khi cài cho home khác",
             )
+        _read_tree_snapshot(plugin_dir, label="Thư mục plugin TraoDoi",
+                            hint="giữ nguyên plugin hiện tại và kiểm tra thủ công")
 
     prev_plugin_backup = None
-    sidecar_existed = bool(sidecar_dir is not None and sidecar_dir.exists())
-    if sidecar_existed and sidecar_dir is not None:
-        s_info = inspect_antigravity_sidecar_dir(sidecar_dir)
-        if not s_info["owned"]:
-            _fail(
-                f"Định nghĩa sidecar hiện có tại {sidecar_dir} không thuộc TraoDoi ({s_info['reason']}); từ chối ghi đè",
-                "giữ nguyên sidecar ngoại và không ghi đè cùng tên",
-            )
-        if s_info["home"] != norm_cmd_home:
-            _fail(
-                f"Standalone Sidecar {sidecar_dir} đang chạy cho TRAODOI_HOME khác; từ chối đổi mục tiêu âm thầm",
-                "rollback đăng ký Sidecar của home cũ trước khi đăng ký cho home mới",
-            )
-        if s_info["project"] != canonical_proj:
-            _fail(
-                f"Standalone Sidecar {sidecar_dir} đang đăng ký cho dự án khác ({s_info['project']}); từ chối đổi mục tiêu sang {canonical_proj}",
-                "rollback đăng ký Sidecar của dự án cũ trước khi cài cho dự án khác",
-            )
+    sidecar_existed = False
+    if sidecar_dir is not None:
+        if sidecar_dir.parent != (cfg_root / "sidecars") or not is_owned_standalone_sidecar_id(sidecar_dir.name):
+            _fail(f"Đường dẫn sidecar không an toàn: {sidecar_dir}",
+                  "chỉ được thao tác trong thư mục sidecars của Antigravity")
+        if _is_reparse_point(sidecar_dir):
+            _fail(f"Đường dẫn sidecar là liên kết chuyển hướng: {sidecar_dir}; từ chối ghi đè",
+                  "giữ nguyên và kiểm tra thủ công")
+        sidecar_existed = sidecar_dir.exists()
+        if sidecar_existed:
+            if not sidecar_dir.is_dir():
+                _fail(f"Đích sidecar không phải thư mục: {sidecar_dir}; từ chối ghi đè",
+                      "giữ nguyên mục hiện có và kiểm tra thủ công")
+            s_info = inspect_antigravity_sidecar_dir(sidecar_dir)
+            if not s_info["owned"]:
+                _fail(
+                    f"Định nghĩa sidecar hiện có tại {sidecar_dir} không thuộc TraoDoi ({s_info['reason']}); từ chối ghi đè",
+                    "giữ nguyên sidecar ngoại và không ghi đè cùng tên",
+                )
+            if s_info["home"] != norm_cmd_home:
+                _fail(
+                    f"Standalone Sidecar {sidecar_dir} đang chạy cho TRAODOI_HOME khác; từ chối đổi mục tiêu âm thầm",
+                    "rollback đăng ký Sidecar của home cũ trước khi đăng ký cho home mới",
+                )
+            if s_info["project"] != canonical_proj:
+                _fail(
+                    f"Standalone Sidecar {sidecar_dir} đang đăng ký cho dự án khác ({s_info['project']}); từ chối đổi mục tiêu sang {canonical_proj}",
+                    "rollback đăng ký Sidecar của dự án cũ trước khi cài cho dự án khác",
+                )
+            _read_tree_snapshot(sidecar_dir, label="Thư mục standalone Sidecar",
+                                hint="giữ nguyên sidecar hiện tại và kiểm tra thủ công")
+            _validate_target_rel_paths(sidecar_dir, ("sidecar.json",))
+
     prev_sidecar_backup = None
     manifest_path = None
     config_restore = None
+    if config_file is not None and _is_reparse_point(config_file):
+        _fail(f"Đường dẫn config.json là liên kết chuyển hướng: {config_file}; từ chối ghi đè",
+              "giữ nguyên và kiểm tra thủ công")
     before_config = _current_bytes(config_file) if config_file is not None else None
 
     if config_touched:
@@ -1399,6 +1558,7 @@ def install_antigravity_plugin(command, *, scope="project", project=None, config
         include_full_access_permissions=eff_full_access,
         command_note=command_note,
     )
+    _validate_target_rel_paths(plugin_dir, tuple(files))
     sidecar_spec_obj = None
     sidecar_payload = None
     if standalone_sidecar and sidecar_dir is not None:
@@ -1453,13 +1613,9 @@ def install_antigravity_plugin(command, *, scope="project", project=None, config
         _atomic_write(manifest_path, (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
         manifest["backup_manifest"] = str(manifest_path)
 
-    if plugin_dir.exists():
-        shutil.rmtree(plugin_dir)
-    for rel, content in files.items():
-        _atomic_write(plugin_dir / rel, content)
+    _sync_dir_in_place(plugin_dir, files)
     if standalone_sidecar and sidecar_dir is not None and sidecar_payload is not None:
-        if sidecar_dir.exists():
-            shutil.rmtree(sidecar_dir)
+        sidecar_dir.mkdir(parents=True, exist_ok=True)
         _atomic_write(sidecar_dir / "sidecar.json", sidecar_payload)
     if config_touched and config_file is not None and after_config is not None:
         _write_if_unchanged(config_file, before_config, after_config)
@@ -2278,11 +2434,7 @@ def _sha256(path):
 
 
 def _atomic_write(path, payload):
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_bytes(payload)
-    os.replace(temporary, path)
+    _write_bytes_atomic_direct(path, payload)
 
 
 def _current_bytes(path):
