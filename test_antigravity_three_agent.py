@@ -604,6 +604,88 @@ class FourGroupMatrixTests(unittest.TestCase):
         self.assertIn("antigravity", rendered)
         self.assertNotIn("codex", rendered)
 
+    def test_b4_attention_and_semantic_nudge_exclude_non_participants_and_group_labels(self):
+        """B4 (R3b): attention_for/semantic_nudge ignore threads where agent is outside the work's group (all buckets); legacy keeps C+X; UI labels reflect active group."""
+        future = datetime.now(timezone.utc) + timedelta(seconds=120)
+
+        # 1. Claude + Antigravity work -> Codex gets ZERO attention & ZERO nudge (across open unread/user_reply AND closed decisions).
+        paths_ca, owner_ca = self._fresh_project_home("b4-ca")
+        r_ca = owner_ca.prepare(
+            self.project, None, "new", body="B4 Claude + AGY", discussion=True,
+            participants=("claude", "antigravity"),
+        )
+        tid_ca = owner_ca.execute(r_ca, confirmation=r_ca["confirmation"])["thread"]
+        bridge_mod.touch_app(paths_ca, self.project, tid_ca, pid=os.getpid())
+        self.assertIsNone(traodoi.attention_for("codex", self.project, now=future)["kind"])
+        self.assertEqual(0, traodoi.attention_for("codex", self.project, now=future)["count"])
+        self.assertIsNone(traodoi.semantic_nudge("codex", self.project, now=future))
+        self.assertIsNotNone(traodoi.semantic_nudge("claude", self.project, now=future))
+        self.assertIsNotNone(traodoi.semantic_nudge("antigravity", self.project, now=future))
+        # Even after a peer posts (unread bucket) and after closing with a decision, Codex stays None!
+        claude_sid = bridge_mod._read_app(paths_ca, self.project)["claude_session"]
+        traodoi.cmd_post(SimpleNamespace(
+            thread=tid_ca, sender="claude", text="Claude reply", file=None,
+            agree=False, discussion=False, reply_through=1, session=claude_sid,
+            compose_token=None, attachments=None, attach=None, participants=None,
+        ))
+        self.assertIsNone(traodoi.semantic_nudge("codex", self.project, now=future))
+        r_close = owner_ca.prepare(self.project, tid_ca, "close")
+        owner_ca.execute(r_close, confirmation=r_close["confirmation"])
+        self.assertIsNone(traodoi.attention_for("codex", self.project, now=future)["kind"])
+
+        # 2. Claude + Codex work (explicit AND legacy without participants) -> Antigravity gets ZERO attention & ZERO nudge.
+        for label, explicit in (("b4-cx", ("claude", "codex")), ("b4-legacy", None)):
+            paths_cx, owner_cx = self._fresh_project_home(label)
+            if explicit is not None:
+                r_cx = owner_cx.prepare(self.project, None, "new", body="B4 C+X", participants=explicit)
+                owner_cx.execute(r_cx, confirmation=r_cx["confirmation"])
+            else:
+                traodoi.cmd_new(_new_thread_args("legacy-no-part", self.project))
+                r_leg = owner_cx.prepare(self.project, "legacy-no-part", "chat", body="Legacy C+X")
+                owner_cx.execute(r_leg, confirmation=r_leg["confirmation"])
+            self.assertIsNone(traodoi.attention_for("antigravity", self.project, now=future)["kind"])
+            self.assertIsNone(traodoi.semantic_nudge("antigravity", self.project, now=future))
+            self.assertIsNotNone(traodoi.semantic_nudge("claude", self.project, now=future))
+            self.assertIsNotNone(traodoi.semantic_nudge("codex", self.project, now=future))
+
+        # 3. Codex + Antigravity work -> Claude gets ZERO nudge; Codex & Antigravity both nudged.
+        _, owner_xa = self._fresh_project_home("b4-xa")
+        r_xa = owner_xa.prepare(
+            self.project, None, "new", body="B4 X+A", participants=("codex", "antigravity"),
+        )
+        owner_xa.execute(r_xa, confirmation=r_xa["confirmation"])
+        self.assertIsNone(traodoi.semantic_nudge("claude", self.project, now=future))
+        self.assertIsNotNone(traodoi.semantic_nudge("codex", self.project, now=future))
+        self.assertIsNotNone(traodoi.semantic_nudge("antigravity", self.project, now=future))
+
+        # 4. All 3 ("Cả ba") -> ALL 3 agents get attention & semantic_nudge!
+        _, owner_all = self._fresh_project_home("b4-all")
+        r_all = owner_all.prepare(
+            self.project, None, "new", body="B4 All 3", participants=("claude", "codex", "antigravity"),
+        )
+        owner_all.execute(r_all, confirmation=r_all["confirmation"])
+        for ag in ("claude", "codex", "antigravity"):
+            self.assertIsNotNone(traodoi.attention_for(ag, self.project, now=future)["kind"])
+            self.assertIsNotNone(traodoi.semantic_nudge(ag, self.project, now=future))
+
+        # 5. Pure display labels adapt cleanly to all 4 participant groups (legacy C+X wording preserved).
+        self.assertEqual("Bạn nói (cả Claude và Codex đều nghe)", traodoi.composer_say_label(("claude", "codex")))
+        self.assertEqual("Bạn nói (cả Claude và Antigravity đều nghe)", traodoi.composer_say_label(("claude", "antigravity")))
+        self.assertEqual("Bạn nói (cả Codex và Antigravity đều nghe)", traodoi.composer_say_label(("codex", "antigravity")))
+        self.assertEqual("Bạn nói (cả Claude, Codex và Antigravity đều nghe)", traodoi.composer_say_label(("claude", "codex", "antigravity")))
+        self.assertEqual(
+            ">>> Hai agent CHƯA được phép phản biện nhau; chúng chỉ trả lời bạn. <<<",
+            traodoi.debate_blocked_label(("claude", "codex")),
+        )
+        self.assertEqual(
+            ">>> Claude và Antigravity CHƯA được phép phản biện nhau; chúng chỉ trả lời bạn. <<<",
+            traodoi.debate_blocked_label(("claude", "antigravity")),
+        )
+        self.assertEqual(
+            ">>> Claude, Codex và Antigravity CHƯA được phép phản biện nhau; chúng chỉ trả lời bạn. <<<",
+            traodoi.debate_blocked_label(("claude", "codex", "antigravity")),
+        )
+
     def test_telegram_group_selection_and_assignee_filtering(self):
         import test_telegram_actions as tg_fixtures
         fx = tg_fixtures.ControllerFixture()

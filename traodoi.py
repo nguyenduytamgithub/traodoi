@@ -37,7 +37,7 @@ import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 from traodoi_version import VERSION, window_title
-from traodoi_agents import (AI_AGENTS, ALL_ACTORS, ALL_REPORT_KINDS, ASSIGNEE_CHOICES,
+from traodoi_agents import (AGENT_DISPLAY, AI_AGENTS, ALL_ACTORS, ALL_REPORT_KINDS, ASSIGNEE_CHOICES,
     CONVERSATION_KINDS, DECISION_KINDS, GROUP_CLI_CHOICES, LEGACY_AI_AGENTS, MESSAGE_KINDS,
     PARTICIPANT_GROUP_CHOICES, REPORT_KINDS, decision_group, decision_kind_for, decision_roles,
     derive_reviewers, encode_event_assignee, format_group_label, is_assigned,
@@ -540,12 +540,34 @@ def _attention_age(messages, now=None):
     return max(0, int((current - min(timestamps)).total_seconds()))
 
 
+def _participants_phrase(participants):
+    group = normalize_group(participants) or LEGACY_AI_AGENTS
+    names = [AGENT_DISPLAY.get(agent, agent) for agent in group]
+    if len(names) == 2:
+        return f"{names[0]} và {names[1]}"
+    if len(names) == 3:
+        return f"{names[0]}, {names[1]} và {names[2]}"
+    return ", ".join(names)
+
+
+def composer_say_label(participants):
+    return f"Bạn nói (cả {_participants_phrase(participants)} đều nghe)"
+
+
+def debate_blocked_label(participants):
+    group = normalize_group(participants) or LEGACY_AI_AGENTS
+    subject = "Hai agent" if group == LEGACY_AI_AGENTS else _participants_phrase(group)
+    return f">>> {subject} CHƯA được phép phản biện nhau; chúng chỉ trả lời bạn. <<<"
+
+
 def attention_for(agent, project, *, now=None):
     """Classify why the GUI may need to draw an agent's attention."""
     cursor = _load_cursor(agent)
     buckets = {"user_reply": [], "debate_reply": [], "review": [], "execution": [], "unread": []}
     for thread_id in thread_ids_for_project(project):
         state = fold(_read_events(thread_id))
+        if agent in AI_AGENTS and agent not in thread_participants(state["events"]):
+            continue
         try:
             seen = int(cursor.get(thread_id, 0))
         except (TypeError, ValueError):
@@ -4814,6 +4836,8 @@ def cmd_view(args):
     state_ref["participants"] = list(LEGACY_AI_AGENTS)
     def _sync_group_selection(*_args):
         state_ref["participants"] = list(dict(PARTICIPANT_GROUP_CHOICES).get(group_var.get(), LEGACY_AI_AGENTS))
+        if mode_var.get() != "decision":
+            composer.configure(text=composer_say_label(state_ref["participants"]))
     group_var.trace_add("write", _sync_group_selection)
     tk.Label(mode_row, text="Nhóm:").pack(side="left", padx=(8, 4))
     group_selector = ttk.Combobox(mode_row, textvariable=group_var, state="readonly",
@@ -5498,7 +5522,7 @@ def cmd_view(args):
         mode = mode_var.get()
         decision = mode == "decision"
         composer.configure(text="CHỐT: chọn phương án và giao việc" if decision
-                           else "Bạn nói (cả Claude và Codex đều nghe)")
+                           else composer_say_label(state_ref.get("participants")))
         mode_hint.configure(text=mode_hints[mode])
         if mode=='discussion':discussion_audit.frame.pack(side='left',before=discussion_suffix.frame)
         else:discussion_audit.frame.pack_forget()
@@ -5949,10 +5973,12 @@ def cmd_view(args):
                 debate_btn.configure(text="DỪNG TRAO ĐỔI")
             else:
                 debate_btn.configure(text="CHO HAI ĐỨA TRAO ĐỔI")
-                footer.append(">>> Hai agent CHƯA được phép phản biện nhau; chúng chỉ trả lời bạn. <<<")
+                group = work_participants(st["events"])
+                subject = "Hai agent" if group == LEGACY_AI_AGENTS else _participants_phrase(group)
+                footer.append(f">>> {subject} CHƯA được phép phản biện nhau; chúng chỉ trả lời bạn. <<<")
             if st["status"] == "awaiting_decision" and not discussion_active(st):
                 footer.append(">>> ĐANG CHỜ NGƯỜI CHỐT <<<")
-            for agent in AI_AGENTS:
+            for agent in thread_participants(st["events"]):
                 info = get_presence(agent, state_ref['project'])
                 if (info.get("state") == "thinking"
                         and info.get("thread") == thread_id):
