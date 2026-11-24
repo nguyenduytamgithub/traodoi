@@ -332,8 +332,13 @@ class TrustedDecisionTests(unittest.TestCase):
         from traodoi_launch_dispatch import DesktopLaunchWorkflow,DESKTOP_LAUNCH_MODES
         controls = {'text':traodoi.DISCUSSION_REQUIREMENTS,
                     'enabled':Mock(get=Mock(return_value=True))}
+        home = getattr(self, 'home', None)
+        if home is None:
+            temp_home = tempfile.TemporaryDirectory()
+            self.addCleanup(temp_home.cleanup)
+            home = temp_home.name
         env = dict(vars(traodoi), colors=traodoi_view_ui.palette('light'),
-                   BUS=str(self.home),
+                   BUS=str(home),
                    discussion_audit=SimpleNamespace(level=lambda:1,reset=lambda:None,auto_start=lambda:None,force_start=lambda:None),
                    review_audit=SimpleNamespace(level=lambda:1,reset=lambda:None,auto_start=lambda:None,force_start=lambda:None),
                    desktop_launch=DesktopLaunchWorkflow(traodoi),DESKTOP_LAUNCH_MODES=DESKTOP_LAUNCH_MODES,
