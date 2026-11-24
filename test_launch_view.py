@@ -735,6 +735,130 @@ class LaunchViewTests(unittest.TestCase):
         self.assertIn('old_claude_listener', joined)
         self.assertNotIn('chưa nạp kịp', joined)
 
+    def test_n10a_leaving_new_work_during_auto_enable_skips_prepare_and_keeps_draft(self):
+        import threading
+        import time
+        import install as installer
+        from traodoi_owner import OwnerActions
+        self.bind()
+        # Create a second open work item so listbox has an item to select while waiting.
+        owner = OwnerActions(core)
+        r_other = owner.prepare(str(self.project), None, 'new', body='Việc khác đang mở')
+        self.assertEqual('saved', owner.execute(r_other, confirmation=r_other['confirmation'])['status'])
+        installer.write_antigravity_auto_enable(self.home, True, source='desktop')
+
+        started = threading.Event()
+        release = threading.Event()
+        prepare_calls = []
+        orig_prepare = OwnerActions.prepare
+
+        def spy_prepare(self_owner, *a, **kw):
+            prepare_calls.append(a)
+            return orig_prepare(self_owner, *a, **kw)
+
+        def slow_enable(_args, _project, *, cancel_event=None, **_kwargs):
+            started.set()
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                if cancel_event is not None and cancel_event.is_set():
+                    return {'installed': True, 'ready': False, 'cancelled': True}
+                if release.is_set():
+                    return {'installed': True, 'ready': True, 'cancelled': False}
+                time.sleep(0.01)
+            return {'installed': True, 'ready': False, 'cancelled': False}
+
+        observed = {}
+
+        def trigger_and_leave_new(root):
+            buttons, _selector, editor = self.controls(root)
+            widgets = list(self._walk_widgets(root))
+            combos = [w for w in widgets if w.winfo_class() == 'TCombobox']
+            group_cb = next(w for w in combos if 'Cả ba' in tuple(w.cget('values')))
+            buttons['Việc mới'].invoke()
+            group_cb.set('Claude + Antigravity')
+            group_cb.event_generate('<<ComboboxSelected>>')
+            root.update_idletasks()
+            editor.insert('1.0', 'Nháp giữ lại khi rời Việc mới')
+            buttons['GỬI'].invoke()
+            self.assertTrue(started.wait(1.0))
+
+            # User switches to another item in the listbox while auto-enable is still running.
+            lb = next(w for w in widgets if w.winfo_class() == 'Listbox')
+            lb.selection_clear(0, 'end')
+            lb.selection_set(0)
+            lb.event_generate('<<ListboxSelect>>')
+            root.update_idletasks()
+            release.set()
+            return {}
+
+        def verify_after_finish(root):
+            widgets = list(self._walk_widgets(root))
+            labels = [str(w.cget('text')) for w in widgets if w.winfo_class() == 'Label']
+            observed['msg_shown'] = any(
+                'Đã bật Antigravity; bạn đã rời Việc mới nên chưa tạo việc' in txt
+                for txt in labels
+            )
+            # Switching back to Việc mới shows the preserved draft in DraftBook.
+            buttons, _selector, editor = self.controls(root)
+            buttons['Việc mới'].invoke()
+            root.update_idletasks()
+            observed['draft_restored'] = editor.get('1.0', 'end-1c')
+            return observed
+
+        with patch('traodoi._ensure_antigravity_auto_enabled_desktop', side_effect=slow_enable), \
+                patch.object(OwnerActions, 'prepare', spy_prepare):
+            self._drive_view([(600, trigger_and_leave_new), (350, verify_after_finish)])
+
+        self.assertEqual([], prepare_calls)
+        self.assertTrue(observed['msg_shown'])
+        self.assertEqual('Nháp giữ lại khi rời Việc mới', observed['draft_restored'])
+
+    def test_n10a_worker_handles_closed_root_without_runtime_error(self):
+        import threading
+        import time
+        import install as installer
+        self.bind()
+        installer.write_antigravity_auto_enable(self.home, True, source='desktop')
+
+        started = threading.Event()
+        allow_finish = threading.Event()
+        worker_errors = []
+        orig_thread = threading.Thread
+
+        class SpyThread(orig_thread):
+            def run(self):
+                try:
+                    super().run()
+                except Exception as exc:  # pragma: no cover - must never fire
+                    worker_errors.append(exc)
+
+        def slow_enable(_args, _project, *, cancel_event=None, **_kwargs):
+            started.set()
+            allow_finish.wait(2.0)
+            return {'installed': True, 'ready': True, 'cancelled': False}
+
+        def trigger_then_close(root):
+            buttons, _selector, editor = self.controls(root)
+            widgets = list(self._walk_widgets(root))
+            combos = [w for w in widgets if w.winfo_class() == 'TCombobox']
+            group_cb = next(w for w in combos if 'Cả ba' in tuple(w.cget('values')))
+            buttons['Việc mới'].invoke()
+            group_cb.set('Claude + Antigravity')
+            group_cb.event_generate('<<ComboboxSelected>>')
+            root.update_idletasks()
+            editor.insert('1.0', 'Đóng cửa sổ giữa chừng')
+            buttons['GỬI'].invoke()
+            self.assertTrue(started.wait(1.0))
+            return {}
+
+        with patch('traodoi._ensure_antigravity_auto_enabled_desktop', side_effect=slow_enable), \
+                patch('threading.Thread', SpyThread):
+            self._drive_view([(600, trigger_then_close)])
+            allow_finish.set()
+            time.sleep(0.15)
+
+        self.assertEqual([], worker_errors)
+
 
 if __name__=='__main__':
     unittest.main()

@@ -5181,6 +5181,7 @@ def cmd_view(args):
             desktop_controls()
             group_selector.configure(state='disabled')
             target_project = state_ref['project']
+            start_thread = state_ref.get('current')
 
             def worker():
                 try:
@@ -5208,13 +5209,22 @@ def cmd_view(args):
                         chat_msg.configure(fg=colors['warn'])
                         chat_msg_var.set('Đã dừng bật Antigravity; giữ nguyên bản nháp và chưa tạo việc mới.')
                         return
+                    if (not state_ref.get('pending_new')
+                            or state_ref.get('current') != start_thread
+                            or state_ref.get('project') != target_project):
+                        chat_msg.configure(fg=colors['warn'])
+                        chat_msg_var.set('Đã bật Antigravity; bạn đã rời Việc mới nên chưa tạo việc')
+                        return
                     try:
                         _prepare_and_start_desktop_new(body, discussion)
                     except (InvalidStateError, ValueError, OSError, SystemExit) as error:
                         chat_msg.configure(fg=colors['warn'])
                         chat_msg_var.set('LỖI: ' + str(error))
 
-                root.after(0, finish)
+                try:
+                    root.after(0, finish)
+                except (RuntimeError, tk.TclError):
+                    pass
 
             threading.Thread(target=worker, daemon=True).start()
             return
@@ -6144,7 +6154,10 @@ def cmd_view(args):
                             'Hãy kiểm tra app Antigravity rồi bấm "Kiểm tra lại".'
                         )
                     refresh_agy_button()
-                root.after(0, finish)
+                try:
+                    root.after(0, finish)
+                except (RuntimeError, tk.TclError):
+                    pass
 
             threading.Thread(target=worker, daemon=True).start()
 
