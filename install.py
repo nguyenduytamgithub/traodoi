@@ -621,7 +621,13 @@ def antigravity_full_loop_access_grants(command, project, *, platform_name=None)
     """Separate opt-in full-loop Antigravity access_grants list (NOT enabled by default in sidecar.json).
 
     Covers strictly:
-    - the 7 direct-argv TraoDoi CLI subcommands for this exact executable + ``--home``;
+    - the 7 direct-argv TraoDoi CLI subcommands for this exact executable + ``--home``:
+      * Windows (native N4 verified): full-line regex
+        ``command(regex:<re.escape tokens joined by space> [^;&|\\r\\n]+)`` because PowerShell
+        disables literal prefix matching and evaluates ``regex:`` against the full raw line;
+        the tail character class blocks command chaining (``;``, ``|``, ``&&``, CR/LF).
+      * macOS/POSIX (chưa đo native trên Mac): retains literal prefix ``command(<rendered>)``
+        without guessing a Mac regex form.
     - ``write_file`` into ``<home>/antigravity_drafts/<sha256(canonical P)>``;
     - ``read_file`` from ``<home>/antigravity_wake_instructions/<sha256(canonical P)>``.
     """
@@ -650,10 +656,15 @@ def antigravity_full_loop_access_grants(command, project, *, platform_name=None)
                 or rendered != " ".join(parts)
                 or any(any(ch.isspace() for ch in tok) or "(" in tok or ")" in tok for tok in parts)):
             _fail(
-                f"Không thể sinh grant tiền tố nguyên văn cho lệnh TraoDoi '{subcmd}' vì đường dẫn chứa khoảng trắng hoặc ký tự cần trích dẫn/ngoặc",
+                f"Không thể sinh grant cho lệnh TraoDoi '{subcmd}' vì đường dẫn chứa khoảng trắng hoặc ký tự cần trích dẫn/ngoặc",
                 "dùng đường dẫn cài đặt/Python/TRAODOI_HOME không có khoảng trắng hoặc ngoặc; không tự nới sang regex rộng",
             )
-        grants.append(f"command({rendered})")
+        if is_windows:
+            pattern = " ".join(re.escape(tok) for tok in parts) + r" [^;&|\r\n]+"
+            grants.append(f"command(regex:{pattern})")
+        else:
+            # macOS/POSIX: chưa đo native trên Mac; giữ tiền tố nguyên văn, không tự đoán.
+            grants.append(f"command({rendered})")
 
     resolved_home = str(Path(command.home).resolve()) if (os.name == "nt") == is_windows else home_str
     sep = "\\" if is_windows else "/"

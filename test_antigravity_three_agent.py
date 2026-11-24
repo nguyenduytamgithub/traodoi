@@ -4408,8 +4408,8 @@ class AntigravityPluginInstallRollbackTests(unittest.TestCase):
             win_path,
         )
 
-        # 2. Separate full-loop list (N3-b: literal prefix command(...), NEVER regex with escaped spaces;
-        #    tokens match _antigravity_cli_command identically for both source and EXE modes; fail-closed on spaces).
+        # 2. Separate full-loop list (N4-a/b: Windows emits full-line regex blocking `; | &&`, NEVER literal prefix;
+        #    macOS/POSIX retains literal prefix with explicit "chưa đo native trên Mac"; fail-closed on spaces/parens).
         full_grants = installer.antigravity_full_loop_access_grants(cmd, proj_p)
         self.assertEqual(9, len(full_grants))
         expected_drafts = agy_mod.antigravity_grant_path(home / "antigravity_drafts" / p_hash)
@@ -4418,28 +4418,59 @@ class AntigravityPluginInstallRollbackTests(unittest.TestCase):
         self.assertIn(f"read_file({expected_wake})", full_grants)
         prefix = [str(sys.executable), "-X", "utf8", str(ROOT / "traodoi.py")]
         for subcmd, grant in zip(installer.ANTIGRAVITY_FULL_LOOP_SUBCOMMANDS, full_grants[:7]):
-            self.assertTrue(grant.startswith("command(") and grant.endswith(")"))
-            self.assertFalse(grant.startswith("command(regex:"))
-            literal_prefix = grant[len("command("):-1]
-            expected_prefix = traodoi._antigravity_cli_command([*prefix, "--home", str(home), subcmd])
-            self.assertEqual(expected_prefix, literal_prefix)
-            emitted = traodoi._antigravity_cli_command([*prefix, "--home", str(home), subcmd, "--as", "antigravity"])
-            self.assertTrue(emitted.startswith(literal_prefix + " "), f"{emitted} does not start with {literal_prefix}")
-            self.assertEqual(literal_prefix.split(" "), emitted.split(" ")[:len(literal_prefix.split(" "))])
-            wrong_home = traodoi._antigravity_cli_command([*prefix, "--home", str(root / "other-home"), subcmd])
-            self.assertFalse(wrong_home.startswith(literal_prefix + " "))
+            emitted = traodoi._antigravity_cli_command([
+                *prefix, "--home", str(home), subcmd,
+                "--as", "antigravity", "--project", str(proj_p), "--session", "d4ae2cf0",
+            ])
+            emitted_spaced_proj = traodoi._antigravity_cli_command([
+                *prefix, "--home", str(home), subcmd,
+                "--as", "antigravity", "--project", str(root / "Project With Space"), "--session", "d4ae2cf0",
+            ])
+            if os.name == "nt":
+                self.assertTrue(grant.startswith("command(regex:") and grant.endswith(")"))
+                pat = grant[len("command(regex:"):-1]
+                self.assertNotIn("(", pat)
+                self.assertNotIn(")", pat)
+                rx = re.compile(f"^(?:{pat})$")
+                self.assertIsNotNone(rx.match(emitted), f"{subcmd}: {pat} did not match {emitted}")
+                self.assertIsNotNone(rx.match(emitted_spaced_proj), f"{subcmd}: {pat} did not match {emitted_spaced_proj}")
+                # Reject wrong script, wrong home, wrong subcommands, `& "..."` wrapper, and command chaining (; | && || \n).
+                for bad_cmd in (
+                    traodoi._antigravity_cli_command([str(sys.executable), "-X", "utf8", str(root / "evil.py"), "--home", str(home), subcmd, "--as", "antigravity"]),
+                    traodoi._antigravity_cli_command([*prefix, "--home", str(root / "other-home"), subcmd, "--as", "antigravity"]),
+                    traodoi._antigravity_cli_command([*prefix, "--home", str(home), "decide", "--as", "antigravity"]),
+                    traodoi._antigravity_cli_command([*prefix, "--home", str(home), "new", "--as", "antigravity"]),
+                    traodoi._antigravity_cli_command([*prefix, "--home", str(home), "autonomy", "--as", "antigravity"]),
+                    f'& "{sys.executable}" -X utf8 "{ROOT / "traodoi.py"}" --home {home} {subcmd} --as antigravity',
+                    emitted + " ; calc.exe",
+                    emitted + " | whoami",
+                    emitted + " && echo pwn",
+                    emitted + " || echo pwn",
+                    emitted + "\ncalc.exe",
+                ):
+                    self.assertIsNone(rx.match(bad_cmd), f"{subcmd}: {pat} falsely matched {bad_cmd!r}")
+            else:
+                self.assertTrue(grant.startswith("command(") and not grant.startswith("command(regex:"))
+                literal_prefix = grant[len("command("):-1]
+                self.assertTrue(emitted.startswith(literal_prefix + " "))
 
-        # EXE mode (normalizing TraoDoi-GUI.exe -> TraoDoi.exe) emits literal prefix command(<TraoDoi.exe> --home <H> <subcmd>).
+        # EXE mode on Windows (normalizing TraoDoi-GUI.exe -> TraoDoi.exe) emits full-line regex with exact escaped tokens;
+        # macOS/POSIX keeps literal prefix unchanged.
         exe_cmd = installer.command_spec(Path(r"C:\TraoDoi\app\TraoDoi-GUI.exe"), Path(r"C:\Users\Admin\.traodoi"))
         exe_grants = installer.antigravity_full_loop_access_grants(exe_cmd, proj_p, platform_name="nt")
-        self.assertEqual(
-            r"command(C:\TraoDoi\app\TraoDoi.exe --home C:\Users\Admin\.traodoi join)",
-            exe_grants[0],
+        self.assertTrue(exe_grants[0].startswith("command(regex:") and exe_grants[0].endswith(")"))
+        exe_rx0 = re.compile(f"^(?:{exe_grants[0][len('command(regex:'):-1]})$")
+        self.assertIsNotNone(exe_rx0.match(r"C:\TraoDoi\app\TraoDoi.exe --home C:\Users\Admin\.traodoi join --as antigravity --session s1"))
+        self.assertIsNone(exe_rx0.match(r"C:\TraoDoi\app\TraoDoi.exe --home C:\Users\Admin\.traodoi decide --as antigravity"))
+        self.assertIsNone(exe_rx0.match(r"C:\TraoDoi\app\TraoDoi.exe --home C:\Users\Admin\.traodoi join --as antigravity ; whoami"))
+        self.assertIsNone(exe_rx0.match(r'& "C:\TraoDoi\app\TraoDoi.exe" --home C:\Users\Admin\.traodoi join --as antigravity'))
+        posix_cmd = installer.CommandSpec(
+            executable="/usr/bin/python3",
+            prefix_args=("/opt/traodoi/traodoi.py",),
+            home="/Users/admin/.traodoi",
         )
-        self.assertEqual(
-            r"command(C:\TraoDoi\app\TraoDoi.exe --home C:\Users\Admin\.traodoi compose)",
-            exe_grants[6],
-        )
+        posix_grants = installer.antigravity_full_loop_access_grants(posix_cmd, proj_p, platform_name="posix")
+        self.assertEqual("command(/usr/bin/python3 -X utf8 /opt/traodoi/traodoi.py --home /Users/admin/.traodoi join)", posix_grants[0])
 
         # Fail-closed when executable, script, or --home contains spaces or parens (never loosens to broad regex!).
         for label, bad_cmd, plat in (
@@ -4561,7 +4592,12 @@ class AntigravityPluginInstallRollbackTests(unittest.TestCase):
         exe_out = json.loads(buf_exe.getvalue())
         self.assertEqual(11, len(exe_out["access_grants"]))
         if os.name == "nt":
-            self.assertIn(f"command(C:\\TraoDoi\\app\\TraoDoi.exe --home {home} join)", exe_out["access_grants"])
+            expected_exe_join = (
+                "command(regex:"
+                + " ".join(re.escape(t) for t in (r"C:\TraoDoi\app\TraoDoi.exe", "--home", str(home), "join"))
+                + r" [^;&|\r\n]+)"
+            )
+            self.assertIn(expected_exe_join, exe_out["access_grants"])
 
         # 4. Fail-closed on --home with spaces under --full-loop, and on non-existent --project.
         spaced_home = root / "home with spaces"
