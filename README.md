@@ -189,6 +189,56 @@ khôi phục. Review hiển thị riêng và không mở chat hay tạo vòng re
 Xem [hướng dẫn TraoDoi](docs/TRAODOI.md) để biết quy tắc giao việc, CLI
 `decide --assignee codex|claude|both|none` và giới hạn nhận diện marker khi dán tin.
 
+## Antigravity (nhóm 3 bên và bộ quyền Sidecar)
+
+TraoDoi hỗ trợ nhóm có **Antigravity** (Claude + Antigravity, Codex + Antigravity, Cả ba)
+thông qua plugin project-scoped (`.agents/plugins/traodoi/`) và Sidecar độc lập theo từng
+cặp `(TRAODOI_HOME, dự án)`. Phiên Antigravity dùng lệnh CLI trực tiếp (không bọc
+`powershell -EncodedCommand`) và ghi nháp/đọc hướng dẫn wake trong thư mục riêng theo
+`<sha256(canonical project)>`.
+
+### Xem trước và duyệt bộ quyền (`agy-permissions`)
+
+Chủ dự án xem chính xác cấu trúc `agent_permissions` trước khi duyệt và áp vào `sidecar.json`
+bằng lệnh chỉ đọc (không tự ghi file):
+
+```powershell
+# Bộ quyền READY tối thiểu (mặc định khi cài Sidecar per-project):
+python -X utf8 traodoi.py --home "$env:USERPROFILE\.traodoi" agy-permissions --project "<đường dẫn dự án>"
+
+# Bộ quyền cả vòng (READY + 7 lệnh TraoDoi + thư mục nháp/wake — chủ duyệt riêng, chưa bật mặc định):
+python -X utf8 traodoi.py --home "$env:USERPROFILE\.traodoi" agy-permissions --project "<đường dẫn dự án>" --full-loop
+
+# Kiểm tra sẵn sàng chỉ đọc (đối chiếu config.json resolvedPermissions + projects/<managed>.json allow):
+python -X utf8 traodoi.py --home "$env:USERPROFILE\.traodoi" agy-readiness --project "<đường dẫn dự án>" [--full-loop]
+```
+
+*(Với bản EXE, thay `python -X utf8 traodoi.py` bằng `TraoDoi.exe`.)*
+
+1. **Bộ quyền READY tối thiểu** (ghi mặc định vào `sidecar.json` per-project):
+   - `workspace_uris`: `[file URI của dự án P]`.
+   - `command(regex:\(Get-Location\)\.Path)` trên Windows (hoặc `command(regex:^pwd$)` trên POSIX).
+   - `write_file(<home>/launches_v2/<sha256(canonical P)>/dispatch)` — trên Windows **giữ nguyên
+     ký tự ổ đĩa và đổi `\` thành `/`** (ví dụ `C:/Users/.../.traodoi/launches_v2/<hash>/dispatch`);
+     dạng bỏ ổ đĩa `/Users/...` không có hiệu lực trên Windows và bị cổng readiness từ chối.
+2. **Bộ quyền cả vòng (full-loop)** (danh sách cấu hình riêng, **chưa bật mặc định**, chủ duyệt lúc cài):
+   - Đủ 7 lệnh CLI trực tiếp (`join`, `post`, `ack`, `report`, `audit-read`, `audit-discussion`, `compose`).
+     Trên Windows dùng full-line regex đã kiểm chứng native:
+     `command(regex:<re.escape từng token nối bằng khoảng trắng> [^;&|\r\n]+)` — khóa chặt đúng
+     executable/script, `--home`, từng lệnh con và chặn nối lệnh (`;`, `|`, `&&`, xuống dòng).
+     Nếu đường dẫn cài đặt, Python hoặc `TRAODOI_HOME` chứa khoảng trắng hoặc ngoặc `()`, bộ sinh
+     quyền từ chối an toàn (fail-closed) thay vì tự nới sang regex rộng.
+   - `write_file(<home>/antigravity_drafts/<sha256(canonical P)>)`.
+   - `read_file(<home>/antigravity_wake_instructions/<sha256(canonical P)>)`.
+
+### Giới hạn đã biết
+
+- **Phiên chính có sẵn của người dùng** trong project người dùng hiện **chưa đo wake unattended**;
+  khuyến nghị chọn chế độ mở **"Antigravity mới"** (tạo phiên trong project managed thuộc Sidecar
+  TraoDoi) khi làm việc với nhóm có Antigravity.
+- **macOS chưa đo native** cho cơ chế quyền Sidecar và bộ quyền cả vòng (hiện giữ dạng tiền tố
+  nguyên văn trên POSIX, chưa áp quy ước regex của Windows).
+
 ## Kiểm tra runtime thủ công
 
 Mở PowerShell và dán nguyên khối read-only sau:
