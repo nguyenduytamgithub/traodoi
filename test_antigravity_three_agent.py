@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import contextlib
 from datetime import datetime, timedelta, timezone
 import hashlib
 import io
@@ -3642,6 +3643,409 @@ class AntigravityPluginInstallRollbackTests(unittest.TestCase):
         self.assertEqual(foreign_bytes, for_sc.read_bytes())
         self.assertEqual({"enabled": True, "foreign": 1}, json.loads(for_cfg.read_text(encoding="utf-8"))["sidecars"]["traodoi-bridge"])
         self.assertEqual([], auto_mod.installed_antigravity_plugins(home, config_dir=cfg_for_leg, projects=[proj_p]))
+
+
+class AntigravityNarrowAllowlistTests(unittest.TestCase):
+    """P1: direct argv commands & per-project draft/wake folders strictly for Antigravity; Claude/Codex byte-identical."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.home = self.root / "home"
+        self.proj_p = self.root / "Project P"
+        self.proj_q = self.root / "Project-Q"
+        self.proj_p.mkdir()
+        self.proj_q.mkdir()
+        self.paths = _bind_traodoi_home(self, self.home)
+        for p in (self.proj_p, self.proj_q):
+            bridge_mod.touch_app(self.paths, p, "", pid=os.getpid())
+            for a in agents_mod.AI_AGENTS:
+                bridge_mod.bind_session(self.paths, a, p, f"{a}-{p.name.replace(' ', '')}")
+
+    def test_p1_direct_argv_all_seven_subcommands_spaces_and_exe_mode(self):
+        """P1(a): Antigravity emits direct argv (no EncodedCommand/pipes/metachars) for all 7 subcommands in source and EXE modes, with Windows & macOS space handling."""
+        # 1. Windows & macOS formatting with/without spaces.
+        exe_no_space = r"C:\Users\Admin\AppData\Local\TraoDoi\app\TraoDoi.exe"
+        exe_with_space = r"C:\Users\Nguyen Van A\AppData\Local\TraoDoi\app\TraoDoi.exe"
+        home_with_space = r"C:\Users\Nguyen Van A\.traodoi"
+        proj_with_space = r"C:\Users\Nguyen Van A\Desktop\My Project"
+
+        win_clean = traodoi._antigravity_cli_command(
+            [exe_no_space, "--home", r"C:\Users\Admin\.traodoi", "join", "--as", "antigravity", "--project", proj_with_space, "--session", "s1"],
+            platform_name="nt",
+        )
+        self.assertTrue(win_clean.startswith(exe_no_space + r" --home C:\Users\Admin\.traodoi join "))
+        self.assertIn(f"'{proj_with_space}'", win_clean)
+        self.assertNotIn("EncodedCommand", win_clean)
+        self.assertNotIn("& ", win_clean)
+        self.assertNotIn("|", win_clean)
+
+        win_exe_space = traodoi._antigravity_cli_command(
+            [exe_with_space, "--home", home_with_space, "post", "t1"],
+            platform_name="nt",
+        )
+        self.assertTrue(win_exe_space.startswith(f"& '{exe_with_space}' --home '{home_with_space}' post t1"))
+        self.assertNotIn("EncodedCommand", win_exe_space)
+
+        mac_space = traodoi._antigravity_cli_command(
+            ["/Applications/TraoDoi.app/Contents/MacOS/TraoDoi", "--home", "/Users/My User/.traodoi", "join", "--project", "/Users/My User/My Repo"],
+            platform_name="posix",
+        )
+        self.assertNotIn("& ", mac_space)
+        self.assertNotIn("EncodedCommand", mac_space)
+        self.assertIn("'/Users/My User/.traodoi'", mac_space)
+        self.assertIn("'/Users/My User/My Repo'", mac_space)
+
+        # EXE prefix normalization (TraoDoi-GUI.exe -> TraoDoi.exe) and source prefix (-X utf8).
+        exe_pref = traodoi._antigravity_command_prefix(SimpleNamespace(command_prefix=[r"C:\TraoDoi\TraoDoi-GUI.exe"]))
+        self.assertEqual([r"C:\TraoDoi\TraoDoi.exe"], exe_pref)
+        src_pref = traodoi._antigravity_command_prefix(SimpleNamespace(command_prefix=[sys.executable, str(ROOT / "traodoi.py")]))
+        self.assertEqual([sys.executable, "-X", "utf8", str(ROOT / "traodoi.py")], src_pref)
+
+        # 2. Emit ALL 7 subcommands for Antigravity on Project P (with a space in its folder name!):
+        #    join (hook), compose (autonomy_context), post & ack (join/read), report (decision+review),
+        #    audit-read (AuditDispatcher._wake_bubble), audit-discussion (emit).
+        owner = owner_mod.OwnerActions(traodoi)
+        r_new = owner.prepare(self.proj_p, None, "new", body="Chủ hỏi tiếng Việt", discussion=True,
+                              participants=("claude", "antigravity"))
+        tid = owner.execute(r_new, confirmation=r_new["confirmation"])["thread"]
+        bridge_mod.touch_app(self.paths, self.proj_p, tid, pid=os.getpid())
+
+        # Subcommand 1 & 7: SessionStart hook emits join + compose directly.
+        hook_out = agy_mod.handle_hook(
+            self.paths,
+            {"hookEventName": "SessionStart", "conversationId": "antigravity-ProjectP", "cwd": str(self.proj_p)},
+            core=traodoi,
+        )
+        sys_msg = hook_out["injectSteps"][0]["systemMessage"]["systemMessage"]
+        self.assertNotIn("EncodedCommand", sys_msg)
+        self.assertNotIn("powershell.exe", sys_msg)
+        self.assertNotIn("| Out-Host", sys_msg)
+        join_m = re.search(r"^TRAODOI_JOIN_COMMAND=(.+)$", sys_msg, re.M)
+        comp_m = re.search(r"^TRAODOI_COMPOSE_COMMAND=(.+)$", sys_msg, re.M)
+        self.assertIsNotNone(join_m)
+        self.assertIsNotNone(comp_m)
+        self.assertIn(" -X utf8 ", join_m.group(1))
+        self.assertIn(" join ", join_m.group(1))
+        self.assertIn(" compose ", comp_m.group(1))
+
+        # Execute the real generated join command in PowerShell (on Windows) to prove space + UTF-8 work end-to-end!
+        clean_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        if os.name == "nt":
+            proc = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", join_m.group(1)],
+                capture_output=True, text=True, encoding="utf-8", timeout=25, env=clean_env,
+            )
+            self.assertEqual(0, proc.returncode, proc.stderr)
+            join_stdout = proc.stdout
+        else:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                traodoi.cmd_join(SimpleNamespace(
+                    agent="antigravity", project=str(self.proj_p), session="antigravity-ProjectP",
+                    bind=False, auto_bind=False, full=False, peek=False, quiet=False,
+                    output_writer=None, command_prefix=None,
+                ))
+            join_stdout = buf.getvalue()
+        self.assertIn("Chủ hỏi tiếng Việt", join_stdout)
+        self.assertNotIn("powershell.exe", join_stdout)
+        post_m = re.search(r"^TRAODOI_POST_COMMAND=(.+)$", join_stdout, re.M)
+        cons_m = re.search(r"^TRAODOI_CONSENSUS_COMMAND=(.+)$", join_stdout, re.M)
+        reply_m = re.search(r"^TRAODOI_REPLY_FILE=(.+)$", join_stdout, re.M)
+        self.assertIsNotNone(post_m)
+        self.assertIsNotNone(cons_m)
+        self.assertIsNotNone(reply_m)
+        self.assertNotIn("EncodedCommand", post_m.group(1))
+        self.assertNotIn("EncodedCommand", cons_m.group(1))
+        self.assertIn(" post ", post_m.group(1))
+        self.assertIn(" --agree", cons_m.group(1))
+
+        # Peer-only message triggers TRAODOI_ACK_COMMAND (direct argv, no EncodedCommand).
+        reply_path = Path(reply_m.group(1).strip())
+        reply_path.parent.mkdir(parents=True, exist_ok=True)
+        reply_path.write_text("Phản hồi Antigravity bằng tiếng Việt.", encoding="utf-8")
+        if os.name == "nt":
+            p_post = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", post_m.group(1)],
+                capture_output=True, text=True, encoding="utf-8", timeout=25, env=clean_env,
+            )
+            self.assertEqual(0, p_post.returncode, p_post.stderr)
+            self.assertIn("TRAODOI_POST_SAVED ", p_post.stdout)
+            # Duplicate post with same frozen --reply-through MUST be rejected!
+            p_dup = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", post_m.group(1)],
+                capture_output=True, text=True, encoding="utf-8", timeout=25, env=clean_env,
+            )
+            self.assertNotEqual(0, p_dup.returncode)
+        else:
+            traodoi.cmd_post(SimpleNamespace(
+                thread=tid, sender="antigravity", text=None, file=str(reply_path),
+                agree=False, discussion=False, reply_through=1, session="antigravity-ProjectP",
+                compose_token=None, attachments=None, attach=None, participants=None,
+            ))
+        # Claude replies -> Antigravity gets USER_REPLY_DUE=NO + TRAODOI_ACK_COMMAND.
+        traodoi.cmd_post(SimpleNamespace(
+            thread=tid, sender="claude", text="Peer update", file=None,
+            agree=False, discussion=False, reply_through=2, session="claude-ProjectP",
+            compose_token=None, attachments=None, attach=None, participants=None,
+        ))
+        buf_ack = io.StringIO()
+        with contextlib.redirect_stdout(buf_ack):
+            traodoi.cmd_join(SimpleNamespace(
+                agent="antigravity", project=str(self.proj_p), session="antigravity-ProjectP",
+                bind=False, auto_bind=False, full=False, peek=False, quiet=False,
+                output_writer=None, command_prefix=None,
+            ))
+        ack_out = buf_ack.getvalue()
+        ack_m = re.search(r"^TRAODOI_ACK_COMMAND=(.+)$", ack_out, re.M)
+        self.assertIsNotNone(ack_m)
+        self.assertIn(" ack ", ack_m.group(1))
+        self.assertNotIn("EncodedCommand", ack_m.group(1))
+        self.assertNotIn("powershell.exe", ack_out)
+
+        # Subcommand 4 (report) + 5 (audit-read) + 6 (audit-discussion):
+        r_dec = owner.prepare(self.proj_p, tid, "decision", body="CHỐT cho Antigravity",
+                              plan=owner_mod.PLANS[0], assignee="Antigravity",
+                              participants=("claude", "antigravity"))
+        owner.execute(r_dec, confirmation=r_dec["confirmation"])
+        buf_rep = io.StringIO()
+        with contextlib.redirect_stdout(buf_rep):
+            traodoi.cmd_join(SimpleNamespace(
+                agent="antigravity", project=str(self.proj_p), session="antigravity-ProjectP",
+                bind=False, auto_bind=False, full=False, peek=False, quiet=False,
+                output_writer=None, command_prefix=None,
+            ))
+        rep_out = buf_rep.getvalue()
+        rep_cmd_m = re.search(r"^TRAODOI_REPORT_COMMAND=(.+)$", rep_out, re.M)
+        rep_file_m = re.search(r"^TRAODOI_REPORT_FILE=(.+)$", rep_out, re.M)
+        self.assertIsNotNone(rep_cmd_m)
+        self.assertIsNotNone(rep_file_m)
+        self.assertIn(" report ", rep_cmd_m.group(1))
+        self.assertNotIn("EncodedCommand", rep_cmd_m.group(1))
+        self.assertNotIn("powershell.exe", rep_out)
+        self.assertNotIn("_POWERSHELL_COMMAND=", rep_out)
+
+        # Audit N discussion: audit-read wake bubble + audit-discussion emit.
+        r_disc = owner.prepare(self.proj_p, tid, "discussion", body="Audit N", audit_level=2,
+                               participants=("claude", "antigravity"))
+        owner.execute(r_disc, confirmation=r_disc["confirmation"])
+        st = audit_mod.audit_state(traodoi._read_events(tid), "discussion")
+        pkg = {"request": st["request"], "spec": st["request"], "artifacts": {}}
+        dig = audit_mod.package_digest(pkg)
+        traodoi._append(traodoi._thread_path(tid), {
+            "kind": "audit_round", "from": "app", "origin": st["origin"],
+            "audit_round": 1, "cycle": 1, "attempt_id": "att-p1",
+            "package": pkg, "input_digest": dig,
+            "contexts": {
+                "claude": {"session_id": "c-aud", "bootstrap_sha256": "a" * 64, "native_transcript_sha256": "b" * 64},
+                "antigravity": {"session_id": "a-aud", "bootstrap_sha256": "c" * 64, "native_transcript_sha256": "d" * 64},
+            },
+        })
+        st_live = audit_mod.audit_state(traodoi._read_events(tid), "discussion")
+        task_agy = audit_mod.audit_task(st_live, "antigravity", "a-aud")
+        from traodoi_audit_dispatch import AuditDispatcher
+        adisp = AuditDispatcher(self.paths, core=traodoi)
+        bubble = adisp._wake_bubble(self.proj_p, tid, task_agy)
+        wake_path_m = re.search(r'"([^"]+\.txt)"', bubble)
+        self.assertIsNotNone(wake_path_m)
+        wake_path = Path(wake_path_m.group(1))
+        p_hash = hashlib.sha256(bridge_mod.canonical_project(self.proj_p).encode("utf-8")).hexdigest()
+        self.assertEqual(p_hash, wake_path.parent.name)
+        self.assertEqual("antigravity_wake_instructions", wake_path.parent.parent.name)
+        wake_txt = wake_path.read_text(encoding="utf-8")
+        self.assertIn("TRAODOI_AUDIT_READ_COMMAND=", wake_txt)
+        self.assertIn(" audit-read ", wake_txt)
+        self.assertNotIn("TRAODOI_AUDIT_READ_POWERSHELL_COMMAND=", wake_txt)
+        self.assertNotIn("EncodedCommand", wake_txt)
+
+        buf_aud = io.StringIO()
+        import traodoi_audit_discussion as aud_disc_mod
+        with contextlib.redirect_stdout(buf_aud):
+            aud_disc_mod.emit(
+                traodoi,
+                SimpleNamespace(thread=tid, agent="antigravity", project=str(self.proj_p), command_prefix=None),
+                task_agy,
+            )
+        aud_out = buf_aud.getvalue()
+        self.assertIn("TRAODOI_AUDIT_FINDINGS_CLEAN_COMMAND=", aud_out)
+        self.assertIn(" audit-discussion ", aud_out)
+        self.assertNotIn("_POWERSHELL_COMMAND=", aud_out)
+        self.assertNotIn("EncodedCommand", aud_out)
+        aud_file_m = re.search(r"^TRAODOI_AUDIT_FINDINGS_CLEAN_FILE=(.+)$", aud_out, re.M)
+        self.assertIsNotNone(aud_file_m)
+        self.assertEqual(self.home / "antigravity_drafts" / p_hash, Path(aud_file_m.group(1).strip()).parent)
+
+    def test_p1_project_isolation_compose_token_dedup_legacy_compat_and_claude_codex_invariance(self):
+        """P1(b)(c): P & Q draft/wake dirs disjoint, zero root writes, compose-token dedup, legacy command compatibility, and Claude/Codex byte-identical to d439ace."""
+        import traodoi_autonomy as auto_mod
+        owner = owner_mod.OwnerActions(traodoi)
+        r_p = owner.prepare(self.proj_p, None, "new", body="Work P", discussion=True,
+                            participants=("claude", "antigravity"))
+        tid_p = owner.execute(r_p, confirmation=r_p["confirmation"])["thread"]
+        r_q = owner.prepare(self.proj_q, None, "new", body="Work Q", discussion=True,
+                            participants=("claude", "antigravity"))
+        tid_q = owner.execute(r_q, confirmation=r_q["confirmation"])["thread"]
+        bridge_mod.touch_app(self.paths, self.proj_p, tid_p, pid=os.getpid())
+        bridge_mod.touch_app(self.paths, self.proj_q, tid_q, pid=os.getpid())
+        p_hash = hashlib.sha256(bridge_mod.canonical_project(self.proj_p).encode("utf-8")).hexdigest()
+        q_hash = hashlib.sha256(bridge_mod.canonical_project(self.proj_q).encode("utf-8")).hexdigest()
+        self.assertNotEqual(p_hash, q_hash)
+
+        # 1. Draft paths for P and Q live strictly inside their own per-project subfolders (never root ~/.traodoi).
+        file_p = Path(traodoi._body_file(tid_p, "antigravity", "post", 1, session="antigravity-ProjectP", project=str(self.proj_p)))
+        file_q = Path(traodoi._body_file(tid_q, "antigravity", "post", 1, session="antigravity-Project-Q", project=str(self.proj_q)))
+        self.assertEqual(self.home / "antigravity_drafts" / p_hash, file_p.parent)
+        self.assertEqual(self.home / "antigravity_drafts" / q_hash, file_q.parent)
+        self.assertNotEqual(file_p.parent, file_q.parent)
+        # Wake instruction files for P and Q are also isolated per project (canonical hash, case-insensitive on Windows).
+        w_p = agy_mod.compact_antigravity_wake(self.paths, "wake P", operation="join", project=str(self.proj_p).upper() if os.name == "nt" else self.proj_p)
+        w_q = agy_mod.compact_antigravity_wake(self.paths, "wake Q", operation="join", project=self.proj_q)
+        self.assertIn(p_hash, w_p)
+        self.assertIn(q_hash, w_q)
+        self.assertNotIn(p_hash, w_q)
+        # Real queue_antigravity_once wake instruction file also has direct argv compose+join (no EncodedCommand).
+        agy_mod.touch_sidecar(self.paths, project=self.proj_p, agentapi_ready=True)
+        join_direct = traodoi._agent_command([
+            *traodoi._agent_command_prefix(SimpleNamespace(command_prefix=None), "antigravity"),
+            "--home", str(self.home), "join", "--as", "antigravity",
+            "--project", bridge_mod.canonical_project(self.proj_p), "--session", "antigravity-ProjectP",
+        ], "antigravity")
+        q_res = agy_mod.queue_antigravity_once(self.paths, self.proj_p, join_command=join_direct)
+        self.assertEqual("QUEUED", q_res.status)
+        wake_rec = bridge_mod.read_mapping(self.paths.antigravity_wake_file(self.proj_p))
+        wake_file_m = re.search(r'"([^"]+\.txt)"', wake_rec["message"])
+        self.assertIsNotNone(wake_file_m)
+        wake_file_path = Path(wake_file_m.group(1))
+        self.assertEqual(self.home / "antigravity_wake_instructions" / p_hash, wake_file_path.parent)
+        wake_content = wake_file_path.read_text(encoding="utf-8")
+        self.assertIn("TRAODOI_COMPOSE_COMMAND=", wake_content)
+        self.assertIn("TRAODOI_JOIN_COMMAND=", wake_content)
+        self.assertNotIn("EncodedCommand", wake_content)
+        self.assertNotIn("powershell.exe", wake_content)
+        self.assertEqual([], list(self.home.glob("reply-*.txt")))
+
+        # Q's session cannot post into P's thread even if it points at a file.
+        file_q.parent.mkdir(parents=True, exist_ok=True)
+        file_q.write_text("Cross-project attempt", encoding="utf-8")
+        with self.assertRaises(SystemExit):
+            traodoi.cmd_post(SimpleNamespace(
+                thread=tid_p, sender="antigravity", text=None, file=str(file_q),
+                agree=False, discussion=False, reply_through=1, session="antigravity-Project-Q",
+                compose_token=None, attachments=None, attach=None, participants=None,
+            ))
+
+        # 2. Compose token dedup + per-project draft folder under autonomy ON.
+        auto_mod.set_enabled(str(self.home), str(self.proj_p), True)
+        # First reply consumes user_reply_due so compose is needed for proactive follow-up.
+        file_p.parent.mkdir(parents=True, exist_ok=True)
+        file_p.write_text("First AGY reply", encoding="utf-8")
+        traodoi.cmd_post(SimpleNamespace(
+            thread=tid_p, sender="antigravity", text=None, file=str(file_p),
+            agree=False, discussion=False, reply_through=1, session="antigravity-ProjectP",
+            compose_token=None, attachments=None, attach=None, participants=None,
+        ))
+        buf_comp = io.StringIO()
+        traodoi.cmd_compose(SimpleNamespace(
+            agent="antigravity", project=str(self.proj_p), session="antigravity-ProjectP",
+            output_writer=buf_comp.write, command_prefix=None,
+        ))
+        comp_out = buf_comp.getvalue()
+        self.assertNotIn("EncodedCommand", comp_out)
+        cf_m = re.search(r"^TRAODOI_REPLY_FILE=(.+)$", comp_out, re.M)
+        cp_m = re.search(r"^TRAODOI_POST_COMMAND=(.+)$", comp_out, re.M)
+        self.assertIsNotNone(cf_m)
+        self.assertIsNotNone(cp_m)
+        cfile = Path(cf_m.group(1).strip())
+        self.assertEqual(self.home / "antigravity_drafts" / p_hash, cfile.parent)
+        tok_m = re.search(r"--compose-token\s+([0-9a-f]+)", cp_m.group(1))
+        self.assertIsNotNone(tok_m)
+        cfile.write_text("Proactive AGY post", encoding="utf-8")
+        traodoi.cmd_post(SimpleNamespace(
+            thread=tid_p, sender="antigravity", text=None, file=str(cfile),
+            agree=False, discussion=False, reply_through=2, session="antigravity-ProjectP",
+            compose_token=tok_m.group(1), attachments=None, attach=None, participants=None,
+        ))
+        # Reusing the same compose token MUST be rejected (dedup preserved).
+        with self.assertRaises(SystemExit):
+            traodoi.cmd_post(SimpleNamespace(
+                thread=tid_p, sender="antigravity", text=None, file=str(cfile),
+                agree=False, discussion=False, reply_through=2, session="antigravity-ProjectP",
+                compose_token=tok_m.group(1), attachments=None, attach=None, participants=None,
+            ))
+
+        # 3. Previously issued legacy -EncodedCommand post pointing to root <home>/reply-legacy.txt still succeeds cleanly!
+        traodoi.cmd_post(SimpleNamespace(
+            thread=tid_p, sender="claude", text="Need legacy compat reply", file=None,
+            agree=False, discussion=False, reply_through=3, session="claude-ProjectP",
+            compose_token=None, attachments=None, attach=None, participants=None,
+        ))
+        legacy_file = self.home / "reply-legacy-compat.txt"
+        legacy_file.write_text("Trả lời từ lệnh cũ đang sống", encoding="utf-8")
+        legacy_cmd = traodoi._shell_command([
+            sys.executable, str(ROOT / "traodoi.py"), "--home", str(self.home),
+            "post", tid_p, "--from", "antigravity", "--reply-through", "4",
+            "--file", str(legacy_file), "--session", "antigravity-ProjectP",
+        ])
+        clean_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        if os.name == "nt":
+            p_leg = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", legacy_cmd],
+                capture_output=True, text=True, encoding="utf-8", timeout=25, env=clean_env,
+            )
+            self.assertEqual(0, p_leg.returncode, p_leg.stderr)
+            self.assertIn("TRAODOI_POST_SAVED ", p_leg.stdout)
+        else:
+            p_leg = subprocess.run(legacy_cmd, shell=True, capture_output=True, text=True, encoding="utf-8", timeout=25, env=clean_env)
+            self.assertEqual(0, p_leg.returncode, p_leg.stderr)
+            self.assertIn("TRAODOI_POST_SAVED ", p_leg.stdout)
+
+        # 4. Claude and Codex command & file outputs are 100% byte-identical to baseline commit d439ace!
+        d439_sha = "d439aceab9537b3f21a4e26f2e90a7ec72218af6"
+        try:
+            archive = subprocess.check_output(
+                ["git", "-C", str(ROOT), "archive", "--format=zip", d439_sha],
+                stderr=subprocess.DEVNULL,
+            )
+        except (OSError, subprocess.CalledProcessError):
+            archive = None
+        if archive is not None:
+            old_src = self.root / "src-d439"
+            old_src.mkdir()
+            with zipfile.ZipFile(io.BytesIO(archive)) as zf:
+                zf.extractall(old_src)
+            r_cx = owner.prepare(self.proj_q, None, "new", body="Compare CX", discussion=True,
+                                 participants=("claude", "codex"))
+            tid_cx = owner.execute(r_cx, confirmation=r_cx["confirmation"])["thread"]
+            bridge_mod.touch_app(self.paths, self.proj_q, tid_cx, pid=os.getpid())
+            probe = (
+                "import argparse, io, json, sys\n"
+                "from contextlib import redirect_stdout\n"
+                "sys.path.insert(0, sys.argv[1])\n"
+                "import traodoi\n"
+                "traodoi._set_bus(sys.argv[2])\n"
+                "proj, tid = sys.argv[3], sys.argv[4]\n"
+                "fixed_prefix = ['python.exe', 'C:/fixed/traodoi.py']\n"
+                "out = {}\n"
+                "for ag in ('claude', 'codex'):\n"
+                "    out[ag + '_ctx'] = traodoi.autonomy_context(proj, ag, ag + '-s', command_prefix=fixed_prefix)\n"
+                "    out[ag + '_body'] = traodoi._body_file(tid, ag, 'post', 1, session=ag + '-s')\n"
+                "    out[ag + '_rep'] = traodoi._assigned_report_command(\n"
+                "        argparse.Namespace(agent=ag, session=ag + '-s', project=proj, command_prefix=fixed_prefix),\n"
+                "        tid, 1, 'done')\n"
+                "print(json.dumps(out, ensure_ascii=False, sort_keys=True))\n"
+            )
+            res_old = subprocess.run(
+                [sys.executable, "-X", "utf8", "-B", "-c", probe, str(old_src), str(self.home), str(self.proj_q), tid_cx],
+                capture_output=True, text=True, encoding="utf-8", timeout=20, env=clean_env,
+            )
+            res_new = subprocess.run(
+                [sys.executable, "-X", "utf8", "-B", "-c", probe, str(ROOT), str(self.home), str(self.proj_q), tid_cx],
+                capture_output=True, text=True, encoding="utf-8", timeout=20, env=clean_env,
+            )
+            self.assertEqual(0, res_old.returncode, res_old.stderr)
+            self.assertEqual(0, res_new.returncode, res_new.stderr)
+            self.assertEqual(res_old.stdout, res_new.stdout)
 
 
 if __name__ == "__main__":

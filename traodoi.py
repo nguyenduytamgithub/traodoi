@@ -81,6 +81,10 @@ GENERATED_COMMAND_GUIDANCE = (
     if os.name == "nt" else
     "  macOS: lệnh sinh sẵn là lệnh POSIX shell, đường dẫn đã được trích dẫn sẵn; "
     "chạy nguyên văn một lần trong shell, không tự đổi cú pháp, không thêm cờ.")
+ANTIGRAVITY_COMMAND_GUIDANCE = (
+    "  Antigravity: lệnh sinh sẵn là lệnh CLI TraoDoi trực tiếp (đường dẫn đã trích dẫn sẵn khi cần); "
+    "chạy nguyên văn một lần, không thêm cờ, không pipe và không bọc shell."
+)
 CONSENSUS_SECTIONS = (
     "CHỐT", "BẰNG CHỨNG", "ĐÃ LOẠI", "CHƯA CHẮC", "CHỦ DỰ ÁN CẦN LÀM",
 )
@@ -377,7 +381,7 @@ def round_limit_label(state):
     return "Trao đổi không giới hạn lượt"
 
 
-def context_banner(state):
+def context_banner(state, *, agent=None):
     """Bang boi canh BAT BUOC in truoc moi tin - chong 'agent moi khong biet gi'."""
     from traodoi_bridge import _project
     project_available = _project(state["project"]).is_dir()
@@ -416,7 +420,7 @@ def context_banner(state):
         "  NGHĨA VỤ TRẢ LỜI:",
         "  Phiên đã kết nối tiếp nhận tin cần trả lời ngay trong lượt này; không hỏi chọn phiên mới hay cũ.",
         "  Không ACK thay phản hồi cho câu hỏi/bằng chứng mới cần xử lý; không chờ chủ nhắc đọc tin lần hai.",
-        GENERATED_COMMAND_GUIDANCE,
+        ANTIGRAVITY_COMMAND_GUIDANCE if agent == "antigravity" else GENERATED_COMMAND_GUIDANCE,
         "  Ghi nội dung UTF-8 vào TRAODOI_REPLY_FILE bằng công cụ ghi file, không nhúng vào shell.",
         "  Chạy nguyên TRAODOI_POST_COMMAND một lần; giữ mốc --reply-through đã đóng băng.",
         "  Nếu đồng thuận, dùng TRAODOI_CONSENSUS_COMMAND thay POST; có --agree sẵn.",
@@ -1020,8 +1024,8 @@ def _record_owner_activity(state, agent, session, turn):
 def autonomy_context(project, agent, session, *, command_prefix=None):
     from traodoi_autonomy import read_policy, policy_banner
     args = argparse.Namespace(command_prefix=command_prefix)
-    command = _shell_command([*_reply_command_prefix(args), '--home', BUS, 'compose',
-        '--as', agent, '--project', canonical_project(project), '--session', session])
+    command = _agent_command([*_agent_command_prefix(args, agent), '--home', BUS, 'compose',
+        '--as', agent, '--project', canonical_project(project), '--session', session], agent)
     text = policy_banner(read_policy(BUS, project), command)
     paths = RuntimePaths(Path(BUS))
     if not app_is_live(paths, project):
@@ -1177,16 +1181,16 @@ def cmd_compose(args):
                            if app.get('antigravity_session') is not None else {}),
                         diagnostic=diagnostic)
                 _append(_thread_path(thread), grant)
-            body_file = _body_file(thread, args.agent, 'compose', snapshot, grant['token'])
-            parts = [*_reply_command_prefix(args), '--home', BUS, 'post', thread,
+            body_file = _body_file(thread, args.agent, 'compose', snapshot, grant['token'], project=project)
+            parts = [*_agent_command_prefix(args, args.agent), '--home', BUS, 'post', thread,
                      '--from', args.agent, '--reply-through', str(snapshot),
                      '--compose-token', grant['token'], '--file', body_file]
             payload = ('LƯỢT CHỦ ĐỘNG: gửi vướng mắc/bằng chứng mới, yêu cầu điều tra chỉ đọc. '
                        'Không cấp quyền sửa/thực thi/review, không thay report. '
                        'Giữ phần bị chặn an toàn và tiếp tục phần độc lập đã được phép.\n'
                        'Ghi file UTF-8 rồi chạy nguyên lệnh một lần; không poll/retry khi chưa chắc kết quả.\n'
-                       f'TRAODOI_REPLY_FILE={body_file}\nTRAODOI_POST_COMMAND={_shell_command(parts)}\n'
-                       'TRAODOI_CONSENSUS_COMMAND=' + _shell_command([*parts, '--agree']) + '\n')
+                       f'TRAODOI_REPLY_FILE={body_file}\nTRAODOI_POST_COMMAND={_agent_command(parts, args.agent)}\n'
+                       'TRAODOI_CONSENSUS_COMMAND=' + _agent_command([*parts, '--agree'], args.agent) + '\n')
             (getattr(args, 'output_writer', None) or _stdout_delivery)(payload)
     return 0
 
@@ -2513,37 +2517,99 @@ def _audit_powershell_guidance():
             'không đổi permission/Trust hoặc thử transport còn lại để né chặn.\n') if os.name == 'nt' else ''
 
 
-def _body_file(thread_id, agent, purpose, position, status="", *, session=None):
+def _antigravity_command_prefix(args):
+    """Build direct argv executable prefix for Antigravity (EXE or ``python -X utf8 traodoi.py``)."""
+    prefix = _reply_command_prefix(args)
+    if len(prefix) == 1 and Path(prefix[0]).name.casefold() in ("traodoi.exe", "traodoi-gui.exe"):
+        return [str(Path(prefix[0]).with_name("TraoDoi.exe"))]
+    if len(prefix) >= 2 and Path(prefix[1]).name.casefold() == "traodoi.py" and "-X" not in prefix:
+        return [prefix[0], "-X", "utf8", *prefix[1:]]
+    return prefix
+
+
+def _agent_command_prefix(args, agent):
+    if agent == "antigravity":
+        return _antigravity_command_prefix(args)
+    return _reply_command_prefix(args)
+
+
+def _antigravity_cli_command(parts, *, platform_name=None):
+    """Render a direct argv CLI command for Antigravity with no -EncodedCommand, pipes, or wrappers.
+
+    - macOS/POSIX: ``shlex.join(parts)`` (quotes tokens with spaces/special chars directly).
+    - Windows (PowerShell): leaves safe tokens unquoted (``[A-Za-z0-9_./:\\-]+``) and single-quotes
+      arguments with spaces/special chars using ``''`` escaping. If ``parts[0]`` itself requires
+      quoting, PowerShell needs ``& '<exe>' ...`` to invoke a quoted executable path.
+    """
+    parts = [str(part) for part in parts]
+    if not parts or not all(part.isprintable() and "\n" not in part and "\r" not in part for part in parts):
+        return None
+    is_windows = (os.name == "nt") if platform_name is None else (platform_name == "nt")
+    if not is_windows:
+        return shlex.join(parts)
+    def _ps_token(token):
+        if token and re.fullmatch(r"[A-Za-z0-9_./:\\-]+", token):
+            return token
+        return "'" + token.replace("'", "''") + "'"
+    rendered = [_ps_token(part) for part in parts]
+    if rendered[0].startswith("'"):
+        return "& " + " ".join(rendered)
+    return " ".join(rendered)
+
+
+def _agent_command(parts, agent=None):
+    if agent == "antigravity":
+        return _antigravity_cli_command(parts)
+    return _shell_command(parts)
+
+
+def _antigravity_draft_dir(project):
+    key = hashlib.sha256(canonical_project(project).encode("utf-8")).hexdigest()
+    return Path(BUS).absolute() / "antigravity_drafts" / key
+
+
+def _body_file(thread_id, agent, purpose, position, status="", *, session=None, project=None):
     identity = json.dumps([thread_id, agent, purpose, position, status], ensure_ascii=True)
     if session is not None:
         identity += json.dumps([session], ensure_ascii=True)
     key = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:32]
     # A reader only names the file. It never creates or overwrites a draft.
+    if agent == "antigravity":
+        proj = project
+        if not proj:
+            events = _read_events(thread_id)
+            proj = fold(events).get("project") if events else None
+        if not proj:
+            raise InvalidStateError("Thiếu dự án hợp lệ cho thư mục nháp Antigravity.")
+        return str(_antigravity_draft_dir(proj) / f"reply-{key}.txt")
     return str(Path(BUS).absolute() / f"reply-{key}.txt")
 
 
-def _report_file(thread_id, agent, decision_index, status, *, review=False, cycle=None, verdict=None, session=None,audit=None):
+def _report_file(thread_id, agent, decision_index, status, *, review=False, cycle=None, verdict=None, session=None, audit=None, project=None):
     purpose = "review" if review else "report"
     if cycle is not None:
         purpose += f":cycle:{cycle}:{verdict or ''}"
     if audit is not None:
         purpose += ':audit:'+audit['task_key']
-    return _body_file(thread_id, agent, purpose, decision_index, status, session=session)
+    return _body_file(thread_id, agent, purpose, decision_index, status, session=session, project=project)
 
 
-def _assigned_report_command(args, thread_id, decision_index, status, *, review=False, cycle=None, verdict=None, evidence=False, artifact_snapshot=None, check_only=False,audit=None,powershell=False):
+def _assigned_report_command(args, thread_id, decision_index, status, *, review=False, cycle=None, verdict=None, evidence=False, artifact_snapshot=None, check_only=False, audit=None, powershell=False, project=None):
     if audit is not None and (audit.get('agent')!=args.agent
             or audit.get('session_id')!=getattr(args,'session',None)):
         return None
-    if powershell and audit is None:return None
-    return (_powershell_command if powershell else _shell_command)([
-        *_reply_command_prefix(args),
+    if powershell and (audit is None or args.agent == "antigravity"):
+        return None
+    proj = project or getattr(args, "project", None)
+    body = _report_file(thread_id, args.agent, decision_index, status,
+                        review=review, cycle=cycle, verdict=verdict,
+                        session=getattr(args, 'session', None), audit=audit, project=proj)
+    argv = [
+        *_agent_command_prefix(args, args.agent),
         "--home", BUS, "report", thread_id, "--from", args.agent,
         "--decision-index", str(decision_index), "--status", status,
-        "--file", _report_file(thread_id, args.agent, decision_index, status,
-                               review=review, cycle=cycle, verdict=verdict, session=getattr(args, 'session', None),audit=audit),
-        *(["--submission-file", _report_file(thread_id, args.agent, decision_index, status,
-                review=review, cycle=cycle, verdict=verdict, session=getattr(args, 'session', None),audit=audit) + ".json"] if evidence else []),
+        "--file", body,
+        *(["--submission-file", body + ".json"] if evidence else []),
         *(["--artifact-digest", artifact_snapshot] if artifact_snapshot else []),
         *(["--review"] if review else []),
         *(["--cycle", str(cycle)] if cycle is not None else []),
@@ -2552,13 +2618,24 @@ def _assigned_report_command(args, thread_id, decision_index, status, *, review=
            '--audit-origin',audit['origin']['owner_digest'],'--audit-input-digest',audit['input_digest'],
            '--session',audit['session_id']] if audit is not None else []),
         *(["--check"] if check_only else []),
-    ])
+    ]
+    if args.agent == "antigravity":
+        return _antigravity_cli_command(argv)
+    return (_powershell_command if powershell else _shell_command)(argv)
 
 
 def _audit_read_command(args,thread_id,task,*,powershell=False):
     if (task.get('agent')!=args.agent or task.get('session_id')!=getattr(args,'session',None)
             or task.get('origin',{}).get('kind') not in ('review','discussion') or not getattr(args,'project',None)):
         return None
+    if args.agent == "antigravity":
+        if powershell:
+            return None
+        return _antigravity_cli_command([
+            *_antigravity_command_prefix(args), '--home', BUS, 'audit-read', thread_id,
+            '--as', args.agent, '--project', args.project, '--scope', task['origin']['kind'],
+            '--session', task['session_id'], '--task-key', task['task_key'],
+        ])
     prefix=_reply_command_prefix(args)
     # GUI and CLI share audit receipts; their frozen wake must use the same
     # packaged CLI entry point regardless of which process generated it.
@@ -2647,7 +2724,8 @@ def cmd_audit_read(args,*,writer=None):
 
 
 def _audit_review_output(args,task,artifacts,snapshot,*,package=None):
-    print(_audit_powershell_guidance(),end='')
+    if args.agent != "antigravity":
+        print(_audit_powershell_guidance(),end='')
     print(f"TRAODOI_REVIEW_PENDING={args.thread}:{task['origin']['owner_index']}")
     print('TRAODOI_REVIEW_ARTIFACT_DIGEST='+snapshot)
     print('TRAODOI_REVIEW_ARTIFACTS='+json.dumps(artifacts,ensure_ascii=False))
@@ -2655,17 +2733,17 @@ def _audit_review_output(args,task,artifacts,snapshot,*,package=None):
     for status,suffix,verdict in (('done','','pass'),('done','_CHANGES','changes_requested'),
                                   ('needs_user','_NEEDS_USER','needs_user')):
         options=dict(review=True,cycle=task['cycle'],verdict=verdict,audit=task)
-        body=_report_file(args.thread,args.agent,task['origin']['owner_index'],status,session=args.session,**options)
+        body=_report_file(args.thread,args.agent,task['origin']['owner_index'],status,session=args.session,project=args.project,**options)
         prefix='TRAODOI_REVIEW'+suffix
         print(prefix+'_SUBMISSION_FILE='+body+'.json')
         print(prefix+'_FILE='+body)
         print(prefix+'_CHECK_FILE='+body)
         for check,label in ((False,'_COMMAND'),(True,'_CHECK_COMMAND')):
             command=_assigned_report_command(args,args.thread,task['origin']['owner_index'],status,
-                **options,evidence=True,artifact_snapshot=snapshot,check_only=check)
+                **options,evidence=True,artifact_snapshot=snapshot,check_only=check,project=args.project)
             if not command:raise SystemExit('Không tạo được lệnh audit đúng phiên; chưa giao gói.')
             native=_assigned_report_command(args,args.thread,task['origin']['owner_index'],status,
-                **options,evidence=True,artifact_snapshot=snapshot,check_only=check,powershell=True)
+                **options,evidence=True,artifact_snapshot=snapshot,check_only=check,powershell=True,project=args.project)
             line = prefix+label+'='+command
             if native:
                 print(prefix+label.replace('_COMMAND','_POWERSHELL_COMMAND')+'='+native)
@@ -2720,7 +2798,7 @@ def _iterative_task_output(args, thread_id, state, task, cursor, printed_message
     prefix = "TRAODOI_REVIEW" if review else "TRAODOI_REPORT"
     for status, suffix, verdict in variants:
         options = dict(review=review, cycle=cycle, verdict=verdict)
-        file_options = dict(options, session=getattr(args, 'session', None))
+        file_options = dict(options, session=getattr(args, 'session', None), project=state["project"])
         evidence = task["decision"].get("review_contract") == "evidence_v1"
         snapshot = None
         if evidence and review:
@@ -2729,7 +2807,8 @@ def _iterative_task_output(args, thread_id, state, task, cursor, printed_message
             print(prefix + "_ARTIFACT_DIGEST=" + snapshot)
             print(prefix + "_ARTIFACTS=" + json.dumps(expected_artifacts(task["executions"]), ensure_ascii=False))
         command = _assigned_report_command(args, thread_id, index, status, **options,
-                                           evidence=evidence, artifact_snapshot=snapshot)
+                                           evidence=evidence, artifact_snapshot=snapshot,
+                                           project=state["project"])
         if command:
             if evidence:
                 print(prefix + suffix + "_SUBMISSION_FILE=" + _report_file(
@@ -2741,7 +2820,7 @@ def _iterative_task_output(args, thread_id, state, task, cursor, printed_message
                 thread_id, args.agent, index, status, **file_options))
             print(prefix + suffix + "_CHECK_COMMAND=" + _assigned_report_command(
                 args, thread_id, index, status, **options, evidence=evidence,
-                artifact_snapshot=snapshot, check_only=True))
+                artifact_snapshot=snapshot, check_only=True, project=state["project"]))
 
 
 # CHỐT #360 (3): rendered Unicode characters of ordinary, already read history that the automatic history
@@ -2845,7 +2924,7 @@ def _render_read(args):
             if actionable_thread is None and actionable_for(state, agent, seen):
                 actionable_thread = thread_id
             found += max(1, len(fresh))
-            print(context_banner(state))
+            print(context_banner(state, agent=agent))
             print("=" * 72)
             print(f"THREAD {_display_line(thread_id)}  [{_display_line(state['status'])}]  {_display_line(state['title'])}")
             progress = round_limit_label(state)
@@ -2881,16 +2960,16 @@ def _render_read(args):
                 elif assigned_decision:
                     if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", thread_id):
                         report_command = _assigned_report_command(
-                            args, thread_id, index, "done",
+                            args, thread_id, index, "done", project=state["project"],
                         )
                         needs_user_command = _assigned_report_command(
-                            args, thread_id, index, "needs_user",
+                            args, thread_id, index, "needs_user", project=state["project"],
                         )
                         if report_command:
-                            print("TRAODOI_REPORT_FILE=" + _body_file(thread_id, agent, "report", index, "done", session=getattr(args, 'session', None)))
+                            print("TRAODOI_REPORT_FILE=" + _body_file(thread_id, agent, "report", index, "done", session=getattr(args, 'session', None), project=state["project"]))
                             print(f"TRAODOI_REPORT_COMMAND={report_command}")
                         if needs_user_command:
-                            print("TRAODOI_REPORT_NEEDS_USER_FILE=" + _body_file(thread_id, agent, "report", index, "needs_user", session=getattr(args, 'session', None)))
+                            print("TRAODOI_REPORT_NEEDS_USER_FILE=" + _body_file(thread_id, agent, "report", index, "needs_user", session=getattr(args, 'session', None), project=state["project"]))
                             print(
                                 "TRAODOI_REPORT_NEEDS_USER_COMMAND="
                                 + needs_user_command
@@ -2916,10 +2995,10 @@ def _render_read(args):
                     index = pending["decision_index"]
                     print(f"TRAODOI_REVIEW_PENDING={thread_id}:{index}")
                     for status, suffix in (("done", ""), ("needs_user", "_NEEDS_USER")):
-                        command = _assigned_report_command(args, thread_id, index, status, review=True)
+                        command = _assigned_report_command(args, thread_id, index, status, review=True, project=state["project"])
                         if command:
                             print(f"TRAODOI_REVIEW{suffix}_FILE=" + _body_file(
-                                thread_id, agent, "review", index, status, session=getattr(args, 'session', None)))
+                                thread_id, agent, "review", index, status, session=getattr(args, 'session', None), project=state["project"]))
                             print(f"TRAODOI_REVIEW{suffix}_COMMAND={command}")
             if task:
                 _iterative_task_output(args, thread_id, state, task, cursor,
@@ -2934,20 +3013,20 @@ def _render_read(args):
             if (not args.peek and not getattr(args, "advisory", False)
                     and (reply["user_reply_due"] or reply["debate_reply_allowed"])):
                 snapshot = len(state["messages"])
-                body_file = _body_file(thread_id, agent, "post", snapshot, session=args.session)
-                post_parts = [*_reply_command_prefix(args), "--home", BUS,
+                body_file = _body_file(thread_id, agent, "post", snapshot, session=args.session, project=state["project"])
+                post_parts = [*_agent_command_prefix(args, agent), "--home", BUS,
                               "post", thread_id, "--from", agent,
                               "--reply-through", str(snapshot), "--file", body_file, "--session", args.session]
-                command = _shell_command(post_parts)
+                command = _agent_command(post_parts, agent)
                 if command:
                     print(f"TRAODOI_REPLY_FILE={body_file}")
                     print(f"TRAODOI_POST_COMMAND={command}")
-                    print("TRAODOI_CONSENSUS_COMMAND=" + _shell_command(
-                        [*post_parts, "--agree"]))
-                ack_command = _shell_command([
-                    *_reply_command_prefix(args), "--home", BUS, "ack", thread_id,
+                    print("TRAODOI_CONSENSUS_COMMAND=" + _agent_command(
+                        [*post_parts, "--agree"], agent))
+                ack_command = _agent_command([
+                    *_agent_command_prefix(args, agent), "--home", BUS, "ack", thread_id,
                     "--from", agent, "--reply-through", str(snapshot), "--session", args.session,
-                ])
+                ], agent)
                 if ack_command and not reply["user_reply_due"]:
                     print(f"TRAODOI_ACK_COMMAND={ack_command}")
             print()
@@ -3279,7 +3358,8 @@ def cmd_join(args):
             task=routed['task']
             command=_audit_read_command(args,routed['thread'],task) if task else None
             if command:
-                output+=_audit_powershell_guidance()
+                if args.agent != 'antigravity':
+                    output+=_audit_powershell_guidance()
                 native=_audit_read_command(args,routed['thread'],task,powershell=True)
                 if native:output+='TRAODOI_AUDIT_READ_POWERSHELL_COMMAND='+native+'\n'
                 output+='TRAODOI_AUDIT_READ_COMMAND='+command+'\n'
@@ -5779,9 +5859,9 @@ def cmd_view(args):
                 agy_queued = queue_antigravity_once(
                     bridge_paths, state_ref["project"],
                     after=agy_prior.queued, attempted=agy_prior.attempted,
-                    join_command=_shell_command([*_reply_command_prefix(args), '--home', BUS, 'join',
+                    join_command=_agent_command([*_agent_command_prefix(args, 'antigravity'), '--home', BUS, 'join',
                         '--as', 'antigravity', '--project', state_ref['project'],
-                        '--session', app_state.get('antigravity_session') or '']))
+                        '--session', app_state.get('antigravity_session') or ''], 'antigravity'))
                 state_ref["queued"][agy_key] = agy_queued
                 agy_err = antigravity_queue_error(bridge_paths, state_ref["project"])
                 if agy_queued.status == "WAKE_ERROR" or agy_err:
@@ -6023,11 +6103,11 @@ def cmd_agy_sidecar(args):
 
 
 def cmd_agy_listen(args):
-    join_cmd = _shell_command([
-        *_reply_command_prefix(args), '--home', BUS, 'join',
+    join_cmd = _agent_command([
+        *_agent_command_prefix(args, 'antigravity'), '--home', BUS, 'join',
         '--as', 'antigravity', '--project', canonical_project(args.project),
         '--session', args.session,
-    ])
+    ], 'antigravity')
     return run_antigravity_listener(
         RuntimePaths(Path(BUS)),
         args.project,
@@ -6304,7 +6384,18 @@ def build_parser():
     return p
 
 
+def _ensure_utf8_stdio():
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name, None)
+        if stream is not None and hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
 def main(argv=None, *, output_writer=None, command_prefix=None):
+    _ensure_utf8_stdio()
     args = build_parser().parse_args(argv)
     _set_bus(args.home)
     args.output_writer = output_writer

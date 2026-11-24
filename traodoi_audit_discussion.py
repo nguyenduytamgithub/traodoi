@@ -8,14 +8,20 @@ from traodoi_bridge import InvalidStateError,canonical_project,read_mapping
 from traodoi_review_contract import verify_artifact
 
 
-def _files(core,thread,task,operation,choice):
+def _files(core,thread,task,operation,choice,*,project=None):
     key=_digest([thread,task['task_key'],operation,choice])
-    body=Path(core.BUS).absolute()/'audit_replies'/(key+'.txt')
+    if task.get('agent')=='antigravity':
+        if not project:
+            raise InvalidStateError('Thiếu dự án hợp lệ cho thư mục bài nộp audit Antigravity.')
+        body=core._antigravity_draft_dir(project)/('audit-'+key+'.txt')
+    else:
+        body=Path(core.BUS).absolute()/'audit_replies'/(key+'.txt')
     return str(body),str(body)+'.json',str(body)+'.candidate.json'
 
 
 def emit(core,args,task,*,package=None):
-    print(core._audit_powershell_guidance(),end='')
+    if args.agent!='antigravity':
+        print(core._audit_powershell_guidance(),end='')
     fallback=[]
     options=(('findings',value,'TRAODOI_AUDIT_FINDINGS_'+value.upper())
         for value in ('clean','issues','needs_user')) if task['role']=='first' else (
@@ -24,25 +30,28 @@ def emit(core,args,task,*,package=None):
         ('confirm','disputed','TRAODOI_AUDIT_CONFIRM_DISPUTED'),
         ('confirm','needs_user','TRAODOI_AUDIT_CONFIRM_NEEDS_USER'))
     for operation,choice,prefix in options:
-        body,submission,candidate=_files(core,args.thread,task,operation,choice)
+        body,submission,candidate=_files(core,args.thread,task,operation,choice,project=args.project)
         print(prefix+'_FILE='+body)
         print(prefix+'_CHECK_FILE='+body)
         print(prefix+'_SUBMISSION_FILE='+submission)
         if operation=='proposal':print(prefix+'_CANDIDATE_FILE='+candidate)
-        words=[*core._reply_command_prefix(args),'--home',core.BUS,'audit-discussion',args.thread,
+        words=[*core._agent_command_prefix(args,args.agent),'--home',core.BUS,'audit-discussion',args.thread,
             '--as',args.agent,'--project',args.project,'--session',task['session_id'],
             '--task-key',task['task_key'],'--operation',operation,'--choice',choice,
             '--file',body,'--submission-file',submission]
         if operation=='proposal':words+=['--candidate-file',candidate]
         for check,label in ((False,'_COMMAND'),(True,'_CHECK_COMMAND')):
             argv = [*words, *(['--check'] if check else [])]
-            native = core._powershell_command(argv)
-            line = prefix+label+'='+core._shell_command(argv)
-            if native:
-                print(prefix+label.replace('_COMMAND','_POWERSHELL_COMMAND')+'='+native)
-                fallback.append(line)
+            if args.agent=='antigravity':
+                print(prefix+label+'='+core._agent_command(argv,args.agent))
             else:
-                print(line)
+                native = core._powershell_command(argv)
+                line = prefix+label+'='+core._shell_command(argv)
+                if native:
+                    print(prefix+label.replace('_COMMAND','_POWERSHELL_COMMAND')+'='+native)
+                    fallback.append(line)
+                else:
+                    print(line)
     # Keep file paths and the primary transport ahead of a potentially truncated package.
     if package:package()
     for line in fallback:print(line)

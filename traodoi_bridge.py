@@ -1484,8 +1484,8 @@ def _autonomy_wake_context(paths, project, agent, session):
     from types import SimpleNamespace
     import traodoi
     project = session_project(paths, agent, project, session, for_diagnostic=True)
-    command = traodoi._shell_command([*traodoi._reply_command_prefix(SimpleNamespace()), '--home', str(paths.home), 'compose',
-        '--as', agent, '--project', canonical_project(project), '--session', session])
+    command = traodoi._agent_command([*traodoi._agent_command_prefix(SimpleNamespace(), agent), '--home', str(paths.home), 'compose',
+        '--as', agent, '--project', canonical_project(project), '--session', session], agent)
     return (policy_banner(read_policy(paths.home, project), command)
         + '\nTRAODOI_COMPOSE_COMMAND=' + command + '\n'
         + 'When blocked with grounded evidence and policy ON/unblocked, proactively request read-only '

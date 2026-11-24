@@ -214,12 +214,17 @@ def find_project_for_antigravity_project_id(project_id: str | None, *, config_di
     return next(iter(found)) if len(found) == 1 else None
 
 
-def compact_antigravity_wake(paths: RuntimePaths, instructions: str, *, operation: str = 'join') -> str:
-    """Persist full bridge instructions under SHA-256 and return a compact (<600 char) wake bubble."""
+def compact_antigravity_wake(paths: RuntimePaths, instructions: str, *, operation: str = 'join', project=None) -> str:
+    """Persist full bridge instructions under SHA-256 (per-project when provided) and return a compact (<600 char) wake bubble."""
     if operation not in ('join', 'audit-read'):
         raise ValueError('Unknown scoped wake operation')
     payload = instructions.encode('utf-8')
-    directory = (paths.home / 'antigravity_wake_instructions').resolve()
+    base_dir = paths.home / 'antigravity_wake_instructions'
+    if project is not None:
+        proj_hash = hashlib.sha256(canonical_project(project).encode('utf-8')).hexdigest()
+        directory = (base_dir / proj_hash).resolve()
+    else:
+        directory = base_dir.resolve()
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / (hashlib.sha256(payload).hexdigest() + '.txt')
     if not path.is_file() or path.read_bytes() != payload:
@@ -425,10 +430,16 @@ def antigravity_queue_error(paths: RuntimePaths, project, *, now: float | None =
         return 'Không đọc được biên nhận đánh thức Antigravity; không tự gửi lại.'
 
 
+_AGY_COMMANDS_NOTE = (
+    'Generated Antigravity commands are direct TraoDoi CLI commands; run each generated '
+    'TRAODOI_*_COMMAND unchanged once without adding flags or shell wrappers. '
+)
+
+
 def _build_wake_instructions(paths: RuntimePaths, project, session: str, join_command: str | None) -> str:
     return (
         '[TRAODOI_WAKE] A new TraoDoi message is available. Run the configured join once to read it. '
-        + _GENERATED_COMMANDS_NOTE
+        + _AGY_COMMANDS_NOTE
         + 'USER_REPLY_DUE=YES requires a substantive visible answer in TraoDoi, even when DEBATE_REPLY_ALLOWED=NO. '
         'If blocked, state what is missing; no silent ACK, promise-only answer or Antigravity-only reply. '
         'Relevant read-only investigation and isolated checks to answer the owner do not require a decision. '
@@ -498,6 +509,7 @@ def queue_antigravity_once(paths: RuntimePaths, project, *, after: int = 0, atte
                 paths,
                 _build_wake_instructions(paths, project, session, join_command),
                 operation='join',
+                project=project,
             )
             stamp = time.time() if now is None else now
             wake = {
@@ -1201,6 +1213,7 @@ def run_listener(paths: RuntimePaths, project, session: str, *,
                                 paths,
                                 _build_wake_instructions(paths, canonical, session, join_command),
                                 operation='join',
+                                project=canonical,
                             )
                         print(bubble, file=stream, flush=True)
                         return 0
@@ -1296,12 +1309,12 @@ def handle_hook(paths: RuntimePaths, payload: dict, *, core=None, command_prefix
         if core is None:
             import traodoi as core_mod
             core = core_mod
-        join_cmd = core._shell_command([
-            *core._reply_command_prefix(SimpleNamespace(command_prefix=command_prefix)),
+        join_cmd = core._agent_command([
+            *core._agent_command_prefix(SimpleNamespace(command_prefix=command_prefix), 'antigravity'),
             '--home', str(paths.home), 'join', '--as', 'antigravity',
             '--project', canonical_project(project), '--session', session,
-        ])
-        auto_ctx = core.autonomy_context(project, 'antigravity', session)
+        ], 'antigravity')
+        auto_ctx = core.autonomy_context(project, 'antigravity', session, command_prefix=command_prefix)
         sidecar_note = (
             'Sidecar: ĐANG CHẠY (tự đánh thức tức thì).'
             if sidecar_is_live(paths, project=project)
@@ -1363,11 +1376,11 @@ def handle_hook(paths: RuntimePaths, payload: dict, *, core=None, command_prefix
             pass
 
     if changed:
-        join_cmd = core._shell_command([
-            *core._reply_command_prefix(SimpleNamespace(command_prefix=command_prefix)),
+        join_cmd = core._agent_command([
+            *core._agent_command_prefix(SimpleNamespace(command_prefix=command_prefix), 'antigravity'),
             '--home', str(paths.home), 'join', '--as', 'antigravity',
             '--project', canonical_project(project), '--session', session,
-        ])
+        ], 'antigravity')
         notice = (
             f'TraoDoi: phiên Antigravity ({session}) đã tự gắn làm phiên nhận tin chính cho dự án '
             f'{canonical_project(project)}.\nTRAODOI_JOIN_COMMAND={join_cmd}'
