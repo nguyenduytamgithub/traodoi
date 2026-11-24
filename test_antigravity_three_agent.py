@@ -5876,6 +5876,95 @@ class AntigravityNarrowAllowlistTests(unittest.TestCase):
         self.assertEqual("keep-n7a", cfg_final["theme"])
         self.assertNotIn(sc_id, cfg_final.get("sidecars", {}))
 
+    def test_n7b_auto_enable_desktop_only_opt_in_and_telegram_blocked(self):
+        """N7-b: auto-enable is OFF by default, only runs from Desktop before prepare, never from Telegram, and fails cleanly on timeout."""
+        import install as installer
+        import traodoi_autonomy as auto_mod
+        import traodoi_owner as owner_mod
+
+        cfg_dir = self.root / "gemini-n7b"
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        (cfg_dir / "config.json").write_text(json.dumps({"theme": "keep-n7b"}) + "\n", encoding="utf-8")
+        proj_cfg_dir = cfg_dir / "projects"
+        proj_cfg_dir.mkdir(parents=True, exist_ok=True)
+
+        app_dir = self.root / "Local" / "TraoDoi" / "app"
+        app_dir.mkdir(parents=True, exist_ok=True)
+        exe_path = app_dir / "TraoDoi.exe"
+        exe_path.write_bytes(b"exe")
+        (app_dir / "runtime-manifest.json").write_text(
+            json.dumps({"version": "4.1.1", "build_id": "b7b", "files": {}}), encoding="utf-8",
+        )
+        new_proj = self.root / "proj_n7b_auto"
+        new_proj.mkdir(parents=True, exist_ok=True)
+        fake_args = SimpleNamespace(command_prefix=[str(exe_path)])
+
+        # 1. Default OFF: desktop helper is a no-op, writes nothing.
+        self.assertIsNone(traodoi._ensure_antigravity_auto_enabled_desktop(fake_args, str(new_proj), config_dir=cfg_dir))
+        self.assertFalse((new_proj / ".agents").exists())
+
+        # 2. Turn ON via Desktop preference: Telegram prepare STILL blocks without auto-enabling!
+        installer.write_antigravity_auto_enable(self.home, True, source="desktop")
+        owner = owner_mod.OwnerActions(traodoi)
+        prev_cfg = getattr(traodoi, "ANTIGRAVITY_CONFIG_DIR", None)
+        traodoi.ANTIGRAVITY_CONFIG_DIR = str(cfg_dir)
+        try:
+            with self.assertRaises(auto_mod.AutonomyPolicyError):
+                owner.prepare(
+                    new_proj, None, "new", body="From Telegram",
+                    launch_source="telegram", participants=("claude", "antigravity"),
+                )
+            self.assertFalse((new_proj / ".agents").exists())
+
+            # 3. Desktop auto-enable timeout fails cleanly with ValueError (keeps draft; no work created).
+            with self.assertRaisesRegex(ValueError, "hết thời gian chờ nạp"):
+                traodoi._ensure_antigravity_auto_enabled_desktop(
+                    fake_args, str(new_proj), config_dir=cfg_dir,
+                    wait_timeout=0.02, readiness_fn=lambda: [{"kind": "antigravity_permissions_missing"}],
+                    sleep_fn=lambda _s: None,
+                )
+            self.assertEqual([], traodoi.thread_ids_for_project(str(new_proj)))
+
+            # 4. Desktop auto-enable succeeding after hot-reload enables full-access and unblocks prepare.
+            sc_id = installer.standalone_sidecar_id(self.home, new_proj)
+            checks = []
+
+            def reload_on_second():
+                checks.append(1)
+                sc_file = cfg_dir / "sidecars" / sc_id / "sidecar.json"
+                if len(checks) >= 2 and sc_file.is_file():
+                    ap = json.loads(sc_file.read_text(encoding="utf-8"))["agent_permissions"]
+                    cfg_now = json.loads((cfg_dir / "config.json").read_text(encoding="utf-8"))
+                    cfg_now["sidecars"][sc_id]["projectId"] = "managed-n7b"
+                    cfg_now["sidecars"][sc_id]["resolvedPermissions"] = {
+                        "workspaceUris": ap["workspace_uris"],
+                        "accessGrants": ap["access_grants"],
+                    }
+                    (cfg_dir / "config.json").write_text(json.dumps(cfg_now, indent=2) + "\n", encoding="utf-8")
+                    (proj_cfg_dir / "managed-n7b.json").write_text(json.dumps({
+                        "id": "managed-n7b",
+                        "name": sc_id,
+                        "projectResources": {"resources": [{"folderUri": ap["workspace_uris"][0]}]},
+                        "sidecar": {"sidecarId": sc_id},
+                        "permissionGrants": {"permissionGrants": {"allow": ap["access_grants"]}},
+                    }, indent=2) + "\n", encoding="utf-8")
+                return auto_mod.check_antigravity_permissions_ready(
+                    self.home, new_proj, config_dir=cfg_dir, require_full_loop=True, require_full_access=True,
+                )
+
+            res = traodoi._ensure_antigravity_auto_enabled_desktop(
+                fake_args, str(new_proj), config_dir=cfg_dir,
+                wait_timeout=5.0, readiness_fn=reload_on_second, sleep_fn=lambda _s: None,
+            )
+            self.assertTrue(res["ready"])
+            self.assertEqual("full_access", res["profile"])
+            # Now OwnerActions.prepare succeeds cleanly!
+            req = owner.prepare(new_proj, None, "new", body="Auto-enabled desktop work",
+                                participants=("claude", "antigravity"))
+            self.assertEqual(["claude", "antigravity"], req["payload"]["participants"])
+        finally:
+            traodoi.ANTIGRAVITY_CONFIG_DIR = prev_cfg
+
 
 if __name__ == "__main__":
     unittest.main()

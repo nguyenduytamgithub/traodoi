@@ -4949,6 +4949,9 @@ def cmd_view(args):
 
     def begin_desktop_new(body,discussion):
         from traodoi_owner import OwnerActions
+        selected_group = state_ref.get('participants')
+        if uses_antigravity(selected_group):
+            _ensure_antigravity_auto_enabled_desktop(args, state_ref['project'])
         owner=OwnerActions(sys.modules[__name__])
         mode=dict(DESKTOP_LAUNCH_MODES)[desktop_mode.get()]
         req=owner.prepare(state_ref['project'],None,'new',body=body,
@@ -5753,6 +5756,188 @@ def cmd_view(args):
     tk.Button(version_header, text='TELEGRAM', command=show_telegram).pack(side='right', padx=5)
     tk.Label(version_header, textvariable=telegram_status).pack(side='right', padx=5)
 
+    agy_btn_var = tk.StringVar(value='Bật Antigravity')
+    agy_dialog_ref = [None]
+
+    def _agy_readiness_blockers():
+        from traodoi_autonomy import check_antigravity_runtime_ready
+        return check_antigravity_runtime_ready(
+            BUS,
+            state_ref['project'],
+            antigravity_config_dir=getattr(sys.modules[__name__], 'ANTIGRAVITY_CONFIG_DIR', None),
+            require_full_loop=True,
+            require_full_access=True,
+        )
+
+    def refresh_agy_button():
+        try:
+            ready = not _agy_readiness_blockers()
+            agy_btn_var.set('Antigravity: Sẵn sàng' if ready else 'Bật Antigravity')
+        except Exception:
+            agy_btn_var.set('Bật Antigravity')
+
+    def show_antigravity_setup():
+        import threading
+        import install as installer
+        existing = agy_dialog_ref[0]
+        if existing is not None and existing.winfo_exists():
+            existing.lift()
+            return
+        win = tk.Toplevel(root)
+        agy_dialog_ref[0] = win
+        win.title('Antigravity — Cấu hình dự án')
+        win.geometry('620x360')
+        win.transient(root)
+        status_text = tk.StringVar(value='Đang kiểm tra trạng thái Antigravity...')
+        auto_var = tk.BooleanVar(value=bool(installer.read_antigravity_auto_enable(BUS).get('enabled')))
+        cancel_ev = threading.Event()
+        busy = [False]
+
+        tk.Label(win, text=f"Dự án: {state_ref['project']}", anchor='w', justify='left',
+                 font=('Segoe UI', 10, 'bold')).pack(fill='x', padx=12, pady=(10, 4))
+        tk.Label(win, textvariable=status_text, anchor='w', justify='left',
+                 wraplength=590).pack(fill='x', padx=12, pady=(0, 8))
+
+        btn_row = tk.Frame(win)
+        btn_row.pack(fill='x', padx=12, pady=6)
+
+        def _update_dialog_status():
+            blockers = _agy_readiness_blockers()
+            if not blockers:
+                status_text.set('Trạng thái: Đã sẵn sàng (toàn quyền + vòng trọn TraoDoi).')
+                agy_btn_var.set('Antigravity: Sẵn sàng')
+            else:
+                summary = '; '.join(str(b.get('reason') or b.get('kind')) for b in blockers[:2])
+                status_text.set(f'Trạng thái: Chưa sẵn sàng ({summary}).')
+                agy_btn_var.set('Bật Antigravity')
+
+        def _do_enable():
+            if busy[0]:
+                return
+            try:
+                cmd = _antigravity_command_spec(args)
+                summary = _antigravity_enable_summary(cmd, state_ref['project'], full_access=True)
+            except installer.InstallError as exc:
+                status_text.set(f'LỖI: {exc}')
+                return
+            if not messagebox.askyesno('Bật Antigravity cho dự án này (toàn quyền)?', summary, parent=win, default='no'):
+                return
+            busy[0] = True
+            cancel_ev.clear()
+            enable_btn.configure(state='disabled')
+            disable_btn.configure(state='disabled')
+            cancel_btn.configure(state='normal')
+            status_text.set('Đang cài plugin, standalone Sidecar toàn quyền và chờ Antigravity nạp (~30 giây)...')
+
+            def worker():
+                try:
+                    res = installer.enable_antigravity_for_project(
+                        cmd,
+                        state_ref['project'],
+                        config_dir=getattr(sys.modules[__name__], 'ANTIGRAVITY_CONFIG_DIR', None),
+                        full_access=True,
+                        wait_timeout=30.0,
+                        cancel_event=cancel_ev,
+                        source='desktop',
+                    )
+                    err = None
+                except Exception as exc:
+                    res, err = None, exc
+
+                def finish():
+                    busy[0] = False
+                    if not win.winfo_exists():
+                        refresh_agy_button()
+                        return
+                    enable_btn.configure(state='normal')
+                    disable_btn.configure(state='normal')
+                    cancel_btn.configure(state='disabled')
+                    if err is not None:
+                        status_text.set(f'LỖI: {err}')
+                    elif res.get('ready'):
+                        status_text.set('Đã bật Antigravity (toàn quyền) và xác minh sẵn sàng cho dự án này.')
+                        agy_btn_var.set('Antigravity: Sẵn sàng')
+                    elif res.get('cancelled'):
+                        status_text.set('Đã dừng chờ nạp. Bấm "Kiểm tra lại" sau khi Antigravity nạp xong.')
+                    else:
+                        status_text.set(
+                            'Đã cài cầu nối & toàn quyền nhưng Antigravity chưa nạp kịp trong 30 giây. '
+                            'Hãy kiểm tra app Antigravity rồi bấm "Kiểm tra lại".'
+                        )
+                    refresh_agy_button()
+                root.after(0, finish)
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        def _do_disable():
+            if busy[0]:
+                return
+            if not messagebox.askyesno(
+                'Gỡ Antigravity khỏi dự án này?',
+                f"Gỡ plugin và standalone Sidecar TraoDoi của dự án {state_ref['project']}?\n"
+                "Các tệp project managed do nền tảng tạo sẽ được giữ nguyên.",
+                parent=win,
+                default='no',
+            ):
+                return
+            try:
+                installer.disable_antigravity_for_project(
+                    BUS,
+                    state_ref['project'],
+                    config_dir=getattr(sys.modules[__name__], 'ANTIGRAVITY_CONFIG_DIR', None),
+                )
+                status_text.set('Đã gỡ Antigravity khỏi dự án này và giữ nguyên các cấu hình khác.')
+                refresh_agy_button()
+            except Exception as exc:
+                status_text.set(f'LỖI: {exc}')
+
+        def _toggle_auto_enable():
+            want = bool(auto_var.get())
+            if want:
+                ok = messagebox.askyesno(
+                    'Bật tự động cài Antigravity cho dự án mới?',
+                    'Khi bật tùy chọn này, mỗi lần tạo "Việc mới" có Antigravity trên cửa sổ Desktop '
+                    'ở dự án chưa bật, TraoDoi sẽ tự ghi .agents/plugins/traodoi/ vào dự án đó, '
+                    'đăng ký standalone Sidecar toàn quyền kèm backup cố định và chờ nạp (~30 giây).\n\n'
+                    'Không bao giờ tự bật từ Telegram. Bạn vẫn có thể gỡ riêng từng dự án bất cứ lúc nào.\n\n'
+                    'Bạn đồng ý bật tùy chọn này?',
+                    parent=win,
+                    default='no',
+                )
+                if not ok:
+                    auto_var.set(False)
+                    return
+            try:
+                installer.write_antigravity_auto_enable(BUS, want, source='desktop')
+                status_text.set('Đã BẬT tự động cài Antigravity cho dự án mới (chỉ Desktop).' if want
+                                else 'Đã TẮT tự động cài Antigravity cho dự án mới.')
+            except Exception as exc:
+                auto_var.set(not want)
+                status_text.set(f'LỖI: {exc}')
+
+        enable_btn = tk.Button(btn_row, text='Bật Antigravity (toàn quyền)', command=_do_enable)
+        enable_btn.pack(side='left', padx=(0, 6))
+        tk.Button(btn_row, text='Kiểm tra lại', command=_update_dialog_status).pack(side='left', padx=(0, 6))
+        cancel_btn = tk.Button(btn_row, text='Hủy chờ', command=cancel_ev.set, state='disabled')
+        cancel_btn.pack(side='left', padx=(0, 6))
+        disable_btn = tk.Button(btn_row, text='Gỡ khỏi dự án', command=_do_disable)
+        disable_btn.pack(side='left')
+
+        tk.Checkbutton(
+            win,
+            text='Tự bật Antigravity (toàn quyền) cho dự án mới khi mở Việc mới từ Desktop',
+            variable=auto_var,
+            command=_toggle_auto_enable,
+            anchor='w',
+            justify='left',
+            wraplength=580,
+        ).pack(fill='x', padx=12, pady=(10, 6))
+
+        _update_dialog_status()
+
+    tk.Button(version_header, textvariable=agy_btn_var, command=show_antigravity_setup).pack(side='right', padx=5)
+    root.after(100, refresh_agy_button)
+
     def apply_item_controls(state):
         controls = work_item_controls(
             state, pending_new=bool(state_ref.get("pending_new")),
@@ -6178,6 +6363,81 @@ def cmd_agy_readiness(args):
     }
     print(json.dumps(payload, ensure_ascii=False))
     return 0 if not blockers else 1
+
+
+def _antigravity_command_spec(args):
+    import install as installer
+    prefix = _reply_command_prefix(args)
+    executable = Path(prefix[0])
+    script = (
+        Path(prefix[-1])
+        if len(prefix) > 1 and Path(prefix[-1]).name.lower() == "traodoi.py"
+        else None
+    )
+    return installer.command_spec(executable, Path(BUS), script)
+
+
+def _antigravity_enable_summary(command, project, *, full_access=True):
+    import install as installer
+    spec = installer.antigravity_sidecar_spec(
+        command,
+        project=str(project),
+        include_full_loop_permissions=True,
+        include_full_access_permissions=bool(full_access),
+    )
+    ap = spec.get("agent_permissions") or {}
+    grants = ap.get("access_grants") or []
+    backup_dir = installer.antigravity_project_backup_dir(command.home, project)
+    mode_label = "toàn quyền (11 quyền TraoDoi + 6 quyền *)" if full_access else "vòng trọn TraoDoi"
+    preview_grants = "\n".join(f"  • {g}" for g in grants)
+    return (
+        f"Dự án: {canonical_project(project)}\n"
+        f"Mức quyền: {mode_label}\n"
+        f"Backup khôi phục: {backup_dir}\n\n"
+        "TraoDoi sẽ cài plugin dự án (.agents/plugins/traodoi/), đăng ký standalone Sidecar và "
+        "chờ Antigravity tự nạp (~30 giây), không sửa trực tiếp tệp projects/<managed>.json của nền tảng.\n\n"
+        f"Danh sách access_grants ({len(grants)}):\n{preview_grants}\n\n"
+        "Bạn đồng ý bật Antigravity cho dự án này?"
+    )
+
+
+def _ensure_antigravity_auto_enabled_desktop(args, project, *, config_dir=None, wait_timeout=30.0,
+                                             readiness_fn=None, sleep_fn=time.sleep):
+    """Desktop-only opt-in auto-enable before OwnerActions.prepare (outside project locks)."""
+    import install as installer
+    from traodoi_autonomy import check_antigravity_runtime_ready
+
+    if not installer.read_antigravity_auto_enable(BUS).get("enabled"):
+        return None
+    eff_cfg = config_dir if config_dir is not None else getattr(sys.modules[__name__], "ANTIGRAVITY_CONFIG_DIR", None)
+    probe = (
+        readiness_fn if readiness_fn is not None
+        else (lambda: check_antigravity_runtime_ready(
+            BUS, project, antigravity_config_dir=eff_cfg, require_full_loop=True, require_full_access=True,
+        ))
+    )
+    if not probe():
+        return {"already_ready": True, "ready": True}
+    try:
+        cmd = _antigravity_command_spec(args)
+        result = installer.enable_antigravity_for_project(
+            cmd,
+            project,
+            config_dir=eff_cfg,
+            full_access=True,
+            wait_timeout=wait_timeout,
+            readiness_fn=probe,
+            sleep_fn=sleep_fn,
+            source="desktop",
+        )
+    except installer.InstallError as exc:
+        raise ValueError(f"Tự bật Antigravity thất bại: {exc}") from exc
+    if not result.get("ready"):
+        raise ValueError(
+            "Đã cài cầu nối Antigravity nhưng hết thời gian chờ nạp; "
+            "hãy kiểm tra app Antigravity đang mở rồi bấm Kiểm tra lại hoặc thử lại."
+        )
+    return result
 
 
 def cmd_agy_permissions(args):

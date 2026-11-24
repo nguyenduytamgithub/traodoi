@@ -378,6 +378,51 @@ class LaunchViewTests(unittest.TestCase):
             res['after_reset_cx'],
         )
 
+    def test_n7b_antigravity_setup_button_and_auto_enable_toggle_in_desktop_view(self):
+        import install as installer
+        self.bind()
+        cfg_dir = self.home.parent / 'gemini-n7b-ui'
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        (cfg_dir / 'config.json').write_text('{}\n', encoding='utf-8')
+        observed = {}
+
+        def open_dialog_and_toggle(root):
+            widgets = list(self._walk_widgets(root))
+            agy_btn = next(w for w in widgets if w.winfo_class() == 'Button'
+                           and 'Antigravity' in str(w.cget('text')))
+            observed['btn_before'] = str(agy_btn.cget('text'))
+            agy_btn.invoke()
+            root.update_idletasks()
+            top = next(w for w in root.winfo_children() if w.winfo_class() == 'Toplevel')
+            top_widgets = list(self._walk_widgets(top))
+            top_btns = {str(w.cget('text')): w for w in top_widgets if w.winfo_class() == 'Button'}
+            observed['dialog_buttons'] = sorted(top_btns)
+            auto_cb = next(w for w in top_widgets if w.winfo_class() == 'Checkbutton'
+                           and 'Tự bật Antigravity' in str(w.cget('text')))
+            observed['auto_before'] = installer.read_antigravity_auto_enable(self.home)['enabled']
+            auto_cb.invoke()
+            observed['auto_after_on'] = installer.read_antigravity_auto_enable(self.home)['enabled']
+            auto_cb.invoke()
+            observed['auto_after_off'] = installer.read_antigravity_auto_enable(self.home)['enabled']
+            top.destroy()
+            return observed
+
+        prev_cfg = getattr(core, 'ANTIGRAVITY_CONFIG_DIR', None)
+        core.ANTIGRAVITY_CONFIG_DIR = str(cfg_dir)
+        try:
+            with patch('tkinter.messagebox.askyesno', return_value=True):
+                res = self._drive_view([(600, open_dialog_and_toggle)])
+        finally:
+            core.ANTIGRAVITY_CONFIG_DIR = prev_cfg
+
+        self.assertEqual('Bật Antigravity', res['btn_before'])
+        self.assertIn('Bật Antigravity (toàn quyền)', res['dialog_buttons'])
+        self.assertIn('Gỡ khỏi dự án', res['dialog_buttons'])
+        self.assertIn('Kiểm tra lại', res['dialog_buttons'])
+        self.assertFalse(res['auto_before'])
+        self.assertTrue(res['auto_after_on'])
+        self.assertFalse(res['auto_after_off'])
+
 
 if __name__=='__main__':
     unittest.main()
