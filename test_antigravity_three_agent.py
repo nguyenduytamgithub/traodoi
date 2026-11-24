@@ -4326,8 +4326,8 @@ class AntigravityPluginInstallRollbackTests(unittest.TestCase):
             win_path,
         )
 
-        # 2. Separate full-loop list (opt-in only) covers all 7 subcommands + drafts write + wake read,
-        #    and every command regex matches the actual P1 direct argv CLI command (rejecting other cmds/homes).
+        # 2. Separate full-loop list (N3-b: literal prefix command(...), NEVER regex with escaped spaces;
+        #    tokens match _antigravity_cli_command identically for both source and EXE modes; fail-closed on spaces).
         full_grants = installer.antigravity_full_loop_access_grants(cmd, proj_p)
         self.assertEqual(9, len(full_grants))
         expected_drafts = agy_mod.antigravity_grant_path(home / "antigravity_drafts" / p_hash)
@@ -4336,13 +4336,42 @@ class AntigravityPluginInstallRollbackTests(unittest.TestCase):
         self.assertIn(f"read_file({expected_wake})", full_grants)
         prefix = [str(sys.executable), "-X", "utf8", str(ROOT / "traodoi.py")]
         for subcmd, grant in zip(installer.ANTIGRAVITY_FULL_LOOP_SUBCOMMANDS, full_grants[:7]):
-            self.assertTrue(grant.startswith("command(regex:") and grant.endswith(")"))
-            pat = grant[len("command(regex:"):-1]
+            self.assertTrue(grant.startswith("command(") and grant.endswith(")"))
+            self.assertFalse(grant.startswith("command(regex:"))
+            literal_prefix = grant[len("command("):-1]
+            expected_prefix = traodoi._antigravity_cli_command([*prefix, "--home", str(home), subcmd])
+            self.assertEqual(expected_prefix, literal_prefix)
             emitted = traodoi._antigravity_cli_command([*prefix, "--home", str(home), subcmd, "--as", "antigravity"])
-            self.assertIsNotNone(re.search(pat, emitted), f"{subcmd}: {pat} did not match {emitted}")
+            self.assertTrue(emitted.startswith(literal_prefix + " "), f"{emitted} does not start with {literal_prefix}")
+            self.assertEqual(literal_prefix.split(" "), emitted.split(" ")[:len(literal_prefix.split(" "))])
             wrong_home = traodoi._antigravity_cli_command([*prefix, "--home", str(root / "other-home"), subcmd])
-            self.assertIsNone(re.search(pat, wrong_home))
-            self.assertIsNone(re.search(pat, "Remove-Item -Recurse C:\\"))
+            self.assertFalse(wrong_home.startswith(literal_prefix + " "))
+
+        # EXE mode (normalizing TraoDoi-GUI.exe -> TraoDoi.exe) emits literal prefix command(<TraoDoi.exe> --home <H> <subcmd>).
+        exe_cmd = installer.command_spec(Path(r"C:\TraoDoi\app\TraoDoi-GUI.exe"), Path(r"C:\Users\Admin\.traodoi"))
+        exe_grants = installer.antigravity_full_loop_access_grants(exe_cmd, proj_p, platform_name="nt")
+        self.assertEqual(
+            r"command(C:\TraoDoi\app\TraoDoi.exe --home C:\Users\Admin\.traodoi join)",
+            exe_grants[0],
+        )
+        self.assertEqual(
+            r"command(C:\TraoDoi\app\TraoDoi.exe --home C:\Users\Admin\.traodoi compose)",
+            exe_grants[6],
+        )
+
+        # Fail-closed when executable, script, or --home contains spaces or parens (never loosens to broad regex!).
+        for label, bad_cmd, plat in (
+            ("win_exe_space", installer.command_spec(Path(r"C:\Program Files\TraoDoi\TraoDoi.exe"), Path(r"C:\Users\Admin\.traodoi")), "nt"),
+            ("win_home_space", installer.command_spec(Path(r"C:\TraoDoi\TraoDoi.exe"), Path(r"C:\Users\Nguyen Van A\.traodoi")), "nt"),
+            ("win_script_space", installer.command_spec(Path(r"C:\py\python.exe"), Path(r"C:\Users\Admin\.traodoi"), Path(r"C:\My Code\traodoi.py")), "nt"),
+            ("win_paren_exe", installer.command_spec(Path(r"C:\Tools(x86)\TraoDoi.exe"), Path(r"C:\Users\Admin\.traodoi")), "nt"),
+            ("posix_home_space", installer.command_spec(Path("/usr/bin/python3"), Path("/Users/My User/.traodoi"), Path("/opt/traodoi/traodoi.py")), "posix"),
+        ):
+            with self.subTest(bad_full_loop=label):
+                with self.assertRaises(installer.InstallError) as ctx:
+                    installer.antigravity_full_loop_access_grants(bad_cmd, proj_p, platform_name=plat)
+                self.assertIn("không tự nới sang regex", str(ctx.exception))
+
         # Explicit opt-in includes READY (2) + full-loop (9) = 11 grants; global unscoped sidecar has no agent_permissions.
         spec_opt_in = installer.antigravity_sidecar_spec(cmd, project=proj_p, include_full_loop_permissions=True)
         self.assertEqual(11, len(spec_opt_in["agent_permissions"]["access_grants"]))

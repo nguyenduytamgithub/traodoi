@@ -644,13 +644,16 @@ def antigravity_full_loop_access_grants(command, project, *, platform_name=None)
     home_str = str(command.home)
     grants = []
     for subcmd in ANTIGRAVITY_FULL_LOOP_SUBCOMMANDS:
-        rendered = _antigravity_cli_command(
-            [*cli_prefix, "--home", home_str, subcmd],
-            platform_name=platform_name,
-        )
-        if not rendered:
-            _fail(f"Không tạo được mẫu quyền cho lệnh TraoDoi '{subcmd}'", "kiểm tra đường dẫn cài đặt/home")
-        grants.append(f"command(regex:^{re.escape(rendered)}(?:\\s|$))")
+        parts = [*cli_prefix, "--home", home_str, subcmd]
+        rendered = _antigravity_cli_command(parts, platform_name=platform_name)
+        if (not rendered
+                or rendered != " ".join(parts)
+                or any(any(ch.isspace() for ch in tok) or "(" in tok or ")" in tok for tok in parts)):
+            _fail(
+                f"Không thể sinh grant tiền tố nguyên văn cho lệnh TraoDoi '{subcmd}' vì đường dẫn chứa khoảng trắng hoặc ký tự cần trích dẫn/ngoặc",
+                "dùng đường dẫn cài đặt/Python/TRAODOI_HOME không có khoảng trắng hoặc ngoặc; không tự nới sang regex rộng",
+            )
+        grants.append(f"command({rendered})")
 
     resolved_home = str(Path(command.home).resolve()) if (os.name == "nt") == is_windows else home_str
     sep = "\\" if is_windows else "/"
