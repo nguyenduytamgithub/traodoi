@@ -1,5 +1,13 @@
 # Thay đổi phiên bản
 
+## 4.1.1 — 2026-11-24
+
+- Lọc các lựa chọn **LÀM THEO phương án**, **GIAO CHO** và **Phiên** khi mở việc mới hoặc CHỐT theo đúng nhóm tham gia đang hoạt động (`N6`).
+- Thêm nút **Bật Antigravity cho dự án này** (toàn quyền) trên cửa sổ Desktop: cài plugin dự án, standalone Sidecar, ghi backup cố định theo dự án, bảo vệ chống hạ cấp quyền và hỗ trợ **Gỡ khỏi dự án** sạch cả plugin lẫn Sidecar (kể cả dự án đã cài trước bằng CLI); thêm tùy chọn mặc định tắt **Tự bật Antigravity cho dự án mới** chỉ chạy từ Desktop trong luồng nền có nút **Dừng** (`N7`, `N9`, `N10`).
+- Thêm công tắc **Tạm vắng** cho công việc 3 thành viên (giữ tối thiểu 2 thành viên hoạt động, giữ nguyên lịch sử và `participants` gốc, không đánh thức hay tính nợ cho bên tạm vắng, bỏ qua yêu cầu review/rà còn thiếu và vẫn giữ nguyên review đã nộp trước khi tạm vắng) (`N8`, `N9`).
+- Hỗ trợ CHỐT giao Antigravity chạy trực tiếp qua TraoDoi (tự đánh thức phiên Antigravity mới với bộ quyền toàn quyền trong sidecar của dự án, báo `done` kèm SHA/kết quả kiểm thử cho Claude review).
+- Sửa các lỗi vòng chờ readiness chỉ kiểm phần quyền Antigravity và hiển thị đúng tên blocker khác, rời chế độ Việc mới trong lúc tự bật không tạo nhầm việc và giữ nguyên nháp, kiểm tra hợp lệ toàn bộ sidecar/plugin trước khi gỡ (`N9`, `N10`).
+
 ## 4.1.0 — 2026-11-23 (ba agent trên nền 4.0.10)
 
 - Tích hợp hỗ trợ ba agent (`claude`, `codex`, `antigravity`) trên nền `4.0.10` (`2d9ecda`), giữ toàn bộ sửa bộ cài Windows/Mac và `traodoi_codex_queue` của 4.0.10.
