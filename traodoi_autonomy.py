@@ -741,18 +741,19 @@ def _grants_cover_cwd(grants, *, is_windows: bool) -> bool:
     return False
 
 
-def _grants_cover_write_path(grants, expected_grant_path: str, *, is_windows: bool) -> bool:
+def _grants_cover_file_path(grants, expected_grant_path: str, *, tool: str = "write_file", is_windows: bool) -> bool:
     if not isinstance(grants, list):
         return False
+    prefix = f"{tool}("
     expected = expected_grant_path.rstrip("/")
     expected_cmp = expected.casefold() if is_windows else expected
     for item in grants:
         if not isinstance(item, str):
             continue
         text = item.strip()
-        if not (text.startswith("write_file(") and text.endswith(")")):
+        if not (text.startswith(prefix) and text.endswith(")")):
             continue
-        raw = text[len("write_file("):-1].strip().rstrip("/")
+        raw = text[len(prefix):-1].strip().rstrip("/")
         if "\\" in raw:
             continue
         if is_windows and not re.match(r"^[A-Za-z]:/", raw):
@@ -763,22 +764,73 @@ def _grants_cover_write_path(grants, expected_grant_path: str, *, is_windows: bo
     return False
 
 
+def _grants_cover_write_path(grants, expected_grant_path: str, *, is_windows: bool) -> bool:
+    return _grants_cover_file_path(grants, expected_grant_path, tool="write_file", is_windows=is_windows)
+
+
+def _grants_cover_exact_command(grants, expected_grant: str) -> bool:
+    if not isinstance(grants, list):
+        return False
+    target = expected_grant.strip()
+    return any(isinstance(item, str) and item.strip() == target for item in grants)
+
+
+def _inspect_sidecar_command_and_full_loop(sidecar_json: Path, home) -> tuple[object | None, bool]:
+    """Read-only extraction of CommandSpec and whether sidecar.json has opted into full-loop grants."""
+    from install import ANTIGRAVITY_FULL_LOOP_SUBCOMMANDS, command_spec
+    if not sidecar_json.is_file():
+        return None, False
+    try:
+        data = json.loads(sidecar_json.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeError, ValueError):
+        return None, False
+    if not isinstance(data, dict):
+        return None, False
+    cmd_str = data.get("command")
+    args = data.get("args")
+    spec_obj = None
+    if isinstance(cmd_str, str) and cmd_str.strip() and isinstance(args, list) and "--home" in args:
+        try:
+            home_idx = args.index("--home")
+            script = Path(args[0]) if home_idx == 1 and Path(args[0]).name.lower() == "traodoi.py" else None
+            spec_obj = command_spec(Path(cmd_str), Path(home), script)
+        except (ValueError, IndexError):
+            spec_obj = None
+    ap = data.get("agent_permissions")
+    grants = ap.get("access_grants") if isinstance(ap, dict) else None
+    has_full_loop = False
+    if isinstance(grants, list):
+        for item in grants:
+            if not isinstance(item, str):
+                continue
+            if ("antigravity_drafts" in item or "antigravity_wake_instructions" in item
+                    or any(f" {sub}" in item for sub in ANTIGRAVITY_FULL_LOOP_SUBCOMMANDS)):
+                has_full_loop = True
+                break
+    return spec_obj, has_full_loop
+
+
 def check_antigravity_permissions_ready(
     home,
     project,
     *,
     config_dir=None,
     platform_name: str | None = None,
+    require_full_loop: bool | None = None,
+    command=None,
 ) -> list[dict]:
-    """Read-only H1-c gate verifying READY permissions in BOTH config.json and projects/<managed>.json.
+    """Read-only H1-c/N4-c gate verifying READY (and when enabled, full-loop) permissions.
 
     Checks ``config.json`` ``sidecars[<id>].resolvedPermissions`` (``workspaceUris`` + ``accessGrants``)
-    and ``projects/<managed>.json`` ``permissionGrants.permissionGrants.allow`` against the minimal
-    READY set for ``(home, project)``. Never writes to disk.
+    and ``projects/<managed>.json`` ``permissionGrants.permissionGrants.allow``.
+    - ``require_full_loop=False``: READY set only.
+    - ``require_full_loop=True``: READY set + 7 full-loop command grants + drafts write + wake read.
+    - ``require_full_loop=None`` (default): READY set only unless ``sidecar.json`` opts into full-loop.
+    Never writes to disk.
     """
+    from install import ANTIGRAVITY_FULL_LOOP_SUBCOMMANDS, InstallError, antigravity_full_loop_access_grants
     from traodoi_antigravity import (
         _file_uri_to_path,
-        antigravity_grant_path,
         antigravity_ready_permissions,
         resolve_antigravity_sidecar_managed_project,
     )
@@ -803,6 +855,60 @@ def check_antigravity_permissions_ready(
     required = antigravity_ready_permissions(home, canonical_proj, platform_name=platform_name)
     dispatch_write_grant = required["access_grants"][1]
     expected_write_path = dispatch_write_grant[len("write_file("):-1]
+    required_grants = list(required["access_grants"])
+
+    sidecar_json = cfg_root / "sidecars" / sidecar_id / "sidecar.json"
+    sidecar_cmd, spec_has_full_loop = _inspect_sidecar_command_and_full_loop(sidecar_json, home)
+    check_full_loop = spec_has_full_loop if require_full_loop is None else bool(require_full_loop)
+
+    full_cmd_specs: list[tuple[str, str]] = []
+    expected_drafts_path: str | None = None
+    expected_wake_path: str | None = None
+    if check_full_loop:
+        eff_cmd = command if command is not None else sidecar_cmd
+        if eff_cmd is None:
+            return [{
+                "kind": "antigravity_permissions_missing",
+                "sidecar_id": sidecar_id,
+                "project_id": managed_pid,
+                "missing": ["full_loop_command_spec"],
+                "reason": f"Không xác định được lệnh cài đặt trong sidecar.json ({sidecar_id}) để kiểm bộ quyền cả vòng.",
+                "guidance": _ANTIGRAVITY_PERMISSION_GUIDANCE,
+            }]
+        try:
+            full_grants = antigravity_full_loop_access_grants(eff_cmd, canonical_proj, platform_name=platform_name)
+        except InstallError as exc:
+            return [{
+                "kind": "antigravity_permissions_missing",
+                "sidecar_id": sidecar_id,
+                "project_id": managed_pid,
+                "missing": ["full_loop_grants_invalid"],
+                "reason": str(exc),
+                "guidance": _ANTIGRAVITY_PERMISSION_GUIDANCE,
+            }]
+        required_grants.extend(full_grants)
+        full_cmd_specs = list(zip(ANTIGRAVITY_FULL_LOOP_SUBCOMMANDS, full_grants[:len(ANTIGRAVITY_FULL_LOOP_SUBCOMMANDS)]))
+        expected_drafts_path = full_grants[-2][len("write_file("):-1]
+        expected_wake_path = full_grants[-1][len("read_file("):-1]
+
+    def _check_grant_list(grants, scope_prefix: str) -> None:
+        if not _grants_cover_cwd(grants, is_windows=is_windows):
+            missing.append(f"{scope_prefix}:command_cwd")
+        if not _grants_cover_file_path(grants, expected_write_path, tool="write_file", is_windows=is_windows):
+            missing.append(f"{scope_prefix}:write_file_dispatch")
+        if check_full_loop:
+            for subcmd, expected_cmd_grant in full_cmd_specs:
+                if not _grants_cover_exact_command(grants, expected_cmd_grant):
+                    missing.append(f"{scope_prefix}:command_{subcmd}")
+            if expected_drafts_path and not _grants_cover_file_path(
+                grants, expected_drafts_path, tool="write_file", is_windows=is_windows
+            ):
+                missing.append(f"{scope_prefix}:write_file_drafts")
+            if expected_wake_path and not _grants_cover_file_path(
+                grants, expected_wake_path, tool="read_file", is_windows=is_windows
+            ):
+                missing.append(f"{scope_prefix}:read_file_wake")
+
     missing: list[str] = []
 
     # 1. Inspect config.json sidecars[<id>].resolvedPermissions (read-only).
@@ -843,11 +949,7 @@ def check_antigravity_permissions_ready(
                                 continue
                     if not ws_matched:
                         missing.append("resolvedPermissions.workspaceUris")
-                    res_grants = resolved.get("accessGrants")
-                    if not _grants_cover_cwd(res_grants, is_windows=is_windows):
-                        missing.append("resolvedPermissions.accessGrants:command_cwd")
-                    if not _grants_cover_write_path(res_grants, expected_write_path, is_windows=is_windows):
-                        missing.append("resolvedPermissions.accessGrants:write_file_dispatch")
+                    _check_grant_list(resolved.get("accessGrants"), "resolvedPermissions.accessGrants")
 
     # 2. Inspect projects/<managed>.json permissionGrants.permissionGrants.allow (read-only).
     try:
@@ -860,21 +962,20 @@ def check_antigravity_permissions_ready(
         pg_outer = proj_data.get("permissionGrants")
         pg_inner = pg_outer.get("permissionGrants") if isinstance(pg_outer, dict) else None
         allow = pg_inner.get("allow") if isinstance(pg_inner, dict) else None
-        if not _grants_cover_cwd(allow, is_windows=is_windows):
-            missing.append("permissionGrants.allow:command_cwd")
-        if not _grants_cover_write_path(allow, expected_write_path, is_windows=is_windows):
-            missing.append("permissionGrants.allow:write_file_dispatch")
+        _check_grant_list(allow, "permissionGrants.allow")
 
     if not missing:
         return []
+    label = "vòng trọn + READY" if check_full_loop else "READY"
     return [{
         "kind": "antigravity_permissions_missing",
         "sidecar_id": sidecar_id,
         "project_id": managed_pid,
+        "full_loop": check_full_loop,
         "missing": missing,
-        "required_grants": required["access_grants"],
+        "required_grants": required_grants,
         "reason": (
-            f"Thiếu quyền READY Antigravity cho sidecar {sidecar_id} / project managed {managed_pid}: "
+            f"Thiếu quyền {label} Antigravity cho sidecar {sidecar_id} / project managed {managed_pid}: "
             + ", ".join(missing)
         ),
         "guidance": _ANTIGRAVITY_PERMISSION_GUIDANCE,
@@ -887,6 +988,7 @@ def check_antigravity_runtime_ready(
     *,
     claude_settings=None,
     antigravity_config_dir=None,
+    require_full_loop: bool | None = None,
     current_pid=None,
     process_alive_fn=None,
     process_birth_fn=None,
@@ -1060,12 +1162,14 @@ def check_antigravity_runtime_ready(
                     "version": ".".join(map(str, ver)) if ver else "unknown",
                 })
 
-    # 4. Check read-only H1-c READY permissions in config.json + projects/<managed>.json
+    # 4. Check read-only H1-c/N4-c permissions in config.json + projects/<managed>.json
     #    when targeting the live host ~/.traodoi or when an explicit antigravity_config_dir is supplied.
     if antigravity_config_dir is not None or canonical_home == default_home:
         blockers.extend(
             check_antigravity_permissions_ready(
-                home_path, canonical_proj, config_dir=antigravity_config_dir,
+                home_path, canonical_proj,
+                config_dir=antigravity_config_dir,
+                require_full_loop=require_full_loop,
             )
         )
 
@@ -1078,16 +1182,18 @@ def require_antigravity_runtime_ready(
     *,
     claude_settings=None,
     antigravity_config_dir=None,
+    require_full_loop: bool | None = None,
     current_pid=None,
     process_alive_fn=None,
     process_birth_fn=None,
     process_command_fn=None,
 ) -> None:
-    """Raise ``AutonomyPolicyError`` if old runtime artifacts or missing READY permissions block ``project``."""
+    """Raise ``AutonomyPolicyError`` if old runtime artifacts or missing READY/full-loop permissions block ``project``."""
     blockers = check_antigravity_runtime_ready(
         home, project,
         claude_settings=claude_settings,
         antigravity_config_dir=antigravity_config_dir,
+        require_full_loop=require_full_loop,
         current_pid=current_pid,
         process_alive_fn=process_alive_fn,
         process_birth_fn=process_birth_fn,

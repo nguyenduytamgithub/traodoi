@@ -3511,6 +3511,97 @@ class AntigravityPluginInstallRollbackTests(unittest.TestCase):
             elif old_cfg_attr is not None:
                 traodoi.ANTIGRAVITY_CONFIG_DIR = old_cfg_attr
 
+    def test_n4c_readiness_full_loop_checks_seven_regex_grants_and_two_folders_keeping_ready_unchanged(self):
+        """N4-c: when full-loop is enabled (explicitly or in sidecar.json), readiness checks all 7 regex grants + drafts write + wake read; READY-only remains unchanged."""
+        import traodoi_autonomy as auto_mod
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        home = root / "home"
+        proj_p = root / "TraoDoi-410-N4C"
+        home.mkdir()
+        proj_p.mkdir()
+        _bind_traodoi_home(self, home)
+
+        settings = root / "claude-settings.json"
+        cmd_410 = installer.command_spec(Path(sys.executable), home, Path(traodoi.__file__))
+        settings.write_bytes(installer.merge_claude_command(b"{}\n", cmd_410))
+
+        ready_p = agy_mod.antigravity_ready_permissions(home, proj_p)
+        full_extra = installer.antigravity_full_loop_access_grants(cmd_410, proj_p)
+        all_grants = [*ready_p["access_grants"], *full_extra]
+
+        # 1. READY-only sidecar -> default readiness PASSES ([]), while explicit --full-loop blocks listing all 9 full-loop items!
+        cfg = root / "cfg-n4c"
+        sid, sc_file, pfile = _make_managed_sidecar_config(
+            cfg, home, proj_p, "managed-n4c",
+            sidecar_id="traodoi-bridge",
+            access_grants=ready_p["access_grants"],
+        )
+        cfg_file = cfg / "config.json"
+        self.assertEqual([], auto_mod.check_antigravity_permissions_ready(home, proj_p, config_dir=cfg))
+        b_full_req = auto_mod.check_antigravity_permissions_ready(
+            home, proj_p, config_dir=cfg, require_full_loop=True,
+        )
+        self.assertEqual(["antigravity_permissions_missing"], [b["kind"] for b in b_full_req])
+        self.assertTrue(b_full_req[0]["full_loop"])
+        for subcmd in installer.ANTIGRAVITY_FULL_LOOP_SUBCOMMANDS:
+            self.assertIn(f"resolvedPermissions.accessGrants:command_{subcmd}", b_full_req[0]["missing"])
+            self.assertIn(f"permissionGrants.allow:command_{subcmd}", b_full_req[0]["missing"])
+        self.assertIn("resolvedPermissions.accessGrants:write_file_drafts", b_full_req[0]["missing"])
+        self.assertIn("permissionGrants.allow:read_file_wake", b_full_req[0]["missing"])
+
+        buf_fl = io.StringIO()
+        with contextlib.redirect_stdout(buf_fl):
+            rc_fl = traodoi.cmd_agy_readiness(SimpleNamespace(
+                project=str(proj_p), claude_settings=str(settings), config_dir=str(cfg), full_loop=True,
+            ))
+        self.assertEqual(1, rc_fl)
+        self.assertFalse(json.loads(buf_fl.getvalue())["ready"])
+
+        # 2. Opt sidecar.json into full-loop + sync all 11 grants into config.json & projects/<managed>.json -> READY ([]).
+        full_spec = installer.antigravity_sidecar_spec(cmd_410, project=proj_p, include_full_loop_permissions=True)
+        sc_file.write_text(json.dumps(full_spec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        cdata = json.loads(cfg_file.read_text(encoding="utf-8"))
+        cdata["sidecars"][sid]["resolvedPermissions"]["accessGrants"] = list(all_grants)
+        cfg_file.write_text(json.dumps(cdata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        pdata = json.loads(pfile.read_text(encoding="utf-8"))
+        pdata["permissionGrants"]["permissionGrants"]["allow"] = list(all_grants)
+        pfile.write_text(json.dumps(pdata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        self.assertEqual([], auto_mod.check_antigravity_permissions_ready(home, proj_p, config_dir=cfg))
+        self.assertEqual([], auto_mod.check_antigravity_permissions_ready(home, proj_p, config_dir=cfg, require_full_loop=True))
+
+        # 3. Auto-enforced when sidecar.json has full-loop enabled: dropping one subcommand, using loose `.*`,
+        #    using old literal prefix on Windows, or dropping drafts/wake folder blocks immediately!
+        # 3a. Replace `join` regex with loose `.*` or drop `post` -> missing lists exact items.
+        broken_grants = [g for g in all_grants if g != full_extra[1]]  # drop `post`
+        if os.name == "nt":
+            broken_grants = [
+                (g.replace(r" [^;&|\r\n]+)", " .*)") if g == full_extra[0] else g)
+                for g in broken_grants
+            ]
+        pdata["permissionGrants"]["permissionGrants"]["allow"] = broken_grants
+        pfile.write_text(json.dumps(pdata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        b_broken = auto_mod.check_antigravity_permissions_ready(home, proj_p, config_dir=cfg)
+        self.assertEqual(["antigravity_permissions_missing"], [b["kind"] for b in b_broken])
+        self.assertIn("permissionGrants.allow:command_post", b_broken[0]["missing"])
+        if os.name == "nt":
+            self.assertIn("permissionGrants.allow:command_join", b_broken[0]["missing"])
+
+        # 3b. Drop write_file_drafts & read_file_wake from resolvedPermissions -> missing lists both folders!
+        pdata["permissionGrants"]["permissionGrants"]["allow"] = list(all_grants)
+        pfile.write_text(json.dumps(pdata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        cdata["sidecars"][sid]["resolvedPermissions"]["accessGrants"] = list(all_grants[:-2])
+        cfg_file.write_text(json.dumps(cdata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        b_dirs = auto_mod.check_antigravity_permissions_ready(home, proj_p, config_dir=cfg)
+        self.assertEqual(["antigravity_permissions_missing"], [b["kind"] for b in b_dirs])
+        self.assertIn("resolvedPermissions.accessGrants:write_file_drafts", b_dirs[0]["missing"])
+        self.assertIn("resolvedPermissions.accessGrants:read_file_wake", b_dirs[0]["missing"])
+        # Explicit require_full_loop=False still inspects READY set only -> [].
+        self.assertEqual([], auto_mod.check_antigravity_permissions_ready(
+            home, proj_p, config_dir=cfg, require_full_loop=False,
+        ))
+
     def test_r5_first_setup_preflight_rollback_and_hook_restore_gates(self):
         """Items 6, 7 & 8: first Setup 4.0.9->4.1.0 preflight, rollback to old, and hook restore gates."""
         import traodoi_autonomy as auto_mod

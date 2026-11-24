@@ -6110,6 +6110,7 @@ def cmd_agy_readiness(args):
         args.project,
         claude_settings=getattr(args, "claude_settings", None),
         antigravity_config_dir=getattr(args, "config_dir", None),
+        require_full_loop=True if getattr(args, "full_loop", False) else None,
     )
     downgrade = antigravity_downgrade_blockers(
         BUS,
@@ -6403,6 +6404,7 @@ def build_parser():
     ar_agy.add_argument("--project", required=True)
     ar_agy.add_argument("--claude-settings", default=None)
     ar_agy.add_argument("--config-dir", default=None)
+    ar_agy.add_argument("--full-loop", action="store_true")
     ar_agy.set_defaults(func=cmd_agy_readiness)
 
     aperm_agy = sub.add_parser("agy-permissions", help="Print read-only Antigravity agent_permissions JSON for this home/project")
