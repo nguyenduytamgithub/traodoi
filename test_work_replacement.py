@@ -72,18 +72,20 @@ class WorkReplacementTests(unittest.TestCase):
             decision_index=2, review=False, text="fixture completion", file=None))
         self.assertIsNotNone(review_pending(traodoi._read_events("old"), "claude"))
         state = dict(project=str(self.project), current="old" if action == "new" else "target",
-                     pending_new=action == "new", ids=[], sig=None)
+                     pending_new=action == "new", ids=[], sig=None, agy_auto_enable_busy=False)
         draft, message = Widget("replacement draft"), Widget()
         tree = ast.parse(Path(traodoi.__file__).read_text(encoding="utf-8-sig"))
         view = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "cmd_view")
         name = "send_say" if action == "new" else "reopen_item"
         selected = [n for n in view.body if isinstance(n, ast.FunctionDef)
-                    and n.name in (name, "restore_say_draft",'begin_desktop_new','desktop_answer')]
+                    and n.name in (name, "restore_say_draft", "_prepare_and_start_desktop_new", "begin_desktop_new", "desktop_answer")]
         from traodoi_launch_dispatch import DesktopLaunchWorkflow,DESKTOP_LAUNCH_MODES
         env = dict(traodoi.__dict__, colors=traodoi_view_ui.palette("light"),
+            BUS=str(self.home),
             discussion_audit=SimpleNamespace(level=lambda:1,reset=lambda:None,auto_start=lambda:None,force_start=lambda:None),
             desktop_launch=DesktopLaunchWorkflow(traodoi),DESKTOP_LAUNCH_MODES=DESKTOP_LAUNCH_MODES,
             desktop_mode=Widget('Phiên hiện tại'),desktop_controls=lambda *_:None,
+            agy_auto_stop_btn=Widget(),
             launch_auto=SimpleNamespace(value=lambda:None,reset=lambda:None,set=lambda on:None),
             listbox=SimpleNamespace(selection_clear=lambda *_:None),
             state_ref=state, say=draft, chat_msg=Widget(),

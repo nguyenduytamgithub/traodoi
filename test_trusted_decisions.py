@@ -328,15 +328,17 @@ class TrustedDecisionTests(unittest.TestCase):
         tree = ast.parse(Path(traodoi.__file__).read_text(encoding='utf-8'))
         view = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'cmd_view')
         functions = [n for n in view.body if isinstance(n, ast.FunctionDef)
-                     and n.name in (name,'begin_desktop_new','desktop_answer')]
+                     and n.name in (name, '_prepare_and_start_desktop_new', 'begin_desktop_new', 'desktop_answer')]
         from traodoi_launch_dispatch import DesktopLaunchWorkflow,DESKTOP_LAUNCH_MODES
         controls = {'text':traodoi.DISCUSSION_REQUIREMENTS,
                     'enabled':Mock(get=Mock(return_value=True))}
         env = dict(vars(traodoi), colors=traodoi_view_ui.palette('light'),
+                   BUS=str(self.home),
                    discussion_audit=SimpleNamespace(level=lambda:1,reset=lambda:None,auto_start=lambda:None,force_start=lambda:None),
                    review_audit=SimpleNamespace(level=lambda:1,reset=lambda:None,auto_start=lambda:None,force_start=lambda:None),
                    desktop_launch=DesktopLaunchWorkflow(traodoi),DESKTOP_LAUNCH_MODES=DESKTOP_LAUNCH_MODES,
                    desktop_mode=Mock(get=Mock(return_value='Phiên hiện tại')),desktop_controls=Mock(),listbox=Mock(),
+                   agy_auto_stop_btn=Mock(),
                    launch_auto=SimpleNamespace(value=lambda:None,reset=lambda:None,set=lambda on:None),
                    discussion_suffix=type('Control', (), controls)(),
                    decision_suffix=type('Control', (), controls)(),
@@ -351,7 +353,8 @@ class TrustedDecisionTests(unittest.TestCase):
     def say_scene(self, original='Nội dung của chủ', **state):
         say = Mock()
         say.get.return_value = original
-        state_ref = dict(current='work', pending_new=False, project=str(self.home), **state)
+        state_ref = dict(current='work', pending_new=False, project=str(self.home),
+                         agy_auto_enable_busy=False, **state)
         send = self.ui_function('send_say', say=say, state_ref=state_ref,
                                 chat_msg=Mock(), chat_msg_var=Mock(),
                                 messagebox=Mock(askyesno=Mock(return_value=True)),
