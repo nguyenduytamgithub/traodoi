@@ -4423,6 +4423,82 @@ class AntigravityPluginInstallRollbackTests(unittest.TestCase):
         self.assertEqual(swarm_entry, cfg_after_rb1["sidecars"]["swarm/swarm_board"])
         self.assertEqual([], auto_mod.installed_antigravity_plugins(home, config_dir=cfg_dir, projects=[proj_p]))
 
+    def test_n3c_cli_agy_permissions_read_only_matches_installer_and_fails_closed_on_spaces(self):
+        """N3-c: `traodoi.py --home <H> agy-permissions --project <P> [--full-loop]` prints exact installer agent_permissions without writing anything."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        home = root / "ro-home"
+        proj_p = root / "TraoDoi-410-TEST"
+        proj_p.mkdir()
+        clean_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+
+        # 1. Subprocess READY-only output matches installer.antigravity_sidecar_spec(..., include_full_loop_permissions=False),
+        #    and leaves non-existent `home` untouched (zero writes!).
+        proc_ready = subprocess.run(
+            [sys.executable, "-X", "utf8", "-B", str(ROOT / "traodoi.py"),
+             "--home", str(home), "agy-permissions", "--project", str(proj_p)],
+            capture_output=True, text=True, encoding="utf-8", timeout=20, env=clean_env,
+        )
+        self.assertEqual(0, proc_ready.returncode, proc_ready.stderr)
+        self.assertFalse(home.exists())
+        out_ready = json.loads(proc_ready.stdout)
+        expected_cmd = installer.command_spec(Path(sys.executable), home, ROOT / "traodoi.py")
+        expected_ready = installer.antigravity_sidecar_spec(
+            expected_cmd, project=proj_p, include_full_loop_permissions=False,
+        )["agent_permissions"]
+        self.assertEqual(expected_ready, out_ready)
+        self.assertEqual(2, len(out_ready["access_grants"]))
+
+        # 2. Subprocess `--full-loop` matches installer.antigravity_sidecar_spec(..., include_full_loop_permissions=True),
+        #    still strictly read-only!
+        proc_full = subprocess.run(
+            [sys.executable, "-X", "utf8", "-B", str(ROOT / "traodoi.py"),
+             "--home", str(home), "agy-permissions", "--project", str(proj_p), "--full-loop"],
+            capture_output=True, text=True, encoding="utf-8", timeout=20, env=clean_env,
+        )
+        self.assertEqual(0, proc_full.returncode, proc_full.stderr)
+        self.assertFalse(home.exists())
+        out_full = json.loads(proc_full.stdout)
+        expected_full = installer.antigravity_sidecar_spec(
+            expected_cmd, project=proj_p, include_full_loop_permissions=True,
+        )["agent_permissions"]
+        self.assertEqual(expected_full, out_full)
+        self.assertEqual(11, len(out_full["access_grants"]))
+
+        # 3. EXE mode via command_prefix emits exact literal TraoDoi.exe prefix grants without writing!
+        buf_exe = io.StringIO()
+        traodoi._set_bus(str(home))
+        with contextlib.redirect_stdout(buf_exe):
+            rc_exe = traodoi.cmd_agy_permissions(SimpleNamespace(
+                project=str(proj_p), full_loop=True,
+                command_prefix=[r"C:\TraoDoi\app\TraoDoi-GUI.exe" if os.name == "nt" else "/opt/traodoi/TraoDoi"],
+            ))
+        self.assertEqual(0, rc_exe)
+        self.assertFalse(home.exists())
+        exe_out = json.loads(buf_exe.getvalue())
+        self.assertEqual(11, len(exe_out["access_grants"]))
+        if os.name == "nt":
+            self.assertIn(f"command(C:\\TraoDoi\\app\\TraoDoi.exe --home {home} join)", exe_out["access_grants"])
+
+        # 4. Fail-closed on --home with spaces under --full-loop, and on non-existent --project.
+        spaced_home = root / "home with spaces"
+        proc_space = subprocess.run(
+            [sys.executable, "-X", "utf8", "-B", str(ROOT / "traodoi.py"),
+             "--home", str(spaced_home), "agy-permissions", "--project", str(proj_p), "--full-loop"],
+            capture_output=True, text=True, encoding="utf-8", timeout=20, env=clean_env,
+        )
+        self.assertNotEqual(0, proc_space.returncode)
+        self.assertEqual("", proc_space.stdout.strip())
+        self.assertFalse(spaced_home.exists())
+
+        proc_missing = subprocess.run(
+            [sys.executable, "-X", "utf8", "-B", str(ROOT / "traodoi.py"),
+             "--home", str(home), "agy-permissions", "--project", str(root / "does-not-exist")],
+            capture_output=True, text=True, encoding="utf-8", timeout=20, env=clean_env,
+        )
+        self.assertNotEqual(0, proc_missing.returncode)
+
 
 class AntigravityNarrowAllowlistTests(unittest.TestCase):
     """P1: direct argv commands & per-project draft/wake folders strictly for Antigravity; Claude/Codex byte-identical."""

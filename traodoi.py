@@ -6100,6 +6100,32 @@ def cmd_agy_readiness(args):
     return 0 if not blockers else 1
 
 
+def cmd_agy_permissions(args):
+    """Read-only CLI printing the exact Antigravity agent_permissions JSON installer would write for (home, project)."""
+    import install as installer
+    project_path = Path(args.project).expanduser()
+    if not project_path.is_dir():
+        raise SystemExit(f"Không tìm thấy thư mục dự án hợp lệ: {args.project}")
+    prefix = _reply_command_prefix(args)
+    executable = Path(prefix[0])
+    script = (
+        Path(prefix[-1])
+        if len(prefix) > 1 and Path(prefix[-1]).name.lower() == "traodoi.py"
+        else None
+    )
+    cmd = installer.command_spec(executable, Path(BUS), script)
+    try:
+        spec = installer.antigravity_sidecar_spec(
+            cmd,
+            project=str(project_path),
+            include_full_loop_permissions=bool(getattr(args, "full_loop", False)),
+        )
+    except installer.InstallError as exc:
+        raise SystemExit(str(exc)) from exc
+    print(json.dumps(spec["agent_permissions"], ensure_ascii=False, indent=2))
+    return 0
+
+
 def cmd_agy_plugin(args):
     import install as installer
     if args.rollback:
@@ -6352,6 +6378,11 @@ def build_parser():
     ar_agy.add_argument("--claude-settings", default=None)
     ar_agy.add_argument("--config-dir", default=None)
     ar_agy.set_defaults(func=cmd_agy_readiness)
+
+    aperm_agy = sub.add_parser("agy-permissions", help="Print read-only Antigravity agent_permissions JSON for this home/project")
+    aperm_agy.add_argument("--project", required=True)
+    aperm_agy.add_argument("--full-loop", action="store_true")
+    aperm_agy.set_defaults(func=cmd_agy_permissions)
 
     resume = sub.add_parser('resume-listen', help=argparse.SUPPRESS)
     for name in ('project', 'session', 'nonce'):
