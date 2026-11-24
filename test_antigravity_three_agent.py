@@ -97,6 +97,66 @@ def _make_project_config(config_dir: Path, project: Path, project_id: str, filen
     return target
 
 
+def _make_managed_sidecar_config(
+    config_dir: Path,
+    home: Path,
+    project: Path,
+    managed_project_id: str,
+    *,
+    sidecar_id: str | None = None,
+    resources: list | None = None,
+    write_config: bool = True,
+    access_grants: list[str] | None = None,
+    enabled: bool = True,
+) -> tuple[str, Path, Path]:
+    sid = sidecar_id or installer.standalone_sidecar_id(home, project)
+    cmd = installer.command_spec(Path(sys.executable), home, Path(traodoi.__file__))
+    sdir = config_dir / "sidecars" / sid
+    sdir.mkdir(parents=True, exist_ok=True)
+    spec = installer.antigravity_sidecar_spec(cmd, project=project)
+    (sdir / "sidecar.json").write_text(json.dumps(spec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    pdir = config_dir / "projects"
+    pdir.mkdir(parents=True, exist_ok=True)
+    uri = project.resolve().as_uri()
+    if os.name == "nt":
+        uri_lower = re.sub(r"^file:///([A-Za-z]):/", lambda m: f"file:///{m.group(1).lower()}:/", uri)
+        uri_encoded = re.sub(r"^file:///([A-Za-z]):/", lambda m: f"file:///{m.group(1).lower()}%3A/", uri)
+        default_resources = [{"folderUri": uri_encoded}, {"folderUri": uri_lower}]
+        ws_uris = [uri_lower]
+    else:
+        default_resources = [{"folderUri": uri}]
+        ws_uris = [uri]
+    res_list = default_resources if resources is None else resources
+    grants = list(access_grants or [])
+    pfile = pdir / f"{managed_project_id}.json"
+    pfile.write_text(
+        json.dumps({
+            "id": managed_project_id,
+            "name": sid,
+            "projectResources": {"resources": res_list},
+            "permissionGrants": {"permissionGrants": {"allow": grants}, "v2Migrated": True},
+            "sidecar": {"sidecarId": sid},
+        }, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    if write_config:
+        cfg_file = config_dir / "config.json"
+        cfg_data = json.loads(cfg_file.read_text(encoding="utf-8-sig")) if cfg_file.is_file() else {}
+        sidecars = cfg_data.setdefault("sidecars", {})
+        sidecars[sid] = {
+            "enabled": enabled,
+            "projectId": managed_project_id,
+            "resolvedPermissions": {
+                "accessGrants": grants,
+                "workspaceUris": ws_uris,
+            },
+            "schemaVersion": 1,
+        }
+        cfg_file.write_text(json.dumps(cfg_data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return sid, sdir / "sidecar.json", pfile
+
+
 def _write_agy_transcript(app_data: Path, session: str, rows: list[dict]) -> Path:
     tpath = app_data / "brain" / session / ".system_generated" / "logs" / "transcript.jsonl"
     tpath.parent.mkdir(parents=True, exist_ok=True)
@@ -1368,6 +1428,120 @@ class TransportReadyAndRoutingTests(unittest.TestCase):
         self.assertEqual("saved", polled2["status"])
         self.assertEqual("published", wf.dispatch.manager._read(self.project)["status"])
         self.assertEqual(cid, bridge_mod._read_app(self.paths, self.project).get("antigravity_session"))
+
+    def test_h1a_managed_sidecar_project_resolver_strict_and_fail_closed(self):
+        """H1-a: managed resolver accepts ONLY unique owned TraoDoi sidecar project matching (home, P) with all folderUris == P."""
+        proj_q = self.root / "repo-q"
+        proj_q.mkdir()
+        other_home = self.root / "other-home"
+        other_home.mkdir()
+
+        # 1. Happy path: legacy "traodoi-bridge" AND coexisting human project + swarm/swarm_board + Q's managed project.
+        cfg1 = self.root / "cfg-h1a-ok"
+        _make_project_config(cfg1, self.project, "e9e45992-0f70-46dc-99a4-09d2e37575b5")
+        sid1, _, pfile1 = _make_managed_sidecar_config(
+            cfg1, self.home, self.project, "c66222c6-74cd-44f3-9201-507754bfa782",
+            sidecar_id="traodoi-bridge",
+        )
+        # Add swarm/swarm_board (even with P's folderUri!) and Q's managed project -> must NEVER match or cause ambiguity.
+        (cfg1 / "projects" / "621bb4bb-392a-455d-9fc7-d048e9f9206b.json").write_text(json.dumps({
+            "id": "621bb4bb-392a-455d-9fc7-d048e9f9206b",
+            "name": "swarm/swarm_board",
+            "projectResources": {"resources": [{"folderUri": self.project.resolve().as_uri()}]},
+            "sidecar": {"sidecarId": "swarm/swarm_board"},
+        }), encoding="utf-8")
+        _make_managed_sidecar_config(cfg1, self.home, proj_q, "832a2a1c-9707-4d14-b62f-e9af45867b04")
+
+        res = agy_mod.resolve_antigravity_sidecar_managed_project(self.home, self.project, config_dir=cfg1)
+        self.assertEqual("unique", res["status"])
+        self.assertEqual("c66222c6-74cd-44f3-9201-507754bfa782", res["project_id"])
+        self.assertEqual(sid1, res["sidecar_id"])
+        self.assertEqual(str(pfile1), res["project_file"])
+        # Human mapping remains unchanged -> still returns ONLY human project e9e45992!
+        human = agy_mod.resolve_antigravity_project_mapping(self.project, config_dir=cfg1)
+        self.assertEqual("unique", human["status"])
+        self.assertEqual("e9e45992-0f70-46dc-99a4-09d2e37575b5", human["project_id"])
+
+        # 2. Per-project deterministic sidecar ID works identically.
+        cfg2 = self.root / "cfg-h1a-perproj"
+        sid2, _, _ = _make_managed_sidecar_config(cfg2, self.home, self.project, "managed-per-proj-1")
+        res2 = agy_mod.resolve_antigravity_sidecar_managed_project(self.home, self.project, config_dir=cfg2)
+        self.assertEqual("unique", res2["status"])
+        self.assertEqual("managed-per-proj-1", res2["project_id"])
+        self.assertEqual(sid2, res2["sidecar_id"])
+
+        # 3. Fail-closed counterexamples:
+        # 3a. Managed project missing folderUri (empty resources) -> missing.
+        cfg_empty = self.root / "cfg-h1a-empty-res"
+        _make_managed_sidecar_config(cfg_empty, self.home, self.project, "m-empty", resources=[])
+        r_empty = agy_mod.resolve_antigravity_sidecar_managed_project(self.home, self.project, config_dir=cfg_empty)
+        self.assertEqual("missing", r_empty["status"])
+        self.assertTrue(r_empty["reason"])
+
+        # 3b. Managed project with extra folder Q alongside P -> rejected!
+        cfg_extra = self.root / "cfg-h1a-extra-folder"
+        _make_managed_sidecar_config(
+            cfg_extra, self.home, self.project, "m-extra",
+            resources=[{"folderUri": self.project.resolve().as_uri()}, {"folderUri": proj_q.resolve().as_uri()}],
+        )
+        r_extra = agy_mod.resolve_antigravity_sidecar_managed_project(self.home, self.project, config_dir=cfg_extra)
+        self.assertEqual("missing", r_extra["status"])
+
+        # 3c. Sidecar owned by a different TRAODOI_HOME -> rejected!
+        cfg_home = self.root / "cfg-h1a-other-home"
+        _make_managed_sidecar_config(cfg_home, other_home, self.project, "m-other-home")
+        r_home = agy_mod.resolve_antigravity_sidecar_managed_project(self.home, self.project, config_dir=cfg_home)
+        self.assertEqual("missing", r_home["status"])
+
+        # 3d. Foreign (non-TraoDoi) sidecar using the same folder name -> rejected!
+        cfg_foreign = self.root / "cfg-h1a-foreign"
+        _make_managed_sidecar_config(cfg_foreign, self.home, self.project, "m-foreign", sidecar_id="traodoi-bridge")
+        (cfg_foreign / "sidecars" / "traodoi-bridge" / "sidecar.json").write_text(
+            json.dumps({"command": "foreign.exe", "args": ["--run"]}), encoding="utf-8",
+        )
+        r_for = agy_mod.resolve_antigravity_sidecar_managed_project(self.home, self.project, config_dir=cfg_foreign)
+        self.assertEqual("missing", r_for["status"])
+
+        # 3e. Only swarm/swarm_board exists (no TraoDoi sidecar) -> rejected!
+        cfg_swarm = self.root / "cfg-h1a-swarm"
+        (cfg_swarm / "sidecars" / "swarm").mkdir(parents=True)
+        (cfg_swarm / "projects").mkdir(parents=True)
+        (cfg_swarm / "projects" / "swarm.json").write_text(json.dumps({
+            "id": "swarm-id", "projectResources": {"resources": [{"folderUri": self.project.resolve().as_uri()}]},
+            "sidecar": {"sidecarId": "swarm/swarm_board"},
+        }), encoding="utf-8")
+        r_sw = agy_mod.resolve_antigravity_sidecar_managed_project(self.home, self.project, config_dir=cfg_swarm)
+        self.assertEqual("missing", r_sw["status"])
+
+        # 3f. Ambiguous: two managed projects matching the same verified sidecar ID -> ambiguous!
+        cfg_amb = self.root / "cfg-h1a-ambig"
+        sid_a, _, _ = _make_managed_sidecar_config(cfg_amb, self.home, self.project, "m-dup-1")
+        (cfg_amb / "projects" / "m-dup-2.json").write_text(json.dumps({
+            "id": "m-dup-2",
+            "projectResources": {"resources": [{"folderUri": self.project.resolve().as_uri()}]},
+            "sidecar": {"sidecarId": sid_a},
+        }), encoding="utf-8")
+        r_amb = agy_mod.resolve_antigravity_sidecar_managed_project(self.home, self.project, config_dir=cfg_amb)
+        self.assertEqual("ambiguous", r_amb["status"])
+        self.assertEqual(["m-dup-1", "m-dup-2"], sorted(r_amb["matches"]))
+
+        # 3g. Ambiguous: two TraoDoi sidecars pointing at the same (home, P) -> ambiguous!
+        cfg_amb_sc = self.root / "cfg-h1a-ambig-sc"
+        _make_managed_sidecar_config(cfg_amb_sc, self.home, self.project, "m-sc-1", sidecar_id="traodoi-bridge")
+        _make_managed_sidecar_config(cfg_amb_sc, self.home, self.project, "m-sc-2")
+        r_amb_sc = agy_mod.resolve_antigravity_sidecar_managed_project(self.home, self.project, config_dir=cfg_amb_sc)
+        self.assertEqual("ambiguous", r_amb_sc["status"])
+
+        # 3h. config.json projectId contradicts resolved managed project -> mismatch (fail-closed)!
+        cfg_mis = self.root / "cfg-h1a-mismatch"
+        sid_m, _, _ = _make_managed_sidecar_config(cfg_mis, self.home, self.project, "m-real")
+        cfile = cfg_mis / "config.json"
+        cdata = json.loads(cfile.read_text(encoding="utf-8"))
+        cdata["sidecars"][sid_m]["projectId"] = "m-stale-other"
+        cfile.write_text(json.dumps(cdata), encoding="utf-8")
+        r_mis = agy_mod.resolve_antigravity_sidecar_managed_project(self.home, self.project, config_dir=cfg_mis)
+        self.assertEqual("mismatch", r_mis["status"])
+        self.assertIsNone(r_mis["project_id"])
 
 
 class SidecarAndAuditQueueTests(unittest.TestCase):

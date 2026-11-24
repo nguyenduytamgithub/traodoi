@@ -180,6 +180,199 @@ def find_antigravity_project_id(project, *, config_dir=None) -> str | None:
     return mapping['project_id'] if mapping['status'] == 'unique' else None
 
 
+def resolve_antigravity_sidecar_managed_project(home, project, *, config_dir=None) -> dict:
+    """Resolve the UNIQUE platform-managed Antigravity project owned by TraoDoi's Sidecar for ``(home, project)``.
+
+    Requires:
+    1. Exactly ONE verified TraoDoi standalone sidecar directory under ``<config_dir>/sidecars/``
+       matching BOTH ``home`` and ``canonical_project(project)`` via ``inspect_antigravity_sidecar_dir``.
+    2. Exactly ONE ``<config_dir>/projects/*.json`` record whose ``sidecar.sidecarId`` equals that
+       verified sidecar ID, with non-empty ``projectResources.resources`` where EVERY resource item
+       has folder/workspace URI(s) and EVERY normalized URI resolves strictly to ``canonical_project(project)``.
+    3. If ``config.json`` records ``sidecars[<sidecar_id>].projectId``, it must not contradict the
+       resolved managed project ID.
+
+    Never accepts ``swarm/swarm_board``, human projects, another project's/home's sidecar, or
+    managed projects missing ``folderUri`` or pointing to extra folders. Fails closed otherwise.
+    """
+    from install import inspect_antigravity_sidecar_dir, is_owned_standalone_sidecar_id
+
+    target = canonical_project(project)
+    try:
+        norm_home = os.path.normcase(str(Path(home).resolve()))
+    except OSError:
+        norm_home = os.path.normcase(os.path.abspath(str(home)))
+    cfg_root = Path(config_dir or (Path.home() / '.gemini' / 'config')).expanduser()
+    sidecars_dir = cfg_root / 'sidecars'
+    projects_dir = cfg_root / 'projects'
+    if not sidecars_dir.is_dir():
+        return {
+            'status': 'missing',
+            'project_id': None,
+            'sidecar_id': None,
+            'project_file': None,
+            'matches': [],
+            'reason': f'Chưa tìm thấy thư mục sidecar Antigravity ({sidecars_dir}).',
+        }
+    owned_sidecars: list[str] = []
+    try:
+        entries = sorted(sidecars_dir.iterdir(), key=lambda p: p.name)
+    except OSError as exc:
+        return {
+            'status': 'missing',
+            'project_id': None,
+            'sidecar_id': None,
+            'project_file': None,
+            'matches': [],
+            'reason': f'Không đọc được thư mục sidecar Antigravity ({exc}).',
+        }
+    for entry in entries:
+        if not entry.is_dir() or not is_owned_standalone_sidecar_id(entry.name):
+            continue
+        info = inspect_antigravity_sidecar_dir(entry)
+        if info.get('owned') and info.get('home') == norm_home and info.get('project') == target:
+            owned_sidecars.append(entry.name)
+    if not owned_sidecars:
+        return {
+            'status': 'missing',
+            'project_id': None,
+            'sidecar_id': None,
+            'project_file': None,
+            'matches': [],
+            'reason': f'Chưa tìm thấy sidecar TraoDoi hợp lệ khớp đúng home và dự án {target}.',
+        }
+    if len(owned_sidecars) > 1:
+        return {
+            'status': 'ambiguous',
+            'project_id': None,
+            'sidecar_id': None,
+            'project_file': None,
+            'matches': [],
+            'sidecar_ids': owned_sidecars,
+            'reason': (
+                f'Có {len(owned_sidecars)} sidecar TraoDoi cùng trỏ dự án {target} '
+                f'({", ".join(owned_sidecars)}); không tự chọn.'
+            ),
+        }
+    sidecar_id = owned_sidecars[0]
+    if not projects_dir.is_dir():
+        return {
+            'status': 'missing',
+            'project_id': None,
+            'sidecar_id': sidecar_id,
+            'project_file': None,
+            'matches': [],
+            'reason': f'Chưa tìm thấy thư mục projects Antigravity ({projects_dir}).',
+        }
+
+    matches: list[tuple[str, Path]] = []
+    seen_ids: set[str] = set()
+    for path in sorted(projects_dir.glob('*.json')):
+        try:
+            data = read_mapping(path)
+        except (InvalidStateError, OSError, ValueError):
+            continue
+        if not _is_managed_sidecar_project(data):
+            continue
+        if data['sidecar']['sidecarId'].strip() != sidecar_id:
+            continue
+        pid = data.get('id')
+        if not isinstance(pid, str) or not pid.strip():
+            continue
+        pid = pid.strip()
+        pr = data.get('projectResources')
+        resources = pr.get('resources') if isinstance(pr, dict) else None
+        if not isinstance(resources, list) or not resources:
+            continue
+        all_valid = True
+        uri_count = 0
+        for item in resources:
+            if not isinstance(item, dict):
+                all_valid = False
+                break
+            uris = _resource_uris(item)
+            if not uris:
+                all_valid = False
+                break
+            for uri in uris:
+                uri_count += 1
+                local = _file_uri_to_path(uri)
+                if not local:
+                    all_valid = False
+                    break
+                try:
+                    if canonical_project(local) != target:
+                        all_valid = False
+                        break
+                except (InvalidStateError, OSError, ValueError):
+                    all_valid = False
+                    break
+            if not all_valid:
+                break
+        if not all_valid or uri_count == 0:
+            continue
+        if pid not in seen_ids:
+            seen_ids.add(pid)
+            matches.append((pid, path))
+
+    if len(matches) > 1:
+        return {
+            'status': 'ambiguous',
+            'project_id': None,
+            'sidecar_id': sidecar_id,
+            'project_file': None,
+            'matches': [m[0] for m in matches],
+            'reason': (
+                f'Có {len(matches)} project managed Antigravity cùng khớp sidecar {sidecar_id} '
+                f'cho dự án {target}; không tự chọn.'
+            ),
+        }
+    if not matches:
+        return {
+            'status': 'missing',
+            'project_id': None,
+            'sidecar_id': sidecar_id,
+            'project_file': None,
+            'matches': [],
+            'reason': (
+                f'Chưa thấy project managed Antigravity hợp lệ của sidecar {sidecar_id} '
+                f'có đủ folderUri khớp duy nhất dự án {target}.'
+            ),
+        }
+
+    pid, pfile = matches[0]
+    cfg_file = cfg_root / 'config.json'
+    if cfg_file.is_file():
+        try:
+            cfg_data = json.loads(cfg_file.read_text(encoding='utf-8-sig'))
+        except (OSError, UnicodeError, ValueError):
+            cfg_data = None
+        if isinstance(cfg_data, dict) and isinstance(cfg_data.get('sidecars'), dict):
+            sc_cfg = cfg_data['sidecars'].get(sidecar_id)
+            if isinstance(sc_cfg, dict):
+                cfg_pid = sc_cfg.get('projectId')
+                if isinstance(cfg_pid, str) and cfg_pid.strip() and cfg_pid.strip() != pid:
+                    return {
+                        'status': 'mismatch',
+                        'project_id': None,
+                        'sidecar_id': sidecar_id,
+                        'project_file': None,
+                        'matches': [pid],
+                        'reason': (
+                            f'config.json sidecars[{sidecar_id}].projectId ({cfg_pid.strip()}) '
+                            f'không khớp project managed ({pid}).'
+                        ),
+                    }
+    return {
+        'status': 'unique',
+        'project_id': pid,
+        'sidecar_id': sidecar_id,
+        'project_file': str(pfile),
+        'matches': [pid],
+        'reason': '',
+    }
+
+
 def find_project_for_antigravity_project_id(project_id: str | None, *, config_dir=None) -> str | None:
     """Reverse-map a verified Antigravity projectId to its unique existing local project path."""
     if not isinstance(project_id, str) or not project_id.strip():
