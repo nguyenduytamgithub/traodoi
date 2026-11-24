@@ -6277,6 +6277,105 @@ class AntigravityNarrowAllowlistTests(unittest.TestCase):
         prog = audit_ui_mod.audit_progress(rev_final)
         self.assertIn("đạt 2/3, Codex tạm vắng", prog["text"])
 
+    def test_n9_enable_and_auto_enable_wait_only_for_antigravity_permissions(self):
+        """N9-2: enable_antigravity_for_project and _ensure_antigravity_auto_enabled_desktop wait only on check_antigravity_permissions_ready."""
+        import install as installer
+        import traodoi_autonomy as auto_mod
+        import traodoi_bridge as bridge_mod
+
+        cfg_dir = self.root / "gemini-n9-2"
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        (cfg_dir / "config.json").write_text("{}\n", encoding="utf-8")
+        proj_cfg_dir = cfg_dir / "projects"
+        proj_cfg_dir.mkdir(parents=True, exist_ok=True)
+
+        app_dir = self.root / "Local" / "TraoDoi" / "app"
+        app_dir.mkdir(parents=True, exist_ok=True)
+        exe_path = app_dir / "TraoDoi.exe"
+        exe_path.write_bytes(b"exe")
+        (app_dir / "runtime-manifest.json").write_text(
+            json.dumps({"version": "4.1.1", "build_id": "n92", "files": {}}), encoding="utf-8",
+        )
+        proj = self.root / "proj_n9_2"
+        proj.mkdir(parents=True, exist_ok=True)
+        cmd = installer.command_spec(exe_path, self.home)
+        sc_id = installer.standalone_sidecar_id(self.home, proj)
+
+        # Simulate an active legacy Claude listener (non-Antigravity runtime blocker) on proj.
+        paths = bridge_mod.RuntimePaths(self.home)
+        bridge_mod.bind_session(paths, "claude", proj, "claude-1")
+        lpath = paths.claude_listener_file(proj, "claude-1")
+        lpath.parent.mkdir(parents=True, exist_ok=True)
+        lpath.write_text(json.dumps({
+            "version": 1,
+            "project": bridge_mod.canonical_project(proj),
+            "pid": os.getpid(),
+            "birth": "birth-n9",
+            "session": "claude-1",
+            "channel": "t1",
+            "token": "a" * 32,
+            "phase": "waiting",
+            "runtime_version": "4.0.9",
+        }), encoding="utf-8")
+
+        # Verify check_antigravity_runtime_ready DOES report old_listener_alive (non-AGY blocker)!
+        with patch("traodoi_autonomy._process_birth", return_value="birth-n9"), \
+                patch("traodoi_autonomy.process_alive", return_value=True):
+            rt_blockers = auto_mod.check_antigravity_runtime_ready(
+                self.home, proj, antigravity_config_dir=cfg_dir,
+                require_full_loop=True, require_full_access=True,
+            )
+            self.assertTrue(any(b.get("kind") == "old_listener_alive" for b in rt_blockers))
+
+            res_en = installer.enable_antigravity_for_project(
+                cmd, str(proj), config_dir=str(cfg_dir), full_access=True,
+                wait_timeout=0.0,
+            )
+            self.assertFalse(res_en["ready"])
+
+            ap = json.loads((cfg_dir / "sidecars" / sc_id / "sidecar.json").read_text(encoding="utf-8"))["agent_permissions"]
+            cfg_now = json.loads((cfg_dir / "config.json").read_text(encoding="utf-8"))
+            cfg_now["sidecars"][sc_id]["projectId"] = "managed-n92"
+            cfg_now["sidecars"][sc_id]["resolvedPermissions"] = {
+                "workspaceUris": ap["workspace_uris"],
+                "accessGrants": ap["access_grants"],
+            }
+            (cfg_dir / "config.json").write_text(json.dumps(cfg_now, indent=2), encoding="utf-8")
+            (proj_cfg_dir / "managed-n92.json").write_text(json.dumps({
+                "id": "managed-n92",
+                "name": sc_id,
+                "projectResources": {"resources": [{"folderUri": ap["workspace_uris"][0]}]},
+                "sidecar": {"sidecarId": sc_id},
+                "permissionGrants": {"permissionGrants": {"allow": ap["access_grants"]}},
+            }), encoding="utf-8")
+
+            # Now even though check_antigravity_runtime_ready STILL reports old_listener_alive,
+            # enable_antigravity_for_project and _ensure_antigravity_auto_enabled_desktop return ready=True immediately!
+            sleep_calls = []
+            res_ready = installer.enable_antigravity_for_project(
+                cmd, str(proj), config_dir=str(cfg_dir), full_access=True,
+                wait_timeout=5.0, poll_interval=0.1, sleep_fn=lambda s: sleep_calls.append(s),
+            )
+            self.assertTrue(res_ready["ready"])
+            self.assertEqual([], res_ready["blockers"])
+            self.assertEqual([], sleep_calls)
+
+            installer.write_antigravity_auto_enable(self.home, True, source="desktop")
+            fake_args = SimpleNamespace(command_prefix=[str(exe_path)])
+            auto_res = traodoi._ensure_antigravity_auto_enabled_desktop(
+                fake_args, str(proj), config_dir=cfg_dir, wait_timeout=5.0,
+                sleep_fn=lambda s: sleep_calls.append(s),
+            )
+            self.assertTrue(auto_res["ready"])
+            self.assertEqual([], sleep_calls)
+
+            # And check_antigravity_runtime_ready still surfaces old_listener_alive cleanly.
+            after_rt = auto_mod.check_antigravity_runtime_ready(
+                self.home, proj, antigravity_config_dir=cfg_dir,
+                require_full_loop=True, require_full_access=True,
+            )
+            self.assertEqual(["old_listener_alive"], [b["kind"] for b in after_rt])
+
 
 if __name__ == "__main__":
     unittest.main()

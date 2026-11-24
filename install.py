@@ -1540,12 +1540,12 @@ def enable_antigravity_for_project(
     )
 
     if readiness_fn is None:
-        from traodoi_autonomy import check_antigravity_runtime_ready
+        from traodoi_autonomy import check_antigravity_permissions_ready
         def _probe():
-            return check_antigravity_runtime_ready(
+            return check_antigravity_permissions_ready(
                 command.home,
                 canon,
-                antigravity_config_dir=config_dir,
+                config_dir=config_dir,
                 require_full_loop=True,
                 require_full_access=bool(full_access),
             )

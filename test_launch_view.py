@@ -693,6 +693,48 @@ class LaunchViewTests(unittest.TestCase):
         self.assertEqual(1, len(observed2['threads']))
         self.assertNotEqual('long-read', observed2['threads'][0])
 
+    def test_n9_enable_dialog_names_non_antigravity_blocker_without_saying_not_loaded(self):
+        self.bind()
+        cfg_dir = self.home.parent / 'gemini-n9-2-ui'
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        (cfg_dir / 'config.json').write_text('{}\n', encoding='utf-8')
+        observed = {}
+
+        def open_and_enable(root):
+            widgets = list(self._walk_widgets(root))
+            agy_btn = next(w for w in widgets if w.winfo_class() == 'Button'
+                           and 'Antigravity' in str(w.cget('text')))
+            agy_btn.invoke()
+            root.update_idletasks()
+            top = next(w for w in root.winfo_children() if w.winfo_class() == 'Toplevel')
+            top_widgets = list(self._walk_widgets(top))
+            enable_btn = next(w for w in top_widgets if w.winfo_class() == 'Button'
+                              and str(w.cget('text')) == 'Bật Antigravity (toàn quyền)')
+            enable_btn.invoke()
+            return {'top_opened': True}
+
+        def check_status(root):
+            top = next(w for w in root.winfo_children() if w.winfo_class() == 'Toplevel')
+            labels = [str(w.cget('text')) for w in self._walk_widgets(top) if w.winfo_class() == 'Label']
+            observed['labels'] = labels
+            top.destroy()
+            return observed
+
+        non_agy_blocker = [{'kind': 'old_claude_listener', 'pid': 4242, 'phase': 'waiting', 'runtime_version': '4.0.9'}]
+        prev_cfg = getattr(core, 'ANTIGRAVITY_CONFIG_DIR', None)
+        core.ANTIGRAVITY_CONFIG_DIR = str(cfg_dir)
+        try:
+            with patch('traodoi_autonomy.check_antigravity_runtime_ready', return_value=non_agy_blocker), \
+                    patch('install.enable_antigravity_for_project', return_value={'installed': True, 'ready': True, 'blockers': []}), \
+                    patch('tkinter.messagebox.askyesno', return_value=True):
+                self._drive_view([(600, open_and_enable), (300, check_status)])
+        finally:
+            core.ANTIGRAVITY_CONFIG_DIR = prev_cfg
+
+        joined = '\n'.join(observed['labels'])
+        self.assertIn('old_claude_listener', joined)
+        self.assertNotIn('chưa nạp kịp', joined)
+
 
 if __name__=='__main__':
     unittest.main()

@@ -6022,6 +6022,16 @@ def cmd_view(args):
             require_full_access=True,
         )
 
+    def _format_agy_blocker(blocker):
+        kind = str(blocker.get('kind') or 'unknown')
+        reason = blocker.get('reason')
+        if kind == 'antigravity_permissions_missing' and reason:
+            return str(reason)
+        if reason:
+            return f"{kind}: {reason}"
+        details = ', '.join(f"{k}={v}" for k, v in blocker.items() if k != 'kind')
+        return f"{kind} ({details})" if details else kind
+
     def refresh_agy_button():
         try:
             ready = not _agy_readiness_blockers()
@@ -6060,8 +6070,14 @@ def cmd_view(args):
                 status_text.set('Trạng thái: Đã sẵn sàng (toàn quyền + vòng trọn TraoDoi).')
                 agy_btn_var.set('Antigravity: Sẵn sàng')
             else:
-                summary = '; '.join(str(b.get('reason') or b.get('kind')) for b in blockers[:2])
-                status_text.set(f'Trạng thái: Chưa sẵn sàng ({summary}).')
+                perm_blockers = [b for b in blockers if b.get('kind') == 'antigravity_permissions_missing']
+                other_blockers = [b for b in blockers if b.get('kind') != 'antigravity_permissions_missing']
+                if not perm_blockers:
+                    summary = '; '.join(_format_agy_blocker(b) for b in other_blockers[:2])
+                    status_text.set(f'Trạng thái: Quyền Antigravity đã nạp, còn chặn khác: {summary}.')
+                else:
+                    summary = '; '.join(_format_agy_blocker(b) for b in blockers[:2])
+                    status_text.set(f'Trạng thái: Chưa sẵn sàng ({summary}).')
                 agy_btn_var.set('Bật Antigravity')
 
         def _do_enable():
@@ -6108,8 +6124,18 @@ def cmd_view(args):
                     if err is not None:
                         status_text.set(f'LỖI: {err}')
                     elif res.get('ready'):
-                        status_text.set('Đã bật Antigravity (toàn quyền) và xác minh sẵn sàng cho dự án này.')
-                        agy_btn_var.set('Antigravity: Sẵn sàng')
+                        other_blockers = [
+                            b for b in _agy_readiness_blockers()
+                            if b.get('kind') != 'antigravity_permissions_missing'
+                        ]
+                        if other_blockers:
+                            summary = '; '.join(_format_agy_blocker(b) for b in other_blockers[:2])
+                            status_text.set(
+                                f'Đã bật quyền Antigravity, nhưng còn chặn không thuộc Antigravity: {summary}.'
+                            )
+                        else:
+                            status_text.set('Đã bật Antigravity (toàn quyền) và xác minh sẵn sàng cho dự án này.')
+                            agy_btn_var.set('Antigravity: Sẵn sàng')
                     elif res.get('cancelled'):
                         status_text.set('Đã dừng chờ nạp. Bấm "Kiểm tra lại" sau khi Antigravity nạp xong.')
                     else:
@@ -6694,15 +6720,15 @@ def _ensure_antigravity_auto_enabled_desktop(args, project, *, config_dir=None, 
                                              cancel_event=None):
     """Desktop-only opt-in auto-enable before OwnerActions.prepare (outside project locks)."""
     import install as installer
-    from traodoi_autonomy import check_antigravity_runtime_ready
+    from traodoi_autonomy import check_antigravity_permissions_ready
 
     if not installer.read_antigravity_auto_enable(BUS).get("enabled"):
         return None
     eff_cfg = config_dir if config_dir is not None else getattr(sys.modules[__name__], "ANTIGRAVITY_CONFIG_DIR", None)
     probe = (
         readiness_fn if readiness_fn is not None
-        else (lambda: check_antigravity_runtime_ready(
-            BUS, project, antigravity_config_dir=eff_cfg, require_full_loop=True, require_full_access=True,
+        else (lambda: check_antigravity_permissions_ready(
+            BUS, project, config_dir=eff_cfg, require_full_loop=True, require_full_access=True,
         ))
     )
     if not probe():
