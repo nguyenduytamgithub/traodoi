@@ -243,10 +243,16 @@ class OwnerActions:
         if not on:
             workflow = iterative_state(events)
             if workflow and not workflow.get('audit') and workflow['phase'] == 'review' and agent in workflow.get('reviewers', ()):
-                lines.append(
-                    f'Đang chờ review của {AGENT_DISPLAY[agent]}: bỏ yêu cầu của {AGENT_DISPLAY[agent]} cho đợt hiện tại '
-                    f'(nếu bên còn lại đã đạt sẽ hoàn tất với nhãn đạt 2/3, {AGENT_DISPLAY[agent]} tạm vắng).'
-                )
+                if agent in workflow.get('reviews', {}):
+                    lines.append(
+                        f'{AGENT_DISPLAY[agent]} đã nộp review ở vòng hiện tại nên bản review đó vẫn được giữ; '
+                        f'tạm vắng áp dụng từ vòng/đợt tiếp theo.'
+                    )
+                else:
+                    lines.append(
+                        f'Đang chờ review của {AGENT_DISPLAY[agent]}: bỏ yêu cầu của {AGENT_DISPLAY[agent]} cho đợt hiện tại '
+                        f'(nếu bên còn lại đã đạt sẽ hoàn tất với nhãn đạt 2/3, {AGENT_DISPLAY[agent]} tạm vắng).'
+                    )
             for scope_kind, scope_label in (('discussion', 'Thảo luận'), ('review', 'CHỐT')):
                 audit = audit_state(events, scope_kind)
                 if audit and audit['phase'] not in ('cancelled', 'stopped', 'needs_user', 'complete', 'exhausted', 'artifact_changed'):

@@ -6454,6 +6454,87 @@ class AntigravityNarrowAllowlistTests(unittest.TestCase):
         )
         self.assertTrue(any(b.get("kind") == "antigravity_permissions_missing" for b in rt_blockers))
 
+    def test_n9_submitted_review_preserved_when_reviewer_toggled_absent_while_unsubmitted_is_dropped(self):
+        """N9-4: disabling a reviewer who already submitted keeps their review (changes_requested still opens rework); disabling an unsubmitted reviewer drops only the missing requirement."""
+        import traodoi_owner as owner_mod
+        import traodoi_review as review_mod
+
+        owner = owner_mod.OwnerActions(traodoi)
+        proj = str(self.proj_p)
+
+        req_new = owner.prepare(proj, None, "new", body="N9-4 L1 review presence",
+                                discussion=True, participants=("claude", "codex", "antigravity"))
+        res_new = owner.execute(req_new, confirmation=req_new["confirmation"])
+        self.assertEqual("saved", res_new["status"])
+        tid = res_new["thread"]
+
+        # Case 1: Codex ALREADY submitted changes_requested; Antigravity has NOT submitted yet; Codex is toggled absent.
+        d1 = owner.prepare(proj, tid, "decision", body="Fix N9-4", plan="Claude", assignee="Claude")
+        self.assertEqual("saved", owner.execute(d1, confirmation=d1["confirmation"])["status"])
+        wf = review_mod.iterative_state(traodoi._read_events(tid))
+        traodoi._append(traodoi._thread_path(tid), {
+            "kind": "report_v2", "from": "claude", "at": traodoi._now(),
+            "report_type": "execution", "decision_index": wf["decision_index"],
+            "cycle": 1, "status": "done", "text": "KẾT QUẢ\nDone c1\nBẰNG CHỨNG\nOK\nCÒN VƯỚNG\nKhông",
+        })
+        traodoi._append(traodoi._thread_path(tid), {
+            "kind": "report_v2", "from": "codex", "at": traodoi._now(),
+            "report_type": "review", "decision_index": wf["decision_index"],
+            "cycle": 1, "status": "done", "verdict": "changes_requested",
+            "text": "KẾT QUẢ\nCần sửa\nBẰNG CHỨNG\nBug X\nCÒN VƯỚNG\nBug X",
+        })
+
+        p_off = owner.prepare(proj, tid, "member_presence", agent="codex", on=False)
+        self.assertTrue(any("vẫn được giữ" in line for line in p_off["payload"]["impact"]))
+        self.assertEqual("saved", owner.execute(p_off, confirmation=p_off["confirmation"])["status"])
+
+        wf_mid = review_mod.iterative_state(traodoi._read_events(tid))
+        self.assertEqual("review", wf_mid["phase"])
+        self.assertIn("codex", wf_mid["reviews"])
+        self.assertEqual("changes_requested", wf_mid["reviews"]["codex"]["verdict"])
+        self.assertEqual(("codex", "antigravity"), wf_mid["reviewers"])
+
+        # Antigravity submits PASS -> Codex's preserved changes_requested MUST open cycle 2 execution!
+        traodoi._append(traodoi._thread_path(tid), {
+            "kind": "report_v2", "from": "antigravity", "at": traodoi._now(),
+            "report_type": "review", "decision_index": wf["decision_index"],
+            "cycle": 1, "status": "done", "verdict": "pass",
+            "text": "KẾT QUẢ\nPass\nBẰNG CHỨNG\nOK\nCÒN VƯỚNG\nKhông",
+        })
+        wf_c2 = review_mod.iterative_state(traodoi._read_events(tid))
+        self.assertEqual("execution", wf_c2["phase"])
+        self.assertEqual(2, wf_c2["cycle"])
+        self.assertEqual(1, len(wf_c2["feedback"]))
+        self.assertEqual("codex", wf_c2["feedback"][0]["from"])
+        # Next cycle reviewers follow active group (antigravity only while codex is absent).
+        self.assertEqual(("antigravity",), wf_c2["reviewers"])
+        self.assertEqual(("codex",), wf_c2["absent_reviewers"])
+
+        # Case 2: Turn Codex back ON during cycle 2 execution -> cycle 2 review expects Codex + Antigravity;
+        # Antigravity submits PASS while Codex has NOT submitted -> turning Codex OFF drops unsubmitted requirement and completes!
+        p_on = owner.prepare(proj, tid, "member_presence", agent="codex", on=True)
+        self.assertEqual("saved", owner.execute(p_on, confirmation=p_on["confirmation"])["status"])
+        traodoi._append(traodoi._thread_path(tid), {
+            "kind": "report_v2", "from": "claude", "at": traodoi._now(),
+            "report_type": "execution", "decision_index": wf["decision_index"],
+            "cycle": 2, "status": "done", "text": "KẾT QUẢ\nDone c2\nBẰNG CHỨNG\nOK\nCÒN VƯỚNG\nKhông",
+        })
+        traodoi._append(traodoi._thread_path(tid), {
+            "kind": "report_v2", "from": "antigravity", "at": traodoi._now(),
+            "report_type": "review", "decision_index": wf["decision_index"],
+            "cycle": 2, "status": "done", "verdict": "pass",
+            "text": "KẾT QUẢ\nPass c2\nBẰNG CHỨNG\nOK\nCÒN VƯỚNG\nKhông",
+        })
+        self.assertEqual("review", review_mod.iterative_state(traodoi._read_events(tid))["phase"])
+
+        p_off2 = owner.prepare(proj, tid, "member_presence", agent="codex", on=False)
+        self.assertTrue(any("bỏ yêu cầu của Codex cho đợt hiện tại" in line for line in p_off2["payload"]["impact"]))
+        self.assertEqual("saved", owner.execute(p_off2, confirmation=p_off2["confirmation"])["status"])
+        wf2_done = review_mod.iterative_state(traodoi._read_events(tid))
+        self.assertEqual("complete", wf2_done["phase"])
+        self.assertEqual(("codex",), wf2_done["absent_reviewers"])
+        self.assertIn("đạt 2/3, Codex tạm vắng", traodoi.work_item_mark(traodoi.fold(traodoi._read_events(tid))))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -129,25 +129,26 @@ def iterative_state(events):
                                     r for r in state['all_reviewers'] if r not in eff
                                 )
                     elif state['phase'] == 'review' and not active and agent in state['reviewers']:
-                        remaining = tuple(r for r in state['reviewers'] if r != agent)
-                        if remaining:
-                            state['reviewers'] = remaining
-                            state['absent_reviewers'] = tuple(
-                                r for r in state['all_reviewers'] if r not in remaining
-                            )
-                            if all(r in state['reviews'] for r in remaining):
-                                active_reviews = [state['reviews'][r] for r in remaining]
-                                feedback = [r for r in active_reviews if r['verdict'] == 'changes_requested']
-                                if feedback:
-                                    next_rev = derive_reviewers(state['assignees'], active_group) or remaining
-                                    state.update(
-                                        cycle=state['cycle'] + 1, phase='execution',
-                                        reviewers=next_rev,
-                                        absent_reviewers=tuple(r for r in state['all_reviewers'] if r not in next_rev),
-                                        executions={}, reviews={}, feedback=feedback, trigger=event,
-                                    )
-                                else:
-                                    state['phase'], state['trigger'] = 'complete', event
+                        if agent not in state['reviews']:
+                            remaining = tuple(r for r in state['reviewers'] if r != agent)
+                            if remaining:
+                                state['reviewers'] = remaining
+                                state['absent_reviewers'] = tuple(
+                                    r for r in state['all_reviewers'] if r not in remaining
+                                )
+                                if all(r in state['reviews'] for r in remaining):
+                                    active_reviews = [state['reviews'][r] for r in remaining]
+                                    feedback = [r for r in active_reviews if r['verdict'] == 'changes_requested']
+                                    if feedback:
+                                        next_rev = derive_reviewers(state['assignees'], active_group) or remaining
+                                        state.update(
+                                            cycle=state['cycle'] + 1, phase='execution',
+                                            reviewers=next_rev,
+                                            absent_reviewers=tuple(r for r in state['all_reviewers'] if r not in next_rev),
+                                            executions={}, reviews={}, feedback=feedback, trigger=event,
+                                        )
+                                    else:
+                                        state['phase'], state['trigger'] = 'complete', event
             continue
         if kind in DECISION_KINDS and event.get('from') == 'user':
             assignees, full_reviewers = decision_roles(event)
