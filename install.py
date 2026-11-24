@@ -1582,55 +1582,85 @@ def enable_antigravity_for_project(
 
 
 def disable_antigravity_for_project(home, project, *, config_dir=None, allow_active_antigravity=False):
-    """Surgically disable/remove TraoDoi Antigravity plugin & sidecar for ``project`` with R5 checks."""
+    """Surgically remove TraoDoi Antigravity plugin & sidecar(s) for ``(home, project)`` with R5 checks."""
     if not project:
         _fail("Cần đường dẫn dự án hợp lệ để gỡ Antigravity", "truyền --project")
     from traodoi_bridge import canonical_project
     canon = canonical_project(project)
-    fixed_backup_dir = antigravity_project_backup_dir(home, project)
-    fixed_manifest_path = fixed_backup_dir / _ANTIGRAVITY_BACKUP_MANIFEST
-
-    if fixed_manifest_path.is_file():
-        rb = rollback_antigravity_plugin(
-            fixed_manifest_path,
-            home=home,
-            allow_active_antigravity=allow_active_antigravity,
-        )
-        clear_antigravity_approval(home, project)
-        shutil.rmtree(fixed_backup_dir, ignore_errors=True)
-        return {
-            "disabled": True,
-            "method": "rollback",
-            "project": canon,
-            "rollback": rb,
-        }
-
+    norm_home = _norm_path(home)
     if not allow_active_antigravity:
         _require_no_active_antigravity_for_cleanup(home, action_label="gỡ Antigravity khỏi dự án")
-    cfg_root = Path(config_dir or (Path.home() / ".gemini" / "config")).resolve()
-    sc_id = standalone_sidecar_id(home, project)
-    removed_sidecar = None
-    sc_dir = cfg_root / "sidecars" / sc_id
+
+    fixed_backup_dir = antigravity_project_backup_dir(home, project)
+    fixed_manifest_path = fixed_backup_dir / _ANTIGRAVITY_BACKUP_MANIFEST
+    manifest_cfg_dir = None
+    manifest_sc_id = None
+    if fixed_manifest_path.is_file():
+        try:
+            m_data = json.loads(fixed_manifest_path.read_text(encoding="utf-8-sig"))
+            if isinstance(m_data, dict):
+                if isinstance(m_data.get("config_file"), str) and m_data["config_file"].strip():
+                    manifest_cfg_dir = Path(m_data["config_file"]).parent
+                if isinstance(m_data.get("sidecar_id"), str) and m_data["sidecar_id"].strip():
+                    manifest_sc_id = m_data["sidecar_id"].strip()
+        except (OSError, UnicodeError, ValueError):
+            pass
+
+    cfg_root = Path(config_dir or manifest_cfg_dir or (Path.home() / ".gemini" / "config")).resolve()
     cfg_file = cfg_root / "config.json"
-    key_in_cfg = False
+    sidecars_map = {}
     if cfg_file.is_file():
         try:
             cfg_data = json.loads(cfg_file.read_text(encoding="utf-8-sig"))
-            key_in_cfg = isinstance(cfg_data, dict) and isinstance(cfg_data.get("sidecars"), dict) and sc_id in cfg_data["sidecars"]
+            if isinstance(cfg_data, dict) and isinstance(cfg_data.get("sidecars"), dict):
+                sidecars_map = cfg_data["sidecars"]
         except (OSError, UnicodeError, ValueError):
-            key_in_cfg = False
-    if sc_dir.exists() or key_in_cfg:
-        removed_sidecar = remove_antigravity_sidecar(
+            sidecars_map = {}
+
+    per_proj_id = standalone_sidecar_id(home, project)
+    candidate_ids = [per_proj_id]
+    if manifest_sc_id and manifest_sc_id not in candidate_ids and is_owned_standalone_sidecar_id(manifest_sc_id):
+        candidate_ids.append(manifest_sc_id)
+    if _ANTIGRAVITY_STANDALONE_SIDECAR_ID not in candidate_ids:
+        candidate_ids.append(_ANTIGRAVITY_STANDALONE_SIDECAR_ID)
+
+    removed_sidecars = []
+    for sc_id in candidate_ids:
+        sc_dir = cfg_root / "sidecars" / sc_id
+        key_in_cfg = sc_id in sidecars_map
+        if not sc_dir.exists() and not key_in_cfg:
+            continue
+        if sc_dir.exists():
+            s_info = inspect_antigravity_sidecar_dir(sc_dir)
+            if not s_info["owned"] or s_info["home"] != norm_home:
+                if sc_id == _ANTIGRAVITY_STANDALONE_SIDECAR_ID:
+                    continue
+                _fail(
+                    f"Thư mục sidecar tại {sc_dir} không thuộc TraoDoi của home này; từ chối xóa",
+                    "giữ nguyên sidecar ngoại và kiểm tra thủ công",
+                )
+            if s_info.get("project") != canon:
+                if sc_id == _ANTIGRAVITY_STANDALONE_SIDECAR_ID:
+                    continue
+                _fail(
+                    f"Standalone Sidecar tại {sc_dir} thuộc dự án khác ({s_info.get('project')}); từ chối xóa",
+                    "giữ nguyên sidecar của dự án khác",
+                )
+        elif sc_id == _ANTIGRAVITY_STANDALONE_SIDECAR_ID:
+            # Never remove a legacy singleton config.json key without an owned sidecar.json matching (home, project).
+            continue
+        removed_sidecars.append(remove_antigravity_sidecar(
             sc_id,
             home=home,
             config_dir=cfg_root,
             allow_active_antigravity=allow_active_antigravity,
-        )
+        ))
+
     plugin_dir = Path(project).resolve() / ".agents" / "plugins" / _ANTIGRAVITY_PLUGIN_NAME
     removed_plugin = False
     if plugin_dir.exists():
         p_info = inspect_antigravity_plugin_dir(plugin_dir)
-        if not p_info["owned"] or p_info["home"] != _norm_path(home):
+        if not p_info["owned"] or p_info["home"] != norm_home:
             _fail(
                 f"Thư mục plugin tại {plugin_dir} không thuộc TraoDoi của home này; từ chối xóa",
                 "giữ nguyên plugin ngoại và kiểm tra thủ công",
@@ -1638,12 +1668,14 @@ def disable_antigravity_for_project(home, project, *, config_dir=None, allow_act
         shutil.rmtree(plugin_dir)
         removed_plugin = True
     clear_antigravity_approval(home, project)
+    shutil.rmtree(fixed_backup_dir, ignore_errors=True)
     return {
         "disabled": True,
         "method": "remove_sidecar",
         "project": canon,
         "plugin_removed": removed_plugin,
-        "sidecar_removed": removed_sidecar,
+        "sidecar_removed": removed_sidecars[0] if removed_sidecars else None,
+        "sidecars_removed": removed_sidecars,
     }
 
 

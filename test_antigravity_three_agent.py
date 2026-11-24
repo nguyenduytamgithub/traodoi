@@ -6376,6 +6376,84 @@ class AntigravityNarrowAllowlistTests(unittest.TestCase):
             )
             self.assertEqual(["old_listener_alive"], [b["kind"] for b in after_rt])
 
+    def test_n9_cli_install_then_enable_then_disable_removes_plugin_and_sidecar_completely(self):
+        """N9-3: CLI install -> Enable -> Disable must truly delete TraoDoi plugin + sidecar and report unready."""
+        import install as installer
+        import traodoi_autonomy as auto_mod
+
+        cfg_dir = self.root / "gemini-n9-3"
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        (cfg_dir / "config.json").write_text(json.dumps({"theme": "keep-n93"}) + "\n", encoding="utf-8")
+        proj_cfg_dir = cfg_dir / "projects"
+        proj_cfg_dir.mkdir(parents=True, exist_ok=True)
+
+        app_dir = self.root / "Local" / "TraoDoi" / "app"
+        app_dir.mkdir(parents=True, exist_ok=True)
+        exe_path = app_dir / "TraoDoi.exe"
+        exe_path.write_bytes(b"exe")
+        (app_dir / "runtime-manifest.json").write_text(
+            json.dumps({"version": "4.1.1", "build_id": "n93", "files": {}}), encoding="utf-8",
+        )
+        proj = self.root / "proj_n9_3"
+        proj.mkdir(parents=True, exist_ok=True)
+        cmd = installer.command_spec(exe_path, self.home)
+
+        # 1. Initial CLI install BEFORE clicking Enable (like TEST / traodoi on MAIN).
+        cli_manifest = installer.install_antigravity_plugin(
+            cmd, scope="project", project=str(proj), config_dir=str(cfg_dir), enable_sidecar=True,
+        )
+        sc_id = cli_manifest["sidecar_id"]
+        self.assertTrue((proj / ".agents" / "plugins" / "traodoi").is_dir())
+        self.assertTrue((cfg_dir / "sidecars" / sc_id / "sidecar.json").is_file())
+
+        # 2. Click Enable (writes fixed backup manifest that previously snapshotted CLI version as previous!).
+        res_en = installer.enable_antigravity_for_project(
+            cmd, str(proj), config_dir=str(cfg_dir), full_access=True, wait_timeout=0.0,
+        )
+        self.assertTrue(res_en["installed"])
+        ap = json.loads((cfg_dir / "sidecars" / sc_id / "sidecar.json").read_text(encoding="utf-8"))["agent_permissions"]
+        cfg_now = json.loads((cfg_dir / "config.json").read_text(encoding="utf-8"))
+        cfg_now["sidecars"][sc_id]["projectId"] = "managed-n93"
+        cfg_now["sidecars"][sc_id]["resolvedPermissions"] = {
+            "workspaceUris": ap["workspace_uris"],
+            "accessGrants": ap["access_grants"],
+        }
+        (cfg_dir / "config.json").write_text(json.dumps(cfg_now, indent=2), encoding="utf-8")
+        managed_file = proj_cfg_dir / "managed-n93.json"
+        managed_file.write_text(json.dumps({
+            "id": "managed-n93",
+            "name": sc_id,
+            "projectResources": {"resources": [{"folderUri": ap["workspace_uris"][0]}]},
+            "sidecar": {"sidecarId": sc_id},
+            "permissionGrants": {"permissionGrants": {"allow": ap["access_grants"]}},
+        }), encoding="utf-8")
+        self.assertEqual([], auto_mod.check_antigravity_permissions_ready(
+            self.home, proj, config_dir=cfg_dir, require_full_loop=True, require_full_access=True,
+        ))
+
+        # 3. Click Disable -> must NOT restore the pre-Enable CLI plugin/sidecar; both must be gone!
+        dis = installer.disable_antigravity_for_project(self.home, proj, config_dir=str(cfg_dir))
+        self.assertTrue(dis["disabled"])
+        self.assertTrue(dis["plugin_removed"])
+        self.assertIsNotNone(dis["sidecar_removed"])
+        self.assertFalse((proj / ".agents" / "plugins" / "traodoi").exists())
+        self.assertFalse((cfg_dir / "sidecars" / sc_id).exists())
+        self.assertIsNone(installer.read_antigravity_approval(self.home, proj))
+        self.assertTrue(managed_file.is_file())
+        cfg_after = json.loads((cfg_dir / "config.json").read_text(encoding="utf-8"))
+        self.assertEqual("keep-n93", cfg_after["theme"])
+        self.assertNotIn(sc_id, cfg_after.get("sidecars", {}))
+
+        perm_blockers = auto_mod.check_antigravity_permissions_ready(
+            self.home, proj, config_dir=cfg_dir, require_full_loop=True, require_full_access=True,
+        )
+        self.assertTrue(perm_blockers)
+        self.assertEqual("antigravity_permissions_missing", perm_blockers[0]["kind"])
+        rt_blockers = auto_mod.check_antigravity_runtime_ready(
+            self.home, proj, antigravity_config_dir=cfg_dir, require_full_loop=True, require_full_access=True,
+        )
+        self.assertTrue(any(b.get("kind") == "antigravity_permissions_missing" for b in rt_blockers))
+
 
 if __name__ == "__main__":
     unittest.main()
