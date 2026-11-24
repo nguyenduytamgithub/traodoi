@@ -4886,7 +4886,8 @@ def cmd_view(args):
     toolbar = tk.Frame(composer_holder)
     toolbar.pack(side="bottom", fill="x", pady=(0, 2), before=composer)
 
-    from traodoi_launch_dispatch import DesktopLaunchWorkflow, DESKTOP_LAUNCH_MODES
+    from traodoi_launch_dispatch import (DesktopLaunchWorkflow, DESKTOP_LAUNCH_MODES,
+        desktop_launch_modes_for_group)
     desktop_launch=DesktopLaunchWorkflow(sys.modules[__name__])
     from traodoi_audit_ui import AuditWorkflow,AuditLevelChoice
     audit_workflow=AuditWorkflow(sys.modules[__name__])
@@ -5026,6 +5027,8 @@ def cmd_view(args):
                 say.delete('1.0','end')
                 say.insert('1.0',req['payload'].get('draft_text',req['payload']['text']))
                 chat_attachments.restore(req['payload'].get('attachments',[]))
+                if req['payload'].get('participants'):
+                    group_var.set(format_group_label(req['payload']['participants']) or 'Claude + Codex')
                 desktop_mode.set(next(label for label,value in DESKTOP_LAUNCH_MODES if value==req['payload']['launch_mode']))
                 if 'launch_auto_start' in req['payload']:
                     launch_auto.set(req['payload']['launch_auto_start'])
@@ -5166,7 +5169,7 @@ def cmd_view(args):
     tk.Button(toolbar, text="Việc mới", command=toggle_new).pack(side="left")
     tk.Label(toolbar,text='Phiên:').pack(side='left',padx=(8,4))
     launch_selector=ttk.Combobox(toolbar,textvariable=desktop_mode,state='readonly',
-        values=[label for label,_ in DESKTOP_LAUNCH_MODES],width=16)
+        values=[label for label,_ in desktop_launch_modes_for_group(state_ref["participants"])],width=16)
     launch_selector.pack(side='left')
     # SPEC 4.0.3 M2: next to the session selector, only for modes that open Claude on Windows.
     from traodoi_launch_dispatch import LaunchAutoStartChoice
@@ -5205,6 +5208,10 @@ def cmd_view(args):
             plan.set(default_decision_plan(group))
         if doer.get() not in doer_values or (reset_defaults and doer.get() == default_decision_assignee(prev_group)):
             doer.set(default_decision_assignee(group))
+        launch_values = [label for label, _ in desktop_launch_modes_for_group(group)]
+        launch_selector.configure(values=launch_values)
+        if desktop_mode.get() not in launch_values:
+            desktop_mode.set("Phiên hiện tại")
 
     state_ref["sync_group_widgets"] = _sync_group_widgets
     _sync_group_widgets(state_ref["participants"])

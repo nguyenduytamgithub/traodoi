@@ -20,6 +20,16 @@ DESKTOP_LAUNCH_MODES=(('Phiên hiện tại','current'),('Claude mới','claude'
                       ('Cả hai mới','both'),('Claude + Antigravity mới','claude+antigravity'),
                       ('Codex + Antigravity mới','codex+antigravity'),('Cả ba mới','all'))
 
+
+def desktop_launch_modes_for_group(participants):
+    """Filter DESKTOP_LAUNCH_MODES to labels whose launch agents belong to ``participants``."""
+    from traodoi_agents import LEGACY_AI_AGENTS, normalize_group
+    group = normalize_group(participants) or LEGACY_AI_AGENTS
+    return tuple(
+        (label, mode) for label, mode in DESKTOP_LAUNCH_MODES
+        if all(agent in group for agent in launch_mode_agents(mode))
+    )
+
 # SPEC 4.0.3 M2: same wording on Desktop and Telegram; shown only for modes that open Claude.
 LAUNCH_AUTO_START_TEXT=('Cho phép TraoDoi tự bấm Start thẻ phiên Claude mới của việc này '
     '(khi máy rảnh có thể mở đúng chat Claude rồi trả lại màn hình như cũ)')

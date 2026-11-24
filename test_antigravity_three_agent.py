@@ -5697,6 +5697,49 @@ class AntigravityNarrowAllowlistTests(unittest.TestCase):
         self.assertEqual("Kết hợp cả ba", dec_3_ok["payload"]["plan"])
         self.assertEqual(["claude", "codex", "antigravity"], dec_3_ok["payload"]["assignees"])
 
+    def test_n6b_launch_mode_ui_filter_and_backend_rejection(self):
+        """N6-b: Phiên combobox choices filter by group while backend continues rejecting out-of-group launch modes."""
+        from traodoi_launch_dispatch import DESKTOP_LAUNCH_MODES, desktop_launch_modes_for_group
+        import traodoi_owner as owner_mod
+
+        ca_labels = tuple(label for label, _ in desktop_launch_modes_for_group(("claude", "antigravity")))
+        self.assertEqual(
+            ("Phiên hiện tại", "Claude mới", "Antigravity mới", "Claude + Antigravity mới"),
+            ca_labels,
+        )
+        for forbidden in ("Codex mới", "Cả hai mới", "Codex + Antigravity mới", "Cả ba mới"):
+            self.assertNotIn(forbidden, ca_labels)
+
+        cx_labels = tuple(label for label, _ in desktop_launch_modes_for_group(("claude", "codex")))
+        self.assertEqual(
+            ("Phiên hiện tại", "Claude mới", "Codex mới", "Cả hai mới"),
+            cx_labels,
+        )
+
+        xa_labels = tuple(label for label, _ in desktop_launch_modes_for_group(("codex", "antigravity")))
+        self.assertEqual(
+            ("Phiên hiện tại", "Codex mới", "Antigravity mới", "Codex + Antigravity mới"),
+            xa_labels,
+        )
+
+        all_labels = tuple(label for label, _ in desktop_launch_modes_for_group(("claude", "codex", "antigravity")))
+        self.assertEqual(tuple(label for label, _ in DESKTOP_LAUNCH_MODES), all_labels)
+
+        # Backend still rejects out-of-group launch_mode for C+A and C+X.
+        owner = owner_mod.OwnerActions(traodoi)
+        for bad_mode in ("codex", "both", "codex+antigravity", "all"):
+            with self.assertRaises(ValueError):
+                owner.prepare(
+                    self.proj_p, None, "new", body="Bad launch CA",
+                    launch_mode=bad_mode, participants=("claude", "antigravity"),
+                )
+        for bad_mode in ("antigravity", "claude+antigravity", "codex+antigravity", "all"):
+            with self.assertRaises(ValueError):
+                owner.prepare(
+                    self.proj_p, None, "new", body="Bad launch CX",
+                    launch_mode=bad_mode, participants=("claude", "codex"),
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

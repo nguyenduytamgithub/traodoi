@@ -285,6 +285,99 @@ class LaunchViewTests(unittest.TestCase):
         self.assertEqual((('Codex', 'Claude', 'Kết hợp cả hai', 'Tôi tự quyết'), 'Codex'), res['new_cx_plan'])
         self.assertEqual((('Codex', 'Claude', 'Cả hai', 'Cả nhóm', 'Chưa giao - chỉ ghi nhận'), 'Codex'), res['new_cx_doer'])
 
+    def test_n6b_launch_selector_filters_by_group_and_resets_invalid_mode(self):
+        from traodoi_launch_dispatch import DESKTOP_LAUNCH_MODES
+        from traodoi_owner import OwnerActions
+        self.bind()
+        core.cmd_close(core.argparse.Namespace(thread='long-read', by='user'))
+        owner = OwnerActions(core)
+        with patch('traodoi_autonomy.require_antigravity_runtime_ready'):
+            r3 = owner.prepare(self.project, None, 'new', body='Ba ben N6b',
+                               participants=('claude', 'codex', 'antigravity'))
+            self.assertEqual('saved', owner.execute(r3, confirmation=r3['confirmation'])['status'])
+            tid_3 = r3['thread']
+            core.cmd_close(core.argparse.Namespace(thread=tid_3, by='user'))
+            rca = owner.prepare(self.project, None, 'new', body='CA N6b active',
+                                participants=('claude', 'antigravity'))
+            self.assertEqual('saved', owner.execute(rca, confirmation=rca['confirmation'])['status'])
+
+        observed = {}
+
+        def check_ca_and_switch_all(root):
+            _gc, _pc, _dc, launch_combo, _lb, radios, _btns = self._chot_and_group_combos(root)
+            observed['ca_launch_values'] = tuple(launch_combo.cget('values'))
+            observed['ca_launch'] = launch_combo.get()
+            radios['TẤT CẢ'].invoke()
+            return {}
+
+        def select_3agent(root):
+            _gc, _pc, _dc, _lc, lb, _radios, _btns = self._chot_and_group_combos(root)
+            items = [lb.get(i) for i in range(lb.size())]
+            idx_3 = next(i for i, label in enumerate(items) if 'Ba ben N6b' in label)
+            lb.selection_clear(0, 'end')
+            lb.selection_set(idx_3)
+            lb.event_generate('<<ListboxSelect>>')
+            return {}
+
+        def check_3agent_and_select_cx(root):
+            _gc, _pc, _dc, launch_combo, lb, _radios, _btns = self._chot_and_group_combos(root)
+            observed['t3_launch_values'] = tuple(launch_combo.cget('values'))
+            observed['t3_launch'] = launch_combo.get()
+            items = [lb.get(i) for i in range(lb.size())]
+            idx_cx = next(i for i, label in enumerate(items) if 'Ba ben N6b' not in label and 'CA N6b active' not in label)
+            lb.selection_clear(0, 'end')
+            lb.selection_set(idx_cx)
+            lb.event_generate('<<ListboxSelect>>')
+            return {}
+
+        def check_cx_and_switch_group_reset(root):
+            group_combo, _pc, _dc, launch_combo, _lb, _radios, buttons = self._chot_and_group_combos(root)
+            observed['cx_launch_values'] = tuple(launch_combo.cget('values'))
+            observed['cx_launch'] = launch_combo.get()
+            buttons['Việc mới'].invoke()
+            launch_combo.set('Codex mới')
+            observed['before_reset'] = launch_combo.get()
+            group_combo.set('Claude + Antigravity')
+            observed['after_reset_ca'] = (tuple(launch_combo.cget('values')), launch_combo.get())
+            launch_combo.set('Antigravity mới')
+            group_combo.set('Cả ba')
+            observed['after_3_keeps_valid'] = (tuple(launch_combo.cget('values')), launch_combo.get())
+            group_combo.set('Claude + Codex')
+            observed['after_reset_cx'] = (tuple(launch_combo.cget('values')), launch_combo.get())
+            return observed
+
+        res = self._drive_view([
+            (700, check_ca_and_switch_all),
+            (1200, select_3agent),
+            (1200, check_3agent_and_select_cx),
+            (1200, check_cx_and_switch_group_reset),
+        ])
+        self.assertEqual(
+            ('Phiên hiện tại', 'Claude mới', 'Antigravity mới', 'Claude + Antigravity mới'),
+            res['ca_launch_values'],
+        )
+        self.assertEqual('Phiên hiện tại', res['ca_launch'])
+        self.assertEqual(tuple(label for label, _ in DESKTOP_LAUNCH_MODES), res['t3_launch_values'])
+        self.assertEqual('Phiên hiện tại', res['t3_launch'])
+        self.assertEqual(
+            ('Phiên hiện tại', 'Claude mới', 'Codex mới', 'Cả hai mới'),
+            res['cx_launch_values'],
+        )
+        self.assertEqual('Phiên hiện tại', res['cx_launch'])
+        self.assertEqual('Codex mới', res['before_reset'])
+        self.assertEqual(
+            (('Phiên hiện tại', 'Claude mới', 'Antigravity mới', 'Claude + Antigravity mới'), 'Phiên hiện tại'),
+            res['after_reset_ca'],
+        )
+        self.assertEqual(
+            (tuple(label for label, _ in DESKTOP_LAUNCH_MODES), 'Antigravity mới'),
+            res['after_3_keeps_valid'],
+        )
+        self.assertEqual(
+            (('Phiên hiện tại', 'Claude mới', 'Codex mới', 'Cả hai mới'), 'Phiên hiện tại'),
+            res['after_reset_cx'],
+        )
+
 
 if __name__=='__main__':
     unittest.main()
