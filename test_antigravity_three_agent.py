@@ -3303,6 +3303,116 @@ class AntigravityPluginInstallRollbackTests(unittest.TestCase):
             process_alive_fn=lambda pid: pid == 55555,
         ))
 
+    def test_h1c_antigravity_permissions_missing_readiness_gate(self):
+        """H1-c: read-only antigravity_permissions_missing gate checks BOTH config.json resolvedPermissions AND projects/<managed>.json allow."""
+        import traodoi_autonomy as auto_mod
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        home = root / "home"
+        proj_p = root / "proj-h1c-p"
+        proj_q = root / "proj-h1c-q"
+        home.mkdir()
+        proj_p.mkdir()
+        proj_q.mkdir()
+        paths = _bind_traodoi_home(self, home)
+        bridge_mod.touch_app(paths, proj_p, "", pid=os.getpid())
+        for a in agents_mod.AI_AGENTS:
+            bridge_mod.bind_session(paths, a, proj_p, f"{a}-h1c")
+
+        # Valid 4.1.0 Claude hooks so only Antigravity permission readiness is under test.
+        settings = root / "claude-settings.json"
+        cmd_410 = installer.command_spec(Path(sys.executable), home, Path(traodoi.__file__))
+        settings.write_bytes(installer.merge_claude_command(b"{}\n", cmd_410))
+
+        ready_p = agy_mod.antigravity_ready_permissions(home, proj_p)
+        ready_q = agy_mod.antigravity_ready_permissions(home, proj_q)
+        cfg = root / "cfg-h1c"
+        sid_p, sc_file, pfile = _make_managed_sidecar_config(
+            cfg, home, proj_p, "managed-h1c-p",
+            sidecar_id="traodoi-bridge",
+            access_grants=ready_p["access_grants"],
+        )
+        cfg_file = cfg / "config.json"
+
+        # 1. Both config.json resolvedPermissions AND projects/<managed>.json allow present -> READY ([]).
+        before_bytes = {p: p.read_bytes() for p in (cfg_file, sc_file, pfile)}
+        self.assertEqual([], auto_mod.check_antigravity_permissions_ready(home, proj_p, config_dir=cfg))
+        self.assertEqual([], auto_mod.check_antigravity_runtime_ready(
+            home, proj_p, claude_settings=settings, antigravity_config_dir=cfg,
+        ))
+        # Strictly read-only: zero bytes modified.
+        for p, raw in before_bytes.items():
+            self.assertEqual(raw, p.read_bytes())
+
+        # 2. cmd_agy_readiness reports ready=True AND explicitly documents H1 limitation (c).
+        buf_ok = io.StringIO()
+        with contextlib.redirect_stdout(buf_ok):
+            rc = traodoi.cmd_agy_readiness(SimpleNamespace(
+                project=str(proj_p), claude_settings=str(settings), config_dir=str(cfg),
+            ))
+        self.assertEqual(0, rc)
+        readiness_json = json.loads(buf_ok.getvalue())
+        self.assertTrue(readiness_json["ready"])
+        self.assertTrue(any("phiên chính" in line for line in readiness_json["limitations"]))
+
+        # 3. Missing from projects/<managed>.json permissionGrants.allow (while config.json has them) -> BLOCKED!
+        pdata = json.loads(pfile.read_text(encoding="utf-8"))
+        pdata["permissionGrants"]["permissionGrants"]["allow"] = [ready_p["access_grants"][0]]  # missing write_file
+        pfile.write_text(json.dumps(pdata), encoding="utf-8")
+        b_proj = auto_mod.check_antigravity_permissions_ready(home, proj_p, config_dir=cfg)
+        self.assertEqual(["antigravity_permissions_missing"], [b["kind"] for b in b_proj])
+        self.assertIn("permissionGrants.allow:write_file_dispatch", b_proj[0]["missing"])
+        self.assertTrue(b_proj[0]["guidance"])
+
+        # 4. Q's write_file grant in P's managed project MUST NOT satisfy P!
+        pdata["permissionGrants"]["permissionGrants"]["allow"] = [ready_p["access_grants"][0], ready_q["access_grants"][1]]
+        pfile.write_text(json.dumps(pdata), encoding="utf-8")
+        b_wrong_q = auto_mod.check_antigravity_permissions_ready(home, proj_p, config_dir=cfg)
+        self.assertEqual(["antigravity_permissions_missing"], [b["kind"] for b in b_wrong_q])
+        self.assertIn("permissionGrants.allow:write_file_dispatch", b_wrong_q[0]["missing"])
+
+        # 5. Restore projects/<managed>.json, remove resolvedPermissions from config.json -> BLOCKED!
+        pfile.write_bytes(before_bytes[pfile])
+        cdata = json.loads(cfg_file.read_text(encoding="utf-8"))
+        cdata["sidecars"][sid_p]["resolvedPermissions"] = {"accessGrants": [], "workspaceUris": []}
+        cfg_file.write_text(json.dumps(cdata), encoding="utf-8")
+        b_cfg = auto_mod.check_antigravity_permissions_ready(home, proj_p, config_dir=cfg)
+        self.assertEqual(["antigravity_permissions_missing"], [b["kind"] for b in b_cfg])
+        self.assertIn("resolvedPermissions.workspaceUris", b_cfg[0]["missing"])
+        self.assertIn("resolvedPermissions.accessGrants:command_cwd", b_cfg[0]["missing"])
+        self.assertIn("resolvedPermissions.accessGrants:write_file_dispatch", b_cfg[0]["missing"])
+
+        # 6. OwnerActions.prepare for Antigravity group blocks immediately BEFORE creating any launch request,
+        #    while 2-agent Claude+Codex work is NOT blocked!
+        owner = owner_mod.OwnerActions(traodoi)
+        old_cfg_attr = getattr(traodoi, "ANTIGRAVITY_CONFIG_DIR", None)
+        traodoi.ANTIGRAVITY_CONFIG_DIR = cfg
+        try:
+            with self.assertRaises(auto_mod.AutonomyPolicyError) as ctx:
+                owner.prepare(
+                    proj_p, None, "new", body="Blocked by H1-c",
+                    participants=("claude", "antigravity"), launch_mode="antigravity",
+                )
+            self.assertIn("antigravity_permissions_missing", str(ctx.exception))
+            self.assertIn("Hướng dẫn", str(ctx.exception))
+            # Claude+Codex still prepares cleanly!
+            r_cx = owner.prepare(proj_p, None, "new", body="OK C+X", participants=("claude", "codex"))
+            self.assertEqual("new", r_cx["action"])
+
+            # Restore config.json -> Antigravity group prepares cleanly!
+            cfg_file.write_bytes(before_bytes[cfg_file])
+            r_ca = owner.prepare(
+                proj_p, None, "new", body="OK C+A",
+                participants=("claude", "antigravity"), launch_mode="antigravity",
+            )
+            self.assertEqual("new", r_ca["action"])
+        finally:
+            if old_cfg_attr is None and hasattr(traodoi, "ANTIGRAVITY_CONFIG_DIR"):
+                delattr(traodoi, "ANTIGRAVITY_CONFIG_DIR")
+            elif old_cfg_attr is not None:
+                traodoi.ANTIGRAVITY_CONFIG_DIR = old_cfg_attr
+
     def test_r5_first_setup_preflight_rollback_and_hook_restore_gates(self):
         """Items 6, 7 & 8: first Setup 4.0.9->4.1.0 preflight, rollback to old, and hook restore gates."""
         import traodoi_autonomy as auto_mod

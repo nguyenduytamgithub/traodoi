@@ -706,11 +706,183 @@ def _expected_claude_listener_paths(paths: RuntimePaths, canonical_proj: str) ->
     return expected
 
 
+ANTIGRAVITY_H1_LIMITATION = (
+    "Giới hạn H1: quyền tự động hiện chỉ áp cho phiên con bootstrap và phiên 'Antigravity mới' "
+    "do Sidecar tạo trong project managed; phiên chính Antigravity có sẵn của người dùng khi nhận wake "
+    "chưa được tự cấp quyền và sẽ đo riêng ở bước sau."
+)
+
+_ANTIGRAVITY_PERMISSION_GUIDANCE = (
+    "Cập nhật agent_permissions (workspace_uris + access_grants READY tối thiểu) trong sidecar.json "
+    "và để Antigravity nạp lại vào config.json (sidecars[<id>].resolvedPermissions) cùng "
+    "projects/<managed>.json (permissionGrants.permissionGrants.allow) trước khi mở việc nhóm Antigravity."
+)
+
+
+def _grants_cover_cwd(grants, *, is_windows: bool) -> bool:
+    if not isinstance(grants, list):
+        return False
+    sample = "(Get-Location).Path" if is_windows else "pwd"
+    for item in grants:
+        if not isinstance(item, str):
+            continue
+        text = item.strip()
+        if text.startswith("command(regex:") and text.endswith(")"):
+            pattern = text[len("command(regex:"):-1]
+            try:
+                if re.search(pattern, sample):
+                    return True
+            except re.error:
+                continue
+        elif text.startswith("command(") and text.endswith(")"):
+            inner = text[len("command("):-1].strip()
+            if inner == sample:
+                return True
+    return False
+
+
+def _grants_cover_write_path(grants, expected_grant_path: str, *, is_windows: bool) -> bool:
+    if not isinstance(grants, list):
+        return False
+    expected = expected_grant_path.replace("\\", "/").rstrip("/")
+    expected_cmp = expected.casefold() if is_windows else expected
+    for item in grants:
+        if not isinstance(item, str):
+            continue
+        text = item.strip()
+        if not (text.startswith("write_file(") and text.endswith(")")):
+            continue
+        raw = text[len("write_file("):-1].strip().replace("\\", "/").rstrip("/")
+        raw_cmp = raw.casefold() if is_windows else raw
+        if raw_cmp == expected_cmp:
+            return True
+    return False
+
+
+def check_antigravity_permissions_ready(
+    home,
+    project,
+    *,
+    config_dir=None,
+    platform_name: str | None = None,
+) -> list[dict]:
+    """Read-only H1-c gate verifying READY permissions in BOTH config.json and projects/<managed>.json.
+
+    Checks ``config.json`` ``sidecars[<id>].resolvedPermissions`` (``workspaceUris`` + ``accessGrants``)
+    and ``projects/<managed>.json`` ``permissionGrants.permissionGrants.allow`` against the minimal
+    READY set for ``(home, project)``. Never writes to disk.
+    """
+    from traodoi_antigravity import (
+        _file_uri_to_path,
+        antigravity_grant_path,
+        antigravity_ready_permissions,
+        resolve_antigravity_sidecar_managed_project,
+    )
+
+    is_windows = (os.name == "nt") if platform_name is None else (platform_name == "nt")
+    canonical_proj = _canonical(project)
+    cfg_root = Path(config_dir or (Path.home() / ".gemini" / "config")).expanduser()
+    managed = resolve_antigravity_sidecar_managed_project(home, canonical_proj, config_dir=cfg_root)
+    if managed["status"] != "unique":
+        return [{
+            "kind": "antigravity_permissions_missing",
+            "sidecar_id": managed.get("sidecar_id"),
+            "project_id": None,
+            "missing": ["managed_project"],
+            "reason": managed.get("reason") or "Chưa có project managed Antigravity hợp lệ của sidecar TraoDoi.",
+            "guidance": _ANTIGRAVITY_PERMISSION_GUIDANCE,
+        }]
+
+    sidecar_id = managed["sidecar_id"]
+    managed_pid = managed["project_id"]
+    managed_file = Path(managed["project_file"])
+    required = antigravity_ready_permissions(home, canonical_proj, platform_name=platform_name)
+    dispatch_write_grant = required["access_grants"][1]
+    expected_write_path = dispatch_write_grant[len("write_file("):-1]
+    missing: list[str] = []
+
+    # 1. Inspect config.json sidecars[<id>].resolvedPermissions (read-only).
+    cfg_file = cfg_root / "config.json"
+    if not cfg_file.is_file():
+        missing.append("config.json:missing")
+    else:
+        try:
+            cfg_data = json.loads(cfg_file.read_text(encoding="utf-8-sig"))
+        except (OSError, UnicodeError, ValueError):
+            cfg_data = None
+        if not isinstance(cfg_data, dict):
+            missing.append("config.json:unreadable")
+        else:
+            sidecars_map = cfg_data.get("sidecars")
+            sc_entry = sidecars_map.get(sidecar_id) if isinstance(sidecars_map, dict) else None
+            if not isinstance(sc_entry, dict):
+                missing.append(f"config.json:sidecars[{sidecar_id}]")
+            else:
+                if sc_entry.get("enabled") is not True:
+                    missing.append(f"config.json:sidecars[{sidecar_id}].enabled")
+                resolved = sc_entry.get("resolvedPermissions")
+                if not isinstance(resolved, dict):
+                    missing.append("resolvedPermissions")
+                else:
+                    ws_uris = resolved.get("workspaceUris")
+                    ws_matched = False
+                    if isinstance(ws_uris, list):
+                        for uri in ws_uris:
+                            local = _file_uri_to_path(uri)
+                            if not local:
+                                continue
+                            try:
+                                if _canonical(local) == canonical_proj:
+                                    ws_matched = True
+                                    break
+                            except (InvalidStateError, OSError, ValueError):
+                                continue
+                    if not ws_matched:
+                        missing.append("resolvedPermissions.workspaceUris")
+                    res_grants = resolved.get("accessGrants")
+                    if not _grants_cover_cwd(res_grants, is_windows=is_windows):
+                        missing.append("resolvedPermissions.accessGrants:command_cwd")
+                    if not _grants_cover_write_path(res_grants, expected_write_path, is_windows=is_windows):
+                        missing.append("resolvedPermissions.accessGrants:write_file_dispatch")
+
+    # 2. Inspect projects/<managed>.json permissionGrants.permissionGrants.allow (read-only).
+    try:
+        proj_data = json.loads(managed_file.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeError, ValueError):
+        proj_data = None
+    if not isinstance(proj_data, dict):
+        missing.append("managed_project:unreadable")
+    else:
+        pg_outer = proj_data.get("permissionGrants")
+        pg_inner = pg_outer.get("permissionGrants") if isinstance(pg_outer, dict) else None
+        allow = pg_inner.get("allow") if isinstance(pg_inner, dict) else None
+        if not _grants_cover_cwd(allow, is_windows=is_windows):
+            missing.append("permissionGrants.allow:command_cwd")
+        if not _grants_cover_write_path(allow, expected_write_path, is_windows=is_windows):
+            missing.append("permissionGrants.allow:write_file_dispatch")
+
+    if not missing:
+        return []
+    return [{
+        "kind": "antigravity_permissions_missing",
+        "sidecar_id": sidecar_id,
+        "project_id": managed_pid,
+        "missing": missing,
+        "required_grants": required["access_grants"],
+        "reason": (
+            f"Thiếu quyền READY Antigravity cho sidecar {sidecar_id} / project managed {managed_pid}: "
+            + ", ".join(missing)
+        ),
+        "guidance": _ANTIGRAVITY_PERMISSION_GUIDANCE,
+    }]
+
+
 def check_antigravity_runtime_ready(
     home,
     project,
     *,
     claude_settings=None,
+    antigravity_config_dir=None,
     current_pid=None,
     process_alive_fn=None,
     process_birth_fn=None,
@@ -884,6 +1056,15 @@ def check_antigravity_runtime_ready(
                     "version": ".".join(map(str, ver)) if ver else "unknown",
                 })
 
+    # 4. Check read-only H1-c READY permissions in config.json + projects/<managed>.json
+    #    when targeting the live host ~/.traodoi or when an explicit antigravity_config_dir is supplied.
+    if antigravity_config_dir is not None or canonical_home == default_home:
+        blockers.extend(
+            check_antigravity_permissions_ready(
+                home_path, canonical_proj, config_dir=antigravity_config_dir,
+            )
+        )
+
     return blockers
 
 
@@ -892,15 +1073,17 @@ def require_antigravity_runtime_ready(
     project,
     *,
     claude_settings=None,
+    antigravity_config_dir=None,
     current_pid=None,
     process_alive_fn=None,
     process_birth_fn=None,
     process_command_fn=None,
 ) -> None:
-    """Raise ``AutonomyPolicyError`` if old hooks, old listeners, or old GUI views remain active for ``project``."""
+    """Raise ``AutonomyPolicyError`` if old runtime artifacts or missing READY permissions block ``project``."""
     blockers = check_antigravity_runtime_ready(
         home, project,
         claude_settings=claude_settings,
+        antigravity_config_dir=antigravity_config_dir,
         current_pid=current_pid,
         process_alive_fn=process_alive_fn,
         process_birth_fn=process_birth_fn,
@@ -908,13 +1091,26 @@ def require_antigravity_runtime_ready(
     )
     if not blockers:
         return
-    summary = "; ".join(
-        f"{b['kind']}({', '.join(f'{k}={v}' for k, v in b.items() if k != 'kind')})"
-        for b in blockers
-    )
+    perm_blockers = [b for b in blockers if b.get("kind") == "antigravity_permissions_missing"]
+    other_blockers = [b for b in blockers if b.get("kind") != "antigravity_permissions_missing"]
+    parts = []
+    if other_blockers:
+        summary = "; ".join(
+            f"{b['kind']}({', '.join(f'{k}={v}' for k, v in b.items() if k != 'kind')})"
+            for b in other_blockers
+        )
+        parts.append(
+            "Runtime cũ còn gắn với dự án này: "
+            f"{summary}. Hãy chuyển hook sang TraoDoi >= 4.1.0 và để listener/cửa sổ cũ của dự án thoát bình thường trước."
+        )
+    for pb in perm_blockers:
+        parts.append(
+            f"antigravity_permissions_missing: {pb['reason']}. "
+            f"Hướng dẫn: {pb.get('guidance') or _ANTIGRAVITY_PERMISSION_GUIDANCE} "
+            f"({ANTIGRAVITY_H1_LIMITATION})"
+        )
     raise AutonomyPolicyError(
-        "Chưa thể mở/mở lại công việc nhóm Antigravity vì runtime cũ còn gắn với dự án này: "
-        f"{summary}. Hãy chuyển hook sang TraoDoi >= 4.1.0 và để listener/cửa sổ cũ của dự án thoát bình thường trước."
+        "Chưa thể mở/mở lại công việc nhóm Antigravity: " + " | ".join(parts)
     )
 
 

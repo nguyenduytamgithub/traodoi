@@ -87,6 +87,49 @@ def _file_uri_to_path(uri: str) -> str | None:
     return path or None
 
 
+def antigravity_workspace_uri(project) -> str:
+    """Build native Antigravity file URI for ``project`` (lowercase drive letter on Windows)."""
+    uri = Path(project).resolve().as_uri()
+    if os.name == 'nt':
+        uri = re.sub(r'^file:///([A-Za-z]):/', lambda m: f'file:///{m.group(1).lower()}:/', uri)
+    return uri
+
+
+def antigravity_grant_path(path, *, platform_name: str | None = None) -> str:
+    """Format a filesystem path for Antigravity ``write_file(...)`` / ``read_file(...)`` grants.
+
+    On Windows, Antigravity strips the drive prefix (``C:``) and normalizes ``\\`` to ``/``
+    so ``C:\\Users\\Admin\\.traodoi\\...`` becomes ``/Users/Admin/.traodoi/...``.
+    """
+    is_windows = (os.name == 'nt') if platform_name is None else (platform_name == 'nt')
+    raw = str(path)
+    if is_windows:
+        if not re.match(r'^[A-Za-z]:[\\/]', raw) and os.name == 'nt':
+            raw = str(Path(path).resolve())
+        norm = raw.replace('\\', '/')
+        if re.match(r'^[A-Za-z]:/', norm):
+            norm = norm[2:]
+        return norm.rstrip('/') or '/'
+    resolved = str(Path(path).resolve()) if os.name != 'nt' else raw
+    return resolved.replace('\\', '/').rstrip('/') or '/'
+
+
+def antigravity_ready_permissions(home, project, *, platform_name: str | None = None) -> dict:
+    """Return the minimal READY ``agent_permissions`` set for ``(home, project)`` (H1-c/H1-d source of truth)."""
+    is_windows = (os.name == 'nt') if platform_name is None else (platform_name == 'nt')
+    canon = canonical_project(project)
+    proj_hash = hashlib.sha256(canon.encode('utf-8')).hexdigest()
+    home_str = str(Path(home).resolve()) if (os.name == 'nt') == is_windows else str(home)
+    sep = '\\' if is_windows else '/'
+    dispatch_dir = f"{home_str.rstrip('/\\\\')}{sep}launches_v2{sep}{proj_hash}{sep}dispatch"
+    cwd_grant = r'command(regex:\(Get-Location\)\.Path)' if is_windows else 'command(regex:^pwd$)'
+    write_grant = f'write_file({antigravity_grant_path(dispatch_dir, platform_name=platform_name)})'
+    return {
+        'workspace_uris': [antigravity_workspace_uri(project)],
+        'access_grants': [cwd_grant, write_grant],
+    }
+
+
 def _is_managed_sidecar_project(data: dict) -> bool:
     """Return True ONLY for a valid platform-managed Sidecar automation project record.
 

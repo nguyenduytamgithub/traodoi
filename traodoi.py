@@ -1546,7 +1546,9 @@ def cmd_new(args, *, replacing=()):
     if has_agy:
         from traodoi_autonomy import AutonomyPolicyError, require_antigravity_runtime_ready
         try:
-            require_antigravity_runtime_ready(BUS, project)
+            require_antigravity_runtime_ready(
+                BUS, project, antigravity_config_dir=globals().get("ANTIGRAVITY_CONFIG_DIR"),
+            )
         except AutonomyPolicyError as exc:
             raise SystemExit(str(exc)) from exc
     participants_field = (
@@ -2170,7 +2172,9 @@ def cmd_reopen(args, *, replacing=()):
     if reopen_agy:
         from traodoi_autonomy import AutonomyPolicyError, require_antigravity_runtime_ready
         try:
-            require_antigravity_runtime_ready(BUS, state["project"])
+            require_antigravity_runtime_ready(
+                BUS, state["project"], antigravity_config_dir=globals().get("ANTIGRAVITY_CONFIG_DIR"),
+            )
         except AutonomyPolicyError as exc:
             raise SystemExit(str(exc)) from exc
     with _replace_active_work(state["project"], args.thread, replacing,
@@ -6070,16 +6074,28 @@ def cmd_agy_hook(args):
 
 
 def cmd_agy_readiness(args):
-    from traodoi_autonomy import antigravity_downgrade_blockers, check_antigravity_runtime_ready
+    from traodoi_autonomy import (
+        ANTIGRAVITY_H1_LIMITATION,
+        antigravity_downgrade_blockers,
+        check_antigravity_runtime_ready,
+    )
     blockers = check_antigravity_runtime_ready(
-        BUS, args.project, claude_settings=getattr(args, "claude_settings", None),
+        BUS,
+        args.project,
+        claude_settings=getattr(args, "claude_settings", None),
+        antigravity_config_dir=getattr(args, "config_dir", None),
     )
     downgrade = antigravity_downgrade_blockers(
         BUS,
         config_dir=getattr(args, "config_dir", None),
         projects=[args.project],
     )
-    payload = {"ready": not blockers, "blockers": blockers, "downgrade_blockers": downgrade}
+    payload = {
+        "ready": not blockers,
+        "blockers": blockers,
+        "downgrade_blockers": downgrade,
+        "limitations": [ANTIGRAVITY_H1_LIMITATION],
+    }
     print(json.dumps(payload, ensure_ascii=False))
     return 0 if not blockers else 1
 
