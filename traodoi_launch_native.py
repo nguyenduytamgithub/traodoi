@@ -460,28 +460,32 @@ def _antigravity_transcript_candidates(session, *, app_data_dir=None):
     return candidates
 
 
-def inspect_antigravity_permission_denials(session, *, app_data_dir=None):
-    """Read-only inspection of native ERROR rows reporting permission denial in a child transcript.
+def inspect_antigravity_permission_state(session, *, app_data_dir=None):
+    """Read-only inspection of native ERROR permission denials and turn-end status in a child transcript.
 
-    Returns a deduplicated list of concise denied-operation labels, or [] if none/unreadable.
-    Never modifies the transcript, never parses untrusted USER_INPUT/PLANNER_RESPONSE prose.
+    Returns ``{'denials': [...], 'turn_finished': bool}``.
+    ``turn_finished`` is True only when at least one denial ERROR row exists AND a non-error,
+    non-running ``PLANNER_RESPONSE`` with non-empty ``content`` and no ``tool_calls`` appears
+    strictly after the last denial row. Never modifies the transcript or parses untrusted prose as denials.
     """
+    empty = {'denials': [], 'turn_finished': False}
     if not isinstance(session, str) or not _SESSION.fullmatch(session):
-        return []
+        return empty
     candidates = _antigravity_transcript_candidates(session, app_data_dir=app_data_dir)
     if len(candidates) != 1:
-        return []
+        return empty
     try:
         with candidates[0].open('rb') as stream:
             raw = stream.read(_MAX_NATIVE_BYTES + 1)
         if len(raw) > _MAX_NATIVE_BYTES:
-            return []
+            return empty
         rows = [json.loads(line) for line in raw.splitlines() if line.strip()]
     except (OSError, UnicodeError, ValueError):
-        return []
+        return empty
     denials = []
     seen = set()
-    for row in rows:
+    last_denial_idx = -1
+    for idx, row in enumerate(rows):
         if not isinstance(row, dict) or row.get('status') != 'ERROR':
             continue
         err = row.get('error')
@@ -492,6 +496,7 @@ def inspect_antigravity_permission_denials(session, *, app_data_dir=None):
         lowered = err.lower()
         if 'permission check failed' not in lowered and 'user denied permission' not in lowered:
             continue
+        last_denial_idx = idx
         match = _AGY_PERM_CHECK_RE.search(err)
         if match:
             kind = match.group(1).lower()
@@ -511,7 +516,26 @@ def inspect_antigravity_permission_denials(session, *, app_data_dir=None):
         if label not in seen:
             seen.add(label)
             denials.append(label)
-    return denials
+    if not denials:
+        return empty
+    turn_finished = False
+    for row in rows[last_denial_idx + 1:]:
+        if not isinstance(row, dict) or row.get('type') != 'PLANNER_RESPONSE':
+            continue
+        if row.get('status') in ('ERROR', 'RUNNING', 'PENDING', 'IN_PROGRESS'):
+            continue
+        if row.get('tool_calls'):
+            continue
+        content = row.get('content')
+        if isinstance(content, str) and content.strip():
+            turn_finished = True
+            break
+    return {'denials': denials, 'turn_finished': turn_finished}
+
+
+def inspect_antigravity_permission_denials(session, *, app_data_dir=None):
+    """Read-only inspection returning deduplicated permission-denial labels from child ERROR rows."""
+    return inspect_antigravity_permission_state(session, app_data_dir=app_data_dir)['denials']
 
 
 def verify_antigravity_desktop_context(project, session, *, bootstrap_text,

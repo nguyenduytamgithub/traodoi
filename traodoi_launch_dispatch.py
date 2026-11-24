@@ -11,7 +11,7 @@ from traodoi_agents import AI_AGENTS
 from traodoi_bridge import (InvalidStateError, _project_state_transaction, _read_app, canonical_project,
     read_mapping, write_mapping_atomic)
 from traodoi_launch import LaunchManager, LaunchExpired
-from traodoi_launch_native import (CLAUDE_CARD_BACKGROUND, inspect_antigravity_permission_denials,
+from traodoi_launch_native import (CLAUDE_CARD_BACKGROUND, inspect_antigravity_permission_state,
     verify_antigravity_desktop_context, verify_claude_desktop_context, verify_codex_desktop_context)
 from traodoi_owner import LAUNCH_MODE_AGENTS, digest, launch_mode_agents
 
@@ -455,17 +455,22 @@ class LaunchDispatcher:
                     if wrong:
                         self._note_rejection(project,record,dispatch,kind='envelope',keys=wrong)
                     elif not present and agent=='antigravity' and dispatch.get('session_id'):
-                        denials = inspect_antigravity_permission_denials(
+                        perm_state = inspect_antigravity_permission_state(
                             dispatch['session_id'], app_data_dir=antigravity_app_data)
+                        denials = perm_state['denials']
                         if denials:
-                            reason = ('Phiên con Antigravity bị từ chối quyền: '
-                                + '; '.join(denials) + '; không tự gửi lại.')
-                            if item['status']=='pending':
-                                record = self.manager.fail(project, request_id, agent, item['attempt_id'],
-                                    reason, uncertain=True)
-                                item = record['agents'][agent]
-                                dispatch = self._dispatch(record, agent, item)
-                            self._note_rejection(project,record,dispatch,kind='permission_denied',message=reason)
+                            if perm_state['turn_finished']:
+                                reason = ('Phiên con Antigravity bị từ chối quyền: '
+                                    + '; '.join(denials) + '; không tự gửi lại.')
+                                if item['status']=='pending':
+                                    record = self.manager.fail(project, request_id, agent, item['attempt_id'],
+                                        reason, uncertain=True)
+                                    item = record['agents'][agent]
+                                    dispatch = self._dispatch(record, agent, item)
+                                self._note_rejection(project,record,dispatch,kind='permission_denied',message=reason)
+                            else:
+                                reason = 'Phiên con Antigravity bị từ chối quyền: ' + '; '.join(denials)
+                                self._note_rejection(project,record,dispatch,kind='permission_denied',message=reason)
                     self._lost_ready(project,record,item)
                     continue
                 bootstrap = self._read_result(dispatch['bootstrap_file']).get('text')

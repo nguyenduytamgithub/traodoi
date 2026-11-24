@@ -1192,29 +1192,78 @@ class TransportReadyAndRoutingTests(unittest.TestCase):
         self.assertEqual("preparing", polled_ctrl["status"])
         self.assertEqual("pending", wf.dispatch.manager._read(self.project)["agents"]["antigravity"]["status"])
 
-        # Exact transcript shape matching native child 43c3b636 with SessionStart + 2 permission-denied ERROR rows.
+        # Exact transcript shape matching native child 43c3b636:
+        # Case (c): denial #1 occurred, child turn NOT finished yet (even with a tool-calling PLANNER_RESPONSE)
+        # -> MUST stay pending (NOT uncertain!), while progress surfaces the denial reason and keeps checking.
+        session_start_row = {
+            "step_index": 1, "source": "SYSTEM_SDK", "type": "SYSTEM_MESSAGE", "status": "DONE", "created_at": now_iso,
+            "content": (
+                "The following is a <SYSTEM_MESSAGE> not actually sent by the user. "
+                "It is provided by the system as important information to pay attention to.\n\n"
+                "<SYSTEM_MESSAGE>\nThe following system message was injected by a SessionStart hook:\n"
+                f"TRAODOI ANTIGRAVITY CONTEXT | project={canon_proj} | session={cid}\n</SYSTEM_MESSAGE>"
+            ),
+        }
+        denial_cmd_row = {
+            "step_index": 3, "source": "MODEL", "type": "GENERIC", "status": "ERROR", "created_at": now_iso,
+            "error": (
+                'permission check failed for unsandboxed "(Get-Location).Path": '
+                "user denied permission to run command:\n(Get-Location).Path\nDo not attempt to circumvent..."
+            ),
+            "content": 'Encountered error in step execution: permission check failed for unsandboxed "(Get-Location).Path"',
+        }
+        mid_turn_tool_call_row = {
+            "step_index": 4, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": now_iso,
+            "content": "Thử ghi ready.json trực tiếp.",
+            "tool_calls": [{"name": "write_file", "arguments": {"Path": dispatch["ready_file"]}}],
+        }
+        denial_write_row = {
+            "step_index": 5, "source": "MODEL", "type": "GENERIC", "status": "ERROR", "created_at": now_iso,
+            "error": (
+                f'permission check failed for write_file "{ready_posix}": '
+                f"user denied permission for write_file({ready_posix})\nDo not attempt to circumvent..."
+            ),
+            "content": f'Encountered error in step execution: permission check failed for write_file "{ready_posix}"',
+        }
         _write_agy_transcript(app_data, cid, [
             {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE", "created_at": now_iso,
              "content": f"<USER_REQUEST>\n{bootstrap}\n</USER_REQUEST>"},
-            {"step_index": 1, "source": "SYSTEM_SDK", "type": "SYSTEM_MESSAGE", "status": "DONE", "created_at": now_iso,
-             "content": (
-                 "The following is a <SYSTEM_MESSAGE> not actually sent by the user. "
-                 "It is provided by the system as important information to pay attention to.\n\n"
-                 "<SYSTEM_MESSAGE>\nThe following system message was injected by a SessionStart hook:\n"
-                 f"TRAODOI ANTIGRAVITY CONTEXT | project={canon_proj} | session={cid}\n</SYSTEM_MESSAGE>"
-             )},
-            {"step_index": 3, "source": "MODEL", "type": "GENERIC", "status": "ERROR", "created_at": now_iso,
-             "error": (
-                 'permission check failed for unsandboxed "(Get-Location).Path": '
-                 "user denied permission to run command:\n(Get-Location).Path\nDo not attempt to circumvent..."
-             ),
-             "content": 'Encountered error in step execution: permission check failed for unsandboxed "(Get-Location).Path"'},
-            {"step_index": 5, "source": "MODEL", "type": "GENERIC", "status": "ERROR", "created_at": now_iso,
-             "error": (
-                 f'permission check failed for write_file "{ready_posix}": '
-                 f"user denied permission for write_file({ready_posix})\nDo not attempt to circumvent..."
-             ),
-             "content": f'Encountered error in step execution: permission check failed for write_file "{ready_posix}"'},
+            session_start_row,
+            denial_cmd_row,
+            mid_turn_tool_call_row,
+        ])
+        polled_pending = wf.poll(req, antigravity_app_data=app_data)
+        self.assertEqual("preparing", polled_pending["status"])
+        self.assertIn("bị từ chối quyền", polled_pending["message"])
+        self.assertIn("run_command (Get-Location).Path", polled_pending["message"])
+        self.assertIn("app đang kiểm lại", polled_pending["message"])
+        mid_saved = wf.dispatch.manager._read(self.project)
+        self.assertEqual("pending", mid_saved["agents"]["antigravity"]["status"])
+        self.assertEqual("permission_denied", mid_saved["agents"]["antigravity"]["dispatch"]["verify"]["kind"])
+
+        # Denial #2 arrives, still NO final PLANNER_RESPONSE after denial #2 -> still pending with both denials surfaced.
+        _write_agy_transcript(app_data, cid, [
+            {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE", "created_at": now_iso,
+             "content": f"<USER_REQUEST>\n{bootstrap}\n</USER_REQUEST>"},
+            session_start_row,
+            denial_cmd_row,
+            mid_turn_tool_call_row,
+            denial_write_row,
+        ])
+        polled_pending2 = wf.poll(req, antigravity_app_data=app_data)
+        self.assertEqual("preparing", polled_pending2["status"])
+        self.assertEqual("pending", wf.dispatch.manager._read(self.project)["agents"]["antigravity"]["status"])
+        self.assertIn("write_file .../ready.json", polled_pending2["message"])
+
+        # Case (b): final non-error PLANNER_RESPONSE with content AFTER the last denial row, still no ready.json
+        # -> NOW marks uncertain with reason, no retry.
+        _write_agy_transcript(app_data, cid, [
+            {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE", "created_at": now_iso,
+             "content": f"<USER_REQUEST>\n{bootstrap}\n</USER_REQUEST>"},
+            session_start_row,
+            denial_cmd_row,
+            mid_turn_tool_call_row,
+            denial_write_row,
             {"step_index": 6, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": now_iso,
              "content": "Không thể ghi tệp xác nhận sẵn sàng do bị chặn quyền thực thi công cụ."},
         ])
@@ -1240,6 +1289,85 @@ class TransportReadyAndRoutingTests(unittest.TestCase):
         polled_again = wf.poll(req, antigravity_app_data=app_data)
         self.assertEqual("uncertain", polled_again["status"])
         self.assertEqual(verify_log_len, len(wf.dispatch.manager._read(self.project)["agents"]["antigravity"]["dispatch"]["verify_log"]))
+
+    def test_f1_b3_denial_then_late_ready_before_turn_end_becomes_ready(self):
+        """F1(a): a permission denial during bootstrap followed by ready.json before turn end still succeeds as READY."""
+        cfg = self.root / "cfg-f1a"
+        _make_project_config(cfg, self.project, "proj-f1a")
+        wf, req = self._start_agy_launch()
+        cid = "43c3b636-0000-49e6-9379-000000000f1a"
+        app_data = self.root / "agy-f1a"
+
+        def runner(command, **kwargs):
+            subcmd = command[2]
+            if subcmd == "new-conversation":
+                return subprocess.CompletedProcess(
+                    command, 0,
+                    stdout=json.dumps({"response": {"newConversation": {"conversationId": cid}}}),
+                    stderr="",
+                )
+            if subcmd == "get-conversation-metadata":
+                return subprocess.CompletedProcess(
+                    command, 0,
+                    stdout=json.dumps(_native_metadata_payload(self.project, "proj-f1a", session=cid)),
+                    stderr="",
+                )
+            raise AssertionError(f"Unexpected: {subcmd}")
+
+        stats = agy_mod.process_sidecar_once(
+            self.paths, runner=runner,
+            env={"ANTIGRAVITY_AGENTAPI_EXE": str(self.fake_exe)},
+            config_dir=cfg, core=traodoi,
+        )
+        self.assertEqual(1, stats["launches_started"])
+        rec = wf.dispatch.manager._read(self.project)
+        item = rec["agents"]["antigravity"]
+        dispatch = item["dispatch"]
+        bootstrap = bridge_mod.read_mapping(dispatch["bootstrap_file"])["text"]
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        canon_proj = bridge_mod.canonical_project(self.project)
+
+        # Step 1: Get-Location denied while child is still executing -> collect/poll keeps status pending + shows denial.
+        base_rows = [
+            {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE", "created_at": now_iso,
+             "content": f"<USER_REQUEST>\n{bootstrap}\n</USER_REQUEST>"},
+            {"step_index": 1, "source": "SYSTEM_SDK", "type": "SYSTEM_MESSAGE", "status": "DONE", "created_at": now_iso,
+             "content": (
+                 "The following is a <SYSTEM_MESSAGE> not actually sent by the user. "
+                 "It is provided by the system as important information to pay attention to.\n\n"
+                 "<SYSTEM_MESSAGE>\nThe following system message was injected by a SessionStart hook:\n"
+                 f"TRAODOI ANTIGRAVITY CONTEXT | project={canon_proj} | session={cid}\n</SYSTEM_MESSAGE>"
+             )},
+            {"step_index": 3, "source": "MODEL", "type": "GENERIC", "status": "ERROR", "created_at": now_iso,
+             "error": 'permission check failed for unsandboxed "(Get-Location).Path": user denied permission',
+             "content": 'Encountered error in step execution: permission check failed for unsandboxed "(Get-Location).Path"'},
+        ]
+        _write_agy_transcript(app_data, cid, base_rows)
+        polled1 = wf.poll(req, antigravity_app_data=app_data)
+        self.assertEqual("preparing", polled1["status"])
+        self.assertEqual("pending", wf.dispatch.manager._read(self.project)["agents"]["antigravity"]["status"])
+        self.assertIn("run_command (Get-Location).Path", polled1["message"])
+
+        # Step 2: write_file ready.json succeeds before turn end -> collect() accepts READY & clears verify!
+        ready_payload = {
+            "request_id": rec["request_id"],
+            "agent": "antigravity",
+            "attempt_id": item["attempt_id"],
+            "project": canon_proj,
+            "work_id": rec["work_id"],
+            "binding_revision": rec["binding_revision"],
+            "session_id": cid,
+            "bootstrap_received": True,
+        }
+        bridge_mod.write_mapping_atomic(Path(dispatch["ready_file"]), ready_payload)
+        collected = wf.dispatch.collect(self.project, rec["request_id"], antigravity_app_data=app_data)
+        self.assertEqual("ready", collected["agents"]["antigravity"]["status"])
+        self.assertEqual(cid, collected["agents"]["antigravity"]["session"])
+        self.assertNotIn("verify", collected["agents"]["antigravity"]["dispatch"])
+        polled2 = wf.poll(req, antigravity_app_data=app_data)
+        self.assertEqual("saved", polled2["status"])
+        self.assertEqual("published", wf.dispatch.manager._read(self.project)["status"])
+        self.assertEqual(cid, bridge_mod._read_app(self.paths, self.project).get("antigravity_session"))
 
 
 class SidecarAndAuditQueueTests(unittest.TestCase):
