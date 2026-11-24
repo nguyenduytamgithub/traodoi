@@ -6535,6 +6535,63 @@ class AntigravityNarrowAllowlistTests(unittest.TestCase):
         self.assertEqual(("codex",), wf2_done["absent_reviewers"])
         self.assertIn("đạt 2/3, Codex tạm vắng", traodoi.work_item_mark(traodoi.fold(traodoi._read_events(tid))))
 
+    def test_n10b_disable_prevalidates_all_candidates_and_plugin_before_deleting_anything(self):
+        """N10-b: disable_antigravity_for_project validates all candidate sidecars and plugin_dir before mutating anything."""
+        import install as installer
+
+        cfg_dir = self.root / "gemini-n10b"
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        (cfg_dir / "config.json").write_text(json.dumps({"theme": "keep-n10b"}) + "\n", encoding="utf-8")
+
+        app_dir = self.root / "Local" / "TraoDoi" / "app"
+        app_dir.mkdir(parents=True, exist_ok=True)
+        exe_path = app_dir / "TraoDoi.exe"
+        exe_path.write_bytes(b"exe")
+        cmd = installer.command_spec(exe_path, self.home)
+
+        proj_a = self.root / "proj_n10b_a"
+        proj_b = self.root / "proj_n10b_b"
+        proj_a.mkdir(parents=True, exist_ok=True)
+        proj_b.mkdir(parents=True, exist_ok=True)
+
+        res_a = installer.enable_antigravity_for_project(
+            cmd, str(proj_a), config_dir=str(cfg_dir), full_access=True, wait_timeout=0.0,
+        )
+        res_b = installer.enable_antigravity_for_project(
+            cmd, str(proj_b), config_dir=str(cfg_dir), full_access=True, wait_timeout=0.0,
+        )
+        sc_a = res_a["sidecar_id"]
+        sc_b = res_b["sidecar_id"]
+
+        # Point proj_a's fixed manifest sidecar_id to proj_b's sidecar (different project!).
+        manifest_path = Path(res_a["backup_manifest"])
+        m_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        m_data["sidecar_id"] = sc_b
+        manifest_path.write_text(json.dumps(m_data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+        cfg_before = (cfg_dir / "config.json").read_bytes()
+        with self.assertRaisesRegex(installer.InstallError, "thuộc dự án khác"):
+            installer.disable_antigravity_for_project(self.home, proj_a, config_dir=str(cfg_dir))
+
+        # Fail-closed before ANY mutation: proj_a's own sidecar, plugin, config.json, approval, and proj_b's sidecar ALL remain intact!
+        self.assertTrue((cfg_dir / "sidecars" / sc_a / "sidecar.json").is_file())
+        self.assertTrue((cfg_dir / "sidecars" / sc_b / "sidecar.json").is_file())
+        self.assertTrue((proj_a / ".agents" / "plugins" / "traodoi").is_dir())
+        self.assertEqual(cfg_before, (cfg_dir / "config.json").read_bytes())
+        self.assertIsNotNone(installer.read_antigravity_approval(self.home, proj_a))
+
+        # Also check foreign plugin_dir fails closed before deleting sc_a!
+        m_data["sidecar_id"] = sc_a
+        manifest_path.write_text(json.dumps(m_data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        (proj_a / ".agents" / "plugins" / "traodoi" / "hooks.json").write_text(
+            json.dumps({"foreign": True}), encoding="utf-8",
+        )
+        with self.assertRaisesRegex(installer.InstallError, "không thuộc TraoDoi"):
+            installer.disable_antigravity_for_project(self.home, proj_a, config_dir=str(cfg_dir))
+        self.assertTrue((cfg_dir / "sidecars" / sc_a / "sidecar.json").is_file())
+        self.assertEqual(cfg_before, (cfg_dir / "config.json").read_bytes())
+        self.assertIsNotNone(installer.read_antigravity_approval(self.home, proj_a))
+
 
 if __name__ == "__main__":
     unittest.main()

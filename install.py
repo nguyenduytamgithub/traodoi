@@ -1606,58 +1606,77 @@ def disable_antigravity_for_project(home, project, *, config_dir=None, allow_act
         except (OSError, UnicodeError, ValueError):
             pass
 
+    if manifest_sc_id and not is_owned_standalone_sidecar_id(manifest_sc_id):
+        _fail(
+            f"ID standalone Sidecar trong manifest backup không thuộc TraoDoi: {manifest_sc_id!r}; từ chối xóa",
+            "giữ nguyên cấu hình hiện tại và kiểm tra lại manifest backup",
+        )
+
     cfg_root = Path(config_dir or manifest_cfg_dir or (Path.home() / ".gemini" / "config")).resolve()
     cfg_file = cfg_root / "config.json"
     sidecars_map = {}
     if cfg_file.is_file():
-        try:
-            cfg_data = json.loads(cfg_file.read_text(encoding="utf-8-sig"))
-            if isinstance(cfg_data, dict) and isinstance(cfg_data.get("sidecars"), dict):
-                sidecars_map = cfg_data["sidecars"]
-        except (OSError, UnicodeError, ValueError):
-            sidecars_map = {}
+        existing_cfg = _json_object(_current_bytes(cfg_file), "Antigravity config.json")
+        raw_sidecars = existing_cfg.get("sidecars")
+        if raw_sidecars is not None and not isinstance(raw_sidecars, dict):
+            _fail("Cấu hình sidecars trong Antigravity config.json không phải object JSON",
+                  "kiểm tra lại ~/.gemini/config/config.json")
+        if isinstance(raw_sidecars, dict):
+            sidecars_map = raw_sidecars
 
     per_proj_id = standalone_sidecar_id(home, project)
     candidate_ids = [per_proj_id]
-    if manifest_sc_id and manifest_sc_id not in candidate_ids and is_owned_standalone_sidecar_id(manifest_sc_id):
+    if manifest_sc_id and manifest_sc_id not in candidate_ids:
         candidate_ids.append(manifest_sc_id)
     if _ANTIGRAVITY_STANDALONE_SIDECAR_ID not in candidate_ids:
         candidate_ids.append(_ANTIGRAVITY_STANDALONE_SIDECAR_ID)
 
-    removed_sidecars = []
+    # Pre-validate EVERY candidate sidecar and plugin_dir BEFORE mutating/deleting anything.
+    sidecars_root = cfg_root / "sidecars"
+    validated_sidecar_ids = []
     for sc_id in candidate_ids:
-        sc_dir = cfg_root / "sidecars" / sc_id
+        is_singleton_fallback = (
+            sc_id == _ANTIGRAVITY_STANDALONE_SIDECAR_ID and sc_id != manifest_sc_id
+        )
+        sc_dir = sidecars_root / sc_id
         key_in_cfg = sc_id in sidecars_map
         if not sc_dir.exists() and not key_in_cfg:
             continue
         if sc_dir.exists():
+            if sc_dir.parent != sidecars_root:
+                _fail(f"Đường dẫn sidecar không an toàn: {sc_dir}",
+                      "chỉ được thao tác trong thư mục sidecars của Antigravity")
+            if sc_dir.is_symlink() or (hasattr(sc_dir, "is_junction") and sc_dir.is_junction()):
+                if is_singleton_fallback:
+                    continue
+                _fail(f"Đường dẫn sidecar là liên kết chuyển hướng: {sc_dir}; từ chối xóa",
+                      "giữ nguyên và kiểm tra thủ công")
+            if not sc_dir.is_dir():
+                if is_singleton_fallback:
+                    continue
+                _fail(f"Đích sidecar không phải thư mục: {sc_dir}; từ chối xóa",
+                      "giữ nguyên và kiểm tra thủ công")
             s_info = inspect_antigravity_sidecar_dir(sc_dir)
             if not s_info["owned"] or s_info["home"] != norm_home:
-                if sc_id == _ANTIGRAVITY_STANDALONE_SIDECAR_ID:
+                if is_singleton_fallback:
                     continue
                 _fail(
                     f"Thư mục sidecar tại {sc_dir} không thuộc TraoDoi của home này; từ chối xóa",
                     "giữ nguyên sidecar ngoại và kiểm tra thủ công",
                 )
             if s_info.get("project") != canon:
-                if sc_id == _ANTIGRAVITY_STANDALONE_SIDECAR_ID:
+                if is_singleton_fallback:
                     continue
                 _fail(
                     f"Standalone Sidecar tại {sc_dir} thuộc dự án khác ({s_info.get('project')}); từ chối xóa",
                     "giữ nguyên sidecar của dự án khác",
                 )
-        elif sc_id == _ANTIGRAVITY_STANDALONE_SIDECAR_ID:
+        elif is_singleton_fallback:
             # Never remove a legacy singleton config.json key without an owned sidecar.json matching (home, project).
             continue
-        removed_sidecars.append(remove_antigravity_sidecar(
-            sc_id,
-            home=home,
-            config_dir=cfg_root,
-            allow_active_antigravity=allow_active_antigravity,
-        ))
+        validated_sidecar_ids.append(sc_id)
 
     plugin_dir = Path(project).resolve() / ".agents" / "plugins" / _ANTIGRAVITY_PLUGIN_NAME
-    removed_plugin = False
     if plugin_dir.exists():
         p_info = inspect_antigravity_plugin_dir(plugin_dir)
         if not p_info["owned"] or p_info["home"] != norm_home:
@@ -1665,6 +1684,19 @@ def disable_antigravity_for_project(home, project, *, config_dir=None, allow_act
                 f"Thư mục plugin tại {plugin_dir} không thuộc TraoDoi của home này; từ chối xóa",
                 "giữ nguyên plugin ngoại và kiểm tra thủ công",
             )
+
+    removed_sidecars = [
+        remove_antigravity_sidecar(
+            sc_id,
+            home=home,
+            config_dir=cfg_root,
+            allow_active_antigravity=allow_active_antigravity,
+        )
+        for sc_id in validated_sidecar_ids
+    ]
+
+    removed_plugin = False
+    if plugin_dir.exists():
         shutil.rmtree(plugin_dir)
         removed_plugin = True
     clear_antigravity_approval(home, project)
