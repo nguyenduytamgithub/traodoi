@@ -6803,6 +6803,160 @@ class AntigravityNarrowAllowlistTests(unittest.TestCase):
             self.assertNotIn(sc_id, cfg_after.get("sidecars", {}))
             self.assertEqual([], auto_mod.installed_antigravity_plugins(self.home, config_dir=cfg_dir, projects=[proj]))
 
+    def test_n13_reenable_after_locked_disable_and_empty_vs_foreign_dirs(self):
+        """N13 rework: re-enable succeeds after locked disable leaves empty dirs; empty per-project sidecar dir succeeds (and stays empty on error); foreign file fails closed."""
+        import install as installer
+        import traodoi_autonomy as auto_mod
+
+        cfg_dir = self.root / "gemini-n13-rework"
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        (cfg_dir / "config.json").write_text(json.dumps({"theme": "keep-n13-rw"}) + "\n", encoding="utf-8")
+        proj_cfg_dir = cfg_dir / "projects"
+        proj_cfg_dir.mkdir(parents=True, exist_ok=True)
+
+        app_dir = self.root / "Local" / "TraoDoi" / "app"
+        app_dir.mkdir(parents=True, exist_ok=True)
+        exe_path = app_dir / "TraoDoi.exe"
+        exe_path.write_bytes(b"exe")
+        cmd = installer.command_spec(exe_path, self.home)
+
+        # (a) CLI install -> Enable -> Disable with locked os.rmdir -> Re-enable MUST SUCCEED and become READY.
+        proj_a = self.root / "proj_n13_rw_a"
+        proj_a.mkdir(parents=True, exist_ok=True)
+        cli_man = installer.install_antigravity_plugin(
+            cmd, scope="project", project=str(proj_a), config_dir=str(cfg_dir), enable_sidecar=True,
+        )
+        sc_a_id = cli_man["sidecar_id"]
+        sc_a_dir = cfg_dir / "sidecars" / sc_a_id
+        p_a_dir = proj_a / ".agents" / "plugins" / "traodoi"
+
+        installer.enable_antigravity_for_project(
+            cmd, str(proj_a), config_dir=str(cfg_dir), full_access=True, wait_timeout=0.0,
+        )
+
+        real_rmdir = os.rmdir
+        locked_targets = {os.path.normcase(str(sc_a_dir.resolve())), os.path.normcase(str(p_a_dir.resolve()))}
+
+        def locked_rmdir(target, *a, **kw):
+            if os.path.normcase(str(Path(target).resolve())) in locked_targets:
+                raise PermissionError(f"locked dir: {target}")
+            return real_rmdir(target, *a, **kw)
+
+        with patch("os.rmdir", side_effect=locked_rmdir):
+            dis = installer.disable_antigravity_for_project(
+                self.home, proj_a, config_dir=str(cfg_dir), allow_active_antigravity=True,
+            )
+        self.assertTrue(dis["disabled"])
+        self.assertTrue(sc_a_dir.is_dir())
+        self.assertEqual([], list(sc_a_dir.iterdir()))
+        self.assertTrue(p_a_dir.is_dir())
+        self.assertEqual([], list(p_a_dir.iterdir()))
+
+        # Re-enable in-place over those remaining empty dirs (patch rmdir/rmtree too!).
+        with patch("shutil.rmtree", side_effect=PermissionError("locked rmtree")), \
+             patch("os.rmdir", side_effect=locked_rmdir):
+            re_en = installer.enable_antigravity_for_project(
+                cmd, str(proj_a), config_dir=str(cfg_dir), full_access=True, wait_timeout=0.0,
+            )
+        self.assertTrue(re_en["installed"])
+        expected_sc = json.dumps(
+            installer.antigravity_sidecar_spec(
+                cmd, project=str(proj_a), include_full_loop_permissions=True, include_full_access_permissions=True,
+            ),
+            ensure_ascii=False, indent=2,
+        ).encode("utf-8") + b"\n"
+        self.assertEqual(expected_sc, (sc_a_dir / "sidecar.json").read_bytes())
+        expected_plugin_files = installer.antigravity_plugin_files(
+            cmd, project=str(proj_a), include_sidecar=False,
+            include_full_loop_permissions=True, include_full_access_permissions=True,
+        )
+        for rel, content in expected_plugin_files.items():
+            self.assertEqual(content, (p_a_dir / rel).read_bytes())
+
+        # Populate resolvedPermissions + managed project -> readiness must report READY ([]).
+        ap_a = json.loads((sc_a_dir / "sidecar.json").read_text(encoding="utf-8"))["agent_permissions"]
+        cfg_now = json.loads((cfg_dir / "config.json").read_text(encoding="utf-8"))
+        cfg_now["sidecars"][sc_a_id]["projectId"] = "managed-n13-rw"
+        cfg_now["sidecars"][sc_a_id]["resolvedPermissions"] = {
+            "workspaceUris": ap_a["workspace_uris"],
+            "accessGrants": ap_a["access_grants"],
+        }
+        (cfg_dir / "config.json").write_text(json.dumps(cfg_now, indent=2) + "\n", encoding="utf-8")
+        (proj_cfg_dir / "managed-n13-rw.json").write_text(json.dumps({
+            "id": "managed-n13-rw",
+            "name": sc_a_id,
+            "projectResources": {"resources": [{"folderUri": ap_a["workspace_uris"][0]}]},
+            "sidecar": {"sidecarId": sc_a_id},
+            "permissionGrants": {"permissionGrants": {"allow": ap_a["access_grants"]}},
+        }), encoding="utf-8")
+        self.assertEqual([], auto_mod.check_antigravity_permissions_ready(
+            self.home, proj_a, config_dir=cfg_dir, require_full_loop=True, require_full_access=True,
+        ))
+
+        # (b) Existing CLI plugin + EMPTY per-project sidecar_dir only (exact MAIN 23:10 state) -> mid-install failure keeps plugin bytes & empty sidecar; subsequent Enable succeeds!
+        proj_b = self.root / "proj_n13_rw_b"
+        proj_b.mkdir(parents=True, exist_ok=True)
+        cli_b = installer.install_antigravity_plugin(
+            cmd, scope="project", project=str(proj_b), config_dir=str(cfg_dir), enable_sidecar=False,
+        )
+        self.assertIsNone(cli_b["sidecar_id"])
+        p_b_dir = proj_b / ".agents" / "plugins" / "traodoi"
+        before_p_b = {
+            p.relative_to(p_b_dir).as_posix(): p.read_bytes()
+            for p in sorted(p_b_dir.rglob("*")) if p.is_file()
+        }
+        sc_b_id = installer.standalone_sidecar_id(self.home, proj_b)
+        sc_b_dir = cfg_dir / "sidecars" / sc_b_id
+        sc_b_dir.mkdir(parents=True, exist_ok=True)
+
+        real_atomic = installer._atomic_write
+
+        def fail_sidecar(path, payload):
+            if Path(path).name == "sidecar.json":
+                raise OSError("boom sidecar on empty dir")
+            return real_atomic(path, payload)
+
+        with patch.object(installer, "_atomic_write", side_effect=fail_sidecar), \
+             self.assertRaisesRegex(OSError, "boom sidecar on empty dir"):
+            installer.enable_antigravity_for_project(
+                cmd, str(proj_b), config_dir=str(cfg_dir), full_access=True, wait_timeout=0.0,
+            )
+        # Empty sidecar_dir remains an empty dir (not deleted) and existing plugin files are restored to exact prior bytes!
+        self.assertTrue(sc_b_dir.is_dir())
+        self.assertEqual([], list(sc_b_dir.iterdir()))
+        after_fail_p_b = {
+            p.relative_to(p_b_dir).as_posix(): p.read_bytes()
+            for p in sorted(p_b_dir.rglob("*")) if p.is_file()
+        }
+        self.assertEqual(before_p_b, after_fail_p_b)
+
+        # Without failure, Enable succeeds cleanly over the empty sidecar_dir!
+        en_b = installer.enable_antigravity_for_project(
+            cmd, str(proj_b), config_dir=str(cfg_dir), full_access=True, wait_timeout=0.0,
+        )
+        self.assertTrue(en_b["installed"])
+        self.assertTrue((sc_b_dir / "sidecar.json").is_file())
+        self.assertTrue((p_b_dir / "plugin.json").is_file())
+
+        # (c) Sidecar dir containing any unrecognized foreign file STILL fails closed without modifying anything!
+        proj_c = self.root / "proj_n13_rw_c"
+        proj_c.mkdir(parents=True, exist_ok=True)
+        sc_c_id = installer.standalone_sidecar_id(self.home, proj_c)
+        sc_c_dir = cfg_dir / "sidecars" / sc_c_id
+        sc_c_dir.mkdir(parents=True, exist_ok=True)
+        foreign_note = sc_c_dir / "foreign-note.txt"
+        foreign_note_bytes = b"do not overwrite"
+        foreign_note.write_bytes(foreign_note_bytes)
+        cfg_before_c = (cfg_dir / "config.json").read_bytes()
+        with self.assertRaisesRegex(installer.InstallError, "không thuộc TraoDoi"):
+            installer.enable_antigravity_for_project(
+                cmd, str(proj_c), config_dir=str(cfg_dir), full_access=True, wait_timeout=0.0,
+            )
+        self.assertEqual(foreign_note_bytes, foreign_note.read_bytes())
+        self.assertEqual(cfg_before_c, (cfg_dir / "config.json").read_bytes())
+        self.assertFalse((proj_c / ".agents").exists())
+        self.assertIsNone(installer.read_antigravity_approval(self.home, proj_c))
+
 
 if __name__ == "__main__":
     unittest.main()
