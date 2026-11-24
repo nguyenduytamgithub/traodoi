@@ -5965,6 +5965,318 @@ class AntigravityNarrowAllowlistTests(unittest.TestCase):
         finally:
             traodoi.ANTIGRAVITY_CONFIG_DIR = prev_cfg
 
+    def test_n8a_member_presence_core_locks_wake_review_and_reopen(self):
+        """N8-a: member_presence_v2 on 3-agent works, 2-agent refusal, CHOT locks, wake/debt skip, L1 review split & reopen."""
+        import traodoi_agents as agents_mod
+        import traodoi_autonomy as auto_mod
+        import traodoi_bridge as bridge_mod
+        import traodoi_owner as owner_mod
+        import traodoi_review as review_mod
+
+        owner = owner_mod.OwnerActions(traodoi)
+        paths = bridge_mod.RuntimePaths(self.home)
+        proj = str(self.proj_p)
+
+        # 1. 2-agent work refuses member_presence AND ignores forged member_presence_v2 events.
+        req_2 = owner.prepare(proj, None, "new", body="Two-agent work", participants=("claude", "codex"))
+        res_2 = owner.execute(req_2, confirmation=req_2["confirmation"])
+        self.assertEqual("saved", res_2["status"])
+        tid_2 = res_2["thread"]
+        with self.assertRaisesRegex(ValueError, "3 thành viên"):
+            owner.prepare(proj, tid_2, "member_presence", agent="codex", on=False)
+        traodoi._append(traodoi._thread_path(tid_2), {
+            "kind": "member_presence_v2", "from": "user", "at": traodoi._now(),
+            "agent": "codex", "active": False,
+        })
+        ev_2 = traodoi._read_events(tid_2)
+        self.assertEqual((), agents_mod.absent_participants(ev_2))
+        self.assertEqual(("claude", "codex"), agents_mod.active_work_participants(ev_2))
+
+        # 2. 3-agent work: turning Codex OFF preserves immutable work_participants (R3b) and drops active to 2.
+        req_3 = owner.prepare(proj, None, "new", body="Three-agent work", discussion=True,
+                              participants=("claude", "codex", "antigravity"))
+        res_3 = owner.execute(req_3, confirmation=req_3["confirmation"])
+        self.assertEqual("saved", res_3["status"])
+        tid = res_3["thread"]
+        bridge_mod.touch_app(paths, proj, tid, pid=os.getpid())
+
+        # Before toggle: codex has reply debt & unread wake.
+        self.assertTrue(traodoi.reply_status(traodoi.fold(traodoi._read_events(tid)), "codex")["user_reply_due"])
+        self.assertGreater(bridge_mod._unread_upto(paths, "codex", tid), 0)
+
+        p_off = owner.prepare(proj, tid, "member_presence", agent="codex", on=False)
+        self.assertTrue(p_off["requires_confirmation"])
+        r_off = owner.execute(p_off, confirmation=p_off["confirmation"])
+        self.assertEqual("saved", r_off["status"])
+
+        ev = traodoi._read_events(tid)
+        self.assertEqual(("claude", "codex", "antigravity"), agents_mod.work_participants(ev))
+        self.assertEqual(("codex",), agents_mod.absent_participants(ev))
+        self.assertEqual(("claude", "antigravity"), agents_mod.active_work_participants(ev))
+
+        # Refuses disabling a second agent (>= 2 active invariant).
+        with self.assertRaisesRegex(ValueError, "ít nhất 2 thành viên"):
+            owner.prepare(proj, tid, "member_presence", agent="antigravity", on=False)
+
+        # Absent agent has zero reply debt, zero unread wake, empty attention, TẠM VẮNG status, cannot post.
+        st = traodoi.fold(ev)
+        self.assertFalse(traodoi.reply_status(st, "codex")["user_reply_due"])
+        self.assertFalse(traodoi.reply_status(st, "codex")["debate_reply_allowed"])
+        self.assertEqual(0, bridge_mod._unread_upto(paths, "codex", tid))
+        self.assertEqual((0, 0, None), bridge_mod.unread_info(paths, "codex", tid))
+        att = traodoi.attention_for("codex", proj)
+        self.assertTrue(all(not v for v in att.values()))
+        self.assertEqual("TẠM VẮNG", bridge_mod.listener_status(paths, "codex", proj))
+        with self.assertRaises(SystemExit):
+            traodoi.cmd_post(SimpleNamespace(
+                thread=tid, sender="codex", text="Sneaky absent post", file=None,
+                agree=False, discussion=False, reply_through=1, session="codex-ProjectP",
+                compose_token=None, attachments=None, attach=None, participants=None,
+            ))
+
+        # Cannot CHOT plan or assignee to absent Codex.
+        with self.assertRaisesRegex(ValueError, "nhóm đang hoạt động"):
+            owner.prepare(proj, tid, "decision", body="Use codex", plan="Codex", assignee="Claude")
+        with self.assertRaisesRegex(ValueError, "tạm vắng"):
+            owner.prepare(proj, tid, "decision", body="Assign codex", plan="Claude", assignee="Codex")
+
+        # Turn Codex back ON, then CHOT to Claude (so reviewers = Codex + Antigravity).
+        p_on = owner.prepare(proj, tid, "member_presence", agent="codex", on=True)
+        self.assertEqual("saved", owner.execute(p_on, confirmation=p_on["confirmation"])["status"])
+        d_req = owner.prepare(proj, tid, "decision", body="Deliver N8-a", plan="Claude", assignee="Claude")
+        self.assertEqual("saved", owner.execute(d_req, confirmation=d_req["confirmation"])["status"])
+
+        # Cannot disable active assignee (Claude) while CHOT is unfinished!
+        with self.assertRaisesRegex(ValueError, "người được giao của CHỐT chưa hoàn tất"):
+            owner.prepare(proj, tid, "member_presence", agent="claude", on=False)
+
+        # Submit Claude execution done -> enters L1 review expecting Codex + Antigravity.
+        ev_now = traodoi._read_events(tid)
+        wf = review_mod.iterative_state(ev_now)
+        self.assertEqual("execution", wf["phase"])
+        self.assertEqual(("codex", "antigravity"), wf["reviewers"])
+        traodoi._append(traodoi._thread_path(tid), {
+            "kind": "report_v2", "from": "claude", "at": traodoi._now(),
+            "report_type": "execution", "decision_index": wf["decision_index"],
+            "cycle": 1, "status": "done", "text": "KẾT QUẢ\nDone\nBẰNG CHỨNG\nOK\nCÒN VƯỚNG\nKhông",
+        })
+        wf = review_mod.iterative_state(traodoi._read_events(tid))
+        self.assertEqual("review", wf["phase"])
+        # Antigravity submits PASS; Codex has NOT reviewed yet.
+        traodoi._append(traodoi._thread_path(tid), {
+            "kind": "report_v2", "from": "antigravity", "at": traodoi._now(),
+            "report_type": "review", "decision_index": wf["decision_index"],
+            "cycle": 1, "status": "done", "verdict": "pass",
+            "text": "KẾT QUẢ\nPass\nBẰNG CHỨNG\nOK\nCÒN VƯỚNG\nKhông",
+        })
+        wf = review_mod.iterative_state(traodoi._read_events(tid))
+        self.assertEqual("review", wf["phase"])
+        # Still locked for assignee Claude while review is in progress.
+        with self.assertRaisesRegex(ValueError, "người được giao của CHỐT chưa hoàn tất"):
+            owner.prepare(proj, tid, "member_presence", agent="claude", on=False)
+
+        # Turn Codex OFF during review: impact warns clearly; cycle completes immediately with "đạt 2/3, Codex tạm vắng"!
+        p_off2 = owner.prepare(proj, tid, "member_presence", agent="codex", on=False)
+        self.assertTrue(any("bỏ yêu cầu của Codex cho đợt hiện tại" in line for line in p_off2["payload"]["impact"]))
+        self.assertEqual("saved", owner.execute(p_off2, confirmation=p_off2["confirmation"])["status"])
+        st_done = traodoi.fold(traodoi._read_events(tid))
+        wf_done = review_mod.iterative_state(st_done["events"])
+        self.assertEqual("complete", wf_done["phase"])
+        self.assertEqual(("codex",), wf_done["absent_reviewers"])
+        mark = traodoi.work_item_mark(st_done)
+        self.assertIn("đạt 2/3, Codex tạm vắng", mark)
+
+        # Turning Codex back ON does NOT invalidate the completed cycle, and Claude is now unlocked too!
+        p_on2 = owner.prepare(proj, tid, "member_presence", agent="codex", on=True)
+        self.assertEqual("saved", owner.execute(p_on2, confirmation=p_on2["confirmation"])["status"])
+        wf_after = review_mod.iterative_state(traodoi._read_events(tid))
+        self.assertEqual("complete", wf_after["phase"])
+
+        # 3. Reopen skips Antigravity readiness when Antigravity is absent; re-enabling checks readiness!
+        p_agy_off = owner.prepare(proj, tid, "member_presence", agent="antigravity", on=False)
+        self.assertEqual("saved", owner.execute(p_agy_off, confirmation=p_agy_off["confirmation"])["status"])
+        c_req = owner.prepare(proj, tid, "close")
+        self.assertEqual("saved", owner.execute(c_req, confirmation=c_req["confirmation"])["status"])
+
+        bad_cfg = self.root / "missing-agy-cfg"
+        bad_cfg.mkdir(parents=True, exist_ok=True)
+        prev_cfg = getattr(traodoi, "ANTIGRAVITY_CONFIG_DIR", None)
+        traodoi.ANTIGRAVITY_CONFIG_DIR = str(bad_cfg)
+        try:
+            # Reopen succeeds because Antigravity is absent!
+            ro_req = owner.prepare(proj, tid, "reopen")
+            self.assertEqual("saved", owner.execute(ro_req, confirmation=ro_req["confirmation"])["status"])
+            # Re-enabling Antigravity now FAILS readiness check!
+            with self.assertRaises(auto_mod.AutonomyPolicyError):
+                owner.prepare(proj, tid, "member_presence", agent="antigravity", on=True)
+        finally:
+            traodoi.ANTIGRAVITY_CONFIG_DIR = prev_cfg
+
+        # With valid runtime restored, re-enabling Antigravity succeeds.
+        p_agy_on = owner.prepare(proj, tid, "member_presence", agent="antigravity", on=True)
+        self.assertEqual("saved", owner.execute(p_agy_on, confirmation=p_agy_on["confirmation"])["status"])
+        self.assertEqual(("claude", "codex", "antigravity"), agents_mod.active_work_participants(traodoi._read_events(tid)))
+
+    def test_n8a_member_presence_deep_audit_phase_split_autostart_and_nonce(self):
+        """N8-a: deep audit preparing/scanning phase split, autostart revocation, cancel stale record, and presence nonce."""
+        import traodoi_audit as audit_mod
+        import traodoi_audit_dispatch as dispatch_mod
+        import traodoi_audit_ui as audit_ui_mod
+        import traodoi_bridge as bridge_mod
+        import traodoi_owner as owner_mod
+
+        owner = owner_mod.OwnerActions(traodoi)
+        paths = bridge_mod.RuntimePaths(self.home)
+        dispatcher = dispatch_mod.AuditDispatcher(paths, core=traodoi)
+        proj = str(self.proj_p)
+
+        # 1. Start a 3-agent level-2 discussion audit with auto_start=True.
+        req_new = owner.prepare(
+            proj, None, "new", body="Deep 3-agent discussion", discussion=True,
+            audit_level=2, auto_start=True, participants=("claude", "codex", "antigravity"),
+        )
+        res_new = owner.execute(req_new, confirmation=req_new["confirmation"])
+        self.assertEqual("saved", res_new["status"])
+        tid = res_new["thread"]
+        bridge_mod.touch_app(paths, proj, tid, pid=os.getpid())
+        app = bridge_mod._read_app(paths, proj)
+
+        # Prepare 3-agent audit round 1 -> auto_start grant is active.
+        ev0 = traodoi._read_events(tid)
+        self.assertIsNotNone(audit_mod.autostart_grant(ev0, "discussion", app))
+        rec1 = dispatcher.prepare(proj, tid, "discussion")
+        self.assertEqual({"claude", "codex", "antigravity"}, set(rec1["agents"]))
+        self.assertIsNotNone(rec1.get("grant"))
+
+        # Turn Codex OFF during preparing -> revokes autostart_grant, cancels stale 3-agent record,
+        # and re-preparing produces a NEW request_id without InvalidStateError descriptor collision!
+        p_off = owner.prepare(proj, tid, "member_presence", agent="codex", on=False)
+        self.assertTrue(any("Start tay" in line for line in p_off["payload"]["impact"]))
+        self.assertEqual("saved", owner.execute(p_off, confirmation=p_off["confirmation"])["status"])
+
+        old_rec = dispatcher.manager.read(proj, rec1["request_id"])
+        self.assertEqual("cancelled", old_rec["status"])
+        ev1 = traodoi._read_events(tid)
+        st1 = audit_mod.audit_state(ev1, "discussion")
+        self.assertEqual("preparing", st1["phase"])
+        self.assertEqual(("claude", "antigravity"), st1["participants"])
+        self.assertEqual(("codex",), st1["absent"])
+        self.assertEqual(p_off["action_id"], st1["presence_nonce"])
+        self.assertIsNone(audit_mod.autostart_grant(ev1, "discussion", app))
+
+        rec2 = dispatcher.prepare(proj, tid, "discussion")
+        self.assertNotEqual(rec1["request_id"], rec2["request_id"])
+        self.assertEqual({"claude", "antigravity"}, set(rec2["agents"]))
+        self.assertIsNone(rec2.get("grant"))
+
+        # 2. Incomplete scanning split on a 3-agent discussion audit:
+        #    turn Codex back ON, prepare round 1 on 3 agents, activate round 1 (scanning),
+        #    only Claude reports -> turn Codex OFF -> cancels incomplete round back to preparing on 2 agents!
+        p_on = owner.prepare(proj, tid, "member_presence", agent="codex", on=True)
+        self.assertEqual("saved", owner.execute(p_on, confirmation=p_on["confirmation"])["status"])
+        rec3 = dispatcher.prepare(proj, tid, "discussion")
+        self.assertEqual({"claude", "codex", "antigravity"}, set(rec3["agents"]))
+        desc3 = bridge_mod.read_mapping(dispatcher.descriptor_file(rec3["request_id"]))
+        sha_zero = "0" * 64
+        contexts_3 = {
+            a: {"session_id": f"sec-{a}-1", "bootstrap_sha256": sha_zero, "native_transcript_sha256": sha_zero}
+            for a in ("claude", "codex", "antigravity")
+        }
+        traodoi._append(traodoi._thread_path(tid), {
+            "kind": "audit_round", "from": "app", "at": traodoi._now(),
+            "origin": desc3["scope"]["origin"], "audit_round": 1, "cycle": 1,
+            "attempt_id": rec3["request_id"], "package": desc3["package"],
+            "input_digest": desc3["scope"]["input_digest"], "contexts": contexts_3,
+        })
+        # Only Claude submits finding (Antigravity hasn't yet -> incomplete!).
+        traodoi._append(traodoi._thread_path(tid), {
+            "kind": "audit_report_v2", "from": "claude", "at": traodoi._now(),
+            "origin": desc3["scope"]["origin"], "audit_round": 1, "cycle": 1,
+            "attempt_id": rec3["request_id"], "input_digest": desc3["scope"]["input_digest"],
+            "session_id": "sec-claude-1", "report_type": "discussion", "verdict": "clean",
+            "status": "done", "text": "KẾT QUẢ\nOK\nBẰNG CHỨNG\nOK\nCÒN VƯỚNG\nKhông",
+        })
+        p_off_scan = owner.prepare(proj, tid, "member_presence", agent="codex", on=False)
+        self.assertEqual("saved", owner.execute(p_off_scan, confirmation=p_off_scan["confirmation"])["status"])
+        st_cancel = audit_mod.audit_state(traodoi._read_events(tid), "discussion")
+        self.assertEqual("preparing", st_cancel["phase"])
+        self.assertEqual(("claude", "antigravity"), st_cancel["participants"])
+        self.assertEqual("cancelled_presence", st_cancel["history"][-1]["result"])
+        # Preparing the replacement round 2 on 2 agents succeeds cleanly with new nonce!
+        rec4 = dispatcher.prepare(proj, tid, "discussion")
+        self.assertEqual({"claude", "antigravity"}, set(rec4["agents"]))
+
+        # 3. Complete scanning split on a 3-agent deep CHOT review (level 2):
+        #    Claude executes, reviewers = (codex, antigravity). Antigravity already submitted PASS;
+        #    turning Codex OFF finishes round 1 cleanly with absent=('codex',) and progresses!
+        p_on2 = owner.prepare(proj, tid, "member_presence", agent="codex", on=True)
+        self.assertEqual("saved", owner.execute(p_on2, confirmation=p_on2["confirmation"])["status"])
+        d_req = owner.prepare(
+            proj, tid, "decision", body="Deep review scope", plan="Claude", assignee="Claude",
+            audit_level=2, auto_start=True,
+        )
+        self.assertEqual("saved", owner.execute(d_req, confirmation=d_req["confirmation"])["status"])
+        rev_st = audit_mod.audit_state(traodoi._read_events(tid), "review")
+        self.assertEqual("execution", rev_st["phase"])
+        art_file = self.proj_p / "artifact_n8a.txt"
+        art_file.write_text("proof\n", encoding="utf-8")
+        art_sha = hashlib.sha256(art_file.read_bytes()).hexdigest()
+        traodoi._append(traodoi._thread_path(tid), {
+            "kind": "report_v2", "from": "claude", "at": traodoi._now(),
+            "report_type": "execution", "decision_index": rev_st["origin"]["owner_index"],
+            "cycle": 1, "status": "done",
+            "artifacts": {"claude": {"type": "files", "files": [{"path": str(art_file), "sha256": art_sha}]}},
+            "text": "KẾT QUẢ\nDone\nBẰNG CHỨNG\nOK\nCÒN VƯỚNG\nKhông",
+        })
+        rec_r1 = dispatcher.prepare(proj, tid, "review")
+        desc_r1 = bridge_mod.read_mapping(dispatcher.descriptor_file(rec_r1["request_id"]))
+        contexts_r1 = {
+            a: {"session_id": f"rev-{a}-1", "bootstrap_sha256": sha_zero, "native_transcript_sha256": sha_zero}
+            for a in ("codex", "antigravity")
+        }
+        traodoi._append(traodoi._thread_path(tid), {
+            "kind": "audit_round", "from": "app", "at": traodoi._now(),
+            "origin": desc_r1["scope"]["origin"], "audit_round": 1, "cycle": 1,
+            "attempt_id": rec_r1["request_id"], "package": desc_r1["package"],
+            "input_digest": desc_r1["scope"]["input_digest"], "contexts": contexts_r1,
+        })
+        traodoi._append(traodoi._thread_path(tid), {
+            "kind": "audit_report_v2", "from": "antigravity", "at": traodoi._now(),
+            "origin": desc_r1["scope"]["origin"], "audit_round": 1, "cycle": 1,
+            "attempt_id": rec_r1["request_id"], "input_digest": desc_r1["scope"]["input_digest"],
+            "session_id": "rev-antigravity-1", "report_type": "review", "verdict": "pass",
+            "status": "done", "text": "KẾT QUẢ\nPass\nBẰNG CHỨNG\nOK\nCÒN VƯỚNG\nKhông",
+        })
+        p_off_rev = owner.prepare(proj, tid, "member_presence", agent="codex", on=False)
+        self.assertEqual("saved", owner.execute(p_off_rev, confirmation=p_off_rev["confirmation"])["status"])
+        rev_after = audit_mod.audit_state(traodoi._read_events(tid), "review")
+        self.assertEqual("preparing", rev_after["phase"])
+        self.assertEqual(1, audit_mod.passed_rounds(rev_after))
+        self.assertEqual(["codex"], rev_after["history"][-1]["absent"])
+        self.assertEqual(("antigravity",), rev_after["participants"])
+        self.assertIsNone(audit_mod.autostart_grant(traodoi._read_events(tid), "review", app))
+        # Complete round 2 on remaining reviewer Antigravity -> complete with "đạt 2/3, Codex tạm vắng"!
+        rec_r2 = dispatcher.prepare(proj, tid, "review")
+        desc_r2 = bridge_mod.read_mapping(dispatcher.descriptor_file(rec_r2["request_id"]))
+        traodoi._append(traodoi._thread_path(tid), {
+            "kind": "audit_round", "from": "app", "at": traodoi._now(),
+            "origin": desc_r2["scope"]["origin"], "audit_round": 2, "cycle": 1,
+            "attempt_id": rec_r2["request_id"], "package": desc_r2["package"],
+            "input_digest": desc_r2["scope"]["input_digest"],
+            "contexts": {"antigravity": {"session_id": "rev-antigravity-2", "bootstrap_sha256": sha_zero, "native_transcript_sha256": sha_zero}},
+        })
+        traodoi._append(traodoi._thread_path(tid), {
+            "kind": "audit_report_v2", "from": "antigravity", "at": traodoi._now(),
+            "origin": desc_r2["scope"]["origin"], "audit_round": 2, "cycle": 1,
+            "attempt_id": rec_r2["request_id"], "input_digest": desc_r2["scope"]["input_digest"],
+            "session_id": "rev-antigravity-2", "report_type": "review", "verdict": "pass",
+            "status": "done", "text": "KẾT QUẢ\nPass 2\nBẰNG CHỨNG\nOK\nCÒN VƯỚNG\nKhông",
+        })
+        rev_final = audit_mod.audit_state(traodoi._read_events(tid), "review")
+        self.assertEqual("complete", rev_final["phase"])
+        prog = audit_ui_mod.audit_progress(rev_final)
+        self.assertIn("đạt 2/3, Codex tạm vắng", prog["text"])
+
 
 if __name__ == "__main__":
     unittest.main()

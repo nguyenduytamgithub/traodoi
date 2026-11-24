@@ -1,6 +1,7 @@
 """Read-only eligibility and event-derived state for counterpart review."""
 
-from traodoi_agents import AI_AGENTS, CONVERSATION_KINDS, DECISION_KINDS, REPORT_KINDS, decision_roles
+from traodoi_agents import (AI_AGENTS, CONVERSATION_KINDS, DECISION_KINDS, REPORT_KINDS,
+    decision_group, decision_roles, derive_reviewers, work_participants)
 
 _AGENTS = AI_AGENTS
 ITERATIVE_POLICIES = frozenset(('iterative_v1', 'iterative_v2'))
@@ -88,9 +89,14 @@ def iterative_state(events):
         index=audit['origin']['owner_index']
         phase={'preparing':'audit_preparing','scanning':'audit_scanning'}.get(audit['phase'],audit['phase'])
         return dict(decision=messages[index-1],decision_index=index,cycle=audit['cycle'],phase=phase,
-            assignees=audit['assignees'],reviewers=audit['participants'],executions=audit['executions'],
+            assignees=audit['assignees'],reviewers=audit['participants'],
+            absent_reviewers=tuple(audit.get('absent', ())),
+            all_reviewers=derive_reviewers(audit['assignees'], audit.get('group')),
+            executions=audit['executions'],
             reviews=audit['findings'],feedback=[report for report in audit['findings'].values()
                 if report.get('verdict')=='changes_requested'],trigger=audit['trigger'],audit=audit)
+    base_group = work_participants(events)
+    absent: set[str] = set()
     status, index = 'open', 0
     state = None
     for event in events or ():
@@ -99,14 +105,68 @@ def iterative_state(events):
         kind = event.get('kind')
         if kind in CONVERSATION_KINDS:
             index += 1
+        if kind == 'member_presence_v2' and event.get('from') == 'user' and len(base_group) == 3:
+            agent = event.get('agent')
+            active = event.get('active')
+            if agent in base_group and type(active) is bool:
+                changed = False
+                if not active:
+                    if agent not in absent and len(base_group) - len(absent | {agent}) >= 2:
+                        absent.add(agent)
+                        changed = True
+                else:
+                    if agent in absent:
+                        absent.discard(agent)
+                        changed = True
+                if changed and state is not None and state['phase'] in ('execution', 'review'):
+                    active_group = tuple(a for a in base_group if a not in absent)
+                    if state['phase'] == 'execution':
+                        if all(a in active_group for a in state['assignees']):
+                            eff = derive_reviewers(state['assignees'], active_group)
+                            if eff:
+                                state['reviewers'] = eff
+                                state['absent_reviewers'] = tuple(
+                                    r for r in state['all_reviewers'] if r not in eff
+                                )
+                    elif state['phase'] == 'review' and not active and agent in state['reviewers']:
+                        remaining = tuple(r for r in state['reviewers'] if r != agent)
+                        if remaining:
+                            state['reviewers'] = remaining
+                            state['absent_reviewers'] = tuple(
+                                r for r in state['all_reviewers'] if r not in remaining
+                            )
+                            if all(r in state['reviews'] for r in remaining):
+                                active_reviews = [state['reviews'][r] for r in remaining]
+                                feedback = [r for r in active_reviews if r['verdict'] == 'changes_requested']
+                                if feedback:
+                                    next_rev = derive_reviewers(state['assignees'], active_group) or remaining
+                                    state.update(
+                                        cycle=state['cycle'] + 1, phase='execution',
+                                        reviewers=next_rev,
+                                        absent_reviewers=tuple(r for r in state['all_reviewers'] if r not in next_rev),
+                                        executions={}, reviews={}, feedback=feedback, trigger=event,
+                                    )
+                                else:
+                                    state['phase'], state['trigger'] = 'complete', event
+            continue
         if kind in DECISION_KINDS and event.get('from') == 'user':
-            assignees, reviewers = decision_roles(event)
-            if event.get('review_policy') not in ITERATIVE_POLICIES or not assignees or not reviewers:
+            assignees, full_reviewers = decision_roles(event)
+            if event.get('review_policy') not in ITERATIVE_POLICIES or not assignees or not full_reviewers:
                 state = None
                 continue
+            eff_reviewers = full_reviewers
+            absent_reviewers = ()
+            if len(base_group) == 3 and absent:
+                active_group = tuple(a for a in base_group if a not in absent)
+                if all(a in active_group for a in assignees):
+                    derived = derive_reviewers(assignees, active_group)
+                    if derived:
+                        eff_reviewers = derived
+                        absent_reviewers = tuple(r for r in full_reviewers if r not in derived)
             state = {'decision': event, 'decision_index': index, 'cycle': 1,
                      'phase': 'execution', 'assignees': assignees,
-                     'reviewers': reviewers, 'executions': {}, 'reviews': {},
+                     'reviewers': eff_reviewers, 'all_reviewers': full_reviewers,
+                     'absent_reviewers': absent_reviewers, 'executions': {}, 'reviews': {},
                      'feedback': [], 'trigger': event}
             if status != 'open':
                 state['phase'] = 'cancelled'
@@ -151,12 +211,21 @@ def iterative_state(events):
         state['reviews'][agent] = event
         if event['status'] == 'needs_user':
             state['phase'], state['trigger'] = 'needs_user', event
-        elif len(state['reviews']) == len(state['reviewers']):
-            feedback = [review for review in state['reviews'].values()
-                        if review['verdict'] == 'changes_requested']
+        elif all(r in state['reviews'] for r in state['reviewers']):
+            feedback = [state['reviews'][r] for r in state['reviewers']
+                        if state['reviews'][r]['verdict'] == 'changes_requested']
             if feedback:
-                state.update(cycle=state['cycle'] + 1, phase='execution',
-                             executions={}, reviews={}, feedback=feedback, trigger=event)
+                next_rev = state['reviewers']
+                if len(base_group) == 3:
+                    active_group = tuple(a for a in base_group if a not in absent)
+                    if all(a in active_group for a in state['assignees']):
+                        next_rev = derive_reviewers(state['assignees'], active_group) or state['reviewers']
+                state.update(
+                    cycle=state['cycle'] + 1, phase='execution',
+                    reviewers=next_rev,
+                    absent_reviewers=tuple(r for r in state['all_reviewers'] if r not in next_rev),
+                    executions={}, reviews={}, feedback=feedback, trigger=event,
+                )
             else:
                 state['phase'], state['trigger'] = 'complete', event
     return state

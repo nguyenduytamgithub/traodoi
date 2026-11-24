@@ -25,7 +25,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import unquote, urlparse
 
-from traodoi_agents import session_key, thread_participants
+from traodoi_agents import active_work_participants, session_key, thread_participants
 from traodoi_audit import _digest, audit_state, audit_task
 from traodoi_bridge import (
     InvalidStateError,
@@ -798,7 +798,7 @@ def queue_antigravity_audit_wake(paths: RuntimePaths, project, thread: str, sess
         if primary_session is None and app and 'antigravity_session' in app:
             primary_session = app.get('antigravity_session')
         if primary_sessions is None and app:
-            group = thread_participants(_channel_events(paths, thread))
+            group = active_work_participants(_channel_events(paths, thread))
             primary_sessions = {session_key(agent): app.get(session_key(agent)) for agent in group}
         record = {
             'version': 1,
@@ -1247,11 +1247,11 @@ def process_sidecar_once(paths: RuntimePaths, *, project=None, runner=subprocess
                     if not cached or (cached.get('queue_result') or {}).get('state') != 'pending':
                         continue
                     events = _channel_events(paths, app['channel'])
-                    if not events or _thread_is_closed(events) or 'antigravity' not in thread_participants(events):
+                    if not events or _thread_is_closed(events) or 'antigravity' not in active_work_participants(events):
                         _complete_wake(paths, item_project, cached, {
                             'state': 'failed',
                             'exit_code': None,
-                            'error': 'Việc đã đóng hoặc Antigravity không thuộc nhóm tham gia; không gửi wake.',
+                            'error': 'Việc đã đóng hoặc Antigravity không còn hoạt động trong nhóm; không gửi wake.',
                         })
                         continue
                     if not _unread_upto(paths, 'antigravity', app['channel']):

@@ -1,7 +1,9 @@
 """Deep-audit progress on the existing GUI tick; never an authority source."""
 import time
 from types import SimpleNamespace
-from traodoi_audit import REVIEW_PASS_POLICY,audit_state,audit_task,autostart_grant,package_digest,passed_rounds,_digest
+from traodoi_agents import format_absent_summary
+from traodoi_audit import (EXCHANGE_POLICIES, REVIEW_PASS_POLICIES, REVIEW_PASS_POLICY,
+    audit_state, audit_task, autostart_grant, package_digest, passed_rounds, _digest)
 from traodoi_audit_dispatch import AuditDispatcher
 from traodoi_launch_dispatch import verify_reason_text as _reason_text
 from traodoi_bridge import _app_live,_read_app,_project_state_transaction,canonical_project
@@ -147,35 +149,47 @@ def wake_stages(core,thread,state):
     return stages
 
 
+def _presence_suffix(state):
+    absent=state.get('absent') or ()
+    if not absent:return ''
+    total=len(state.get('group') or ()) or 3
+    active=max(0,total-len(absent))
+    note=format_absent_summary(absent)
+    if state.get('phase')=='complete':
+        return f' · đạt {active}/{total}, {note}'
+    return f' · {note}'
+
+
 def audit_progress(state,status=None,message='',waits=None):
     status=status or ('stopped' if state['audit_stopped'] else state['phase'])
     if waits:
         message='; '.join(f'{agent.title()}: {text}' for agent,text in waits.items())+(f' · {message}' if message else '')
     label='Thảo luận' if state['kind']=='discussion' else 'CHỐT'
-    if state.get('policy')=='exchange_v1':
+    presence_note=_presence_suffix(state)
+    if state.get('policy') in EXCHANGE_POLICIES:
         # SPEC V6.5 H: never call an unagreed round "delivered"; show the real exchange turn.
         turn=f" · lượt {state['exchange_revision']}" if state['phase'] in ('scanning','comparing') else ''
         current=f"Đợt {state['audit_round']}{turn} · " if state['audit_round'] else ''
         awaited=_awaited(state)
         text=(f"Rà {label} · mức {state['level']} · {current}đã thống nhất {_agreed(state)}/{state['level']} · "
-            +_PHASES.get(status,status)+(f' · chờ {awaited}' if awaited else ''))
-        short=f"Rà {label} {_agreed(state)}/{state['level']} thống nhất · "+_PHASES.get(status,status)
+            +_PHASES.get(status,status)+(f' · chờ {awaited}' if awaited else '')+presence_note)
+        short=f"Rà {label} {_agreed(state)}/{state['level']} thống nhất · "+_PHASES.get(status,status)+presence_note
         return dict(scope=state['kind'],origin=state['origin'],level=state['level'],count=_agreed(state),
             status=status,summary=text,short_text=short,message=message,text=text+(f' · {message}' if message else ''),
             can_stop=not state['audit_stopped'] and state['phase'] not in
                 ('complete','cancelled','stopped','needs_user','exhausted','artifact_changed'),
             can_reopen=_can_reopen(state,status))
     count=state['audit_round']
-    if state['kind']=='review' and state.get('policy')==REVIEW_PASS_POLICY:
+    if state['kind']=='review' and state.get('policy') in REVIEW_PASS_POLICIES:
         # SPEC 4.0.5 V2 C.3: rounds reached, apart from review attempts and repair cycles.
         count=passed_rounds(state)
         detail=(f" · lần rà {state['audit_round']}" if state['audit_round'] else '')+(
             f" · vòng sửa {state['cycle']}" if state['cycle']>1 else '')
-        text=f"Rà {label} · mức {state['level']} · đã đạt {count}/{state['level']} đợt{detail} · "+_PHASES.get(status,status)
-        short=f"Rà {label} {count}/{state['level']} đạt · "+_PHASES.get(status,status)
+        text=f"Rà {label} · mức {state['level']} · đã đạt {count}/{state['level']} đợt{detail} · "+_PHASES.get(status,status)+presence_note
+        short=f"Rà {label} {count}/{state['level']} đạt · "+_PHASES.get(status,status)+presence_note
     else:
-        text=f"Rà {label} · mức {state['level']} · đã giao {state['audit_round']} đợt · "+_PHASES.get(status,status)
-        short=f"Rà {label} {state['audit_round']}/{state['level']} · "+_PHASES.get(status,status)
+        text=f"Rà {label} · mức {state['level']} · đã giao {state['audit_round']} đợt · "+_PHASES.get(status,status)+presence_note
+        short=f"Rà {label} {state['audit_round']}/{state['level']} · "+_PHASES.get(status,status)+presence_note
     if state['kind']=='review' and state['level']=='N':
         text+=f" · đạt liên tiếp {state['pass_streak']}/2"
         short+=f" · PASS {state['pass_streak']}/2"
@@ -239,7 +253,7 @@ def discussion_result(core,thread):
         for artifact in package['artifacts'].values():verify_artifact(artifact)
     except (OSError,ValueError) as error:
         complete=False;problem='Bản ứng viên không còn khớp dữ liệu đã khóa: '+str(error)
-    count=(f" · đã thống nhất {_agreed(state)} đợt" if state.get('policy')=='exchange_v1'
+    count=(f" · đã thống nhất {_agreed(state)} đợt" if state.get('policy') in EXCHANGE_POLICIES
         else f" · {state['audit_round']} đợt đã giao")
     lines=[('ĐẠT' if complete else 'CHƯA ĐẠT')+f" · Thảo luận mức {state['level']}"+count,
         _PHASES.get(state['phase'],state['phase']),
@@ -371,11 +385,13 @@ class AuditWorkflow:
         scope=record['audit_scope'];state=states.get(scope['origin']['kind'])
         if record['work_id']!=thread:
             state=audit_state(self.core._read_events(record['work_id']),scope['origin']['kind'])
-        self.dispatch._request(record,check=False)
+        req=self.dispatch._request(record,check=False)
         current=(state and state['origin']==scope['origin']
-            and state['cycle']==scope['cycle'] and (
+            and state['cycle']==scope['cycle']
+            and set(state['participants'])==set(record['agents']) and (
                 state['phase']=='preparing' and not state['audit_stopped']
                     and state['audit_round']+1==scope['audit_round']
+                    and req.get('presence')==state.get('presence_nonce')
                 or state['attempt_id']==record['request_id']))
         if not current:self.dispatch.manager.cancel(project,record['request_id'])
 

@@ -39,9 +39,10 @@ from pathlib import Path
 from traodoi_version import VERSION, window_title
 from traodoi_agents import (AGENT_DISPLAY, AI_AGENTS, ALL_ACTORS, ALL_REPORT_KINDS, ASSIGNEE_CHOICES,
     CONVERSATION_KINDS, DECISION_KINDS, GROUP_CLI_CHOICES, LEGACY_AI_AGENTS, MESSAGE_KINDS,
-    PARTICIPANT_GROUP_CHOICES, REPORT_KINDS, decision_group, decision_kind_for, decision_roles,
-    derive_reviewers, encode_event_assignee, format_group_label, is_assigned,
-    message_kind_for, normalize_group, parse_assignees, peers as agent_peers,
+    PARTICIPANT_GROUP_CHOICES, PRESENCE_KINDS, REPORT_KINDS, absent_participants,
+    active_work_participants, decision_group, decision_kind_for, decision_roles,
+    derive_reviewers, encode_event_assignee, format_absent_summary, format_group_label,
+    is_assigned, message_kind_for, normalize_group, parse_assignees, peers as agent_peers,
     report_kind_for, resolve_assignee_for_group, thread_participants, uses_antigravity,
     work_participants)
 from traodoi_review import ITERATIVE_GUIDANCE, ITERATIVE_POLICIES, iterative_pending, iterative_state, review_pending
@@ -568,7 +569,7 @@ def attention_for(agent, project, *, now=None):
     buckets = {"user_reply": [], "debate_reply": [], "review": [], "execution": [], "unread": []}
     for thread_id in thread_ids_for_project(project):
         state = fold(_read_events(thread_id))
-        if agent in AI_AGENTS and agent not in thread_participants(state["events"]):
+        if agent in AI_AGENTS and agent not in active_work_participants(state["events"]):
             continue
         try:
             seen = int(cursor.get(thread_id, 0))
@@ -829,7 +830,7 @@ def fold(events):
         elif kind in ALL_REPORT_KINDS:
             state["reports"].append(ev)
             state["timeline"].append(ev)
-        elif kind in ('audit_candidate','audit_confirm'):
+        elif kind in ('audit_candidate','audit_confirm', *PRESENCE_KINDS):
             state['timeline'].append(ev)
         elif kind == "reply_ack" and ev.get("from") in AI_AGENTS:
             through = ev.get("reply_through")
@@ -875,7 +876,7 @@ def _reply_through(state, agent, *, include_ack=True):
 
 def reply_status(state, agent):
     """Quyen tra loi hien tai, tinh tu toan bo lich su thay vi cursor doc."""
-    participants = thread_participants(state.get("events", ()))
+    participants = active_work_participants(state.get("events", ()))
     if agent in AI_AGENTS and agent not in participants:
         return {
             "user_reply_due": False,
@@ -992,7 +993,7 @@ def counterpart(state, sender):
 
 
 def peer_senders(state, sender):
-    participants = thread_participants(state.get("events", ()))
+    participants = active_work_participants(state.get("events", ()))
     seen = {m.get("from") for m in state["messages"]
             if m.get("kind") in MESSAGE_KINDS} - {sender, "user"}
     return seen | set(agent_peers(sender, participants))
@@ -1176,8 +1177,8 @@ def cmd_compose(args):
             state = fold(_read_events(thread))
             if state['project'] != project:
                 raise SystemExit('Dự án đã thay đổi; chưa cấp lượt chủ động.')
-            if args.agent in AI_AGENTS and args.agent not in thread_participants(state.get('events', ())):
-                raise SystemExit('Agent không thuộc nhóm tham gia của công việc này.')
+            if args.agent in AI_AGENTS and args.agent not in active_work_participants(state.get('events', ())):
+                raise SystemExit('Agent không thuộc nhóm đang hoạt động hoặc đang tạm vắng.')
             if standing and args.agent == 'codex':
                 from traodoi_prompt import codex_owner_turn
                 _record_owner_activity(state, args.agent, args.session,
@@ -1648,8 +1649,8 @@ def cmd_post(args):
     if not state["project"]:
         raise SystemExit("Thread chưa có project; hãy chạy migrate trước.")
     is_operator = args.sender == "user"
-    if not is_operator and args.sender in AI_AGENTS and args.sender not in thread_participants(state.get("events", ())):
-        raise SystemExit("Agent không thuộc nhóm tham gia của công việc này.")
+    if not is_operator and args.sender in AI_AGENTS and args.sender not in active_work_participants(state.get("events", ())):
+        raise SystemExit("Agent không thuộc nhóm đang hoạt động hoặc đang tạm vắng.")
     if not is_operator and not getattr(args, 'compose_token', None):
         _require_reply_session(state, args.sender, getattr(args, 'session', None))
     if getattr(args, "discussion", False) and not is_operator:
@@ -2067,9 +2068,10 @@ def cmd_decide(args):
             raise SystemExit('Không thể đổi nhóm tham gia trong công việc đang có; hãy mở "Việc mới" để chọn nhóm khác.')
     else:
         selected_group = frozen_group
-    resolved_assignees = resolve_assignee_for_group(assignee, selected_group)
+    active_group = active_work_participants(events, fallback=selected_group)
+    resolved_assignees = resolve_assignee_for_group(assignee, active_group)
     if resolved_assignees is None:
-        raise SystemExit("Người được giao không thuộc nhóm tham gia đã chọn hoặc không hợp lệ.")
+        raise SystemExit("Người được giao không thuộc nhóm đang hoạt động hoặc đang tạm vắng.")
     resolved_reviewers = derive_reviewers(resolved_assignees, selected_group)
     has_agy = uses_antigravity(selected_group)
     persisted_assignee = encode_event_assignee(resolved_assignees, selected_group)
@@ -2155,6 +2157,93 @@ def cmd_audit_stop(args):
     return 0
 
 
+def cmd_member_presence(args):
+    """Owner-only toggle marking one agent absent or active on a 3-agent work."""
+    _require_operator(args)
+    initial_events = _read_events(args.thread)
+    if initial_events is None:
+        raise SystemExit(f"Không tìm thấy thread: {args.thread}")
+    initial_state = fold(initial_events)
+    project = canonical_project(initial_state.get("project") or "")
+    paths = RuntimePaths(Path(BUS))
+    from traodoi_bridge import _project_state_transaction
+    from traodoi_launch import LaunchManager
+    from traodoi_audit import audit_state
+    with _project_state_transaction(paths, project), _thread_write_transaction(args.thread):
+        guard = getattr(args, "_owner_guard", None)
+        if guard is not None:
+            guard()
+        events = _read_events(args.thread)
+        if events is None:
+            raise SystemExit(f"Không tìm thấy thread: {args.thread}")
+        state = fold(events)
+        if state["status"] == "closed":
+            raise SystemExit("Việc đã đóng; hãy mở lại trước khi đổi trạng thái tạm vắng.")
+        agent = getattr(args, "agent", None)
+        active = getattr(args, "active", None)
+        if agent not in AI_AGENTS or type(active) is not bool:
+            raise SystemExit("Thành viên hoặc trạng thái tạm vắng không hợp lệ.")
+        base = work_participants(events, fallback=LEGACY_AI_AGENTS)
+        if len(base) < 3:
+            raise SystemExit("Công tắc Tạm vắng chỉ dùng cho công việc 3 thành viên (Cả ba).")
+        absent = set(absent_participants(events, fallback=LEGACY_AI_AGENTS))
+        currently_active = agent not in absent
+        if active == currently_active:
+            raise SystemExit(
+                f"{AGENT_DISPLAY[agent]} đã ở trạng thái {'đang tham gia' if active else 'tạm vắng'}."
+            )
+        if not active:
+            if len(base) - len(absent | {agent}) < 2:
+                raise SystemExit("Luôn cần ít nhất 2 thành viên hoạt động; không thể tắt thêm.")
+            workflow = iterative_state(events)
+            locked = (
+                tuple(workflow.get("assignees") or ())
+                if workflow and workflow["phase"] not in ("complete", "cancelled", "stopped", "exhausted", "artifact_changed")
+                else () if workflow else tuple(pending_report_agents(state))
+            )
+            if agent in locked:
+                raise SystemExit(
+                    f"Không thể đặt {AGENT_DISPLAY[agent]} tạm vắng vì đang là người được giao của CHỐT chưa hoàn tất."
+                )
+        elif agent == "antigravity":
+            from traodoi_autonomy import AutonomyPolicyError, require_antigravity_runtime_ready
+            try:
+                require_antigravity_runtime_ready(
+                    BUS, project, antigravity_config_dir=globals().get("ANTIGRAVITY_CONFIG_DIR"),
+                )
+            except AutonomyPolicyError as exc:
+                raise SystemExit(str(exc)) from exc
+        note = (
+            f"Bật lại {AGENT_DISPLAY[agent]} tham gia công việc từ lượt/đợt tiếp theo."
+            if active else
+            f"Đặt {AGENT_DISPLAY[agent]} tạm vắng (không chờ phản hồi, review, rà hay đánh thức)."
+        )
+        _append(_thread_path(args.thread), {
+            "kind": "member_presence_v2",
+            "from": "user",
+            "at": _now(),
+            "agent": agent,
+            "active": active,
+            "text": note,
+        })
+        # Cancel any stale preparing audit record for this work so the new active group
+        # prepares cleanly without hitting the old 3-agent LaunchManager record.
+        manager = LaunchManager(paths)
+        record = manager._read(project)
+        if (record and record.get("purpose") == "audit" and record.get("work_id") == args.thread
+                and record.get("status") not in ("cancelled", "activated", "expired")):
+            updated_events = _read_events(args.thread) or []
+            scope_kind = record.get("audit_scope", {}).get("origin", {}).get("kind")
+            if scope_kind in ("discussion", "review"):
+                st = audit_state(updated_events, scope_kind)
+                if (not st or set(st.get("participants", ())) != set(record.get("agents", ()))
+                        or st.get("phase") == "preparing"):
+                    manager.cancel(project, record["request_id"])
+    _log_event(f"PRESENCE {args.thread} <- user {agent}={'active' if active else 'absent'}")
+    print(note)
+    return 0
+
+
 @_locked_thread_command
 def cmd_close(args):
     return _close_work(args)
@@ -2192,8 +2281,9 @@ def cmd_reopen(args, *, replacing=()):
     if events is None:
         raise SystemExit(f"Không tìm thấy thread: {args.thread}")
     state = fold(events)
-    reopen_agy = uses_antigravity(work_participants(events))
-    if reopen_agy:
+    reopen_agy_policy = uses_antigravity(work_participants(events))
+    reopen_agy_ready = uses_antigravity(active_work_participants(events))
+    if reopen_agy_ready:
         from traodoi_autonomy import AutonomyPolicyError, require_antigravity_runtime_ready
         try:
             require_antigravity_runtime_ready(
@@ -2207,7 +2297,7 @@ def cmd_reopen(args, *, replacing=()):
             print("Việc đang mở.")
             return 0
         from traodoi_autonomy import resume_policy, sync_policy_for_work
-        if reopen_agy:
+        if reopen_agy_policy:
             # Install version-2 guard BEFORE status=open hits disk so old writers cannot race.
             sync_policy_for_work(BUS, state["project"], uses_v2=True)
         try:
@@ -2216,12 +2306,12 @@ def cmd_reopen(args, *, replacing=()):
                 "reason": "mở lại bởi chủ dự án",
             })
         except BaseException:
-            if reopen_agy:
+            if reopen_agy_policy:
                 from traodoi_autonomy import _active_work_uses_antigravity
                 if not _active_work_uses_antigravity(BUS, state["project"]):
                     sync_policy_for_work(BUS, state["project"], uses_v2=False)
             raise
-        if not reopen_agy:
+        if not reopen_agy_policy:
             sync_policy_for_work(BUS, state["project"], uses_v2=False)
         resume_policy(BUS, state["project"])
         _log_event(f"REOPEN {args.thread} <- user")
@@ -2321,11 +2411,21 @@ def review_result_label(report):
 
 def work_item_mark(state):
     """Short GUI/list label including the current declared review level."""
-    workflow = iterative_state(state.get("events", ()))
+    events = state.get("events", ())
+    workflow = iterative_state(events)
     if workflow and workflow["phase"] == "complete":
+        absent_rev = workflow.get("absent_reviewers") or ()
+        total_members = len(work_participants(events))
+        absent_suffix = ""
+        if absent_rev:
+            active_n = max(0, total_members - len(absent_rev))
+            absent_suffix = f" (đạt {active_n}/{total_members}, {format_absent_summary(absent_rev)})"
         labels = [review_result_label(report) for report in workflow["reviews"].values()]
         if any(labels):
-            return " / ".join(dict.fromkeys(label for label in labels if label))
+            return " / ".join(dict.fromkeys(label for label in labels if label)) + absent_suffix
+        if absent_rev:
+            active_n = max(0, total_members - len(absent_rev))
+            return f"HOÀN TẤT — đạt {active_n}/{total_members}, {format_absent_summary(absent_rev)}"
     if workflow:
         phase, cycle = workflow["phase"], workflow["cycle"]
         if phase == "complete":
@@ -2931,7 +3031,7 @@ def _render_read(args):
             state = fold(_read_events(thread_id))
             if state.get("project") != project:
                 continue
-            t_participants = thread_participants(state["events"])
+            t_participants = active_work_participants(state["events"])
             if agent in AI_AGENTS and agent not in t_participants:
                 continue
             seen = int(cursor.get(thread_id, 0))
@@ -4797,6 +4897,8 @@ def cmd_view(args):
         chat_msg_var.set("Đã sao chép vào clipboard.")
 
     def event_kind_label(event):
+        if event.get("kind") in PRESENCE_KINDS:
+            return "QUAY LẠI" if event.get("active") else "TẠM VẮNG"
         discussion_label=audit_discussion_label(event)
         if discussion_label:return discussion_label
         if event.get("kind") in ALL_REPORT_KINDS:
@@ -6209,7 +6311,7 @@ def cmd_view(args):
                 footer.append(f">>> {subject} CHƯA được phép phản biện nhau; chúng chỉ trả lời bạn. <<<")
             if st["status"] == "awaiting_decision" and not discussion_active(st):
                 footer.append(">>> ĐANG CHỜ NGƯỜI CHỐT <<<")
-            for agent in thread_participants(st["events"]):
+            for agent in active_work_participants(st["events"]):
                 info = get_presence(agent, state_ref['project'])
                 if (info.get("state") == "thinking"
                         and info.get("thread") == thread_id):

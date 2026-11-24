@@ -12,7 +12,8 @@ import re
 
 from traodoi_agents import (AI_AGENTS, AUDIT_REPORT_KINDS, CONVERSATION_KINDS,
     DECISION_KINDS, LEGACY_AI_AGENTS, MESSAGE_KINDS, REPORT_KINDS,
-    decision_group, decision_roles, normalize_group, session_key)
+    decision_group, decision_roles, derive_reviewers, normalize_group,
+    session_key, work_participants)
 
 _AGENTS=AI_AGENTS
 # SPEC V6.5 H: owner Discussion scopes stamped with this policy keep one round open as an
@@ -83,10 +84,11 @@ def autostart_grant(events,kind,app):
     """
     state=audit_state(events,kind)
     if not state or state['audit_stopped'] or state['phase'] in _TERMINAL:return None
+    if state.get('presence_changed'):return None
     owner=_owner_of(events,state['origin'])
     if not owner or owner.get('from')!='user' or owner.get('auto_start') is not True:return None
     pair=owner.get('auto_start_pair')
-    group=state.get('group') or state['participants']
+    group=state.get('origin_active') or state.get('group') or state['participants']
     expected_keys={session_key(agent) for agent in group}
     if (not isinstance(pair,dict) or set(pair)!=expected_keys or not isinstance(app,dict)
             or any(app.get(key)!=value for key,value in pair.items())):
@@ -110,7 +112,7 @@ def autostart_grant(events,kind,app):
     return grant
 
 
-def _new(event,index,kind,closed):
+def _new(event,index,kind,closed,*,active_group=None):
     try:level=normalize_level(event.get('audit_level',1))
     except ValueError:return None
     if level==1 or not _id(event.get('owner_action_id')):
@@ -131,6 +133,15 @@ def _new(event,index,kind,closed):
         policy=event['audit_review_policy'] if 'audit_review_policy' in event else None
         if 'audit_review_policy' in event and (policy not in REVIEW_PASS_POLICIES or level not in (2,3)):
             return None
+        origin_active=group
+        absent=()
+        if len(group)==3 and active_group and len(active_group)>=2 and set(active_group).issubset(set(group)):
+            if all(agent in active_group for agent in assignees):
+                derived=derive_reviewers(assignees,active_group)
+                if derived:
+                    participants=derived
+                    origin_active=tuple(active_group)
+                    absent=tuple(agent for agent in group if agent not in origin_active)
     else:
         assignees=()
         policy=event.get('discussion_policy')
@@ -145,12 +156,20 @@ def _new(event,index,kind,closed):
                 return None
             participants=LEGACY_AI_AGENTS
         group=participants
+        origin_active=group
+        absent=()
+        if len(group)==3 and active_group and len(active_group)>=2 and set(active_group).issubset(set(group)):
+            participants=tuple(active_group)
+            origin_active=tuple(active_group)
+            absent=tuple(agent for agent in group if agent not in origin_active)
     return dict(kind=kind,level=level,origin=dict(kind=kind,owner_index=index,
         owner_action_id=event['owner_action_id'],owner_digest=owner_digest),
-        request=event.get('text',''),participants=participants,group=group,assignees=assignees,
+        request=event.get('text',''),participants=participants,group=group,origin_active=origin_active,
+        absent=absent,next_participants=None,presence_nonce=None,presence_changed=False,
+        assignees=assignees,
         audit_round=0,cycle=1,phase='cancelled' if closed else 'execution' if kind=='review' else 'preparing',
         executions={},artifacts={},findings={},confirmations={},contexts={},used_sessions=[],
-        pass_streak=0,pass_digest=None,accepted_digest=None,candidate_digest=None,
+        pass_streak=0,pass_digest=None,accepted_digest=None,accepted_candidate=None,candidate_digest=None,
         package=None,input_digest=None,attempt_id=None,history=[],trigger=event,audit_stopped=False,
         policy=policy,exchange_revision=0,exchange_log=[])
 
@@ -217,10 +236,16 @@ def _start(state,event):
 
 
 def _review_finished(state):
-    passed=all(item['verdict']=='pass' for item in state['findings'].values())
-    state['history'].append(dict(audit_round=state['audit_round'],attempt_id=state['attempt_id'],
-        cycle=state['cycle'],input_digest=state['input_digest'],result='pass' if passed else 'changes_requested'))
+    passed=all(state['findings'][who]['verdict']=='pass' for who in state['participants'])
+    entry=dict(audit_round=state['audit_round'],attempt_id=state['attempt_id'],
+        cycle=state['cycle'],input_digest=state['input_digest'],result='pass' if passed else 'changes_requested')
+    if state.get('absent'):
+        entry['absent']=list(state['absent'])
+    state['history'].append(entry)
     if not passed:
+        if state.get('next_participants'):
+            state['participants']=state['next_participants']
+            state['next_participants']=None
         state.update(pass_streak=0,pass_digest=None,cycle=state['cycle']+1,
             phase='execution',executions={},artifacts={})
         return
@@ -229,6 +254,9 @@ def _review_finished(state):
     state['pass_digest']=state['input_digest']
     state['phase']=('complete' if state['pass_streak']>=2 else 'preparing') if state['level']=='N' else (
         'preparing' if _room(state) else 'complete')
+    if state['phase']=='preparing' and state.get('next_participants'):
+        state['participants']=state['next_participants']
+        state['next_participants']=None
     if state['audit_stopped']:state['phase']='stopped'
 
 
@@ -281,6 +309,33 @@ def _log_confirmations(state):
             state['exchange_log'].append(copy.deepcopy(state['confirmations'][who]))
 
 
+def _finish_confirm(state):
+    exchange=_exchange(state)
+    accepted=all(state['confirmations'][who]['status']=='accepted' for who in state['participants'])
+    if exchange and not accepted:
+        # A dispute opens the next exchange of the SAME round: no history, no quota.
+        _log_confirmations(state)
+        state['confirmations']={}
+        state['exchange_revision']+=1
+        return
+    clean=all(state['findings'][who]['verdict']=='clean' for who in state['participants'] if who in state['findings'])
+    unchanged=(state['accepted_digest']==state['input_digest']==state['candidate_digest'])
+    entry=dict(audit_round=state['audit_round'],attempt_id=state['attempt_id'],
+        cycle=state['cycle'],input_digest=state['input_digest'],candidate_digest=state['candidate_digest'],
+        result='accepted' if accepted else 'disputed',clean=clean)
+    if exchange:entry['exchanges']=state['exchange_revision']
+    if state.get('absent'):entry['absent']=list(state['absent'])
+    state['history'].append(entry)
+    if accepted:
+        state['accepted_digest']=state['candidate_digest']
+        state['accepted_candidate']=copy.deepcopy(state.get('candidate'))
+    if state['level']=='N':state['phase']='complete' if accepted and clean and unchanged else 'preparing'
+    else:state['phase']='preparing' if _room(state) else 'complete' if accepted else 'exhausted'
+    if state['phase']=='preparing' and state.get('next_participants'):
+        state['participants']=state['next_participants']
+        state['next_participants']=None
+
+
 def _confirm(state,event):
     agent=event.get('from')
     exchange=_exchange(state)
@@ -296,23 +351,80 @@ def _confirm(state,event):
         state['phase']='needs_user'
         return
     if len(state['confirmations'])!=len(state['participants']):return
-    accepted=all(item['status']=='accepted' for item in state['confirmations'].values())
-    if exchange and not accepted:
-        # A dispute opens the next exchange of the SAME round: no history, no quota.
-        _log_confirmations(state)
-        state['confirmations']={}
-        state['exchange_revision']+=1
+    _finish_confirm(state)
+
+
+def _apply_presence(state,event,active_group,active):
+    """Apply an owner ``member_presence_v2`` transition to an active audit."""
+    state['presence_changed']=True
+    if _id(event.get('owner_action_id')):
+        state['presence_nonce']=event['owner_action_id']
+    state['absent']=tuple(agent for agent in state['group'] if agent not in active_group)
+    if state['kind']=='discussion':
+        new_participants=tuple(active_group)
+    else:
+        if any(agent not in active_group for agent in state['assignees']):
+            state['phase']='needs_user'
+            state['trigger']=event
+            return
+        new_participants=derive_reviewers(state['assignees'],active_group)
+    if not new_participants:
+        state['phase']='needs_user'
+        state['trigger']=event
         return
-    clean=all(item['verdict']=='clean' for item in state['findings'].values())
-    unchanged=(state['accepted_digest']==state['input_digest']==state['candidate_digest'])
-    entry=dict(audit_round=state['audit_round'],attempt_id=state['attempt_id'],
-        cycle=state['cycle'],input_digest=state['input_digest'],candidate_digest=state['candidate_digest'],
-        result='accepted' if accepted else 'disputed',clean=clean)
-    if exchange:entry['exchanges']=state['exchange_revision']
-    state['history'].append(entry)
-    if accepted:state['accepted_digest']=state['candidate_digest']
-    if state['level']=='N':state['phase']='complete' if accepted and clean and unchanged else 'preparing'
-    else:state['phase']='preparing' if _room(state) else 'complete' if accepted else 'exhausted'
+    phase=state['phase']
+    if phase in ('execution','preparing'):
+        state['participants']=new_participants
+        state['next_participants']=None
+        state['trigger']=event
+        return
+    if phase=='scanning':
+        if not active:
+            if (set(new_participants).issubset(set(state['participants']))
+                    and all(who in state['findings'] for who in new_participants)):
+                state['findings']={who:state['findings'][who] for who in new_participants}
+                state['participants']=new_participants
+                state['next_participants']=None
+                state['trigger']=event
+                if state['kind']=='review':_review_finished(state)
+                else:state['phase']='comparing'
+            else:
+                entry=dict(audit_round=state['audit_round'],attempt_id=state['attempt_id'],
+                    cycle=state['cycle'],input_digest=state['input_digest'],
+                    result='cancelled_presence',absent=list(state['absent']))
+                state['history'].append(entry)
+                saved_cand=copy.deepcopy(state.get('accepted_candidate'))
+                state.update(phase='preparing',participants=new_participants,next_participants=None,
+                    contexts={},findings={},confirmations={},attempt_id=None,package=None,input_digest=None,
+                    candidate=saved_cand,candidate_digest=state['accepted_digest'],
+                    exchange_revision=0,exchange_log=[],trigger=event)
+        else:
+            state['next_participants']=new_participants
+            state['trigger']=event
+        return
+    if phase=='comparing':
+        if not active:
+            if (set(new_participants).issubset(set(state['participants']))
+                    and all(who in state['confirmations'] for who in new_participants)):
+                state['confirmations']={who:state['confirmations'][who] for who in new_participants}
+                state['findings']={who:state['findings'][who] for who in new_participants if who in state['findings']}
+                state['participants']=new_participants
+                state['next_participants']=None
+                state['trigger']=event
+                _finish_confirm(state)
+            else:
+                entry=dict(audit_round=state['audit_round'],attempt_id=state['attempt_id'],
+                    cycle=state['cycle'],input_digest=state['input_digest'],
+                    result='cancelled_presence',absent=list(state['absent']))
+                state['history'].append(entry)
+                saved_cand=copy.deepcopy(state.get('accepted_candidate'))
+                state.update(phase='preparing',participants=new_participants,next_participants=None,
+                    contexts={},findings={},confirmations={},attempt_id=None,package=None,input_digest=None,
+                    candidate=saved_cand,candidate_digest=state['accepted_digest'],
+                    exchange_revision=0,exchange_log=[],trigger=event)
+        else:
+            state['next_participants']=new_participants
+            state['trigger']=event
 
 
 _TERMINAL=('cancelled','stopped','needs_user','complete','exhausted','artifact_changed')
@@ -321,11 +433,31 @@ _TERMINAL=('cancelled','stopped','needs_user','complete','exhausted','artifact_c
 def audit_state(events,kind):
     """Reconstruct one owner scope. Normal1 and legacy events stay untouched."""
     if kind not in ('discussion','review'):raise ValueError('Unknown audit scope')
+    events=list(events or ())
+    base_group=work_participants(events)
+    absent=set()
     state,index,closed=None,0,False
-    for event in events or ():
+    for event in events:
         if not isinstance(event,dict):continue
         event_kind=event.get('kind')
         if event_kind in CONVERSATION_KINDS:index+=1
+        if event_kind=='member_presence_v2' and event.get('from')=='user' and len(base_group)==3:
+            agent=event.get('agent')
+            active=event.get('active')
+            if agent in base_group and type(active) is bool:
+                changed=False
+                if not active:
+                    if agent not in absent and len(base_group)-len(absent|{agent})>=2:
+                        absent.add(agent)
+                        changed=True
+                else:
+                    if agent in absent:
+                        absent.discard(agent)
+                        changed=True
+                if changed and state and state['phase'] not in _TERMINAL:
+                    active_group=tuple(who for who in base_group if who not in absent)
+                    _apply_presence(state,event,active_group,active)
+            continue
         if event_kind=='meta_update':
             if 'status' in event:
                 closed=event['status']=='closed'
@@ -339,7 +471,8 @@ def audit_state(events,kind):
         if event.get('from')=='user' and event_kind in CONVERSATION_KINDS:
             discussion=event_kind in MESSAGE_KINDS and event.get('owner_intent')=='discussion'
             starts=event_kind in DECISION_KINDS if kind=='review' else discussion
-            if starts:state=_new(event,index,kind,closed)
+            active_group=tuple(who for who in base_group if who not in absent) if len(base_group)==3 else None
+            if starts:state=_new(event,index,kind,closed,active_group=active_group)
             # SPEC V6.5 E: an ordinary owner chat/decision stops only an ACTIVE discussion audit.
             elif state and kind=='discussion' and state['phase'] not in _TERMINAL:state['phase']='cancelled'
             continue

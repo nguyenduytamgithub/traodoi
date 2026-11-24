@@ -14,7 +14,8 @@ import secrets
 import sys
 from types import SimpleNamespace
 
-from traodoi_agents import (AGENT_DISPLAY, AI_AGENTS, DECISION_KINDS, LEGACY_AI_AGENTS, MESSAGE_KINDS,
+from traodoi_agents import (AGENT_DISPLAY, AI_AGENTS, DECISION_KINDS, LEGACY_AI_AGENTS,
+    MESSAGE_KINDS, PRESENCE_KINDS, absent_participants, active_work_participants,
     derive_reviewers, encode_event_assignee, normalize_group, parse_assignees,
     resolve_assignee_for_group, session_key, thread_participants, uses_antigravity,
     work_participants)
@@ -105,8 +106,8 @@ def launch_mode_agents(mode):
     return list(LAUNCH_MODE_AGENTS.get(mode, ()))
 
 
-ACTIONS = frozenset(('chat', 'discussion', 'decision', 'new', 'close', 'reopen', 'allow', 'extend', 'autonomy','audit_stop',
-    'audit_reopen', 'audit_autostart'))
+ACTIONS = frozenset(('chat', 'discussion', 'decision', 'new', 'close', 'reopen', 'allow', 'extend', 'autonomy', 'audit_stop',
+    'audit_reopen', 'audit_autostart', 'member_presence'))
 _STAMP = ContextVar('traodoi_owner_action', default=None)
 
 
@@ -150,7 +151,8 @@ def decision_payload(body, plan, assignee, setting, *, participants=None):
 
 def control_revision(events):
     # Agent replies/reports must not invalidate an owner's pending chat.
-    controls = [e for e in events or [] if e.get('kind') in ('meta', 'meta_update', *DECISION_KINDS, 'audit_stop')]
+    controls = [e for e in events or []
+                if e.get('kind') in ('meta', 'meta_update', *DECISION_KINDS, 'audit_stop', *PRESENCE_KINDS)]
     latest = next((e for e in reversed(events or [])
                    if e.get('kind') in MESSAGE_KINDS and e.get('from') == 'user'), {})
     intent = latest.get('owner_intent','chat')
@@ -196,10 +198,79 @@ class OwnerActions:
                 raise ValueError('Không thể đổi nhóm tham gia trong công việc đang có; hãy mở "Việc mới" để chọn nhóm khác.')
         return frozen
 
+    def _unfinished_chot_assignees(self, state):
+        from traodoi_review import iterative_state
+        workflow = iterative_state(state.get('events', ()))
+        if workflow:
+            if workflow['phase'] not in ('complete', 'cancelled', 'stopped', 'exhausted', 'artifact_changed'):
+                return tuple(workflow.get('assignees') or ())
+            return ()
+        return tuple(self.core.pending_report_agents(state))
+
+    def _validate_member_presence(self, project, state, agent, on):
+        if agent not in AI_AGENTS or type(on) is not bool:
+            raise ValueError('Thành viên hoặc trạng thái tạm vắng không hợp lệ.')
+        events = state.get('events', ())
+        base = work_participants(events, fallback=LEGACY_AI_AGENTS)
+        if len(base) < 3:
+            raise ValueError('Công tắc Tạm vắng chỉ dùng cho công việc 3 thành viên (Cả ba).')
+        absent = set(absent_participants(events, fallback=LEGACY_AI_AGENTS))
+        currently_active = agent not in absent
+        if on == currently_active:
+            raise ValueError(
+                f"{AGENT_DISPLAY[agent]} đã ở trạng thái {'đang tham gia' if on else 'tạm vắng'}."
+            )
+        if not on:
+            if len(base) - len(absent | {agent}) < 2:
+                raise ValueError('Luôn cần ít nhất 2 thành viên hoạt động; không thể tắt thêm.')
+            if agent in self._unfinished_chot_assignees(state):
+                raise ValueError(
+                    f'Không thể đặt {AGENT_DISPLAY[agent]} tạm vắng vì đang là người được giao của CHỐT chưa hoàn tất.'
+                )
+        elif agent == 'antigravity':
+            from traodoi_autonomy import require_antigravity_runtime_ready
+            require_antigravity_runtime_ready(
+                self.core.BUS, project,
+                antigravity_config_dir=getattr(self.core, 'ANTIGRAVITY_CONFIG_DIR', None),
+            )
+
+    def _presence_impact_lines(self, state, agent, on):
+        from traodoi_audit import audit_state
+        from traodoi_review import iterative_state
+        events = state.get('events', ())
+        lines = []
+        has_active_audit = False
+        if not on:
+            workflow = iterative_state(events)
+            if workflow and not workflow.get('audit') and workflow['phase'] == 'review' and agent in workflow.get('reviewers', ()):
+                lines.append(
+                    f'Đang chờ review của {AGENT_DISPLAY[agent]}: bỏ yêu cầu của {AGENT_DISPLAY[agent]} cho đợt hiện tại '
+                    f'(nếu bên còn lại đã đạt sẽ hoàn tất với nhãn đạt 2/3, {AGENT_DISPLAY[agent]} tạm vắng).'
+                )
+            for scope_kind, scope_label in (('discussion', 'Thảo luận'), ('review', 'CHỐT')):
+                audit = audit_state(events, scope_kind)
+                if audit and audit['phase'] not in ('cancelled', 'stopped', 'needs_user', 'complete', 'exhausted', 'artifact_changed'):
+                    has_active_audit = True
+                    lines.append(
+                        f'Đang chạy rà độc lập {scope_label}: bỏ yêu cầu của {AGENT_DISPLAY[agent]} cho đợt hiện tại '
+                        f'(đợt đủ người còn lại sẽ kết thúc sạch; đợt dở dang sẽ hủy và mở đợt chuẩn bị mới trên nhóm đang hoạt động).'
+                    )
+        else:
+            lines.append(
+                f'Bật lại {AGENT_DISPLAY[agent]} sẽ có hiệu lực từ lượt trao đổi và đợt rà/CHỐT tiếp theo; không đổi kết quả đợt đã xong.'
+            )
+            for scope_kind in ('discussion', 'review'):
+                audit = audit_state(events, scope_kind)
+                if audit and audit['phase'] not in ('cancelled', 'stopped', 'needs_user', 'complete', 'exhausted', 'artifact_changed'):
+                    has_active_audit = True
+        if has_active_audit:
+            lines.append('Quyền tự Start của đợt rà đang chạy sẽ chuyển về Start tay.')
+        return lines
+
     def prepare(self, project, thread, action, *, body='', plan=None, assignee=None,
                 on=True, discussion=False, action_id=None, attachments=None, launch_mode='current',
                 launch_source='local',audit_level=1,audit_scope=None,auto_start=None,
-                launch_auto_start=None,force_start=None,participants=None):
+                launch_auto_start=None,force_start=None,participants=None,agent=None):
         if action not in ACTIONS:
             raise ValueError('Thao tác không được hỗ trợ.')
         if launch_mode not in LAUNCH_MODE_AGENTS:
@@ -246,7 +317,7 @@ class OwnerActions:
                 )
         elif participants is not None:
             raise ValueError('Thao tác này không nhận lựa chọn nhóm tham gia.')
-        if action == 'reopen' and uses_antigravity(work_participants(state.get('events') if state else None, fallback=LEGACY_AI_AGENTS)):
+        if action == 'reopen' and uses_antigravity(active_work_participants(state.get('events') if state else None, fallback=LEGACY_AI_AGENTS)):
             from traodoi_autonomy import require_antigravity_runtime_ready
             require_antigravity_runtime_ready(
                 self.core.BUS, project,
@@ -258,21 +329,26 @@ class OwnerActions:
         audit_level=normalize_level(audit_level)
         resolved_assignees = ()
         resolved_reviewers = ()
+        active_decision_group = selected_participants
         effective_plan = plan
         effective_assignee = assignee
         if action == 'decision':
+            active_decision_group = active_work_participants(
+                state.get('events') if state else None,
+                fallback=selected_participants,
+            )
             if effective_plan is None:
-                effective_plan = default_decision_plan(selected_participants)
+                effective_plan = default_decision_plan(active_decision_group)
             if effective_assignee is None:
-                effective_assignee = default_decision_assignee(selected_participants)
+                effective_assignee = default_decision_assignee(active_decision_group)
             if effective_plan not in PLANS or effective_assignee not in ASSIGNEES:
                 raise ValueError('Phương án hoặc người được giao (assignee) không hợp lệ.')
-            if not plan_valid_for_group(effective_plan, selected_participants):
-                raise ValueError('Phương án đã chọn không thuộc nhóm tham gia đã chọn.')
+            if not plan_valid_for_group(effective_plan, active_decision_group):
+                raise ValueError('Phương án đã chọn không thuộc nhóm đang hoạt động.')
             assignee_token = ASSIGNEES[effective_assignee]
-            resolved_assignees = resolve_assignee_for_group(assignee_token, selected_participants)
+            resolved_assignees = resolve_assignee_for_group(assignee_token, active_decision_group)
             if resolved_assignees is None:
-                raise ValueError('Người được giao không thuộc nhóm tham gia đã chọn.')
+                raise ValueError('Người được giao không thuộc nhóm đang hoạt động hoặc đang tạm vắng.')
             resolved_reviewers = derive_reviewers(resolved_assignees, selected_participants)
         if audit_level!=1 and (kind is None or (kind=='decision' and not resolved_assignees)):
             raise ValueError('Mức rà sâu chỉ dành cho Thảo luận hoặc CHỐT giao agent.')
@@ -293,18 +369,27 @@ class OwnerActions:
             doer_display = effective_assignee
             if effective_assignee == 'Cả nhóm':
                 from traodoi_agents import format_group_label
-                doer_display = format_group_label(selected_participants) or effective_assignee
+                doer_display = format_group_label(active_decision_group) or effective_assignee
             event_assignee = encode_event_assignee(resolved_assignees, selected_participants)
             req['payload'] = dict(
                 text=decision_payload(body, effective_plan, effective_assignee, setting,
-                                      participants=selected_participants),
+                                      participants=active_decision_group),
                 assignee=event_assignee,
                 assignees=list(resolved_assignees),
                 reviewers=list(resolved_reviewers),
                 participants=list(selected_participants),
+                active_participants=list(active_decision_group),
                 plan=effective_plan,
                 doer=doer_display,
                 doer_choice=effective_assignee,
+            )
+            req['requires_confirmation'] = True
+        elif action == 'member_presence':
+            self._validate_member_presence(project, state, agent, on)
+            req['payload'] = dict(
+                agent=agent,
+                active=on,
+                impact=self._presence_impact_lines(state, agent, on),
             )
             req['requires_confirmation'] = True
         elif action in ('allow', 'autonomy'):
@@ -445,7 +530,9 @@ class OwnerActions:
                 req_group = normalize_group(req['payload'].get('participants'))
                 if req_group is not None and req_group != frozen:
                     raise ValueError('Không thể đổi nhóm tham gia trong công việc đang có; hãy mở "Việc mới" để chọn nhóm khác.')
-            if req['action'] == 'reopen' and uses_antigravity(work_participants(state.get('events'), fallback=LEGACY_AI_AGENTS)):
+            if req['action'] == 'member_presence':
+                self._validate_member_presence(req['project'], state, req['payload'].get('agent'), req['payload'].get('active'))
+            if req['action'] == 'reopen' and uses_antigravity(active_work_participants(state.get('events'), fallback=LEGACY_AI_AGENTS)):
                 from traodoi_autonomy import require_antigravity_runtime_ready
                 require_antigravity_runtime_ready(
                     self.core.BUS, req['project'],
@@ -542,6 +629,9 @@ class OwnerActions:
                     and event.get('request_id')==req['payload']['request_id'])
                 or (action == 'audit_autostart' and kind == 'audit_autostart' and event.get('from')=='user'
                     and event.get('origin')==req['payload']['origin'])
+                or (action == 'member_presence' and kind == 'member_presence_v2' and event.get('from')=='user'
+                    and event.get('agent')==req['payload']['agent']
+                    and event.get('active') is req['payload']['active'])
                 or (kind == 'meta_update' and (
                     (action == 'close' and event.get('status') == 'closed')
                     or (action == 'reopen' and event.get('status') == 'open')
@@ -631,13 +721,19 @@ class OwnerActions:
             if req['payload'].get('audit_review_policy'):
                 stamp['audit_review_policy']=req['payload']['audit_review_policy']
             if 'auto_start' in req['payload']:
-                # SPEC V6.5 A / 4.1.0: pin sessions for every selected member; for groups
+                # SPEC V6.5 A / 4.1.0: pin sessions for every active member; for groups
                 # including Antigravity also pin binding revisions on the owner event while
                 # keeping legacy 2-agent owner events 100% 4.0.10-compatible.
+                pin_group = req_participants
+                if req['action'] in ('discussion', 'decision') and req.get('thread'):
+                    pin_group = list(active_work_participants(
+                        self._state(req['project'], req['thread'])['events'],
+                        fallback=tuple(req_participants or LEGACY_AI_AGENTS),
+                    ))
                 stamp['auto_start']=req['payload']['auto_start']
-                stamp['auto_start_pair']=self._primary_pair(req['project'], req_participants)
-                if 'antigravity' in req_participants:
-                    stamp['auto_start_revisions']=self._primary_revisions(req['project'], req_participants)
+                stamp['auto_start_pair']=self._primary_pair(req['project'], pin_group)
+                if pin_group and 'antigravity' in pin_group:
+                    stamp['auto_start_revisions']=self._primary_revisions(req['project'], pin_group)
             if 'force_start' in req['payload']:
                 stamp['force_start']=req['payload']['force_start']
             token = _STAMP.set(stamp)
@@ -690,6 +786,9 @@ class OwnerActions:
         elif action == 'audit_reopen':
             args.scope,args.expected_reopen=p['scope'],{key:value for key,value in p.items() if key!='scope'}
             c.cmd_audit_reopen(args)
+        elif action == 'member_presence':
+            args.agent, args.active = p['agent'], p['active']
+            c.cmd_member_presence(args)
         elif action == 'new':
             args.title, args.id, args.text = p['title'], req['thread'], p['text']
             args.max_rounds = args.decider = None

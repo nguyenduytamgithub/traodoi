@@ -22,6 +22,7 @@ DECISION_KINDS = ('decision', 'decision_v2')
 CONVERSATION_KINDS = (*MESSAGE_KINDS, *DECISION_KINDS)
 REPORT_KINDS = ('report', 'report_v2')
 AUDIT_REPORT_KINDS = ('audit_report', 'audit_report_v2')
+PRESENCE_KINDS = ('member_presence_v2',)
 ALL_REPORT_KINDS = (*REPORT_KINDS, *AUDIT_REPORT_KINDS)
 HISTORY_KINDS = (*CONVERSATION_KINDS, *ALL_REPORT_KINDS)
 
@@ -384,6 +385,51 @@ def thread_participants(events, *, fallback=LEGACY_AI_AGENTS) -> tuple[str, ...]
     group from later events once thread meta establishes it.
     """
     return work_participants(events, fallback=fallback)
+
+
+def absent_participants(events, *, fallback=LEGACY_AI_AGENTS) -> tuple[str, ...]:
+    """Return agents currently marked absent via owner ``member_presence_v2`` events.
+
+    Only applies to 3-agent works (``Cả ba``) and strictly preserves at least
+    two active participants at all times (fail-closed on invalid/forged events).
+    Never mutates ``work_participants(events)``.
+    """
+    base = work_participants(events, fallback=fallback)
+    if len(base) < 3 or not events:
+        return ()
+    absent: set[str] = set()
+    for event in events:
+        if not isinstance(event, Mapping):
+            continue
+        if event.get('kind') != 'member_presence_v2' or event.get('from') != 'user':
+            continue
+        agent = event.get('agent')
+        active = event.get('active')
+        if agent not in base or type(active) is not bool:
+            continue
+        if not active:
+            if len(base) - len(absent | {agent}) >= 2:
+                absent.add(agent)
+        else:
+            absent.discard(agent)
+    return tuple(agent for agent in base if agent in absent)
+
+
+def active_work_participants(events, *, fallback=LEGACY_AI_AGENTS) -> tuple[str, ...]:
+    """Return the currently active subset of ``work_participants(events)`` (>= 2 agents)."""
+    base = work_participants(events, fallback=fallback)
+    absent = set(absent_participants(events, fallback=fallback))
+    if not absent:
+        return base
+    return tuple(agent for agent in base if agent not in absent)
+
+
+def format_absent_summary(absent) -> str:
+    """Short Vietnamese summary of absent agents with diacritics."""
+    items = [AGENT_DISPLAY[agent] for agent in AI_AGENTS if agent in (absent or ())]
+    if not items:
+        return ''
+    return ', '.join(f'{name} tạm vắng' for name in items)
 
 
 def is_assigned(event, agent: str) -> bool:

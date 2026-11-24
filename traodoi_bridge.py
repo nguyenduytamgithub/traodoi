@@ -19,7 +19,8 @@ from pathlib import Path
 from typing import Any
 
 from traodoi_agents import (AI_AGENTS, ALL_REPORT_KINDS, CONVERSATION_KINDS,
-    HISTORY_KINDS, peers as agent_peers, thread_participants)
+    HISTORY_KINDS, absent_participants, active_work_participants,
+    peers as agent_peers, thread_participants)
 from traodoi_review import ITERATIVE_GUIDANCE, iterative_pending, review_pending
 
 
@@ -595,7 +596,7 @@ def channel_message_count(paths, channel):
                for event in _channel_events(paths, channel))
 def unread_info(paths, agent, channel, *, now=None):
     all_events = _channel_events(paths, channel)
-    participants = thread_participants(all_events)
+    participants = active_work_participants(all_events)
     if agent in AI_AGENTS and agent not in participants:
         return 0, 0, None
     seen = _cursor_position(paths, agent, channel)
@@ -629,6 +630,9 @@ def listener_status(paths, agent, project=None, *, baseline=None, wake_error=Fal
                     now=None):
     try:
         state = _read_app(paths, project)
+        if state and state.get("channel"):
+            if agent in absent_participants(_channel_events(paths, state["channel"])):
+                return "TẠM VẮNG"
         if not state or not state.get(f"{agent}_session"):
             return "CHƯA KẾT NỐI"
         if wake_error:
@@ -653,7 +657,7 @@ def _unread_upto(paths, agent, channel):
     # Inspect and freeze one event snapshot, including reports arriving without
     # a new message or a review offer. Reports never become decision authority.
     events = _channel_events(paths, channel)
-    participants = thread_participants(events)
+    participants = active_work_participants(events)
     if agent in AI_AGENTS and agent not in participants:
         return 0
     messages = [event for event in events if event.get("kind") in CONVERSATION_KINDS]

@@ -9,7 +9,7 @@ import math
 import subprocess
 import time
 
-from traodoi_agents import AI_AGENTS, CONVERSATION_KINDS, session_key, thread_participants
+from traodoi_agents import AI_AGENTS, CONVERSATION_KINDS, active_work_participants, session_key, thread_participants
 from traodoi_audit import _digest,audit_state,audit_task,package_digest
 from traodoi_bridge import (InvalidStateError,_project_state_transaction,canonical_project,
     read_mapping,write_mapping_atomic,_read_app,_app_live,AuditWake,_compact_codex_wake)
@@ -58,7 +58,8 @@ class AuditDispatcher(LaunchDispatcher):
         request=read_mapping(self.descriptor_file(record['request_id']))
         scope=record['audit_scope']
         keys={'version','request_id','project','thread','scope','level','participants','package'}
-        if (set(request) not in (keys,keys|{'reopen'})
+        extra=set(request)-keys
+        if (not keys.issubset(set(request)) or not extra.issubset({'reopen','presence'})
                 or type(request.get('version')) is not int or request['version']!=1
                 or request.get('request_id')!=record['request_id'] or request.get('project')!=record['project']
                 or request.get('thread')!=record['work_id'] or _digest(request.get('scope'))!=_digest(scope)
@@ -71,6 +72,8 @@ class AuditDispatcher(LaunchDispatcher):
         if 'reopen' in request and self._reopen_nonce(events,scope,request['reopen'])!=request['reopen']:
             # SPEC V6.5 C1: a nonce request exists only for a real owner-stamped reopen.
             raise InvalidStateError('Yêu cầu mở lại đợt không khớp thao tác chủ.')
+        if 'presence' in request and self._presence_nonce(events,scope['origin'],request['presence'])!=request['presence']:
+            raise InvalidStateError('Yêu cầu chuẩn bị đợt theo trạng thái thành viên không khớp thao tác chủ.')
         if request['level']!=owner.get('audit_level') or (
                 scope['origin']['kind']=='review' and owner.get('review_contract')!='evidence_v1'):
             raise InvalidStateError('Mức/hợp đồng audit không khớp thao tác chủ gốc.')
@@ -97,6 +100,7 @@ class AuditDispatcher(LaunchDispatcher):
         if (not state or _digest(state['origin'])!=_digest(scope['origin']) or state['audit_stopped']
                 or state['cycle']!=scope['cycle'] or set(state['participants'])!=set(record['agents'])
                 or (state['phase']=='preparing' and (state['audit_round']+1!=scope['audit_round']
+                    or request.get('presence')!=state.get('presence_nonce')
                     or package_digest(self._package(state,self._owner_event(events,state['origin'])))!=scope['input_digest']))
                 or (state['phase']=='scanning' and (state['audit_round']!=scope['audit_round']
                     or state['attempt_id']!=record['request_id'] or state['input_digest']!=scope['input_digest']))
@@ -136,11 +140,20 @@ class AuditDispatcher(LaunchDispatcher):
                 cycle=state['cycle'],input_digest=package_digest(package))
             # SPEC V6.5 C1: after the owner's reopen, keep its nonce request instead
             # of recomputing the deterministic id that already expired.
+            # 4.1.1 N8-a: after an owner member_presence_v2 change, include its nonce
+            # so the new active-group descriptor never collides with a stale 3-agent id.
             reopen=self._reopen_nonce(events,scope)
-            request_id='audit-'+_digest(scope if reopen is None else dict(scope,reopen=reopen))[:48]
+            presence=state.get('presence_nonce')
+            if presence is not None and self._presence_nonce(events,scope['origin'],presence)!=presence:
+                presence=None
+            id_scope=dict(scope)
+            if reopen is not None:id_scope['reopen']=reopen
+            if presence is not None:id_scope['presence']=presence
+            request_id='audit-'+_digest(scope if id_scope==scope else id_scope)[:48]
             descriptor=dict(version=1,request_id=request_id,project=canonical_project(project),thread=thread,
                 scope=scope,level=state['level'],participants=list(state['participants']),package=package,
-                **({} if reopen is None else {'reopen':reopen}))
+                **({} if reopen is None else {'reopen':reopen}),
+                **({} if presence is None else {'presence':presence}))
             path=self.descriptor_file(request_id)
             existing=read_mapping(path)
             if existing and _digest(existing)!=_digest(descriptor):
@@ -150,6 +163,22 @@ class AuditDispatcher(LaunchDispatcher):
             return self.manager.prepare(project,request_id,thread,list(state['participants']),
                 owner_action_hash=_digest(descriptor),purpose='audit',audit_scope=scope,
                 grant=autostart_grant(events,kind,_read_app(self.paths,project)))
+
+    @staticmethod
+    def _presence_nonce(events,origin,nonce=None):
+        """Latest owner-stamped member_presence_v2 after ``origin``; else None."""
+        index=0
+        found=None
+        for event in events:
+            if not isinstance(event,dict):continue
+            if event.get('kind') in CONVERSATION_KINDS:index+=1
+            if index<origin['owner_index']:continue
+            if (event.get('kind')=='member_presence_v2' and event.get('from')=='user'
+                    and isinstance(event.get('owner_action_id'),str)
+                    and isinstance(event.get('owner_action_hash'),str)):
+                if nonce is None or event['owner_action_id']==nonce:
+                    found=event['owner_action_id']
+        return found
 
     @staticmethod
     def _reopen_nonce(events,scope,nonce=None):
@@ -180,6 +209,7 @@ class AuditDispatcher(LaunchDispatcher):
                 or record['work_id']!=thread
                 or _digest(record['audit_scope']['origin'])!=_digest(state['origin'])
                 or record['audit_scope']['cycle']!=state['cycle']
+                or set(record['agents'])!=set(state['participants'])
                 or record['audit_scope']['audit_round']!=state['audit_round']+1):
             raise ValueError('Chỉ mở lại được yêu cầu chuẩn bị đã hết hạn của đúng đợt hiện tại.')
         owner=self._owner_event(events,state['origin'])
@@ -501,7 +531,7 @@ class AuditDispatcher(LaunchDispatcher):
             scope=copy.deepcopy(record.get('audit_scope')) if record else None
             attempt_id=record['request_id'] if record else None
             events=self.core._read_events(wake.channel)
-            group=thread_participants(events)
+            group=active_work_participants(events)
             if record and isinstance(record.get('agents'),dict):
                 group=tuple(a for a in AI_AGENTS if a in group or a in record['agents'])
             primary_sessions={session_key(agent):app.get(session_key(agent)) for agent in group}
