@@ -1969,7 +1969,17 @@ def disable_antigravity_for_project(home, project, *, config_dir=None, allow_act
         validated_sidecar_ids.append(sc_id)
 
     plugin_dir = Path(project).resolve() / ".agents" / "plugins" / _ANTIGRAVITY_PLUGIN_NAME
+    if _is_reparse_point(plugin_dir):
+        _fail(
+            f"Đường dẫn plugin là liên kết chuyển hướng: {plugin_dir}; từ chối xóa",
+            "giữ nguyên và kiểm tra thủ công",
+        )
     if plugin_dir.exists():
+        if not plugin_dir.is_dir():
+            _fail(
+                f"Đích plugin không phải thư mục: {plugin_dir}; từ chối xóa",
+                "giữ nguyên và kiểm tra thủ công",
+            )
         p_info = inspect_antigravity_plugin_dir(plugin_dir)
         if not p_info["owned"] or p_info["home"] != norm_home:
             _fail(
@@ -1989,10 +1999,10 @@ def disable_antigravity_for_project(home, project, *, config_dir=None, allow_act
 
     removed_plugin = False
     if plugin_dir.exists():
-        shutil.rmtree(plugin_dir)
+        _remove_dir_contents_best_effort(plugin_dir, strict_files=True)
         removed_plugin = True
     clear_antigravity_approval(home, project)
-    shutil.rmtree(fixed_backup_dir, ignore_errors=True)
+    _remove_dir_contents_best_effort(fixed_backup_dir)
     return {
         "disabled": True,
         "method": "remove_sidecar",
@@ -2227,16 +2237,26 @@ def remove_antigravity_sidecar(sidecar_id, *, home, config_dir=None, backup_dir=
     _atomic_write(manifest_path, (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
 
     # Compare-before-write config.json first so concurrent edits fail before removing sidecar_dir.
+    config_written = False
     if key_present and after_config is not None:
         _write_if_unchanged(config_file, before_config, after_config)
+        config_written = True
     if sidecar_existed and sidecar_dir.exists():
-        shutil.rmtree(sidecar_dir)
+        try:
+            _remove_dir_contents_best_effort(sidecar_dir, strict_files=True)
+        except OSError:
+            if config_written:
+                try:
+                    _write_bytes_atomic_direct(config_file, before_config)
+                except OSError:
+                    pass
+            raise
 
     return {
         "removed": True,
         "sidecar_id": sidecar_id,
         "sidecar_dir": str(sidecar_dir),
-        "sidecar_dir_removed": sidecar_existed,
+        "sidecar_dir_removed": sidecar_existed and not sidecar_dir.exists(),
         "config_file": str(config_file),
         "config_key_removed": key_present,
         "backup_dir": str(bdir),
@@ -2341,36 +2361,76 @@ def rollback_antigravity_plugin(backup, *, home=None, allow_active_antigravity=F
 
     norm_target_home = _norm_path(target_home) if isinstance(target_home, (str, os.PathLike)) and str(target_home).strip() else None
 
-    if plugin_dir is not None and plugin_dir.exists():
-        p_info = inspect_antigravity_plugin_dir(plugin_dir)
-        if not p_info["owned"]:
-            _fail(
-                f"Thư mục plugin tại {plugin_dir} không thuộc TraoDoi ({p_info['reason']}); từ chối xóa",
-                "giữ nguyên plugin ngoại và kiểm tra lại đường dẫn",
-            )
-        if norm_target_home and p_info["home"] != norm_target_home:
-            _fail(
-                f"Thư mục plugin tại {plugin_dir} thuộc TRAODOI_HOME khác; từ chối xóa",
-                "dùng đúng manifest/home sở hữu plugin này",
+    pre_plugin_existed = False
+    pre_plugin_snap = None
+    prev_plugin_files = None
+    if prev_backup_dir is not None:
+        prev_plugin_files, _ = _read_tree_snapshot(
+            prev_backup_dir, label="Bản sao backup plugin",
+            hint="giữ nguyên plugin hiện tại và kiểm tra lại thư mục backup",
+        )
+    if plugin_dir is not None:
+        if _is_reparse_point(plugin_dir):
+            _fail(f"Đường dẫn plugin là liên kết chuyển hướng: {plugin_dir}; từ chối khôi phục",
+                  "giữ nguyên và kiểm tra thủ công")
+        pre_plugin_existed = plugin_dir.exists()
+        if pre_plugin_existed:
+            if not plugin_dir.is_dir():
+                _fail(f"Đích plugin không phải thư mục: {plugin_dir}; từ chối khôi phục",
+                      "giữ nguyên mục hiện có và kiểm tra thủ công")
+            p_info = inspect_antigravity_plugin_dir(plugin_dir)
+            if not p_info["owned"]:
+                _fail(
+                    f"Thư mục plugin tại {plugin_dir} không thuộc TraoDoi ({p_info['reason']}); từ chối xóa",
+                    "giữ nguyên plugin ngoại và kiểm tra lại đường dẫn",
+                )
+            if norm_target_home and p_info["home"] != norm_target_home:
+                _fail(
+                    f"Thư mục plugin tại {plugin_dir} thuộc TRAODOI_HOME khác; từ chối xóa",
+                    "dùng đúng manifest/home sở hữu plugin này",
+                )
+            pre_plugin_snap = _read_tree_snapshot(
+                plugin_dir, label="Thư mục plugin TraoDoi",
+                hint="giữ nguyên plugin hiện tại và kiểm tra lại đường dẫn",
             )
 
-    if sidecar_dir is not None and sidecar_dir.exists():
-        s_info = inspect_antigravity_sidecar_dir(sidecar_dir)
-        if not s_info["owned"]:
-            _fail(
-                f"Thư mục sidecar tại {sidecar_dir} không thuộc TraoDoi ({s_info['reason']}); từ chối xóa",
-                "giữ nguyên sidecar ngoại và kiểm tra lại đường dẫn",
-            )
-        if norm_target_home and s_info["home"] != norm_target_home:
-            _fail(
-                f"Standalone Sidecar tại {sidecar_dir} thuộc TRAODOI_HOME khác; từ chối xóa",
-                "dùng đúng manifest/home sở hữu Sidecar này",
-            )
-        expected_sc_proj = manifest.get("sidecar_project")
-        if expected_sc_proj is not None and s_info["project"] != expected_sc_proj:
-            _fail(
-                f"Standalone Sidecar tại {sidecar_dir} đang trỏ dự án khác ({s_info['project']} != {expected_sc_proj}); từ chối xóa",
-                "giữ nguyên Sidecar hiện tại và kiểm tra lại manifest backup",
+    pre_sidecar_existed = False
+    pre_sidecar_snap = None
+    prev_sidecar_files = None
+    if prev_sidecar_backup is not None:
+        prev_sidecar_files, _ = _read_tree_snapshot(
+            prev_sidecar_backup, label="Bản sao backup sidecar",
+            hint="giữ nguyên sidecar hiện tại và kiểm tra lại thư mục backup",
+        )
+    if sidecar_dir is not None:
+        if _is_reparse_point(sidecar_dir):
+            _fail(f"Đường dẫn sidecar là liên kết chuyển hướng: {sidecar_dir}; từ chối khôi phục",
+                  "giữ nguyên và kiểm tra thủ công")
+        pre_sidecar_existed = sidecar_dir.exists()
+        if pre_sidecar_existed:
+            if not sidecar_dir.is_dir():
+                _fail(f"Đích sidecar không phải thư mục: {sidecar_dir}; từ chối khôi phục",
+                      "giữ nguyên mục hiện có và kiểm tra thủ công")
+            s_info = inspect_antigravity_sidecar_dir(sidecar_dir)
+            if not s_info["owned"]:
+                _fail(
+                    f"Thư mục sidecar tại {sidecar_dir} không thuộc TraoDoi ({s_info['reason']}); từ chối xóa",
+                    "giữ nguyên sidecar ngoại và kiểm tra lại đường dẫn",
+                )
+            if norm_target_home and s_info["home"] != norm_target_home:
+                _fail(
+                    f"Standalone Sidecar tại {sidecar_dir} thuộc TRAODOI_HOME khác; từ chối xóa",
+                    "dùng đúng manifest/home sở hữu Sidecar này",
+                )
+            expected_sc_proj = manifest.get("sidecar_project")
+            if expected_sc_proj is not None and s_info["project"] != expected_sc_proj:
+                _fail(
+                    f"Standalone Sidecar tại {sidecar_dir} đang trỏ dự án khác ({s_info['project']} != {expected_sc_proj}); từ chối xóa",
+                    "giữ nguyên Sidecar hiện tại và kiểm tra lại manifest backup",
+                )
+            pre_sidecar_snap = _read_tree_snapshot(
+                sidecar_dir, label="Thư mục standalone Sidecar",
+                hint="giữ nguyên sidecar hiện tại và kiểm tra lại đường dẫn",
             )
 
     config_file = None
@@ -2379,6 +2439,9 @@ def rollback_antigravity_plugin(backup, *, home=None, allow_active_antigravity=F
     restore_meta = None
     if manifest.get("config_touched") and manifest.get("config_file"):
         config_file = Path(manifest["config_file"])
+        if _is_reparse_point(config_file):
+            _fail(f"Đường dẫn config.json là liên kết chuyển hướng: {config_file}; từ chối khôi phục",
+                  "giữ nguyên và kiểm tra thủ công")
         current_cfg = _current_bytes(config_file)
         restore_meta = manifest.get("config_restore") or {}
         if current_cfg is not None or (
@@ -2387,23 +2450,49 @@ def rollback_antigravity_plugin(backup, *, home=None, allow_active_antigravity=F
         ):
             restored_cfg = merge_antigravity_config(current_cfg, restore=restore_meta)
 
-    if plugin_dir is not None:
-        if plugin_dir.exists():
-            shutil.rmtree(plugin_dir)
-        if prev_backup_dir is not None:
-            _snapshot_tree(prev_backup_dir, plugin_dir)
+    config_written = False
+    try:
+        if plugin_dir is not None:
+            if prev_backup_dir is not None and prev_plugin_files is not None:
+                _sync_dir_in_place(plugin_dir, prev_plugin_files)
+            elif plugin_dir.exists():
+                _remove_dir_contents_best_effort(plugin_dir, strict_files=True)
 
-    if sidecar_dir is not None:
-        if sidecar_dir.exists():
-            shutil.rmtree(sidecar_dir)
-        if prev_sidecar_backup is not None:
-            _snapshot_tree(prev_sidecar_backup, sidecar_dir)
+        if sidecar_dir is not None:
+            if prev_sidecar_backup is not None and prev_sidecar_files is not None:
+                _sync_dir_in_place(sidecar_dir, prev_sidecar_files)
+            elif sidecar_dir.exists():
+                _remove_dir_contents_best_effort(sidecar_dir, strict_files=True)
 
-    if config_file is not None and restored_cfg is not None:
-        if current_cfg is not None and not restore_meta.get("config_existed") and _json_object(restored_cfg, "Antigravity config.json") == {}:
-            config_file.unlink(missing_ok=True)
-        else:
-            _write_if_unchanged(config_file, current_cfg, restored_cfg)
+        if config_file is not None and restored_cfg is not None:
+            if current_cfg is not None and not restore_meta.get("config_existed") and _json_object(restored_cfg, "Antigravity config.json") == {}:
+                if _current_bytes(config_file) != current_cfg:
+                    _fail(f"File vừa thay đổi sau preflight: {config_file}", "giữ sửa đổi mới và chạy lại")
+                config_file.unlink(missing_ok=True)
+                config_written = True
+            else:
+                _write_if_unchanged(config_file, current_cfg, restored_cfg)
+                config_written = True
+    except BaseException:
+        if plugin_dir is not None:
+            try:
+                _restore_tree_from_snapshot(plugin_dir, pre_plugin_existed, pre_plugin_snap)
+            except OSError:
+                pass
+        if sidecar_dir is not None:
+            try:
+                _restore_tree_from_snapshot(sidecar_dir, pre_sidecar_existed, pre_sidecar_snap)
+            except OSError:
+                pass
+        if config_written and config_file is not None:
+            try:
+                if current_cfg is None:
+                    config_file.unlink(missing_ok=True)
+                else:
+                    _write_bytes_atomic_direct(config_file, current_cfg)
+            except OSError:
+                pass
+        raise
     if manifest.get("sidecar_project") and target_home and not manifest.get("sidecar_existed"):
         clear_antigravity_approval(target_home, manifest["sidecar_project"])
     return {
