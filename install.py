@@ -997,14 +997,16 @@ def merge_antigravity_config(raw, *, remove=False, enable_sidecar=False, restore
             if sidecars is not None and not isinstance(sidecars, dict):
                 _fail("Cấu hình sidecars trong Antigravity config.json không phải object JSON",
                       "kiểm tra lại ~/.gemini/config/config.json")
-            if isinstance(sidecars, dict):
-                prev_sidecar = restore.get("previous_sidecar")
-                if prev_sidecar and prev_sidecar.get("present"):
-                    sidecars[restore_key] = prev_sidecar["value"]
-                else:
-                    sidecars.pop(restore_key, None)
-                    if not sidecars and not restore.get("sidecars_existed"):
-                        data.pop("sidecars", None)
+            prev_sidecar = restore.get("previous_sidecar")
+            if prev_sidecar and prev_sidecar.get("present"):
+                if sidecars is None:
+                    sidecars = {}
+                    data["sidecars"] = sidecars
+                sidecars[restore_key] = prev_sidecar["value"]
+            elif isinstance(sidecars, dict):
+                sidecars.pop(restore_key, None)
+                if not sidecars and not restore.get("sidecars_existed"):
+                    data.pop("sidecars", None)
         return (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
 
     if touch_plugin:
@@ -1285,7 +1287,9 @@ def _require_safe_downgrade_target(home, target_version, *, config_dir=None, pro
         ver_label = ".".join(map(str, target_version)) if target_version else "không xác minh được"
         _fail(
             f"Không thể {action_label} về runtime cũ ({ver_label}) khi còn trạng thái Antigravity: {detail}",
-            "đóng mọi công việc Antigravity trong TraoDoi 4.1.0 (hoàn trả guard chính sách) và gỡ plugin Antigravity trước",
+            "đóng mọi công việc Antigravity trong TraoDoi 4.1.0 (hoàn trả guard chính sách), "
+            "chạy `agy-plugin --rollback <antigravity-plugin-backup.json>` để gỡ plugin và "
+            "`agy-plugin --remove-sidecar <sidecar_id>` cho sidecar độc lập còn lại trước",
             code="r5_downgrade_blocked",
             r5_blockers=blockers,
         )
@@ -1332,6 +1336,175 @@ def restore_claude_hooks(settings_path, restore_command, *, home, expected_curre
             "target_version": ".".join(map(str, target_ver)) if target_ver else "unknown"}
 
 
+def _require_no_active_antigravity_for_cleanup(target_home, *, action_label="rollback plugin/hook"):
+    if not (isinstance(target_home, (str, os.PathLike)) and str(target_home).strip()):
+        _fail(
+            f"Thiếu TRAODOI_HOME để kiểm tra công việc/guard Antigravity trước khi {action_label}",
+            "truyền đúng --home <TRAODOI_HOME> hoặc dùng manifest backup khớp để kiểm tra trước",
+        )
+    from traodoi_autonomy import active_antigravity_works, active_policy_guards
+    active_agy = active_antigravity_works(target_home)
+    guards = active_policy_guards(target_home)
+    if active_agy or guards:
+        reasons = []
+        if active_agy:
+            labels = [
+                f"{item['thread']}[không đọc được]" if item.get("unreadable") else item["thread"]
+                for item in active_agy
+            ]
+            reasons.append("công việc Antigravity đang mở/không xác minh được (" + ", ".join(labels) + ")")
+        if guards:
+            labels = [
+                f"{Path(item['path']).name}[{item['kind']}]" if item.get("kind") != "v2_guard" else Path(item["path"]).name
+                for item in guards
+            ]
+            reasons.append("guard/chính sách chưa hoàn trả hoặc không đọc được (" + ", ".join(labels) + ")")
+        _fail(
+            f"Còn {'; '.join(reasons)}; chưa {action_label}",
+            "đóng công việc Antigravity trong TraoDoi 4.1.0 để hoàn trả guard rồi thực hiện lại",
+        )
+
+
+def remove_antigravity_sidecar(sidecar_id, *, home, config_dir=None, backup_dir=None,
+                               allow_active_antigravity=False):
+    """Fail-closed surgical removal of an owned standalone TraoDoi sidecar with backup manifest.
+
+    Removes ONLY ``<config_dir>/sidecars/<sidecar_id>`` (after verifying TraoDoi ownership
+    and matching ``home``) and ONLY ``sidecars.<sidecar_id>`` in ``<config_dir>/config.json``.
+    Always writes a reversible backup manifest (compatible with ``agy-plugin --rollback``)
+    before mutating disk, and never deletes platform-created managed projects under
+    ``<config_dir>/projects/``.
+    """
+    if not isinstance(sidecar_id, str) or not is_owned_standalone_sidecar_id(sidecar_id):
+        _fail(
+            f"ID standalone Sidecar không thuộc TraoDoi: {sidecar_id!r}; từ chối xóa",
+            "chỉ dùng ID sidecar thuộc TraoDoi (traodoi-bridge hoặc traodoi-bridge-<12-hex>)",
+        )
+    if not (isinstance(home, (str, os.PathLike)) and str(home).strip()):
+        _fail("Thiếu TRAODOI_HOME để xác minh quyền sở hữu standalone Sidecar",
+              "truyền --home <TRAODOI_HOME>")
+    if not allow_active_antigravity:
+        _require_no_active_antigravity_for_cleanup(home, action_label="gỡ standalone Sidecar")
+
+    norm_home = _norm_path(home)
+    cfg_root = Path(config_dir or (Path.home() / ".gemini" / "config")).resolve()
+    if not cfg_root.is_dir():
+        _fail(f"Không tìm thấy thư mục cấu hình Antigravity: {cfg_root}",
+              "kiểm tra lại --config-dir")
+
+    sidecars_root = cfg_root / "sidecars"
+    sidecar_dir = sidecars_root / sidecar_id
+    if sidecar_dir.parent != sidecars_root:
+        _fail(f"Đường dẫn sidecar không an toàn: {sidecar_dir}",
+              "chỉ được thao tác trong thư mục sidecars của Antigravity")
+    if sidecar_dir.is_symlink() or (hasattr(sidecar_dir, "is_junction") and sidecar_dir.is_junction()):
+        _fail(f"Đường dẫn sidecar là liên kết chuyển hướng: {sidecar_dir}; từ chối xóa",
+              "giữ nguyên và kiểm tra thủ công")
+
+    sidecar_existed = sidecar_dir.exists()
+    sidecar_project = None
+    if sidecar_existed:
+        if not sidecar_dir.is_dir():
+            _fail(f"Đích sidecar không phải thư mục: {sidecar_dir}; từ chối xóa",
+                  "giữ nguyên và kiểm tra thủ công")
+        s_info = inspect_antigravity_sidecar_dir(sidecar_dir)
+        if not s_info["owned"]:
+            _fail(
+                f"Thư mục sidecar tại {sidecar_dir} không thuộc TraoDoi ({s_info['reason']}); từ chối xóa",
+                "giữ nguyên sidecar ngoại và kiểm tra lại ID",
+            )
+        if s_info["home"] != norm_home:
+            _fail(
+                f"Standalone Sidecar tại {sidecar_dir} thuộc TRAODOI_HOME khác; từ chối xóa",
+                "truyền đúng --home sở hữu Sidecar này",
+            )
+        sidecar_project = s_info.get("project")
+
+    config_file = cfg_root / "config.json"
+    before_config = _current_bytes(config_file)
+    existing_cfg = _json_object(before_config, "Antigravity config.json") if before_config is not None else {}
+    sidecars_map = existing_cfg.get("sidecars")
+    if sidecars_map is not None and not isinstance(sidecars_map, dict):
+        _fail("Cấu hình sidecars trong Antigravity config.json không phải object JSON",
+              "kiểm tra lại ~/.gemini/config/config.json")
+    key_present = isinstance(sidecars_map, dict) and sidecar_id in sidecars_map
+
+    if not sidecar_existed and not key_present:
+        _fail(
+            f"Không tìm thấy standalone Sidecar TraoDoi '{sidecar_id}' tại {cfg_root}",
+            "kiểm tra lại tên sidecar và --config-dir",
+        )
+
+    after_config = (
+        merge_antigravity_config(before_config, remove=True, sidecar_key=sidecar_id, touch_plugin=False)
+        if key_present and before_config is not None else None
+    )
+
+    if backup_dir is not None:
+        bdir = Path(backup_dir).resolve()
+    else:
+        bdir = Path(home).resolve() / "backups" / (
+            f"agy-sidecar-remove-{sidecar_id}-{time.strftime('%Y%m%d-%H%M%S')}-{os.urandom(3).hex()}"
+        )
+    bdir.mkdir(parents=True, exist_ok=True)
+    prev_sidecar_backup = None
+    if sidecar_existed:
+        prev_sidecar_backup = bdir / "previous-traodoi-sidecar"
+        _snapshot_tree(sidecar_dir, prev_sidecar_backup)
+    if before_config is not None:
+        (bdir / "gemini-config.snapshot.json").write_bytes(before_config)
+
+    config_restore = {
+        "config_existed": before_config is not None,
+        "plugin_touched": False,
+        "plugins_existed": "plugins" in existing_cfg,
+        "previous_plugin": {"present": False},
+        "sidecar_touched": key_present,
+        "sidecar_key": sidecar_id,
+        "sidecars_existed": "sidecars" in existing_cfg,
+        "previous_sidecar": (
+            {"present": True, "value": sidecars_map[sidecar_id]}
+            if key_present else {"present": False}
+        ),
+    }
+    manifest = {
+        "schema": 1,
+        "scope": "sidecar",
+        "action": "remove_sidecar",
+        "home": str(Path(home).resolve()),
+        "plugin_dir": None,
+        "plugin_existed": False,
+        "previous_plugin_backup": None,
+        "sidecar_id": sidecar_id,
+        "sidecar_dir": str(sidecar_dir),
+        "sidecar_project": sidecar_project,
+        "sidecar_existed": sidecar_existed,
+        "previous_sidecar_backup": str(prev_sidecar_backup) if prev_sidecar_backup else None,
+        "config_file": str(config_file),
+        "config_touched": key_present,
+        "config_restore": config_restore,
+    }
+    manifest_path = bdir / _ANTIGRAVITY_BACKUP_MANIFEST
+    _atomic_write(manifest_path, (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+
+    # Compare-before-write config.json first so concurrent edits fail before removing sidecar_dir.
+    if key_present and after_config is not None:
+        _write_if_unchanged(config_file, before_config, after_config)
+    if sidecar_existed and sidecar_dir.exists():
+        shutil.rmtree(sidecar_dir)
+
+    return {
+        "removed": True,
+        "sidecar_id": sidecar_id,
+        "sidecar_dir": str(sidecar_dir),
+        "sidecar_dir_removed": sidecar_existed,
+        "config_file": str(config_file),
+        "config_key_removed": key_present,
+        "backup_dir": str(bdir),
+        "backup_manifest": str(manifest_path),
+    }
+
+
 def rollback_antigravity_plugin(backup, *, home=None, allow_active_antigravity=False):
     """Surgically roll back ONLY the TraoDoi Antigravity plugin and TraoDoi config keys.
 
@@ -1355,14 +1528,22 @@ def rollback_antigravity_plugin(backup, *, home=None, allow_active_antigravity=F
         manifest = backup
     else:
         _fail("Thiếu manifest backup plugin Antigravity hợp lệ", "truyền đường dẫn antigravity-plugin-backup.json")
-    if manifest.get("schema") != 1 or manifest.get("scope") not in ("project", "global"):
+    scope = manifest.get("scope")
+    if manifest.get("schema") != 1 or scope not in ("project", "global", "sidecar"):
         _fail("Manifest backup plugin Antigravity sai schema", "kiểm tra lại tệp backup")
-    raw_plugin_dir = manifest.get("plugin_dir")
-    if not isinstance(raw_plugin_dir, str) or not raw_plugin_dir.strip():
-        _fail("Manifest backup plugin Antigravity thiếu plugin_dir", "kiểm tra lại tệp backup")
-    plugin_dir = Path(raw_plugin_dir)
-    if plugin_dir.name != _ANTIGRAVITY_PLUGIN_NAME or plugin_dir.parent.name != "plugins":
-        _fail(f"Đường dẫn plugin trong backup không an toàn: {plugin_dir}", "không tự xóa thư mục ngoài plugins/traodoi")
+    plugin_dir = None
+    if scope == "sidecar":
+        if manifest.get("plugin_dir") is not None or manifest.get("plugin_existed"):
+            _fail("Manifest backup sidecar không được chứa plugin_dir", "kiểm tra lại tệp backup")
+        if not isinstance(manifest.get("sidecar_dir"), str) or not manifest["sidecar_dir"].strip():
+            _fail("Manifest backup sidecar thiếu sidecar_dir", "kiểm tra lại tệp backup")
+    else:
+        raw_plugin_dir = manifest.get("plugin_dir")
+        if not isinstance(raw_plugin_dir, str) or not raw_plugin_dir.strip():
+            _fail("Manifest backup plugin Antigravity thiếu plugin_dir", "kiểm tra lại tệp backup")
+        plugin_dir = Path(raw_plugin_dir)
+        if plugin_dir.name != _ANTIGRAVITY_PLUGIN_NAME or plugin_dir.parent.name != "plugins":
+            _fail(f"Đường dẫn plugin trong backup không an toàn: {plugin_dir}", "không tự xóa thư mục ngoài plugins/traodoi")
 
     manifest_home = manifest.get("home")
     if home is not None and manifest_home:
@@ -1417,36 +1598,11 @@ def rollback_antigravity_plugin(backup, *, home=None, allow_active_antigravity=F
                       "giữ nguyên plugin/sidecar/config hiện tại và kiểm tra tệp backup")
 
     if not allow_active_antigravity:
-        if not (isinstance(target_home, (str, os.PathLike)) and str(target_home).strip()):
-            _fail(
-                "Thiếu TRAODOI_HOME trong manifest backup plugin và không có tham số --home; từ chối rollback",
-                "truyền đúng --home <TRAODOI_HOME> hoặc dùng manifest backup khớp để kiểm tra công việc/guard Antigravity trước",
-            )
-        from traodoi_autonomy import active_antigravity_works, active_policy_guards
-        active_agy = active_antigravity_works(target_home)
-        guards = active_policy_guards(target_home)
-        if active_agy or guards:
-            reasons = []
-            if active_agy:
-                labels = [
-                    f"{item['thread']}[không đọc được]" if item.get("unreadable") else item["thread"]
-                    for item in active_agy
-                ]
-                reasons.append("công việc Antigravity đang mở/không xác minh được (" + ", ".join(labels) + ")")
-            if guards:
-                labels = [
-                    f"{Path(item['path']).name}[{item['kind']}]" if item.get("kind") != "v2_guard" else Path(item["path"]).name
-                    for item in guards
-                ]
-                reasons.append("guard/chính sách chưa hoàn trả hoặc không đọc được (" + ", ".join(labels) + ")")
-            _fail(
-                f"Còn {'; '.join(reasons)}; chưa rollback plugin/hook",
-                "đóng công việc Antigravity trong TraoDoi 4.1.0 để hoàn trả guard rồi rollback lại",
-            )
+        _require_no_active_antigravity_for_cleanup(target_home, action_label="rollback plugin/hook")
 
     norm_target_home = _norm_path(target_home) if isinstance(target_home, (str, os.PathLike)) and str(target_home).strip() else None
 
-    if plugin_dir.exists():
+    if plugin_dir is not None and plugin_dir.exists():
         p_info = inspect_antigravity_plugin_dir(plugin_dir)
         if not p_info["owned"]:
             _fail(
@@ -1485,14 +1641,18 @@ def rollback_antigravity_plugin(backup, *, home=None, allow_active_antigravity=F
     if manifest.get("config_touched") and manifest.get("config_file"):
         config_file = Path(manifest["config_file"])
         current_cfg = _current_bytes(config_file)
-        if current_cfg is not None:
-            restore_meta = manifest.get("config_restore") or {}
+        restore_meta = manifest.get("config_restore") or {}
+        if current_cfg is not None or (
+            isinstance(restore_meta.get("previous_sidecar"), dict)
+            and restore_meta["previous_sidecar"].get("present")
+        ):
             restored_cfg = merge_antigravity_config(current_cfg, restore=restore_meta)
 
-    if plugin_dir.exists():
-        shutil.rmtree(plugin_dir)
-    if prev_backup_dir is not None:
-        _snapshot_tree(prev_backup_dir, plugin_dir)
+    if plugin_dir is not None:
+        if plugin_dir.exists():
+            shutil.rmtree(plugin_dir)
+        if prev_backup_dir is not None:
+            _snapshot_tree(prev_backup_dir, plugin_dir)
 
     if sidecar_dir is not None:
         if sidecar_dir.exists():
@@ -1500,15 +1660,15 @@ def rollback_antigravity_plugin(backup, *, home=None, allow_active_antigravity=F
         if prev_sidecar_backup is not None:
             _snapshot_tree(prev_sidecar_backup, sidecar_dir)
 
-    if config_file is not None and current_cfg is not None and restored_cfg is not None:
-        if not restore_meta.get("config_existed") and _json_object(restored_cfg, "Antigravity config.json") == {}:
+    if config_file is not None and restored_cfg is not None:
+        if current_cfg is not None and not restore_meta.get("config_existed") and _json_object(restored_cfg, "Antigravity config.json") == {}:
             config_file.unlink(missing_ok=True)
         else:
             _write_if_unchanged(config_file, current_cfg, restored_cfg)
     return {
         "rolled_back": True,
         "scope": manifest["scope"],
-        "plugin_dir": str(plugin_dir),
+        "plugin_dir": str(plugin_dir) if plugin_dir is not None else None,
         "sidecar_dir": str(sidecar_dir) if sidecar_dir is not None else None,
     }
 

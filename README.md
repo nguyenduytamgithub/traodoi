@@ -239,6 +239,34 @@ python -X utf8 traodoi.py --home "$env:USERPROFILE\.traodoi" agy-readiness --pro
 - **macOS chưa đo native** cho cơ chế quyền Sidecar và bộ quyền cả vòng (hiện giữ dạng tiền tố
   nguyên văn trên POSIX, chưa áp quy ước regex của Windows).
 
+### Nâng cấp khi có trạng thái Antigravity
+
+Nếu máy đã chạy TraoDoi 4.1.0 từ mã nguồn có trạng thái Antigravity (việc Antigravity đang mở,
+guard chính sách v2, plugin project/global hoặc standalone Sidecar) trong khi bản cài đặt sẵn
+tại `%LOCALAPPDATA%\TraoDoi\app` vẫn là bản `< 4.1.0` (ví dụ `4.0.9`), trình cài đặt sẽ **chặn
+an toàn theo quy tắc R5** (vì nếu giao dịch cài gặp lỗi, bước rollback sẽ khôi phục bản cũ
+không hiểu trạng thái 4.1.0). Khi chạy cài đặt im lặng (`/S`), chi tiết lỗi và danh sách
+blocker R5 được ghi dạng UTF-8 tại `%LOCALAPPDATA%\TraoDoi\setup-last-error.json` (và log
+`$TEMP\ClaudeGPT-Setup-<phiên bản>-error.log` trỏ thẳng tới tệp này).
+
+Quy trình dọn trạng thái Antigravity trước khi nâng cấp:
+
+1. **Đóng mọi việc Antigravity đang mở** trong TraoDoi 4.1.0 để hoàn trả guard chính sách v2.
+2. **Rollback plugin Antigravity bằng manifest backup** (nếu còn manifest khi cài):
+   ```powershell
+   python -X utf8 traodoi.py --home "$env:USERPROFILE\.traodoi" agy-plugin --rollback "<đường dẫn antigravity-plugin-backup.json>"
+   ```
+3. **Gỡ standalone Sidecar còn lại** (trường hợp không có manifest backup hoặc đăng ký riêng — lệnh kiểm tra quyền sở hữu fail-closed theo `--home`, tạo backup manifest trước khi xóa `~/.gemini/config/sidecars/<id>` và khóa `sidecars.<id>` trong `config.json`, có thể khôi phục bằng `agy-plugin --rollback <backup_manifest>`):
+   ```powershell
+   python -X utf8 traodoi.py --home "$env:USERPROFILE\.traodoi" agy-plugin --remove-sidecar "<sidecar_id>"
+   ```
+4. **Chạy bộ cài `TraoDoi-Setup.exe`** để nâng cấp lên bản 4.1.0. Nếu trong `~/.claude/settings.json` còn hook TraoDoi chạy từ bản nguồn cho cùng `TRAODOI_HOME`, trình cài và `agy-readiness` sẽ in cảnh báo (không tự xóa) để bạn chủ động gỡ bản trùng. Sau khi nâng cấp xong, cài lại plugin/Sidecar từ `TraoDoi.exe` và kiểm bằng `agy-readiness`.
+
+> **Lưu ý về managed project:** Các tệp project managed trong `~/.gemini/config/projects/` do
+> nền tảng Antigravity tự tạo khi nạp Sidecar; **TraoDoi không bao giờ tự xóa các tệp này**.
+> Nếu sau khi gỡ Sidecar cũ vẫn còn một project managed mồ côi trong `~/.gemini/config/projects/`,
+> tệp đó là vô hại và không chặn quá trình nâng cấp.
+
 ## Kiểm tra runtime thủ công
 
 Mở PowerShell và dán nguyên khối read-only sau:

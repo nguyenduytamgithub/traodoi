@@ -6161,8 +6161,20 @@ def cmd_agy_permissions(args):
 
 def cmd_agy_plugin(args):
     import install as installer
+    remove_sidecar = getattr(args, "remove_sidecar", None)
+    if args.rollback and remove_sidecar:
+        raise SystemExit("Không dùng đồng thời --rollback và --remove-sidecar.")
     if args.rollback:
         res = installer.rollback_antigravity_plugin(args.rollback, home=BUS)
+        print(json.dumps(res, ensure_ascii=False))
+        return 0
+    if remove_sidecar:
+        res = installer.remove_antigravity_sidecar(
+            remove_sidecar,
+            home=BUS,
+            config_dir=args.config_dir,
+            backup_dir=args.backup_dir,
+        )
         print(json.dumps(res, ensure_ascii=False))
         return 0
     prefix = _reply_command_prefix(args)
@@ -6404,6 +6416,11 @@ def build_parser():
     ap_agy.add_argument("--enable-sidecar", action="store_true")
     ap_agy.add_argument("--sidecar-project-id", default=None)
     ap_agy.add_argument("--rollback", default=None, help="Path to antigravity-plugin-backup.json")
+    ap_agy.add_argument(
+        "--remove-sidecar",
+        default=None,
+        help="Remove an owned standalone TraoDoi sidecar ID with backup manifest",
+    )
     ap_agy.set_defaults(func=cmd_agy_plugin)
 
     ar_agy = sub.add_parser("agy-readiness", help="Inspect runtime/hook/listener/view readiness for Antigravity work")

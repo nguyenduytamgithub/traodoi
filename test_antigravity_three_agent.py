@@ -5345,6 +5345,155 @@ class AntigravityNarrowAllowlistTests(unittest.TestCase):
         # Read-only guarantee: settings.json must remain byte-unchanged.
         self.assertEqual(before_bytes, settings_path.read_bytes())
 
+    def test_n5c_remove_standalone_sidecar_cli_backup_restore_and_r5_unblock(self):
+        """N5-c: fail-closed standalone sidecar removal CLI with reversible backup manifest, R5 hint, and README contract."""
+        from contextlib import redirect_stdout
+        import install as installer
+        import traodoi_autonomy as auto_mod
+
+        cfg_dir = self.root / "gemini-n5c"
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        (cfg_dir / "sidecars" / "foreign-sidecar").mkdir(parents=True, exist_ok=True)
+        (cfg_dir / "sidecars" / "foreign-sidecar" / "sidecar.json").write_text(
+            json.dumps({"name": "foreign"}), encoding="utf-8",
+        )
+        proj_cfg_dir = cfg_dir / "projects"
+        proj_cfg_dir.mkdir(parents=True, exist_ok=True)
+        managed_proj_file = proj_cfg_dir / "orphan-managed.json"
+        managed_proj_bytes = json.dumps({"id": "orphan-managed", "name": "platform-created"}).encode("utf-8")
+        managed_proj_file.write_bytes(managed_proj_bytes)
+
+        other_home = self.root / "other-home-n5c"
+        other_home.mkdir(parents=True, exist_ok=True)
+        exe_path = self.root / "Local" / "TraoDoi" / "app" / "TraoDoi.exe"
+        exe_path.parent.mkdir(parents=True, exist_ok=True)
+        exe_path.write_bytes(b"exe")
+
+        # Seed standalone sidecar for self.home AND a second one for other_home.
+        cmd_self = installer.command_spec(exe_path, self.home)
+        sc_self = installer.standalone_sidecar_id(self.home, self.proj_p)
+        sc_self_dir = cfg_dir / "sidecars" / sc_self
+        sc_self_dir.mkdir(parents=True, exist_ok=True)
+        sc_self_bytes = (json.dumps(installer.antigravity_sidecar_spec(cmd_self, project=str(self.proj_p)), indent=2) + "\n").encode("utf-8")
+        (sc_self_dir / "sidecar.json").write_bytes(sc_self_bytes)
+
+        cmd_other = installer.command_spec(exe_path, other_home)
+        sc_other = installer.standalone_sidecar_id(other_home, self.proj_p)
+        sc_other_dir = cfg_dir / "sidecars" / sc_other
+        sc_other_dir.mkdir(parents=True, exist_ok=True)
+        sc_other_bytes = (json.dumps(installer.antigravity_sidecar_spec(cmd_other, project=str(self.proj_p)), indent=2) + "\n").encode("utf-8")
+        (sc_other_dir / "sidecar.json").write_bytes(sc_other_bytes)
+
+        (cfg_dir / "config.json").write_text(
+            json.dumps({
+                "theme": "keep-me",
+                "sidecars": {
+                    sc_self: {"enabled": True, "projectId": "orphan-managed"},
+                    sc_other: {"enabled": True, "projectId": "other-managed"},
+                    "foreign-sidecar": {"enabled": True},
+                },
+            }, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+        # 1. R5 downgrade gate blocks <4.1.0 and hints exact agy-plugin commands.
+        with self.assertRaises(installer.InstallError) as r5_exc:
+            installer._require_safe_downgrade_target(
+                self.home, (4, 0, 9), config_dir=cfg_dir, projects=[self.proj_p],
+            )
+        self.assertEqual("r5_downgrade_blocked", r5_exc.exception.code)
+        self.assertIn("agy-plugin --rollback", str(r5_exc.exception))
+        self.assertIn("agy-plugin --remove-sidecar", str(r5_exc.exception))
+
+        # 2. Fail-closed checks: foreign ID, wrong home, nonexistent ID, conflicting flags, active AGY work.
+        with self.assertRaises(installer.InstallError):
+            installer.remove_antigravity_sidecar("foreign-sidecar", home=self.home, config_dir=cfg_dir)
+        with self.assertRaises(installer.InstallError):
+            installer.remove_antigravity_sidecar(sc_other, home=self.home, config_dir=cfg_dir)
+        with self.assertRaises(installer.InstallError):
+            installer.remove_antigravity_sidecar("traodoi-bridge-000000000000", home=self.home, config_dir=cfg_dir)
+        with self.assertRaises(SystemExit):
+            traodoi.main([
+                "--home", str(self.home), "agy-plugin",
+                "--rollback", "a.json", "--remove-sidecar", sc_self,
+            ])
+
+        # Active AGY work must block sidecar removal until closed.
+        paths = bridge_mod.RuntimePaths(self.home)
+        owner = owner_mod.OwnerActions(traodoi)
+        bridge_mod.touch_app(paths, self.proj_p, "", pid=os.getpid())
+        for agent in agents_mod.AI_AGENTS:
+            bridge_mod.bind_session(paths, agent, self.proj_p, f"{agent}-n5c")
+        req_open = owner.prepare(self.proj_p, None, "new", body="AGY open", participants=("claude", "antigravity"))
+        self.assertEqual("saved", owner.execute(req_open, confirmation=req_open["confirmation"])["status"])
+        tid = req_open["thread"]
+        with self.assertRaises(installer.InstallError):
+            installer.remove_antigravity_sidecar(sc_self, home=self.home, config_dir=cfg_dir)
+        self.assertTrue(sc_self_dir.is_dir())
+
+        # Close the AGY work so policy guard restores cleanly.
+        req_close = owner.prepare(self.proj_p, tid, "close")
+        self.assertEqual("saved", owner.execute(req_close, confirmation=req_close["confirmation"])["status"])
+
+        # 3. Run product CLI: agy-plugin --remove-sidecar <id>
+        bdir = self.root / "sidecar-remove-backup"
+        out = io.StringIO()
+        with redirect_stdout(out):
+            rc = traodoi.main([
+                "--home", str(self.home), "agy-plugin",
+                "--remove-sidecar", sc_self,
+                "--config-dir", str(cfg_dir),
+                "--backup-dir", str(bdir),
+            ])
+        self.assertEqual(0, rc, out.getvalue())
+        res = json.loads(out.getvalue())
+        self.assertTrue(res["removed"])
+        self.assertTrue(res["sidecar_dir_removed"])
+        self.assertTrue(res["config_key_removed"])
+        manifest_path = Path(res["backup_manifest"])
+        self.assertTrue(manifest_path.is_file())
+        self.assertFalse(sc_self_dir.exists())
+
+        # Foreign sidecar, other-home sidecar, unrelated keys, and platform managed project remain untouched!
+        self.assertEqual(sc_other_bytes, (sc_other_dir / "sidecar.json").read_bytes())
+        self.assertTrue((cfg_dir / "sidecars" / "foreign-sidecar" / "sidecar.json").is_file())
+        self.assertEqual(managed_proj_bytes, managed_proj_file.read_bytes())
+        after_cfg = json.loads((cfg_dir / "config.json").read_text(encoding="utf-8"))
+        self.assertEqual("keep-me", after_cfg["theme"])
+        self.assertNotIn(sc_self, after_cfg["sidecars"])
+        self.assertIn(sc_other, after_cfg["sidecars"])
+        self.assertIn("foreign-sidecar", after_cfg["sidecars"])
+
+        # R5 blockers are now empty for self.home even with the orphaned platform managed project file!
+        blockers = auto_mod.antigravity_downgrade_blockers(self.home, config_dir=cfg_dir, projects=[self.proj_p])
+        self.assertFalse(auto_mod.has_downgrade_blockers(blockers), blockers)
+        installer._require_safe_downgrade_target(self.home, (4, 0, 9), config_dir=cfg_dir, projects=[self.proj_p])
+
+        # 4. Reversibility: add a post-removal user edit to config.json, then roll back via manifest.
+        after_cfg["postRemovalKey"] = "preserve-me"
+        (cfg_dir / "config.json").write_text(json.dumps(after_cfg, indent=2) + "\n", encoding="utf-8")
+        out_rb = io.StringIO()
+        with redirect_stdout(out_rb):
+            rc_rb = traodoi.main([
+                "--home", str(self.home), "agy-plugin",
+                "--rollback", str(manifest_path),
+            ])
+        self.assertEqual(0, rc_rb, out_rb.getvalue())
+        self.assertTrue(sc_self_dir.is_dir())
+        self.assertEqual(sc_self_bytes, (sc_self_dir / "sidecar.json").read_bytes())
+        restored_cfg = json.loads((cfg_dir / "config.json").read_text(encoding="utf-8"))
+        self.assertEqual("preserve-me", restored_cfg["postRemovalKey"])
+        self.assertEqual({"enabled": True, "projectId": "orphan-managed"}, restored_cfg["sidecars"][sc_self])
+        self.assertIn(sc_other, restored_cfg["sidecars"])
+        self.assertIn("foreign-sidecar", restored_cfg["sidecars"])
+
+        # 5. README documents upgrade path and platform-owned managed projects.
+        readme = (Path(__file__).resolve().parent / "README.md").read_text(encoding="utf-8")
+        self.assertIn("Nâng cấp khi có trạng thái Antigravity", readme)
+        self.assertIn("agy-plugin --rollback", readme)
+        self.assertIn("agy-plugin --remove-sidecar", readme)
+        self.assertIn("~/.gemini/config/projects/", readme)
+
 
 if __name__ == "__main__":
     unittest.main()
