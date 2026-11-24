@@ -744,7 +744,7 @@ def _grants_cover_cwd(grants, *, is_windows: bool) -> bool:
 def _grants_cover_write_path(grants, expected_grant_path: str, *, is_windows: bool) -> bool:
     if not isinstance(grants, list):
         return False
-    expected = expected_grant_path.replace("\\", "/").rstrip("/")
+    expected = expected_grant_path.rstrip("/")
     expected_cmp = expected.casefold() if is_windows else expected
     for item in grants:
         if not isinstance(item, str):
@@ -752,7 +752,11 @@ def _grants_cover_write_path(grants, expected_grant_path: str, *, is_windows: bo
         text = item.strip()
         if not (text.startswith("write_file(") and text.endswith(")")):
             continue
-        raw = text[len("write_file("):-1].strip().replace("\\", "/").rstrip("/")
+        raw = text[len("write_file("):-1].strip().rstrip("/")
+        if "\\" in raw:
+            continue
+        if is_windows and not re.match(r"^[A-Za-z]:/", raw):
+            continue
         raw_cmp = raw.casefold() if is_windows else raw
         if raw_cmp == expected_cmp:
             return True

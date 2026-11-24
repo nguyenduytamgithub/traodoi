@@ -98,17 +98,18 @@ def antigravity_workspace_uri(project) -> str:
 def antigravity_grant_path(path, *, platform_name: str | None = None) -> str:
     """Format a filesystem path for Antigravity ``write_file(...)`` / ``read_file(...)`` grants.
 
-    On Windows, Antigravity strips the drive prefix (``C:``) and normalizes ``\\`` to ``/``
-    so ``C:\\Users\\Admin\\.traodoi\\...`` becomes ``/Users/Admin/.traodoi/...``.
+    Per native finding N3, Windows grants MUST keep the resolved drive letter and casing
+    with ``\\`` normalized to ``/`` (e.g. ``C:/Users/Admin/.traodoi/launches_v2/<hash>/dispatch``);
+    drive-stripped ``/Users/...`` paths do NOT match in Antigravity on Windows.
     """
     is_windows = (os.name == 'nt') if platform_name is None else (platform_name == 'nt')
     raw = str(path)
     if is_windows:
-        if not re.match(r'^[A-Za-z]:[\\/]', raw) and os.name == 'nt':
+        if os.name == 'nt':
             raw = str(Path(path).resolve())
         norm = raw.replace('\\', '/')
-        if re.match(r'^[A-Za-z]:/', norm):
-            norm = norm[2:]
+        if re.fullmatch(r'[A-Za-z]:/', norm):
+            return norm
         return norm.rstrip('/') or '/'
     resolved = str(Path(path).resolve()) if os.name != 'nt' else raw
     return resolved.replace('\\', '/').rstrip('/') or '/'

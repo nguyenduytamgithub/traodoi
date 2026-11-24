@@ -3372,6 +3372,22 @@ class AntigravityPluginInstallRollbackTests(unittest.TestCase):
         self.assertEqual(["antigravity_permissions_missing"], [b["kind"] for b in b_wrong_q])
         self.assertIn("permissionGrants.allow:write_file_dispatch", b_wrong_q[0]["missing"])
 
+        # 4b. N3-a: on Windows, old drive-less "/Users/..." or backslash "C:\\..." MUST be rejected as missing!
+        if os.name == "nt":
+            driveless_path = re.sub(r"^[A-Za-z]:", "", ready_p["access_grants"][1][len("write_file("):-1])
+            backslash_path = ready_p["access_grants"][1][len("write_file("):-1].replace("/", "\\")
+            for bad_write in (f"write_file({driveless_path})", f"write_file({backslash_path})"):
+                pdata["permissionGrants"]["permissionGrants"]["allow"] = [ready_p["access_grants"][0], bad_write]
+                pfile.write_text(json.dumps(pdata), encoding="utf-8")
+                b_bad = auto_mod.check_antigravity_permissions_ready(home, proj_p, config_dir=cfg)
+                self.assertEqual(["antigravity_permissions_missing"], [b["kind"] for b in b_bad])
+                self.assertIn("permissionGrants.allow:write_file_dispatch", b_bad[0]["missing"])
+            # Lowercase drive-letter variant ("c:/...") matches case-insensitively on Windows.
+            lower_write = f"write_file({ready_p['access_grants'][1][len('write_file('):-1].lower()})"
+            pdata["permissionGrants"]["permissionGrants"]["allow"] = [ready_p["access_grants"][0], lower_write]
+            pfile.write_text(json.dumps(pdata), encoding="utf-8")
+            self.assertEqual([], auto_mod.check_antigravity_permissions_ready(home, proj_p, config_dir=cfg))
+
         # 5. Restore projects/<managed>.json, remove resolvedPermissions from config.json -> BLOCKED!
         pfile.write_bytes(before_bytes[pfile])
         cdata = json.loads(cfg_file.read_text(encoding="utf-8"))
@@ -4288,9 +4304,9 @@ class AntigravityPluginInstallRollbackTests(unittest.TestCase):
         self.assertEqual(2, len(ap["access_grants"]))
         if os.name == "nt":
             self.assertEqual(r"command(regex:\(Get-Location\)\.Path)", ap["access_grants"][0])
-            self.assertTrue(expected_dispatch.startswith("/"))
+            self.assertRegex(expected_dispatch, r"^[A-Za-z]:/")
             self.assertNotIn("\\", expected_dispatch)
-            self.assertNotRegex(expected_dispatch, r"^/[A-Za-z]:")
+            self.assertEqual(str((home / "launches_v2" / p_hash / "dispatch").resolve()).replace("\\", "/"), expected_dispatch)
         else:
             self.assertEqual("command(regex:^pwd$)", ap["access_grants"][0])
         self.assertEqual(f"write_file({expected_dispatch})", ap["access_grants"][1])
@@ -4300,13 +4316,13 @@ class AntigravityPluginInstallRollbackTests(unittest.TestCase):
         self.assertNotIn("antigravity_wake_instructions", joined_default)
         self.assertNotIn(" join", joined_default)
 
-        # Cross-platform Windows grant-path formatting check (strips drive letter, switches \ to /).
+        # Cross-platform Windows grant-path formatting check (N3-a: KEEPS drive letter & resolved casing, switches \ to /).
         win_path = agy_mod.antigravity_grant_path(
             r"C:\Users\Admin\.traodoi\launches_v2\9888354f43fc844c819f1b9fc00b61eb551b89d75b88dbdde04c69d2d6a8c965\dispatch",
             platform_name="nt",
         )
         self.assertEqual(
-            "/Users/Admin/.traodoi/launches_v2/9888354f43fc844c819f1b9fc00b61eb551b89d75b88dbdde04c69d2d6a8c965/dispatch",
+            "C:/Users/Admin/.traodoi/launches_v2/9888354f43fc844c819f1b9fc00b61eb551b89d75b88dbdde04c69d2d6a8c965/dispatch",
             win_path,
         )
 
