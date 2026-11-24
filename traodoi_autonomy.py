@@ -776,17 +776,17 @@ def _grants_cover_exact_command(grants, expected_grant: str) -> bool:
     return any(isinstance(item, str) and item.strip() == target for item in grants)
 
 
-def _inspect_sidecar_command_and_full_loop(sidecar_json: Path, home) -> tuple[object | None, bool]:
-    """Read-only extraction of CommandSpec and whether sidecar.json has opted into full-loop grants."""
-    from install import ANTIGRAVITY_FULL_LOOP_SUBCOMMANDS, command_spec
+def _inspect_sidecar_command_and_full_loop(sidecar_json: Path, home) -> tuple[object | None, bool, bool]:
+    """Read-only extraction of CommandSpec and whether sidecar.json opted into full-loop / full-access grants."""
+    from install import ANTIGRAVITY_FULL_ACCESS_GRANTS, ANTIGRAVITY_FULL_LOOP_SUBCOMMANDS, command_spec
     if not sidecar_json.is_file():
-        return None, False
+        return None, False, False
     try:
         data = json.loads(sidecar_json.read_text(encoding="utf-8-sig"))
     except (OSError, UnicodeError, ValueError):
-        return None, False
+        return None, False, False
     if not isinstance(data, dict):
-        return None, False
+        return None, False, False
     cmd_str = data.get("command")
     args = data.get("args")
     spec_obj = None
@@ -800,15 +800,21 @@ def _inspect_sidecar_command_and_full_loop(sidecar_json: Path, home) -> tuple[ob
     ap = data.get("agent_permissions")
     grants = ap.get("access_grants") if isinstance(ap, dict) else None
     has_full_loop = False
+    has_full_access = False
     if isinstance(grants, list):
-        for item in grants:
-            if not isinstance(item, str):
-                continue
-            if ("antigravity_drafts" in item or "antigravity_wake_instructions" in item
-                    or any(f" {sub}" in item for sub in ANTIGRAVITY_FULL_LOOP_SUBCOMMANDS)):
-                has_full_loop = True
-                break
-    return spec_obj, has_full_loop
+        grant_set = {item.strip() for item in grants if isinstance(item, str)}
+        if any(g in grant_set for g in ANTIGRAVITY_FULL_ACCESS_GRANTS):
+            has_full_access = True
+            has_full_loop = True
+        if not has_full_loop:
+            for item in grants:
+                if not isinstance(item, str):
+                    continue
+                if ("antigravity_drafts" in item or "antigravity_wake_instructions" in item
+                        or any(f" {sub}" in item for sub in ANTIGRAVITY_FULL_LOOP_SUBCOMMANDS)):
+                    has_full_loop = True
+                    break
+    return spec_obj, has_full_loop, has_full_access
 
 
 def check_antigravity_permissions_ready(
@@ -818,18 +824,21 @@ def check_antigravity_permissions_ready(
     config_dir=None,
     platform_name: str | None = None,
     require_full_loop: bool | None = None,
+    require_full_access: bool | None = None,
     command=None,
 ) -> list[dict]:
-    """Read-only H1-c/N4-c gate verifying READY (and when enabled, full-loop) permissions.
+    """Read-only H1-c/N4-c/N7-a gate verifying READY (and when enabled, full-loop / full-access) permissions.
 
     Checks ``config.json`` ``sidecars[<id>].resolvedPermissions`` (``workspaceUris`` + ``accessGrants``)
     and ``projects/<managed>.json`` ``permissionGrants.permissionGrants.allow``.
-    - ``require_full_loop=False``: READY set only.
-    - ``require_full_loop=True``: READY set + 7 full-loop command grants + drafts write + wake read.
-    - ``require_full_loop=None`` (default): READY set only unless ``sidecar.json`` opts into full-loop.
     Never writes to disk.
     """
-    from install import ANTIGRAVITY_FULL_LOOP_SUBCOMMANDS, InstallError, antigravity_full_loop_access_grants
+    from install import (
+        ANTIGRAVITY_FULL_ACCESS_GRANTS,
+        ANTIGRAVITY_FULL_LOOP_SUBCOMMANDS,
+        InstallError,
+        antigravity_full_loop_access_grants,
+    )
     from traodoi_antigravity import (
         _file_uri_to_path,
         antigravity_ready_permissions,
@@ -859,8 +868,12 @@ def check_antigravity_permissions_ready(
     required_grants = list(required["access_grants"])
 
     sidecar_json = cfg_root / "sidecars" / sidecar_id / "sidecar.json"
-    sidecar_cmd, spec_has_full_loop = _inspect_sidecar_command_and_full_loop(sidecar_json, home)
-    check_full_loop = spec_has_full_loop if require_full_loop is None else bool(require_full_loop)
+    sidecar_cmd, spec_has_full_loop, spec_has_full_access = _inspect_sidecar_command_and_full_loop(sidecar_json, home)
+    check_full_access = spec_has_full_access if require_full_access is None else bool(require_full_access)
+    check_full_loop = (
+        True if check_full_access
+        else (spec_has_full_loop if require_full_loop is None else bool(require_full_loop))
+    )
 
     full_cmd_specs: list[tuple[str, str]] = []
     expected_drafts_path: str | None = None
@@ -891,6 +904,10 @@ def check_antigravity_permissions_ready(
         full_cmd_specs = list(zip(ANTIGRAVITY_FULL_LOOP_SUBCOMMANDS, full_grants[:len(ANTIGRAVITY_FULL_LOOP_SUBCOMMANDS)]))
         expected_drafts_path = full_grants[-2][len("write_file("):-1]
         expected_wake_path = full_grants[-1][len("read_file("):-1]
+    if check_full_access:
+        for grant in ANTIGRAVITY_FULL_ACCESS_GRANTS:
+            if grant not in required_grants:
+                required_grants.append(grant)
 
     def _check_grant_list(grants, scope_prefix: str) -> None:
         if not _grants_cover_cwd(grants, is_windows=is_windows):
@@ -909,6 +926,10 @@ def check_antigravity_permissions_ready(
                 grants, expected_wake_path, tool="read_file", is_windows=is_windows
             ):
                 missing.append(f"{scope_prefix}:read_file_wake")
+        if check_full_access:
+            for fa_grant in ANTIGRAVITY_FULL_ACCESS_GRANTS:
+                if not _grants_cover_exact_command(grants, fa_grant):
+                    missing.append(f"{scope_prefix}:full_access:{fa_grant}")
 
     missing: list[str] = []
 
@@ -967,12 +988,13 @@ def check_antigravity_permissions_ready(
 
     if not missing:
         return []
-    label = "vòng trọn + READY" if check_full_loop else "READY"
+    label = "toàn quyền + vòng trọn" if check_full_access else ("vòng trọn + READY" if check_full_loop else "READY")
     return [{
         "kind": "antigravity_permissions_missing",
         "sidecar_id": sidecar_id,
         "project_id": managed_pid,
         "full_loop": check_full_loop,
+        "full_access": check_full_access,
         "missing": missing,
         "required_grants": required_grants,
         "reason": (
@@ -1034,6 +1056,7 @@ def check_antigravity_runtime_ready(
     claude_settings=None,
     antigravity_config_dir=None,
     require_full_loop: bool | None = None,
+    require_full_access: bool | None = None,
     current_pid=None,
     process_alive_fn=None,
     process_birth_fn=None,
@@ -1215,6 +1238,7 @@ def check_antigravity_runtime_ready(
                 home_path, canonical_proj,
                 config_dir=antigravity_config_dir,
                 require_full_loop=require_full_loop,
+                require_full_access=require_full_access,
             )
         )
 
@@ -1228,17 +1252,19 @@ def require_antigravity_runtime_ready(
     claude_settings=None,
     antigravity_config_dir=None,
     require_full_loop: bool | None = None,
+    require_full_access: bool | None = None,
     current_pid=None,
     process_alive_fn=None,
     process_birth_fn=None,
     process_command_fn=None,
 ) -> None:
-    """Raise ``AutonomyPolicyError`` if old runtime artifacts or missing READY/full-loop permissions block ``project``."""
+    """Raise ``AutonomyPolicyError`` if old runtime artifacts or missing READY/full-loop/full-access permissions block ``project``."""
     blockers = check_antigravity_runtime_ready(
         home, project,
         claude_settings=claude_settings,
         antigravity_config_dir=antigravity_config_dir,
         require_full_loop=require_full_loop,
+        require_full_access=require_full_access,
         current_pid=current_pid,
         process_alive_fn=process_alive_fn,
         process_birth_fn=process_birth_fn,

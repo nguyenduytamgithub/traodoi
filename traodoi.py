@@ -6158,6 +6158,7 @@ def cmd_agy_readiness(args):
         claude_settings=getattr(args, "claude_settings", None),
         antigravity_config_dir=getattr(args, "config_dir", None),
         require_full_loop=True if getattr(args, "full_loop", False) else None,
+        require_full_access=True if getattr(args, "full_access", False) else None,
     )
     warnings = check_duplicate_claude_hooks(
         BUS,
@@ -6198,6 +6199,7 @@ def cmd_agy_permissions(args):
             cmd,
             project=str(project_path),
             include_full_loop_permissions=bool(getattr(args, "full_loop", False)),
+            include_full_access_permissions=bool(getattr(args, "full_access", False)),
         )
     except installer.InstallError as exc:
         raise SystemExit(str(exc)) from exc
@@ -6208,8 +6210,11 @@ def cmd_agy_permissions(args):
 def cmd_agy_plugin(args):
     import install as installer
     remove_sidecar = getattr(args, "remove_sidecar", None)
-    if args.rollback and remove_sidecar:
-        raise SystemExit("Không dùng đồng thời --rollback và --remove-sidecar.")
+    enable_project = bool(getattr(args, "enable_project", False))
+    disable_project = bool(getattr(args, "disable_project", False))
+    exclusive_count = sum(bool(x) for x in (args.rollback, remove_sidecar, enable_project, disable_project))
+    if exclusive_count > 1:
+        raise SystemExit("Chỉ chọn một thao tác: --rollback, --remove-sidecar, --enable-project hoặc --disable-project.")
     if args.rollback:
         res = installer.rollback_antigravity_plugin(args.rollback, home=BUS)
         print(json.dumps(res, ensure_ascii=False))
@@ -6223,13 +6228,36 @@ def cmd_agy_plugin(args):
         )
         print(json.dumps(res, ensure_ascii=False))
         return 0
+    if disable_project:
+        res = installer.disable_antigravity_for_project(
+            BUS,
+            args.project,
+            config_dir=args.config_dir,
+        )
+        print(json.dumps(res, ensure_ascii=False))
+        return 0
     prefix = _reply_command_prefix(args)
     executable = Path(prefix[0])
-    script = Path(prefix[1]) if len(prefix) > 1 else None
+    script = (
+        Path(prefix[-1])
+        if len(prefix) > 1 and Path(prefix[-1]).name.lower() == "traodoi.py"
+        else None
+    )
     cmd = installer.command_spec(executable, Path(BUS), script)
     note = installer.WINDOWS_COMMAND_NOTE if os.name == "nt" else (
         "On macOS/POSIX, run the generated command unchanged once in your shell."
     )
+    if enable_project:
+        res = installer.enable_antigravity_for_project(
+            cmd,
+            args.project,
+            config_dir=args.config_dir,
+            full_access=not bool(getattr(args, "full_loop_only", False)),
+            wait_timeout=float(getattr(args, "wait_timeout", 30.0)),
+            command_note=note,
+        )
+        print(json.dumps(res, ensure_ascii=False))
+        return 0 if res.get("ready") else 1
     res = installer.install_antigravity_plugin(
         cmd,
         scope=args.scope,
@@ -6238,6 +6266,8 @@ def cmd_agy_plugin(args):
         backup_dir=args.backup_dir,
         enable_sidecar=bool(args.enable_sidecar),
         sidecar_project_id=getattr(args, "sidecar_project_id", None),
+        include_full_loop_permissions=bool(getattr(args, "full_loop", False)),
+        include_full_access_permissions=bool(getattr(args, "full_access", False)),
         command_note=note,
     )
     print(json.dumps(res, ensure_ascii=False))
@@ -6461,6 +6491,11 @@ def build_parser():
     ap_agy.add_argument("--backup-dir", default=None)
     ap_agy.add_argument("--enable-sidecar", action="store_true")
     ap_agy.add_argument("--sidecar-project-id", default=None)
+    ap_agy.add_argument("--full-loop", action="store_true")
+    ap_agy.add_argument("--full-access", action="store_true")
+    ap_agy.add_argument("--enable-project", action="store_true", help="Enable Antigravity (full-access) for --project with fixed backup and readiness wait")
+    ap_agy.add_argument("--disable-project", action="store_true", help="Disable/roll back Antigravity for --project")
+    ap_agy.add_argument("--wait-timeout", type=float, default=30.0)
     ap_agy.add_argument("--rollback", default=None, help="Path to antigravity-plugin-backup.json")
     ap_agy.add_argument(
         "--remove-sidecar",
@@ -6474,11 +6509,13 @@ def build_parser():
     ar_agy.add_argument("--claude-settings", default=None)
     ar_agy.add_argument("--config-dir", default=None)
     ar_agy.add_argument("--full-loop", action="store_true")
+    ar_agy.add_argument("--full-access", action="store_true")
     ar_agy.set_defaults(func=cmd_agy_readiness)
 
     aperm_agy = sub.add_parser("agy-permissions", help="Print read-only Antigravity agent_permissions JSON for this home/project")
     aperm_agy.add_argument("--project", required=True)
     aperm_agy.add_argument("--full-loop", action="store_true")
+    aperm_agy.add_argument("--full-access", action="store_true")
     aperm_agy.set_defaults(func=cmd_agy_permissions)
 
     resume = sub.add_parser('resume-listen', help=argparse.SUPPRESS)

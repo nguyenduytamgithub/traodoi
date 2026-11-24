@@ -816,6 +816,153 @@ def inspect_antigravity_plugin_dir(plugin_dir):
 ANTIGRAVITY_FULL_LOOP_SUBCOMMANDS = (
     "join", "post", "ack", "report", "audit-read", "audit-discussion", "compose",
 )
+ANTIGRAVITY_FULL_ACCESS_GRANTS = (
+    "command(*)",
+    "command(regex:.*)",
+    "read_file(*)",
+    "write_file(*)",
+    "read_url(*)",
+    "mcp(*)",
+)
+_ANTIGRAVITY_APPROVAL_PROFILES = ("full_loop", "full_access")
+
+
+def _antigravity_project_hash(project):
+    from traodoi_bridge import canonical_project
+    return hashlib.sha256(canonical_project(project).encode("utf-8")).hexdigest()
+
+
+def antigravity_approval_path(home, project):
+    """Fixed per-(home, project) approval record path for Antigravity permissions."""
+    return Path(home).resolve() / "antigravity_approvals" / f"{_antigravity_project_hash(project)}.json"
+
+
+def antigravity_project_backup_dir(home, project):
+    """Fixed per-(home, project) backup directory so Rollback/Disable always finds the manifest."""
+    return Path(home).resolve() / "backups" / f"antigravity-project-{_antigravity_project_hash(project)}"
+
+
+def antigravity_auto_enable_path(home):
+    """Global per-home opt-in preference for auto-enabling Antigravity on new Desktop projects (default OFF)."""
+    return Path(home).resolve() / "preferences" / "antigravity_auto_enable.json"
+
+
+def antigravity_grants_hash(agent_permissions):
+    canonical = json.dumps(agent_permissions, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def read_antigravity_approval(home, project):
+    """Return validated approval dict for (home, project), or None if absent/invalid."""
+    if not home or not project:
+        return None
+    try:
+        from traodoi_bridge import canonical_project
+        canon = canonical_project(project)
+        path = antigravity_approval_path(home, project)
+        if not path.is_file():
+            return None
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeError, ValueError):
+        return None
+    if (not isinstance(data, dict)
+            or data.get("schema") != 1
+            or data.get("project") != canon
+            or data.get("profile") not in _ANTIGRAVITY_APPROVAL_PROFILES
+            or not isinstance(data.get("grants_sha256"), str)
+            or not re.fullmatch(r"[0-9a-f]{64}", data["grants_sha256"])):
+        return None
+    return data
+
+
+def write_antigravity_approval(home, project, *, profile, agent_permissions, sidecar_id,
+                               backup_manifest=None, source="desktop"):
+    if profile not in _ANTIGRAVITY_APPROVAL_PROFILES:
+        _fail(f"Profile quyền Antigravity không hợp lệ: {profile}", "chọn 'full_loop' hoặc 'full_access'")
+    from traodoi_bridge import canonical_project
+    canon = canonical_project(project)
+    record = {
+        "schema": 1,
+        "home": str(Path(home).resolve()),
+        "project": canon,
+        "profile": profile,
+        "sidecar_id": sidecar_id,
+        "backup_manifest": str(backup_manifest) if backup_manifest else None,
+        "grants_sha256": antigravity_grants_hash(agent_permissions),
+        "workspace_uris": list(agent_permissions.get("workspace_uris") or ()),
+        "access_grants": list(agent_permissions.get("access_grants") or ()),
+        "source": str(source or "desktop"),
+        "approved_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    path = antigravity_approval_path(home, project)
+    _atomic_write(path, (json.dumps(record, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+    return record
+
+
+def clear_antigravity_approval(home, project):
+    if not home or not project:
+        return False
+    try:
+        path = antigravity_approval_path(home, project)
+        if path.is_file() and not path.is_symlink():
+            path.unlink(missing_ok=True)
+            return True
+    except OSError:
+        pass
+    return False
+
+
+def read_antigravity_auto_enable(home):
+    """Read opt-in Desktop auto-enable preference (default OFF)."""
+    default = {"schema": 1, "enabled": False, "source": None, "updated_at": None}
+    if not home:
+        return default
+    try:
+        path = antigravity_auto_enable_path(home)
+        if not path.is_file():
+            return default
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        if not isinstance(data, dict) or data.get("schema") != 1 or type(data.get("enabled")) is not bool:
+            return default
+        return {
+            "schema": 1,
+            "enabled": data["enabled"],
+            "source": data.get("source"),
+            "updated_at": data.get("updated_at"),
+        }
+    except (OSError, UnicodeError, ValueError):
+        return default
+
+
+def write_antigravity_auto_enable(home, enabled, *, source="desktop"):
+    if source != "desktop":
+        _fail("Chỉ cửa sổ Desktop tại chỗ mới được đổi tùy chọn tự bật Antigravity",
+              "thay đổi trực tiếp trên cửa sổ TraoDoi Desktop")
+    record = {
+        "schema": 1,
+        "enabled": bool(enabled),
+        "source": "desktop",
+        "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    path = antigravity_auto_enable_path(home)
+    _atomic_write(path, (json.dumps(record, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+    return record
+
+
+def _effective_antigravity_permission_flags(home, project, *, include_full_loop_permissions=False,
+                                            include_full_access_permissions=False):
+    """Anti-downgrade guard: preserve an existing project approval on ordinary plugin reinstalls."""
+    want_full_access = bool(include_full_access_permissions)
+    want_full_loop = bool(include_full_loop_permissions) or want_full_access
+    if project is not None:
+        approval = read_antigravity_approval(home, project)
+        if approval is not None:
+            if approval.get("profile") == "full_access":
+                want_full_loop = True
+                want_full_access = True
+            elif approval.get("profile") == "full_loop":
+                want_full_loop = True
+    return want_full_loop, want_full_access
 
 
 def antigravity_full_loop_access_grants(command, project, *, platform_name=None):
@@ -878,19 +1025,19 @@ def antigravity_full_loop_access_grants(command, project, *, platform_name=None)
 
 
 def antigravity_sidecar_spec(command, *, project=None, include_full_loop_permissions=False,
-                             platform_name=None):
+                             include_full_access_permissions=False, platform_name=None):
     """Build the ``sidecar.json`` payload for the TraoDoi Antigravity Sidecar.
 
-    For per-project Sidecars (``project is not None``), writes minimal READY
-    ``agent_permissions`` (``workspace_uris`` + cwd command regex + ``write_file``
-    into ``launches_v2/<hash P>/dispatch``). The broader full-loop grant list
-    (``antigravity_full_loop_access_grants``) is intentionally NOT enabled by
-    default and is included only when explicitly opted in via
-    ``include_full_loop_permissions=True``.
+    For per-project Sidecars (``project is not None``), ``workspace_uris`` is strictly
+    kept to the single canonical project URI. Access grants start from the minimal READY
+    set; full-loop (9 additional TraoDoi grants) and full-access (6 wildcard ``*`` grants)
+    are included only when explicitly requested (or preserved by an existing project approval).
     """
     sidecar_args = [*command.prefix_args, "--home", str(command.home), "agy-sidecar"]
     display_name = "TraoDoi Bridge"
     agent_permissions = None
+    want_full_access = bool(include_full_access_permissions)
+    want_full_loop = bool(include_full_loop_permissions) or want_full_access
     if project is not None:
         from traodoi_antigravity import antigravity_ready_permissions
         from traodoi_bridge import canonical_project
@@ -902,13 +1049,18 @@ def antigravity_sidecar_spec(command, *, project=None, include_full_loop_permiss
         agent_permissions = antigravity_ready_permissions(
             command.home, project, platform_name=platform_name,
         )
-        if include_full_loop_permissions:
+        if want_full_loop:
+            grants = [
+                *agent_permissions["access_grants"],
+                *antigravity_full_loop_access_grants(command, project, platform_name=platform_name),
+            ]
+            if want_full_access:
+                for grant in ANTIGRAVITY_FULL_ACCESS_GRANTS:
+                    if grant not in grants:
+                        grants.append(grant)
             agent_permissions = {
                 "workspace_uris": list(agent_permissions["workspace_uris"]),
-                "access_grants": [
-                    *agent_permissions["access_grants"],
-                    *antigravity_full_loop_access_grants(command, project, platform_name=platform_name),
-                ],
+                "access_grants": grants,
             }
     spec = {
         "command": str(command.executable),
@@ -923,6 +1075,8 @@ def antigravity_sidecar_spec(command, *, project=None, include_full_loop_permiss
 
 
 def antigravity_plugin_files(command, *, project=None, include_sidecar=True,
+                             include_full_loop_permissions=False,
+                             include_full_access_permissions=False,
                              command_note=WINDOWS_COMMAND_NOTE):
     """Build files for the TraoDoi Antigravity plugin (project-scoped or global).
 
@@ -964,7 +1118,18 @@ def antigravity_plugin_files(command, *, project=None, include_sidecar=True,
         "rules/AGENTS.md": rules_md.encode("utf-8"),
     }
     if include_sidecar:
-        sidecar_json = antigravity_sidecar_spec(command, project=project)
+        eff_full_loop, eff_full_access = _effective_antigravity_permission_flags(
+            command.home,
+            project,
+            include_full_loop_permissions=include_full_loop_permissions,
+            include_full_access_permissions=include_full_access_permissions,
+        )
+        sidecar_json = antigravity_sidecar_spec(
+            command,
+            project=project,
+            include_full_loop_permissions=eff_full_loop,
+            include_full_access_permissions=eff_full_access,
+        )
         files["sidecars/traodoi-bridge/sidecar.json"] = (
             json.dumps(sidecar_json, ensure_ascii=False, indent=2) + "\n"
         ).encode("utf-8")
@@ -1078,6 +1243,8 @@ def _snapshot_tree(src, dst):
 
 def install_antigravity_plugin(command, *, scope="project", project=None, config_dir=None,
                                backup_dir=None, enable_sidecar=False, sidecar_project_id=None,
+                               include_full_loop_permissions=False,
+                               include_full_access_permissions=False,
                                command_note=WINDOWS_COMMAND_NOTE):
     """Install the TraoDoi Antigravity plugin with scoped backup for surgical rollback.
 
@@ -1218,6 +1385,41 @@ def install_antigravity_plugin(command, *, scope="project", project=None, config
             ),
         }
 
+    eff_full_loop, eff_full_access = _effective_antigravity_permission_flags(
+        command.home,
+        project if scope == "project" else None,
+        include_full_loop_permissions=include_full_loop_permissions,
+        include_full_access_permissions=include_full_access_permissions,
+    )
+    files = antigravity_plugin_files(
+        command,
+        project=project if scope == "project" else None,
+        include_sidecar=not standalone_sidecar,
+        include_full_loop_permissions=eff_full_loop,
+        include_full_access_permissions=eff_full_access,
+        command_note=command_note,
+    )
+    sidecar_spec_obj = None
+    sidecar_payload = None
+    if standalone_sidecar and sidecar_dir is not None:
+        sidecar_spec_obj = antigravity_sidecar_spec(
+            command,
+            project=project,
+            include_full_loop_permissions=eff_full_loop,
+            include_full_access_permissions=eff_full_access,
+        )
+        sidecar_payload = (
+            json.dumps(sidecar_spec_obj, ensure_ascii=False, indent=2) + "\n"
+        ).encode("utf-8")
+    after_config = (
+        merge_antigravity_config(
+            before_config, remove=False, enable_sidecar=enable_sidecar,
+            sidecar_key=sidecar_key, touch_plugin=touch_plugin,
+            sidecar_project_id=resolved_project_id,
+        )
+        if config_touched else None
+    )
+
     if backup_dir is not None:
         bdir = Path(backup_dir).resolve()
         bdir.mkdir(parents=True, exist_ok=True)
@@ -1251,34 +1453,198 @@ def install_antigravity_plugin(command, *, scope="project", project=None, config
         _atomic_write(manifest_path, (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
         manifest["backup_manifest"] = str(manifest_path)
 
-    files = antigravity_plugin_files(
-        command,
-        project=project if scope == "project" else None,
-        include_sidecar=not standalone_sidecar,
-        command_note=command_note,
-    )
-    after_config = (
-        merge_antigravity_config(
-            before_config, remove=False, enable_sidecar=enable_sidecar,
-            sidecar_key=sidecar_key, touch_plugin=touch_plugin,
-            sidecar_project_id=resolved_project_id,
-        )
-        if config_touched else None
-    )
     if plugin_dir.exists():
         shutil.rmtree(plugin_dir)
     for rel, content in files.items():
         _atomic_write(plugin_dir / rel, content)
-    if standalone_sidecar and sidecar_dir is not None:
-        sidecar_payload = (
-            json.dumps(antigravity_sidecar_spec(command, project=project), ensure_ascii=False, indent=2) + "\n"
-        ).encode("utf-8")
+    if standalone_sidecar and sidecar_dir is not None and sidecar_payload is not None:
         if sidecar_dir.exists():
             shutil.rmtree(sidecar_dir)
         _atomic_write(sidecar_dir / "sidecar.json", sidecar_payload)
     if config_touched and config_file is not None and after_config is not None:
         _write_if_unchanged(config_file, before_config, after_config)
+    if sidecar_spec_obj is not None and "agent_permissions" in sidecar_spec_obj:
+        manifest["agent_permissions"] = sidecar_spec_obj["agent_permissions"]
     return manifest
+
+
+def enable_antigravity_for_project(
+    command,
+    project,
+    *,
+    config_dir=None,
+    full_access=True,
+    wait_timeout=30.0,
+    poll_interval=0.5,
+    readiness_fn=None,
+    sleep_fn=time.sleep,
+    cancel_event=None,
+    source="desktop",
+    command_note=WINDOWS_COMMAND_NOTE,
+):
+    """Enable Antigravity for ``project`` from Desktop (install + approval record + ~30s readiness wait).
+
+    Runs outside any project lock, never edits platform-managed ``projects/<id>.json``,
+    fails closed before disk mutation on invalid paths/foreign configs, and persists a
+    fixed per-project backup manifest so Disable/Rollback always works.
+    """
+    if source != "desktop":
+        _fail("Chỉ cửa sổ Desktop tại chỗ mới được bật Antigravity cho dự án",
+              "mở cửa sổ TraoDoi Desktop của dự án này và bấm nút Bật Antigravity")
+    if not project or not Path(project).is_dir():
+        _fail(f"Không tìm thấy thư mục dự án hợp lệ: {project}", "chọn lại đúng thư mục dự án")
+
+    from traodoi_bridge import canonical_project
+    canon = canonical_project(project)
+    fixed_backup_dir = antigravity_project_backup_dir(command.home, project)
+    fixed_manifest_path = fixed_backup_dir / _ANTIGRAVITY_BACKUP_MANIFEST
+    reuse_existing_backup = False
+    if fixed_manifest_path.is_file():
+        try:
+            existing_m = json.loads(fixed_manifest_path.read_text(encoding="utf-8-sig"))
+            if (isinstance(existing_m, dict)
+                    and existing_m.get("schema") == 1
+                    and existing_m.get("sidecar_project") == canon
+                    and _norm_path(existing_m.get("home") or "") == _norm_path(command.home)):
+                reuse_existing_backup = True
+        except (OSError, UnicodeError, ValueError):
+            reuse_existing_backup = False
+
+    manifest = install_antigravity_plugin(
+        command,
+        scope="project",
+        project=project,
+        config_dir=config_dir,
+        backup_dir=None if reuse_existing_backup else fixed_backup_dir,
+        enable_sidecar=True,
+        include_full_loop_permissions=True,
+        include_full_access_permissions=bool(full_access),
+        command_note=command_note,
+    )
+    backup_manifest = str(fixed_manifest_path) if reuse_existing_backup else manifest.get("backup_manifest")
+    agent_perms = manifest.get("agent_permissions") or antigravity_sidecar_spec(
+        command,
+        project=project,
+        include_full_loop_permissions=True,
+        include_full_access_permissions=bool(full_access),
+    ).get("agent_permissions", {})
+    profile = "full_access" if full_access else "full_loop"
+    approval = write_antigravity_approval(
+        command.home,
+        project,
+        profile=profile,
+        agent_permissions=agent_perms,
+        sidecar_id=manifest.get("sidecar_id"),
+        backup_manifest=backup_manifest,
+        source=source,
+    )
+
+    if readiness_fn is None:
+        from traodoi_autonomy import check_antigravity_runtime_ready
+        def _probe():
+            return check_antigravity_runtime_ready(
+                command.home,
+                canon,
+                antigravity_config_dir=config_dir,
+                require_full_loop=True,
+                require_full_access=bool(full_access),
+            )
+    else:
+        _probe = readiness_fn
+
+    deadline = time.monotonic() + max(0.0, float(wait_timeout))
+    cancelled = False
+    blockers = _probe()
+    while blockers and time.monotonic() < deadline:
+        if cancel_event is not None and cancel_event.is_set():
+            cancelled = True
+            break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        sleep_fn(min(max(0.01, float(poll_interval)), remaining))
+        if cancel_event is not None and cancel_event.is_set():
+            cancelled = True
+            break
+        blockers = _probe()
+
+    return {
+        "installed": True,
+        "ready": not blockers,
+        "cancelled": cancelled,
+        "blockers": blockers,
+        "project": canon,
+        "profile": profile,
+        "sidecar_id": manifest.get("sidecar_id"),
+        "backup_manifest": backup_manifest,
+        "approval": approval,
+    }
+
+
+def disable_antigravity_for_project(home, project, *, config_dir=None, allow_active_antigravity=False):
+    """Surgically disable/remove TraoDoi Antigravity plugin & sidecar for ``project`` with R5 checks."""
+    if not project:
+        _fail("Cần đường dẫn dự án hợp lệ để gỡ Antigravity", "truyền --project")
+    from traodoi_bridge import canonical_project
+    canon = canonical_project(project)
+    fixed_backup_dir = antigravity_project_backup_dir(home, project)
+    fixed_manifest_path = fixed_backup_dir / _ANTIGRAVITY_BACKUP_MANIFEST
+
+    if fixed_manifest_path.is_file():
+        rb = rollback_antigravity_plugin(
+            fixed_manifest_path,
+            home=home,
+            allow_active_antigravity=allow_active_antigravity,
+        )
+        clear_antigravity_approval(home, project)
+        shutil.rmtree(fixed_backup_dir, ignore_errors=True)
+        return {
+            "disabled": True,
+            "method": "rollback",
+            "project": canon,
+            "rollback": rb,
+        }
+
+    if not allow_active_antigravity:
+        _require_no_active_antigravity_for_cleanup(home, action_label="gỡ Antigravity khỏi dự án")
+    cfg_root = Path(config_dir or (Path.home() / ".gemini" / "config")).resolve()
+    sc_id = standalone_sidecar_id(home, project)
+    removed_sidecar = None
+    sc_dir = cfg_root / "sidecars" / sc_id
+    cfg_file = cfg_root / "config.json"
+    key_in_cfg = False
+    if cfg_file.is_file():
+        try:
+            cfg_data = json.loads(cfg_file.read_text(encoding="utf-8-sig"))
+            key_in_cfg = isinstance(cfg_data, dict) and isinstance(cfg_data.get("sidecars"), dict) and sc_id in cfg_data["sidecars"]
+        except (OSError, UnicodeError, ValueError):
+            key_in_cfg = False
+    if sc_dir.exists() or key_in_cfg:
+        removed_sidecar = remove_antigravity_sidecar(
+            sc_id,
+            home=home,
+            config_dir=cfg_root,
+            allow_active_antigravity=allow_active_antigravity,
+        )
+    plugin_dir = Path(project).resolve() / ".agents" / "plugins" / _ANTIGRAVITY_PLUGIN_NAME
+    removed_plugin = False
+    if plugin_dir.exists():
+        p_info = inspect_antigravity_plugin_dir(plugin_dir)
+        if not p_info["owned"] or p_info["home"] != _norm_path(home):
+            _fail(
+                f"Thư mục plugin tại {plugin_dir} không thuộc TraoDoi của home này; từ chối xóa",
+                "giữ nguyên plugin ngoại và kiểm tra thủ công",
+            )
+        shutil.rmtree(plugin_dir)
+        removed_plugin = True
+    clear_antigravity_approval(home, project)
+    return {
+        "disabled": True,
+        "method": "remove_sidecar",
+        "project": canon,
+        "plugin_removed": removed_plugin,
+        "sidecar_removed": removed_sidecar,
+    }
 
 
 def _antigravity_config_dir(paths):
@@ -1682,6 +2048,8 @@ def rollback_antigravity_plugin(backup, *, home=None, allow_active_antigravity=F
             config_file.unlink(missing_ok=True)
         else:
             _write_if_unchanged(config_file, current_cfg, restored_cfg)
+    if manifest.get("sidecar_project") and target_home and not manifest.get("sidecar_existed"):
+        clear_antigravity_approval(target_home, manifest["sidecar_project"])
     return {
         "rolled_back": True,
         "scope": manifest["scope"],

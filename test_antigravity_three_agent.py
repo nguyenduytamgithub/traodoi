@@ -5740,6 +5740,142 @@ class AntigravityNarrowAllowlistTests(unittest.TestCase):
                     launch_mode=bad_mode, participants=("claude", "codex"),
                 )
 
+    def test_n7a_full_access_enable_approval_antidowngrade_readiness_and_disable(self):
+        """N7-a: full-access 17 grants, single workspace_uris, approval hash, anti-downgrade guard, readiness, auto-enable pref, and clean disable."""
+        import install as installer
+        import traodoi_autonomy as auto_mod
+
+        # 1. Auto-enable preference defaults OFF and blocks non-desktop source.
+        self.assertFalse(installer.read_antigravity_auto_enable(self.home)["enabled"])
+        with self.assertRaises(installer.InstallError):
+            installer.write_antigravity_auto_enable(self.home, True, source="telegram")
+        self.assertTrue(installer.write_antigravity_auto_enable(self.home, True, source="desktop")["enabled"])
+        self.assertTrue(installer.read_antigravity_auto_enable(self.home)["enabled"])
+        self.assertFalse(installer.write_antigravity_auto_enable(self.home, False, source="desktop")["enabled"])
+
+        # 2. Fail-closed before ANY disk mutation when path has spaces.
+        bad_exe = self.root / "Path With Space" / "TraoDoi.exe"
+        bad_exe.parent.mkdir(parents=True, exist_ok=True)
+        bad_exe.write_bytes(b"exe")
+        cfg_dir = self.root / "gemini-n7a"
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        orig_cfg = json.dumps({"theme": "keep-n7a"}, indent=2).encode("utf-8")
+        (cfg_dir / "config.json").write_bytes(orig_cfg)
+        clean_proj = self.root / "proj_clean_n7a"
+        clean_proj.mkdir(parents=True, exist_ok=True)
+        bad_cmd = installer.command_spec(bad_exe, self.home)
+        with self.assertRaises(installer.InstallError):
+            installer.enable_antigravity_for_project(bad_cmd, str(clean_proj), config_dir=str(cfg_dir), full_access=True)
+        self.assertFalse((clean_proj / ".agents").exists())
+        self.assertFalse((cfg_dir / "sidecars").exists())
+        self.assertEqual(orig_cfg, (cfg_dir / "config.json").read_bytes())
+
+        # 3. Non-desktop enable is rejected fail-closed.
+        app_dir = self.root / "Local" / "TraoDoi" / "app"
+        app_dir.mkdir(parents=True, exist_ok=True)
+        exe_path = app_dir / "TraoDoi.exe"
+        exe_path.write_bytes(b"exe")
+        (app_dir / "runtime-manifest.json").write_text(
+            json.dumps({"version": "4.1.1", "build_id": "b7", "files": {}}), encoding="utf-8",
+        )
+        cmd = installer.command_spec(exe_path, self.home)
+        with self.assertRaises(installer.InstallError):
+            installer.enable_antigravity_for_project(cmd, str(clean_proj), config_dir=str(cfg_dir), source="telegram")
+
+        # 4. Enable with full_access=True writes plugin + sidecar (17 grants, single workspace_uris) + fixed backup + approval hash.
+        sc_id = installer.standalone_sidecar_id(self.home, clean_proj)
+        polls = []
+        proj_cfg_dir = cfg_dir / "projects"
+        proj_cfg_dir.mkdir(parents=True, exist_ok=True)
+        managed_file = proj_cfg_dir / "managed-n7a.json"
+
+        def fake_readiness():
+            polls.append(1)
+            # Simulate platform hot-reload completing on 2nd poll.
+            if len(polls) >= 2:
+                sc_data = json.loads((cfg_dir / "sidecars" / sc_id / "sidecar.json").read_text(encoding="utf-8"))
+                ap = sc_data["agent_permissions"]
+                cfg_now = json.loads((cfg_dir / "config.json").read_text(encoding="utf-8"))
+                cfg_now["sidecars"][sc_id]["projectId"] = "managed-n7a"
+                cfg_now["sidecars"][sc_id]["resolvedPermissions"] = {
+                    "workspaceUris": ap["workspace_uris"],
+                    "accessGrants": ap["access_grants"],
+                }
+                (cfg_dir / "config.json").write_text(json.dumps(cfg_now, indent=2) + "\n", encoding="utf-8")
+                managed_file.write_text(json.dumps({
+                    "id": "managed-n7a",
+                    "name": sc_id,
+                    "projectResources": {"resources": [{"folderUri": ap["workspace_uris"][0]}]},
+                    "sidecar": {"sidecarId": sc_id},
+                    "permissionGrants": {"permissionGrants": {"allow": ap["access_grants"]}},
+                }, indent=2) + "\n", encoding="utf-8")
+            return auto_mod.check_antigravity_permissions_ready(
+                self.home, clean_proj, config_dir=cfg_dir, require_full_loop=True, require_full_access=True,
+            )
+
+        res = installer.enable_antigravity_for_project(
+            cmd, str(clean_proj), config_dir=str(cfg_dir), full_access=True,
+            wait_timeout=5.0, poll_interval=0.01, readiness_fn=fake_readiness, sleep_fn=lambda _s: None,
+        )
+        self.assertTrue(res["installed"])
+        self.assertTrue(res["ready"])
+        self.assertEqual("full_access", res["profile"])
+        self.assertEqual(2, len(polls))
+        self.assertTrue(Path(res["backup_manifest"]).is_file())
+        self.assertEqual(
+            installer.antigravity_project_backup_dir(self.home, clean_proj) / "antigravity-plugin-backup.json",
+            Path(res["backup_manifest"]),
+        )
+
+        sc_written = json.loads((cfg_dir / "sidecars" / sc_id / "sidecar.json").read_text(encoding="utf-8"))
+        ap_written = sc_written["agent_permissions"]
+        self.assertEqual(1, len(ap_written["workspace_uris"]))
+        self.assertEqual(17, len(ap_written["access_grants"]))
+        for fa in installer.ANTIGRAVITY_FULL_ACCESS_GRANTS:
+            self.assertIn(fa, ap_written["access_grants"])
+
+        approval = installer.read_antigravity_approval(self.home, clean_proj)
+        self.assertIsNotNone(approval)
+        self.assertEqual("full_access", approval["profile"])
+        self.assertEqual(installer.antigravity_grants_hash(ap_written), approval["grants_sha256"])
+
+        # 5. Readiness blocks if one '*' grant is removed from managed allow list, passes when restored.
+        m_data = json.loads(managed_file.read_text(encoding="utf-8"))
+        m_data["permissionGrants"]["permissionGrants"]["allow"] = [
+            g for g in m_data["permissionGrants"]["permissionGrants"]["allow"] if g != "mcp(*)"
+        ]
+        managed_file.write_text(json.dumps(m_data, indent=2) + "\n", encoding="utf-8")
+        missing_fa = auto_mod.check_antigravity_permissions_ready(self.home, clean_proj, config_dir=cfg_dir)
+        self.assertEqual(1, len(missing_fa))
+        self.assertIn("permissionGrants.allow:full_access:mcp(*)", missing_fa[0]["missing"])
+        m_data["permissionGrants"]["permissionGrants"]["allow"].append("mcp(*)")
+        managed_file.write_text(json.dumps(m_data, indent=2) + "\n", encoding="utf-8")
+        self.assertEqual([], auto_mod.check_antigravity_permissions_ready(self.home, clean_proj, config_dir=cfg_dir))
+
+        # 6. Anti-downgrade guard at BOTH antigravity_plugin_files and install_antigravity_plugin.
+        plain_files = installer.antigravity_plugin_files(cmd, project=str(clean_proj), include_sidecar=True)
+        embedded_sc = json.loads(plain_files["sidecars/traodoi-bridge/sidecar.json"].decode("utf-8"))
+        for fa in installer.ANTIGRAVITY_FULL_ACCESS_GRANTS:
+            self.assertIn(fa, embedded_sc["agent_permissions"]["access_grants"])
+
+        installer.install_antigravity_plugin(
+            cmd, scope="project", project=str(clean_proj), config_dir=str(cfg_dir), enable_sidecar=True,
+        )
+        sc_after_reinstall = json.loads((cfg_dir / "sidecars" / sc_id / "sidecar.json").read_text(encoding="utf-8"))
+        self.assertEqual(17, len(sc_after_reinstall["agent_permissions"]["access_grants"]))
+
+        # 7. Disable cleanly rolls back plugin + sidecar + config key, clears approval, preserves managed project file.
+        managed_bytes_before = managed_file.read_bytes()
+        dis = installer.disable_antigravity_for_project(self.home, clean_proj, config_dir=str(cfg_dir))
+        self.assertTrue(dis["disabled"])
+        self.assertFalse((clean_proj / ".agents" / "plugins" / "traodoi").exists())
+        self.assertFalse((cfg_dir / "sidecars" / sc_id).exists())
+        self.assertIsNone(installer.read_antigravity_approval(self.home, clean_proj))
+        self.assertEqual(managed_bytes_before, managed_file.read_bytes())
+        cfg_final = json.loads((cfg_dir / "config.json").read_text(encoding="utf-8"))
+        self.assertEqual("keep-n7a", cfg_final["theme"])
+        self.assertNotIn(sc_id, cfg_final.get("sidecars", {}))
+
 
 if __name__ == "__main__":
     unittest.main()
