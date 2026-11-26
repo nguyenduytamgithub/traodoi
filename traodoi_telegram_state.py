@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import stat
 import sys
 import threading
 import time
@@ -19,7 +20,7 @@ if os.name == "nt":
 
 from traodoi_bridge import (InvalidStateError, RuntimePaths, canonical_project,
                             read_mapping, session_lock, write_mapping_atomic)
-from traodoi_telegram_api import BotAPI
+from traodoi_telegram_api import validate_bot_token
 
 
 _NAME = re.compile(r"[A-Za-z0-9_-]{1,160}\Z")
@@ -126,11 +127,73 @@ def _secret_store():
     raise ValueError("No user secret store is available on this platform")
 
 
+if os.name == "nt":
+    class _FindData(ctypes.Structure):
+        _fields_ = [
+            ("attributes", wintypes.DWORD),
+            ("created", wintypes.FILETIME),
+            ("accessed", wintypes.FILETIME),
+            ("modified", wintypes.FILETIME),
+            ("size_high", wintypes.DWORD),
+            ("size_low", wintypes.DWORD),
+            ("reserved0", wintypes.DWORD),
+            ("reserved1", wintypes.DWORD),
+            ("name", wintypes.WCHAR * 260),
+            ("short_name", wintypes.WCHAR * 14),
+        ]
+
+    _find_kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    _find_first = _find_kernel.FindFirstFileW
+    _find_first.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(_FindData)]
+    _find_first.restype = wintypes.HANDLE
+    _find_next = _find_kernel.FindNextFileW
+    _find_next.argtypes = [wintypes.HANDLE, ctypes.POINTER(_FindData)]
+    _find_next.restype = wintypes.BOOL
+    _find_close = _find_kernel.FindClose
+    _find_close.argtypes = [wintypes.HANDLE]
+    _find_close.restype = wintypes.BOOL
+    _INVALID_FIND_HANDLE = ctypes.c_void_p(-1).value
+
+    def _windows_record_entries(directory, prefix):
+        # Filter in the filesystem. glob()/scandir() enumerate every other prefix too.
+        pattern = os.path.abspath(directory / (prefix + "*.json"))
+        if not pattern.startswith("\\\\?\\"):
+            pattern = "\\\\?\\UNC\\" + pattern[2:] if pattern.startswith("\\\\") else "\\\\?\\" + pattern
+        data = _FindData()
+        handle = _find_first(pattern, ctypes.byref(data))
+        if handle == _INVALID_FIND_HANDLE:
+            error = ctypes.get_last_error()
+            if error in (2, 3):  # No match or directory not found.
+                return {}
+            raise ctypes.WinError(error)
+        entries = {}
+        try:
+            while True:
+                # Win32 wildcards can also match a file's short 8.3 alias.
+                if data.name.startswith(prefix) and data.name.lower().endswith(".json"):
+                    if data.attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                        raise ValueError("Telegram record is a reparse point")
+                    mtime = (data.modified.dwHighDateTime << 32) | data.modified.dwLowDateTime
+                    size = (data.size_high << 32) | data.size_low
+                    created = (data.created.dwHighDateTime << 32) | data.created.dwLowDateTime
+                    entries[data.name[:-5]] = (mtime, size, created)
+                if not _find_next(handle, ctypes.byref(data)):
+                    error = ctypes.get_last_error()
+                    if error != 18:  # ERROR_NO_MORE_FILES
+                        raise ctypes.WinError(error)
+                    return entries
+        finally:
+            _find_close(handle)
+
+
 class TelegramStore:
     def __init__(self, home):
         self.home = Path(home)
         self.directory = self.home / "telegram"
         self._paths = RuntimePaths(self.home)
+        self._index_lock = threading.Lock()
+        self._active_outbox = set()
+        self._cached_records = {}
 
     @staticmethod
     def _name(name):
@@ -172,8 +235,8 @@ class TelegramStore:
 
     def read(self, name, default=None):
         path = self._path(name)
-        if not path.exists():
-            return {} if default is None else deepcopy(default)
+        if default is not None and not path.exists():
+            return deepcopy(default)
         return read_mapping(path)
 
     def write(self, name, value):
@@ -181,6 +244,7 @@ class TelegramStore:
             raise ValueError("Telegram record must be a mapping")
         with self._locked(name):
             write_mapping_atomic(self._path(name), value)
+            self._record_changed(name, value)
 
     def mutate(self, name, fn, default=None):
         with self._locked(name):
@@ -189,9 +253,38 @@ class TelegramStore:
             if not isinstance(after, dict):
                 raise ValueError("Telegram mutation must return a mapping")
             write_mapping_atomic(self._path(name), after)
+            self._record_changed(name, after)
             return deepcopy(after)
 
+    def _record_changed(self, name, value):
+        with self._index_lock:
+            self._cached_records.pop(name, None)
+            if name.startswith("out-"):
+                if value.get("status") in ("pending", "sending"):
+                    self._active_outbox.add(name)
+                else:
+                    self._active_outbox.discard(name)
+
+    def load_outbox(self):
+        """Scan once under the worker's single-owner lock, before polling starts."""
+        with self._index_lock:
+            active = [(name, row) for name, row in self.records("out-")
+                      if row.get("status") in ("pending", "sending")]
+            self._active_outbox = {name for name, _ in active}
+            return active
+
+    def active_outbox(self):
+        with self._index_lock:
+            names = sorted(self._active_outbox)
+        return [(name, self.read(name)) for name in names]
+
+    def has_active_outbox(self):
+        with self._index_lock:
+            return bool(self._active_outbox)
+
     def records(self, prefix):
+        if os.name == "nt":
+            return [(name, self.read(name)) for name in self.record_entries(prefix)]
         self._name(prefix)
         if self.directory.is_symlink():
             raise ValueError("Telegram directory is a symlink")
@@ -205,16 +298,79 @@ class TelegramStore:
             result.append((path.stem, self.read(path.stem)))
         return result
 
+    def record_entries(self, prefix):
+        """Return sorted names and metadata for read-only view/result detection."""
+        self._name(prefix)
+        self._check_record_directory()
+        if os.name == "nt":
+            entries = _windows_record_entries(self.directory, prefix)
+        else:
+            entries = {}
+            for path in self.directory.glob("*.json"):
+                if path.stem.startswith(prefix):
+                    stamp = self.record_stamp(path.stem)
+                    if stamp is not None:
+                        entries[path.stem] = stamp
+        for name in entries:
+            self._name(name)
+        if prefix in ("view-", "result-"):
+            with self._index_lock:
+                for name in self._cached_records.keys() - entries.keys():
+                    if name.startswith(prefix):
+                        del self._cached_records[name]
+        return dict(sorted(entries.items()))
+
+    @staticmethod
+    def _is_link(info):
+        return stat.S_ISLNK(info.st_mode) or (os.name == "nt" and
+            info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+    def _check_record_directory(self):
+        try:
+            info = self.directory.lstat()
+        except FileNotFoundError:
+            return
+        if self._is_link(info):
+            raise ValueError("Telegram directory is a symlink or reparse point")
+
+    def record_stamp(self, name):
+        self._name(name)
+        self._check_record_directory()
+        try:
+            info = (self.directory / (name + ".json")).lstat()
+        except FileNotFoundError:
+            return None
+        if self._is_link(info):
+            raise ValueError("Telegram record is a symlink or reparse point")
+        return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size
+
+    def read_cached(self, name, stamp):
+        """Only for idle synchronization. Caller must treat the returned record as read-only."""
+        with self._index_lock:
+            if stamp is None:
+                self._cached_records.pop(name, None)
+                return {}
+            entry = self._cached_records.get(name)
+            if entry is not None and entry[0] == stamp:
+                return entry[1]
+            value = self.read(name)
+            if value:
+                self._cached_records[name] = (stamp, value)
+            else:
+                self._cached_records.pop(name, None)
+            return value
+
     def remove(self, name):
         with self._locked(name):
             self._path(name).unlink(missing_ok=True)
+            self._record_changed(name, {})
 
     def _secret_account(self):
         # One keychain item per TraoDoi home; the file never holds the token.
         return hashlib.sha256(str(self.home.resolve()).encode("utf-8")).hexdigest()
 
     def set_token(self, token):
-        BotAPI(token)  # Syntax only; construction performs no request.
+        validate_bot_token(token)
         record = _secret_store().save(self._secret_account(), token.encode("utf-8"))
         self.write("secret", record)
 
@@ -227,7 +383,7 @@ class TelegramStore:
             if set(value) != store.record_keys:
                 raise ValueError("Invalid stored token")
             token = store.load(self._secret_account(), value).decode("utf-8")
-            BotAPI(token)
+            validate_bot_token(token)
             return token
         except (InvalidStateError, ValueError, UnicodeError, binascii.Error, OSError):
             raise ValueError("Stored Telegram token is invalid") from None

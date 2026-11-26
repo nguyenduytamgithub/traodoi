@@ -26,7 +26,11 @@ def _id(*parts):
 
 
 def project_key(project):
-    return hashlib.sha256(canonical_project(project).encode()).hexdigest()[:24]
+    return _canonical_project_key(canonical_project(project))
+
+
+def _canonical_project_key(project):
+    return hashlib.sha256(project.encode()).hexdigest()[:24]
 
 
 def seed_mirror(core, store, projects, cfg):
@@ -55,6 +59,9 @@ class TelegramController:
         self.owner = OwnerActions(core)
         self.lock = threading.RLock()
         self.source, self.serial, self.now = 'initial', 0, time.time()
+        self._mirrored_signature = None
+        self._notified_results = {}
+        self.outbox_due_at = None
         self.identity = self._identity()
         old_identity = store.read('generation').get('identity')
         if old_identity != self.identity:
@@ -62,16 +69,22 @@ class TelegramController:
             store.write('generation', {'identity': self.identity})
             store.write('session', {})
             store.write('poll', {})
-        for name, record in store.records('out-'):
+        for name, record in store.load_outbox():
             if record.get('status') == 'sending':
                 store.write(name, {**record, 'status': 'uncertain'})
 
-    def _identity(self):
-        cfg = self.store.settings()
+    def _identity(self, cfg=None):
+        if cfg is None:
+            cfg = self.store.settings()
         return [cfg[k] for k in ('bot_id', 'owner_user_id', 'chat_id')]
 
-    def _view(self, project):
-        view = self.store.read('view-' + project_key(project))
+    def _view(self, project, views=None):
+        if views is None:
+            view = self.store.read('view-' + project_key(project))
+        else:
+            # Only sync_events uses the read-only snapshot, with a validated project.
+            name = 'view-' + _canonical_project_key(project)
+            view = self.store.read_cached(name, views.get(name))
         if not view or not 0 <= self.now - view.get('at', 0) <= 10:
             raise ValueError('GUI chưa kết nối. Bản nháp được giữ lại.')
         return {k: view.get(k, '') for k in ('project', 'thread', 'instance_id', 'selection')}
@@ -944,8 +957,40 @@ class TelegramController:
             self._emit(heading + suffix + '\n' + part,
                 key=_id(key, part_index) if key else None, project=project, thread=thread)
 
-    def _mirror(self):
+    def _thread_stamps(self):
+        stamps = []
+        try:
+            with os.scandir(self.core.THREADS) as entries:
+                for entry in entries:
+                    if entry.name.endswith('.jsonl'):
+                        try:
+                            info = entry.stat()
+                        except FileNotFoundError:
+                            return None  # Raced with a move/removal. Recheck the next tick.
+                        stamps.append((entry.name, info.st_mtime_ns, info.st_size))
+        except FileNotFoundError:
+            return ()
+        return tuple(sorted(stamps))
+
+    def _mirror_checkpoints(self, projects):
+        entries = self.store.record_entries('mirror-')
+        names = ('mirror-' + _id(self.identity, _canonical_project_key(project)) for project in projects)
+        return {name: entries.get(name) for name in names}
+
+    def _mirror(self, cfg=None):
         """SPEC V6.5 D: settings, decision, events, outbox and checkpoint in one "mirror" section."""
+        if cfg is None:
+            cfg = self.store.settings()
+        if not cfg['enabled'] or self._identity(cfg) != self.identity:
+            return
+        projects = tuple(cfg['projects'])
+        if self._mirrored_signature is not None:
+            signature = (projects, self._mirror_checkpoints(projects), self._thread_stamps())
+            if signature == self._mirrored_signature:
+                return
+
+        # Only a successful pass through the lock may mark the current snapshot seen.
+        self._mirrored_signature = None
         lock = self.store._locked('mirror')
         try:
             lock.__enter__()
@@ -953,11 +998,17 @@ class TelegramController:
             return  # The GUI is changing the mirror; skip this tick, write nothing.
         try:
             cfg = self.store.settings()
-            if not cfg['enabled'] or [cfg[k] for k in ('bot_id', 'owner_user_id', 'chat_id')] != self.identity:
+            if not cfg['enabled'] or self._identity(cfg) != self.identity:
                 return
-            for project in cfg['projects']:
-                name = 'mirror-' + _id(self.identity, project_key(project))
+            projects = tuple(cfg['projects'])
+            checkpoints = self._mirror_checkpoints(projects)
+            threads = self._thread_stamps()
+            complete = threads is not None
+            written = []
+            for project, name in zip(projects, checkpoints):
                 checkpoint = self.store.read(name)
+                if not checkpoint or checkpoints[name] is None:
+                    complete = False
                 tails = checkpoint.get('tails', {})
                 updated = dict(tails)
                 for thread in self.core.thread_ids_for_project(project):
@@ -968,7 +1019,18 @@ class TelegramController:
                             self._emit_event(project, thread, index, event,
                                 key=_id('mirror', project, thread, index, event))
                     updated[thread] = len(events)
-                self.store.write(name, {'tails': updated})
+                if not checkpoint or updated != tails:
+                    self.store.write(name, {'tails': updated})
+                    written.append(name)
+            if complete:
+                if written:
+                    current = self.store.record_entries('mirror-')
+                    for name in written:
+                        checkpoints[name] = current.get(name)
+                # Do not take a newer thread snapshot here: an append could have
+                # arrived after its thread was processed.
+                if all(stamp is not None for stamp in checkpoints.values()):
+                    self._mirrored_signature = (projects, checkpoints, threads)
         finally:
             lock.__exit__(None, None, None)
 
@@ -1047,10 +1109,11 @@ class TelegramController:
             lines.append('Chưa có biên nhận lưu từ điện thoại.')
         self._emit('\n'.join(lines))
 
-    def sync_events(self, *, now=None):
+    def sync_events(self, *, now=None, cfg=None, views=None):
         with self.lock:
             self.now = time.time() if now is None else now
-            cfg = self.store.settings()
+            if cfg is None:
+                cfg = self.store.settings()
             if not cfg['enabled']:
                 return
             session = self.store.read('session')
@@ -1058,7 +1121,7 @@ class TelegramController:
             if not context and (len(cfg['projects']) == 1 or not session.get('ui_ready')):
                 if len(cfg['projects']) == 1:
                     try:
-                        view = self._view(cfg['projects'][0])
+                        view = self._view(cfg['projects'][0], views)
                     except ValueError:
                         if not session.get('ui_ready'):
                             self.source, self.serial = 'initial-ui-waiting', 0
@@ -1074,7 +1137,7 @@ class TelegramController:
                 self._session(ui_ready=True)
             elif context and context['project'] in cfg['projects']:
                 try:
-                    view = self._view(context['project'])
+                    view = self._view(context['project'], views)
                 except ValueError:
                     view = None
                 if view and view == context and not session.get('ui_ready'):
@@ -1092,8 +1155,14 @@ class TelegramController:
                         self._session(context=view, last_view=view, ui_ready=True,
                             confirm_next_chat=True, pending_view=None)
                         self._panel()
-            self._mirror()
-            for name, result in self.store.records('result-'):
+            self._mirror(cfg)
+            results = self.store.record_entries('result-')
+            for name in self._notified_results.keys() - results.keys():
+                del self._notified_results[name]
+            for name, stamp in results.items():
+                result = self.store.read_cached(name, stamp)
+                if self._notified_results.get(name) is result:
+                    continue
                 if result.get('status') not in ('saved', 'rejected', 'uncertain', 'needs_confirmation',
                                                'preparing','ready','failed','cancelled','expired'):
                     continue
@@ -1109,6 +1178,9 @@ class TelegramController:
                     and request.get('payload',{}).get('launch_mode','current')!='current')
                 revision=_id(result.get('status'),result.get('message'),result.get('agents'))
                 if (launch and result.get('notified_revision')==revision) or (not launch and result.get('notified')):
+                    # The job identified by this result is immutable. The cached
+                    # record object changes when the GUI publishes a new revision.
+                    self._notified_results[name] = result
                     continue
                 labels = {'saved': 'Đã lưu', 'rejected': 'Không lưu', 'uncertain': 'Chưa rõ kết quả',
                     'needs_confirmation': 'Cần xác nhận','preparing':'Đang chuẩn bị phiên',
@@ -1156,7 +1228,8 @@ class TelegramController:
     def flush_outbox(self, *, now=None):
         with self.lock:
             now = time.time() if now is None else now
-            rows = sorted(self.store.records('out-'), key=lambda item:
+            self.outbox_due_at = None
+            rows = sorted(self.store.active_outbox(), key=lambda item:
                 (item[1].get('method') != 'answerCallbackQuery', item[1].get('order', 0)))
             for name, record in rows:
                 if record.get('status') != 'pending':
@@ -1173,17 +1246,19 @@ class TelegramController:
                 pairing = self.store.read('pairing')
                 pair_ok = (record.get('pairing') and pairing.get('expires_at', 0) > now
                     and (pairing.get('pending') or {}).get('chat_id') == record['parameters'].get('chat_id'))
-                if (record.get('identity') != self._identity() or (not cfg['enabled'] and not pair_ok)
+                if (record.get('identity') != self._identity(cfg) or (not cfg['enabled'] and not pair_ok)
                         or (record.get('project') and record['project'] not in cfg['projects'])):
                     self.store.write(name, {**record, 'status': 'rejected', 'reason': 'Owner configuration changed'})
                     continue
                 if record.get('retry_at', 0) > now:
+                    self._defer_outbox(record['retry_at'])
                     if record['method'] == 'answerCallbackQuery':
                         continue
                     return False
                 chat = str(record['parameters'].get('chat_id', 'callback'))
                 throttle = self.store.read('throttle')
                 if record['method'] != 'answerCallbackQuery' and now - throttle.get(chat, -1e20) < 1:
+                    self._defer_outbox(throttle[chat] + 1)
                     return False
                 self.store.write(name, {**record, 'status': 'sending'})
                 self.store.write('throttle', {**throttle, chat: now})
@@ -1206,6 +1281,10 @@ class TelegramController:
                 return True
             return False
 
+    def _defer_outbox(self, at):
+        if self.outbox_due_at is None or at < self.outbox_due_at:
+            self.outbox_due_at = at
+
     def _worker_status(self, state, message):
         self.store.write('worker-status', {'pid': os.getpid(), 'at': time.time(), 'state': state, 'message': message})
 
@@ -1213,7 +1292,7 @@ class TelegramController:
         now = time.time() if now is None else now
         self.store.mutate('worker-status', lambda s: {**s, 'pid': os.getpid(), 'at': now})
 
-    def poll_once(self):
+    def poll_once(self, *, on_update=None):
         if self.store.read('worker-status').get('state') == 'paused':
             return False
         if self._identity() != self.identity:
@@ -1230,6 +1309,8 @@ class TelegramController:
             for _, record in self.store.records('input-' + _id(self.identity) + '-'):
                 if record.get('status') in ('received', 'processing'):
                     self.handle_update(record['update'])
+                    if on_update is not None:
+                        on_update()
             offset = self.store.read('poll').get('offset', 0)
             updates = self.api.request('getUpdates', {'offset': offset, 'timeout': 25,
                 'allowed_updates': ['message', 'callback_query']})
@@ -1251,6 +1332,8 @@ class TelegramController:
                     self.store.write('poll', {'offset': max(offset, max(u['update_id'] for u in updates) + 1)})
             for update in updates:
                 self.handle_update(update)
+                if on_update is not None:
+                    on_update()
             if self.store.read('worker-status').get('state') != 'paused':
                 self._worker_status('running', 'Đã nhận phản hồi Telegram; GUI thực hiện yêu cầu chủ.')
             return True
@@ -1269,8 +1352,12 @@ def run_worker(core, home):
     if holder is None:
         return False
     stop = threading.Event()
+    wake = threading.Event()
+    sync_interval, send_interval, heartbeat_interval = 1.5, .2, 5
     try:
         store = TelegramStore(home)
+        windows = os.name == 'nt'
+        secret_stamp = store.record_stamp('secret') if windows else None
         token = store.get_token()
         if not token:
             return False
@@ -1279,33 +1366,71 @@ def run_worker(core, home):
         def poll():
             while not stop.is_set():
                 try:
-                    ok = controller.poll_once()
+                    ok = controller.poll_once(on_update=wake.set)
                 except (OSError, ValueError):
                     controller._worker_status('paused', 'Không đọc/ghi được trạng thái Telegram; cần kiểm tra trên PC.')
+                    wake.set()
                     return
                 if not ok:
                     stop.wait(2)
         worker = threading.Thread(target=poll, daemon=True, name='telegram-poll')
         worker.start()
         last_live = time.monotonic()
-        while not stop.wait(.2):
+        next_sync, next_heartbeat = last_live, last_live + heartbeat_interval
+        next_send = 0
+        delay = send_interval
+        while not stop.is_set():
+            signalled = wake.wait(delay)
+            # Any update racing with clear() is already durable before this tick.
+            wake.clear()
             now = time.time()
-            if any(0 <= now - v.get('at', 0) <= 10 for _, v in store.records('view-')):
-                last_live = time.monotonic()
-            elif time.monotonic() - last_live >= 15:
-                break
-            cfg = store.settings()
-            if controller._identity() != controller.identity:
-                break
-            if not cfg['enabled'] and store.read('pairing').get('expires_at', 0) <= now:
-                break
-            if store.get_token() != token:
-                break
-            if store.read('worker-status').get('state') == 'paused':
-                break
-            controller.sync_events(now=now)
-            controller.flush_outbox(now=now)
-            controller._heartbeat(now=now)
+            sync_due = time.monotonic() >= next_sync
+            send_due = store.has_active_outbox() and now >= next_send
+            # A heartbeat-only wake does not need a second control/sync tick.
+            if sync_due or send_due or signalled:
+                cfg = store.settings()
+                if controller._identity(cfg) != controller.identity:
+                    break
+                if not cfg['enabled'] and store.read('pairing').get('expires_at', 0) <= now:
+                    break
+                # On Windows the protected token lives in this file. On macOS
+                # the Keychain can change while the reference file stays the same.
+                current_stamp = store.record_stamp('secret') if windows else None
+                checked_token = current_stamp is None or current_stamp != secret_stamp
+                if checked_token:
+                    if store.get_token() != token:
+                        break
+                    secret_stamp = current_stamp
+                if store.read('worker-status').get('state') == 'paused':
+                    break
+
+                if sync_due:
+                    views = store.record_entries('view-')
+                    if any(0 <= now - store.read_cached(name, stamp).get('at', 0) <= 10
+                           for name, stamp in views.items()):
+                        last_live = time.monotonic()
+                    elif time.monotonic() - last_live >= 15:
+                        break
+                    controller.sync_events(now=now, cfg=cfg, views=views)
+                    next_sync = time.monotonic() + sync_interval
+
+                if store.has_active_outbox() and (signalled or time.time() >= next_send):
+                    if not checked_token and store.get_token() != token:
+                        break
+                    if controller.flush_outbox():
+                        next_send = time.time() + send_interval
+                    else:
+                        next_send = controller.outbox_due_at or time.time() + sync_interval
+                    if not store.has_active_outbox():
+                        next_send = 0
+
+            if time.monotonic() >= next_heartbeat:
+                controller._heartbeat()
+                next_heartbeat = time.monotonic() + heartbeat_interval
+            delay = min(next_sync, next_heartbeat) - time.monotonic()
+            if store.has_active_outbox():
+                delay = min(delay, next_send - time.time())
+            delay = max(0, delay)
         stop.set()
         # Retain the lock until an in-flight poll finishes: never two poll owners.
         worker.join(timeout=40)

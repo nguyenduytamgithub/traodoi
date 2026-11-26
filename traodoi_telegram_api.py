@@ -99,10 +99,14 @@ def split_text(text, limit=4000):
     return chunks
 
 
+def validate_bot_token(token):
+    if not isinstance(token, str) or not _TOKEN.fullmatch(token):
+        raise ValueError("Invalid bot token")
+
+
 class BotAPI:
     def __init__(self, token, *, opener=None, timeout=35):
-        if not isinstance(token, str) or not _TOKEN.fullmatch(token):
-            raise ValueError("Invalid bot token")
+        validate_bot_token(token)
         if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("Invalid timeout")
         self._token = token
