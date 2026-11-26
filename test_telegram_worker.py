@@ -209,12 +209,13 @@ class WorkerAPI:
 
 @skipUnless(os.name == "nt" or sys.platform == "darwin", "OS credential backend unavailable")
 class TelegramWorkerLoopTests(ControllerFixture):
-    def start_worker(self):
+    def start_worker(self, transport=None):
         self.store.set_token(TOKEN)
         self.store.write(self.view_name, {**self.view, "at": time.time()})
         context = {key: self.view[key] for key in ("project", "thread", "instance_id", "selection")}
         self.store.write("session", {"context": context, "last_view": context, "ui_ready": True})
-        transport = WorkerAPI()
+        if transport is None:
+            transport = WorkerAPI()
         self.sync_ticks, self.heartbeats, self.worker_result = Queue(), Queue(), Queue()
         sync_events = telegram.TelegramController.sync_events
         heartbeat = telegram.TelegramController._heartbeat
@@ -287,6 +288,42 @@ class TelegramWorkerLoopTests(ControllerFixture):
         self.deliver_callback(transport)
         method, _ = transport.sent.get(timeout=3)
         self.assertEqual(method, "answerCallbackQuery")
+        self.assertEqual(self.store.read("out-retry")["status"], "pending")
+
+    def test_callback_wake_arriving_after_timeout_bypasses_deferred_retry(self):
+        self.store.write("out-retry", {"method": "sendMessage", "status": "pending", "scope_version": 1,
+                         "order": 1, "identity": [12345, 9, 9], "parameters": {"chat_id": 9, "text": "fixture"},
+                         "retry_at": time.time() + 30})
+        transport = WorkerAPI()
+        injected_at = Queue()
+        deliver_callback = self.deliver_callback
+
+        class WakeAtTimeout(threading.Event):
+            injected = False
+
+            def wait(self, timeout=None):
+                observed = super().wait(timeout)
+                # Skip the initial short tick. Inject only after the worker has
+                # recorded the retry deadline and decided its timed wait expired.
+                if not observed and timeout is not None and timeout > .5 and not self.injected:
+                    self.injected = True
+                    started = deliver_callback(transport)
+                    if not super().wait(3):
+                        raise AssertionError("Polling did not signal the queued callback")
+                    injected_at.put(started)
+                return observed
+
+        events = iter((threading.Event(), WakeAtTimeout()))
+        self.enterContext(patch.object(telegram, "threading", SimpleNamespace(
+            Event=lambda: next(events), Thread=threading.Thread, RLock=threading.RLock)))
+        self.start_worker(transport)
+        started = injected_at.get(timeout=5)
+        try:
+            method, sent_at = transport.sent.get(timeout=.7)
+        except Empty:
+            self.fail("Callback wake was lost while retry_at was still in the future")
+        self.assertEqual(method, "answerCallbackQuery")
+        self.assertLess(sent_at - started, .2)
         self.assertEqual(self.store.read("out-retry")["status"], "pending")
 
     def test_heartbeat_and_gui_liveness_when_pairing_without_projects(self):

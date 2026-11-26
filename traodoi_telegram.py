@@ -1380,9 +1380,11 @@ def run_worker(core, home):
         next_send = 0
         delay = send_interval
         while not stop.is_set():
-            signalled = wake.wait(delay)
-            # Any update racing with clear() is already durable before this tick.
-            wake.clear()
+            # Catch a signal that lands just after the timed wait expires.
+            # A signal that arrives after both checks stays set for the next tick.
+            signalled = wake.wait(delay) or wake.is_set()
+            if signalled:
+                wake.clear()
             now = time.time()
             sync_due = time.monotonic() >= next_sync
             send_due = store.has_active_outbox() and now >= next_send
