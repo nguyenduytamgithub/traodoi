@@ -123,6 +123,12 @@ def ensure_worker(core, store, *, force=False, now=None, spawn=None):
     pairing = store.read('pairing')
     if not cfg['enabled'] and pairing.get('expires_at', 0) <= time.time():
         return False
+    if not force:
+        status = store.read('worker-status')
+        if 0 <= now - status.get('at', 0) < 30 and status.get('state') == 'running':
+            previous = store.read('worker-launch')
+            if not previous.get('attempts', 0):
+                return False
     if not store.get_token():
         return False
     with store._locked('worker-launch'):
@@ -372,6 +378,9 @@ class DesktopBridge:
         self.view_name = 'view-' + hashlib.sha256(self.project.encode()).hexdigest()[:24]
         self._thread = object()
         self.selection = secrets.token_hex(16)
+        self._published_key = None
+        self._published_at = -1e9
+        self._done_jobs = {}
         from traodoi_launch_dispatch import DesktopLaunchWorkflow
         self.launch=DesktopLaunchWorkflow(core)
 
@@ -539,17 +548,43 @@ class DesktopBridge:
         self.store.write('result-'+job['id'],result)
 
     def process_jobs(self, now=None):
+        explicit_now = now is not None
         now = time.time() if now is None else now
-        self.publish(now=now)
-        jobs = sorted(self.store.records('job-'),
-                      key=lambda row: (row[1].get('op')!='launch_cancel',row[1].get('order', 0), row[1].get('created_at', 0), row[0]))
-        for name, job in jobs:
-            if job.get('project') != self.project:
-                continue
-            ident = job.get('id')
-            if not isinstance(ident, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', ident) or name != 'job-' + ident:
+        pub_key = (self.project, self.get_thread())
+        now_mono = time.monotonic()
+        if explicit_now or pub_key != self._published_key or (now_mono - self._published_at) >= 3.0:
+            self.publish(now=now)
+            self._published_key = pub_key
+            self._published_at = now_mono
+        job_entries = self.store.record_entries('job-')
+        result_entries = self.store.record_entries('result-')
+        for cached_name in list(self._done_jobs):
+            if cached_name not in job_entries:
+                del self._done_jobs[cached_name]
+        active_jobs = []
+        for name, job_stamp in job_entries.items():
+            ident = name[4:] if name.startswith('job-') else ''
+            if not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', ident):
                 continue
             result_name = 'result-' + ident
+            res_stamp = result_entries.get(result_name)
+            cached = self._done_jobs.get(name)
+            if cached is not None and cached == (job_stamp, res_stamp):
+                continue
+            job = self.store.read(name)
+            if not job:
+                continue
+            if job.get('project') != self.project:
+                self._done_jobs[name] = (job_stamp, res_stamp)
+                continue
+            if job.get('id') != ident:
+                continue
+            active_jobs.append((name, ident, job_stamp, result_name, res_stamp, job))
+        jobs = sorted(
+            active_jobs,
+            key=lambda row: (row[5].get('op') != 'launch_cancel', row[5].get('order', 0), row[5].get('created_at', 0), row[0]),
+        )
+        for name, ident, job_stamp, result_name, res_stamp, job in jobs:
             with self.store._locked('dispatch-' + ident):
                 old = self.store.read(result_name)
                 if old:
@@ -558,6 +593,10 @@ class DesktopBridge:
                     elif old.get('status') == 'applying':
                         self.store.write(result_name, {**old, 'status': 'uncertain',
                             'message': 'Lượt trước bị ngắt; cần đối chiếu, không tự gửi lại.'})
+                    else:
+                        # Terminal result already settled on disk before this pass: safe to cache by stamps.
+                        if res_stamp is not None:
+                            self._done_jobs[name] = (job_stamp, res_stamp)
                     continue
                 result = dict(id=ident, project=self.project, thread=self.get_thread())
                 started = False

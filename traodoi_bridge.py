@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import errno
-import hashlib, json, os, re, shutil, subprocess, sys
+import hashlib, json, os, re, shutil, stat, subprocess, sys
 if os.name == "nt":
     import msvcrt
 else:
@@ -567,10 +567,36 @@ def owned_channel(paths, agent, project, session):
 
 def active_channel(paths, agent, project, session, *, now=None):
     return bound_channel(paths, agent, project, session, now=now) or None
+_CHANNEL_EVENTS_LOCK = threading.Lock()
+_CHANNEL_EVENTS_CACHE: dict[str, tuple[tuple[int, int], list[dict[str, Any]]]] = {}
+_CHANNEL_EVENTS_CACHE_MAX = 256
+
+
 def _channel_events(paths, channel):
+    path = paths.home / "threads" / f"{channel}.jsonl"
+    key = os.path.normcase(os.path.abspath(str(path)))
     try:
-        lines = (paths.home / "threads" / f"{channel}.jsonl").read_text(encoding="utf-8").splitlines()
-    except FileNotFoundError:
+        st = os.stat(path)
+        if not stat.S_ISREG(st.st_mode):
+            with _CHANNEL_EVENTS_LOCK:
+                _CHANNEL_EVENTS_CACHE.pop(key, None)
+            return []
+        stamp = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        with _CHANNEL_EVENTS_LOCK:
+            _CHANNEL_EVENTS_CACHE.pop(key, None)
+        return []
+    with _CHANNEL_EVENTS_LOCK:
+        cached = _CHANNEL_EVENTS_CACHE.get(key)
+        if cached is not None and cached[0] == stamp:
+            _CHANNEL_EVENTS_CACHE.pop(key, None)
+            _CHANNEL_EVENTS_CACHE[key] = cached
+            return list(cached[1])
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        with _CHANNEL_EVENTS_LOCK:
+            _CHANNEL_EVENTS_CACHE.pop(key, None)
         return []
     events = []
     for line in lines:
@@ -580,7 +606,13 @@ def _channel_events(paths, channel):
             continue
         if isinstance(event, dict):
             events.append(event)
-    return events
+    with _CHANNEL_EVENTS_LOCK:
+        _CHANNEL_EVENTS_CACHE.pop(key, None)
+        if len(_CHANNEL_EVENTS_CACHE) >= _CHANNEL_EVENTS_CACHE_MAX:
+            oldest = next(iter(_CHANNEL_EVENTS_CACHE))
+            _CHANNEL_EVENTS_CACHE.pop(oldest, None)
+        _CHANNEL_EVENTS_CACHE[key] = (stamp, events)
+    return list(events)
 
 def _messages(paths, channel):
     return [event for event in _channel_events(paths, channel)

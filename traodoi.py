@@ -29,9 +29,11 @@ import re
 import secrets
 import shutil
 import shlex
+import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unicodedata
 from datetime import datetime, timezone
@@ -754,28 +756,36 @@ def _append(path, record):
 
 
 _EVENTS_CACHE = {}
+_THREAD_META_CACHE = {}
+
+
+def _thread_cache_key(path):
+    return os.path.normcase(os.path.abspath(path))
 
 
 def _read_events(thread_id):
-    """Doc su kien cua thread, co cache theo (mtime, size).
+    """Doc su kien cua thread, co cache theo (duong dan, mtime, size).
 
     O xem lam moi moi 2 giay; doc va phan tich lai ca file moi lan se lam do
-    giao dien khi thread dai. File la append-only nen (mtime, size) doi la du
-    de biet co gi moi.
+    giao dien khi thread dai. File la append-only nen (duong dan, mtime, size)
+    doi la du de biet co gi moi.
     """
     path = _thread_path(thread_id)
-    if not os.path.isfile(path):
-        _EVENTS_CACHE.pop(thread_id, None)
-        return None
+    key = _thread_cache_key(path)
     try:
-        stat = os.stat(path)
-        stamp = (stat.st_mtime_ns, stat.st_size)
+        st = os.stat(path)
+        if not stat.S_ISREG(st.st_mode):
+            _EVENTS_CACHE.pop(key, None)
+            _THREAD_META_CACHE.pop(key, None)
+            return None
+        stamp = (st.st_mtime_ns, st.st_size)
     except OSError:
-        stamp = None
-    if stamp is not None:
-        cached = _EVENTS_CACHE.get(thread_id)
-        if cached and cached[0] == stamp:
-            return cached[1]
+        _EVENTS_CACHE.pop(key, None)
+        _THREAD_META_CACHE.pop(key, None)
+        return None
+    cached = _EVENTS_CACHE.get(key)
+    if cached and cached[0] == stamp:
+        return cached[1]
     events = []
     with open(path, "r", encoding="utf-8") as handle:
         for raw in handle:
@@ -787,9 +797,42 @@ def _read_events(thread_id):
             except json.JSONDecodeError:
                 # Mot dong hong khong duoc lam chet ca luong.
                 continue
-    if stamp is not None:
-        _EVENTS_CACHE[thread_id] = (stamp, events)
+    _EVENTS_CACHE[key] = (stamp, events)
     return events
+
+
+def _thread_meta(thread_id):
+    """Tra ve (project_canonical, status) cua thread voi 1 lan os.stat va cache theo stamp."""
+    path = _thread_path(thread_id)
+    key = _thread_cache_key(path)
+    try:
+        st = os.stat(path)
+        if not stat.S_ISREG(st.st_mode):
+            _EVENTS_CACHE.pop(key, None)
+            _THREAD_META_CACHE.pop(key, None)
+            return None, None
+        stamp = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        _EVENTS_CACHE.pop(key, None)
+        _THREAD_META_CACHE.pop(key, None)
+        return None, None
+    # Chi dung meta cache khi _EVENTS_CACHE con giu dung stamp (de _EVENTS_CACHE.clear() vo hieu hoa ca hai).
+    cached_ev = _EVENTS_CACHE.get(key)
+    if cached_ev and cached_ev[0] == stamp:
+        cached_meta = _THREAD_META_CACHE.get(key)
+        if cached_meta and cached_meta[0] == stamp:
+            return cached_meta[1], cached_meta[2]
+    events = _read_events(thread_id)
+    if events is None:
+        _THREAD_META_CACHE.pop(key, None)
+        return None, None
+    state = fold(events)
+    meta_proj = state.get("project")
+    meta_status = state.get("status")
+    ev_entry = _EVENTS_CACHE.get(key)
+    if ev_entry and ev_entry[0] == stamp:
+        _THREAD_META_CACHE[key] = (stamp, meta_proj, meta_status)
+    return meta_proj, meta_status
 
 
 def load_config():
@@ -2533,19 +2576,42 @@ def _all_thread_ids():
     )
 
 
+_PROJECT_SCAN_LOCAL = threading.local()
+
+
+@contextmanager
+def _thread_ids_snapshot():
+    """Dung lai ket qua quet thread theo du an trong cung 1 vong refresh."""
+    prior = getattr(_PROJECT_SCAN_LOCAL, "project_threads", None)
+    _PROJECT_SCAN_LOCAL.project_threads = {}
+    try:
+        yield
+    finally:
+        _PROJECT_SCAN_LOCAL.project_threads = prior
+
+
 def thread_ids_for_project(project):
     canonical = canonical_project(project)
-    return [thread_id for thread_id in _all_thread_ids() if fold(_read_events(thread_id)).get("project") == canonical]
+    cache = getattr(_PROJECT_SCAN_LOCAL, "project_threads", None)
+    if cache is not None and canonical in cache:
+        return list(cache[canonical])
+    result = [thread_id for thread_id in _all_thread_ids() if _thread_meta(thread_id)[0] == canonical]
+    if cache is not None:
+        cache[canonical] = list(result)
+    return result
 
 
 def active_thread_ids(project, *, exclude=None):
     """Return work items that still occupy the project's single active slot."""
-    return [
-        thread_id
-        for thread_id in thread_ids_for_project(project)
-        if thread_id != exclude
-        and fold(_read_events(thread_id)).get("status") != "closed"
-    ]
+    canonical = canonical_project(project)
+    result = []
+    for thread_id in _all_thread_ids():
+        if thread_id == exclude:
+            continue
+        proj, status = _thread_meta(thread_id)
+        if proj == canonical and status != "closed":
+            result.append(thread_id)
+    return result
 
 
 def filtered_thread_ids(project, mode):
@@ -2554,8 +2620,8 @@ def filtered_thread_ids(project, mode):
         raise ValueError(f"Unknown work-item filter: {mode}")
     live, closed = [], []
     for thread_id in thread_ids_for_project(project):
-        state = fold(_read_events(thread_id))
-        (closed if state.get("status") == "closed" else live).append(thread_id)
+        _, status = _thread_meta(thread_id)
+        (closed if status == "closed" else live).append(thread_id)
     live.reverse()
     closed.reverse()
     if mode == "open":
@@ -5048,7 +5114,9 @@ def cmd_view(args):
     state_ref = {"ids": [], "current": None, "sig": None,
                  "pending_new": False, "queued": {}, "baselines": {},
                  "window_lock": None, "window_instance": None,
-                 "window_executable": None}
+                 "window_executable": None,
+                 "last_owner_touch_at": -1e9, "last_owner_project": None,
+                 "last_app_touch_at": -1e9, "last_app_project": None}
     if sys.platform == 'darwin' and (globals().get('__compiled__') or getattr(sys, 'frozen', False)):
         from traodoi_mac_install_session import attach_close_handler
         root.protocol('WM_DELETE_WINDOW', root.destroy)
@@ -6637,11 +6705,16 @@ def cmd_view(args):
                     state_ref['switch_draft']((advertised, False))
                 state_ref.update(current=advertised, pending_new=False, ids=[], sig=None)
                 filter_mode.set("open")
-        write_project_window_owner(
-            bridge_paths, state_ref["project"],
-            instance_id=state_ref["window_instance"], pid=os.getpid(),
-            executable=state_ref["window_executable"],
-        )
+        now_mono = time.monotonic()
+        if (state_ref.get("last_owner_project") != state_ref["project"]
+                or now_mono - state_ref.get("last_owner_touch_at", -1e9) >= 8.0):
+            write_project_window_owner(
+                bridge_paths, state_ref["project"],
+                instance_id=state_ref["window_instance"], pid=os.getpid(),
+                executable=state_ref["window_executable"],
+            )
+            state_ref["last_owner_touch_at"] = now_mono
+            state_ref["last_owner_project"] = state_ref["project"]
         cleanup_project_focus_acks(
             bridge_paths, state_ref["project"], event_logger=_log_event,
         )
@@ -6658,26 +6731,27 @@ def cmd_view(args):
                 owner_instance=state_ref["window_instance"],
                 request_id=focus_request["request_id"],
             )
-        alerts = []
-        for agent in ("codex", "claude", "antigravity"):
-            alert = semantic_nudge(agent, state_ref["project"])
-            if alert:
-                alerts.append(alert)
-        if alerts:
-            nudge_var.set("   ".join(alert["text"] for alert in alerts))
-            severity = max(
-                (alert["severity"] for alert in alerts),
-                key=NUDGE_PRIORITY.__getitem__,
-            )
-            nudge.configure(bg=NUDGE_COLORS[severity])
-            nudge.pack(fill="x", padx=8, pady=(0, 4), after=top)
-        else:
-            nudge_var.set("")
-            nudge.pack_forget()
-        # Ba bo loc tach ro viec dang mo va da dong. Trong moi nhom, viec moi
-        # nhat nam tren cung.
-        raw_ids = thread_ids_for_project(state_ref["project"])
-        ids = filtered_thread_ids(state_ref["project"], filter_mode.get())
+        with _thread_ids_snapshot():
+            thread_ids_for_project(state_ref["project"])
+            alerts = []
+            for agent in ("codex", "claude", "antigravity"):
+                alert = semantic_nudge(agent, state_ref["project"])
+                if alert:
+                    alerts.append(alert)
+            if alerts:
+                nudge_var.set("   ".join(alert["text"] for alert in alerts))
+                severity = max(
+                    (alert["severity"] for alert in alerts),
+                    key=NUDGE_PRIORITY.__getitem__,
+                )
+                nudge.configure(bg=NUDGE_COLORS[severity])
+                nudge.pack(fill="x", padx=8, pady=(0, 4), after=top)
+            else:
+                nudge_var.set("")
+                nudge.pack_forget()
+            # Ba bo loc tach ro viec dang mo va da dong. Trong moi nhom, viec moi
+            # nhat nam tren cung.
+            ids = filtered_thread_ids(state_ref["project"], filter_mode.get())
         if ids != state_ref["ids"]:
             state_ref["ids"] = ids
             keep = state_ref["current"]
@@ -6737,8 +6811,25 @@ def cmd_view(args):
             state_ref["sig"] = None
         thread_id = state_ref["current"]
         try:
-            app_state = touch_app(bridge_paths, state_ref["project"], thread_id or "",
-                                  pid=os.getpid())
+            current_channel = thread_id or ""
+            now_touch = time.monotonic()
+            latest_app = _read_app(bridge_paths, state_ref["project"])
+            hb = latest_app.get("heartbeat_at", 0)
+            hb_age = time.time() - hb if isinstance(hb, (int, float)) and not isinstance(hb, bool) else 999
+            if (
+                state_ref.get("last_app_project") != state_ref["project"]
+                or latest_app.get("channel") != current_channel
+                or bool(latest_app.get("incident_pending"))
+                or latest_app.get("pid") != os.getpid()
+                or (now_touch - state_ref.get("last_app_touch_at", -1e9)) >= 8.0
+                or not (0 <= hb_age < 10.0)
+            ):
+                app_state = touch_app(bridge_paths, state_ref["project"], current_channel,
+                                      pid=os.getpid())
+                state_ref["last_app_touch_at"] = now_touch
+                state_ref["last_app_project"] = state_ref["project"]
+            else:
+                app_state = latest_app
             poll_audit()
         except InvalidStateError as exc:
             status_var.set(f"LỖI: {exc}")

@@ -63,6 +63,7 @@ class TelegramController:
         self.source, self.serial, self.now = 'initial', 0, time.time()
         self._mirrored_signature = None
         self._notified_results = {}
+        self._settled_inputs = {}
         self.outbox_due_at = None
         self.identity = self._identity()
         old_identity = store.read('generation').get('identity')
@@ -1357,11 +1358,21 @@ class TelegramController:
                     return False
                 self._webhook_checked = True
             # Replay durable inbox before asking Telegram to acknowledge its offset.
-            for _, record in self.store.records('input-' + _id(self.identity) + '-'):
+            input_prefix = 'input-' + _id(self.identity) + '-'
+            input_entries = self.store.record_entries(input_prefix)
+            for name in list(self._settled_inputs):
+                if name not in input_entries:
+                    del self._settled_inputs[name]
+            for name, stamp in input_entries.items():
+                if self._settled_inputs.get(name) == stamp:
+                    continue
+                record = self.store.read(name)
                 if record.get('status') in ('received', 'processing'):
                     self.handle_update(record['update'])
                     if on_update is not None:
                         on_update()
+                elif record:
+                    self._settled_inputs[name] = stamp
             offset = self.store.read('poll').get('offset', 0)
             updates = self.api.request('getUpdates', {'offset': offset, 'timeout': 25,
                 'allowed_updates': ['message', 'callback_query']})

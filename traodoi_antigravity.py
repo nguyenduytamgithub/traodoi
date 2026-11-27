@@ -1052,7 +1052,15 @@ def _dispatch_antigravity_launches(paths: RuntimePaths, cmd: list[str], *,
     new_dispatch = LaunchDispatcher(paths, owner=owner)
     audit_dispatch = AuditDispatcher(paths, core=core)
 
-    active_files = [af for root in launch_roots for af in sorted(root.glob('*/active.json'))]
+    if project_filter is not None:
+        proj_hash = hashlib.sha256(canonical_project(project_filter).encode('utf-8')).hexdigest()
+        active_files = [
+            root / proj_hash / 'active.json'
+            for root in launch_roots
+            if (root / proj_hash / 'active.json').is_file()
+        ]
+    else:
+        active_files = [af for root in launch_roots for af in sorted(root.glob('*/active.json'))]
     for active_file in active_files:
         try:
             active = read_mapping(active_file)
@@ -1212,8 +1220,28 @@ def _dispatch_antigravity_launches(paths: RuntimePaths, cmd: list[str], *,
     return started
 
 
+def _wake_has_pending(raw: dict) -> bool:
+    """Unlocked pre-check whether an antigravity wake record still has a pending attempt."""
+    if not isinstance(raw, dict) or not raw:
+        return False
+    if raw.get('version') != 2:
+        return True
+    qr = raw.get('queue_result')
+    if isinstance(qr, dict) and qr.get('state') == 'pending':
+        return True
+    attempts = raw.get('attempts')
+    if isinstance(attempts, dict):
+        for entry in attempts.values():
+            if isinstance(entry, dict):
+                entry_qr = entry.get('queue_result')
+                if isinstance(entry_qr, dict) and entry_qr.get('state') == 'pending':
+                    return True
+    return False
+
+
 def process_sidecar_once(paths: RuntimePaths, *, project=None, runner=subprocess.run, env=None,
-                         config_dir=None, core=None, now: float | None = None) -> dict:
+                         config_dir=None, core=None, now: float | None = None,
+                         touch_heartbeat: bool = True) -> dict:
     """Run one non-blocking Sidecar pass: per-project heartbeat, primary wakes, audit wakes, launches."""
     env_map = os.environ if env is None else env
     cmd = resolve_agentapi_command(env=env_map)
@@ -1226,7 +1254,7 @@ def process_sidecar_once(paths: RuntimePaths, *, project=None, runner=subprocess
         heartbeat_project = find_project_for_antigravity_project_id(
             env_map.get('ANTIGRAVITY_PROJECT_ID'), config_dir=config_dir,
         )
-    if heartbeat_project is not None:
+    if heartbeat_project is not None and touch_heartbeat:
         touch_sidecar(
             paths, project=heartbeat_project, agentapi_ready=bool(cmd),
             project_id=env_map.get('ANTIGRAVITY_PROJECT_ID'), now=now,
@@ -1265,6 +1293,8 @@ def process_sidecar_once(paths: RuntimePaths, *, project=None, runner=subprocess
                         continue
                 except (InvalidStateError, OSError, ValueError):
                     continue
+            if not _wake_has_pending(raw):
+                continue
             target_wake = None
             try:
                 with _project_state_transaction(paths, item_project):
@@ -1447,11 +1477,16 @@ def process_sidecar_once(paths: RuntimePaths, *, project=None, runner=subprocess
 def run_sidecar(paths: RuntimePaths, *, project=None, interval: float = 1.0, once: bool = False,
                 runner=subprocess.run, env=None, config_dir=None, core=None) -> int:
     """Entrypoint for ``traodoi agy-sidecar`` supervised by Antigravity 2.0."""
+    last_heartbeat_at = -1e9
     while True:
         try:
-            process_sidecar_once(
+            need_heartbeat = (time.monotonic() - last_heartbeat_at) >= 8.0
+            stats = process_sidecar_once(
                 paths, project=project, runner=runner, env=env, config_dir=config_dir, core=core,
+                touch_heartbeat=need_heartbeat,
             )
+            if need_heartbeat and stats.get('heartbeat_project') is not None:
+                last_heartbeat_at = time.monotonic()
         except Exception as exc:
             _record_sidecar_error(paths, None, 'sidecar_loop', f'{type(exc).__name__}: {exc}')
             print(f'[traodoi-sidecar] {type(exc).__name__}: {exc}', file=sys.stderr, flush=True)

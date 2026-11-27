@@ -391,8 +391,37 @@ class AuditDispatcher(LaunchDispatcher):
                 return dict(thread=thread,task=None)
             return dict(thread=pending,task=None) if pending else None
 
+    @staticmethod
+    def _has_prepared_audit(record, thread):
+        return (
+            bool(record)
+            and record.get('purpose') == 'audit'
+            and record.get('work_id') == thread
+            and record.get('status') in ('pending', 'ready', 'uncertain')
+        )
+
+    def _has_potential_task(self, project, agent, session):
+        """Unlocked read-only preflight so idle pollers skip file locks."""
+        try:
+            app = _read_app(self.paths, project)
+            thread = app.get('channel')
+            if not thread:
+                return None, False
+            events = self.core._read_events(thread)
+            for kind in ('review', 'discussion'):
+                if audit_task(audit_state(events, kind), agent, session):
+                    return app, True
+            if self._has_prepared_audit(self.manager._read(project), thread):
+                return app, True
+            return app, False
+        except (InvalidStateError, OSError, ValueError):
+            return None, True
+
     def current_task(self,project,agent,session):
         """Cheap current-scope lookup for the existing listener/GUI tick."""
+        _, potential = self._has_potential_task(project, agent, session)
+        if not potential:
+            return None
         with _project_state_transaction(self.paths,project):
             thread=_read_app(self.paths,project).get('channel')
             if not thread:return None
@@ -401,6 +430,8 @@ class AuditDispatcher(LaunchDispatcher):
                 state=audit_state(events,kind)
                 task=audit_task(state,agent,session)
                 if task:return dict(thread=thread,task=task)
+            if not self._has_prepared_audit(self.manager._read(project), thread):
+                return None
             try:offer=self.prepared(project,thread,agent,session,check=False)
             except ValueError:offer=None
             return dict(thread=thread,task=offer['task']) if offer else None
@@ -484,6 +515,11 @@ class AuditDispatcher(LaunchDispatcher):
 
     def take_wake(self,project,agent,session):
         """Persist the exact controlled input before any native wake/queue."""
+        app, potential = self._has_potential_task(project, agent, session)
+        if not potential:
+            return None
+        if app is not None and not _app_live(app):
+            return None
         with _project_state_transaction(self.paths,project):
             if not _app_live(_read_app(self.paths,project)):return None
             offer=self.current_task(project,agent,session)
