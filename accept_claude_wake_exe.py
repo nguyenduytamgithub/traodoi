@@ -24,7 +24,7 @@ def run_suite(command):
         touch_app(paths,home,'work',pid=os.getpid())
         bind_session(paths,'claude',home,'fixture-session')
         log=home/'hook-diagnostics.jsonl'
-        def hook(active,expected,cwd=None):
+        def hook(active,expected,cwd=None,reason=None):
             touch_app(paths,home,'work',pid=os.getpid())
             result=subprocess.run([*command,'--home',temp,'hook','--timeout','0'],env=env,
                 input=json.dumps(dict(hook_event_name='Stop',cwd=str(cwd or temp),session_id='fixture-session',stop_hook_active=active)),
@@ -33,24 +33,32 @@ def run_suite(command):
             assert ('[TRAODOI_WAKE]' in result.stderr)==(expected==2)
             rows=[json.loads(line) for line in log.read_text(encoding='utf-8').splitlines()]
             assert rows[-1]['phase']=='exit' and rows[-1]['code']==expected
-            assert rows[-1]['reason']==('wake' if expected==2 else 'timeout')
+            assert rows[-1]['reason']==(reason or ('wake' if expected==2 else 'timeout'))
         post('first')
         hook(True,0) # Upgrade without a receipt retains legacy behavior.
         hook(False,2)
+        hook(True,2,reason='stop_reminder') # SPEC V6.5 G: one reminder per notified snapshot.
         hook(True,0) # No join/ACK: same delivered message must not repeat.
-        joined=subprocess.run([*command,'--home',temp,'join','--as','claude','--project',temp,
-            '--session','fixture-session'],env=env,capture_output=True,text=True,encoding='utf-8',timeout=20)
-        assert joined.returncode==0 and 'first' in joined.stdout+joined.stderr
-        post('arrived mid-turn')
-        hook(True,2) # Must not depend on any later post.
-        hook(True,0)
         valid=json.loads(paths.claude_wake_file(home).read_text(encoding='utf-8'))
-        post('newer unread')
+        post('before join unread')
         for state in ('{broken',json.dumps(dict(valid,session='foreign')),json.dumps(dict(valid,channel='foreign'))):
             paths.claude_wake_file(home).write_text(state,encoding='utf-8')
             hook(True,0)
         paths.claude_wake_file(home).write_text(json.dumps(valid),encoding='utf-8')
         hook(True,2)
+        hook(True,2,reason='stop_reminder')
+        hook(True,0)
+        joined=subprocess.run([*command,'--home',temp,'join','--as','claude','--project',temp,
+            '--session','fixture-session'],env=env,capture_output=True,text=True,encoding='utf-8',timeout=20)
+        assert joined.returncode==0 and 'first' in joined.stdout+joined.stderr and 'before join unread' in joined.stdout+joined.stderr
+        post('arrived mid-turn')
+        hook(True,2) # Must not depend on any later post.
+        hook(True,2,reason='stop_reminder')
+        hook(True,0)
+        post('newer unread after broken receipt')
+        paths.claude_wake_file(home).write_text('{broken',encoding='utf-8')
+        hook(True,2) # Consumed cursor prevents broken receipt from hiding unread arrival.
+        hook(True,2,reason='stop_reminder')
         hook(True,0)
         malformed=subprocess.run([*command,'--home',temp,'hook','--timeout','0'],env=env,
             input='{PRIVATE_PROMPT_SENTINEL',capture_output=True,text=True,encoding='utf-8',timeout=20)

@@ -6,6 +6,7 @@ import sys
 import unittest
 
 import test_proactive_compose as regression
+from test_session_fixture import session_args
 from traodoi_exe import verify_runtime
 
 
@@ -20,6 +21,7 @@ def main():
             return [str(exe)]
 
         def run_cli(self, *args, success=True):
+            args = session_args(self.home, args)
             result = subprocess.run([*self.program(), '--home', str(self.home), *args],
                                     cwd=self.home, env=self.env, capture_output=True,
                                     text=True, encoding='utf-8', timeout=30)

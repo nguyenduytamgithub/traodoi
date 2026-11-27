@@ -11,6 +11,8 @@ import subprocess
 import sys
 import tempfile
 
+from traodoi_bridge import RuntimePaths, bind_session, touch_app
+
 
 CONSENSUS = """Giải thích trước khối, ký tự $ ` & vẫn là nội dung.
 CHỐT: Giữ snapshot.
@@ -43,6 +45,10 @@ def main():
         ]
         path.write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in initial),
                         encoding="utf-8")
+        paths = RuntimePaths(home)
+        touch_app(paths, home, "acceptance", pid=os.getpid())
+        bind_session(paths, "codex", home, "codex-1")
+        bind_session(paths, "claude", home, "claude-1")
         env = {**os.environ, "TRAODOI_HOME": str(home), "PYTHONIOENCODING": "utf-8"}
 
         def run(*args, success=True):
@@ -62,7 +68,7 @@ def main():
 
         def read():
             return run(
-                "next", "--for", "codex", "--project", str(home),
+                "next", "--for", "codex", "--project", str(home), "--session", "codex-1",
                 "--timeout", "1", "--quiet",
             )
 
@@ -88,11 +94,11 @@ def main():
         run("post", "acceptance", "--from", "user", "--discussion", "--text", "[THẢO LUẬN] Tiếp tục")
         snapshot = read()
         assert "TRAODOI_CONSENSUS_COMMAND=" not in snapshot
-        run("post", "acceptance", "--from", "claude", "--reply-through", "3",
+        run("post", "acceptance", "--from", "claude", "--session", "claude-1", "--reply-through", "3",
             "--text", "Phản ví dụ mới đến sau snapshot")
         Path(metadata(snapshot, "TRAODOI_REPLY_FILE")).write_text(CONSENSUS, encoding="utf-8")
         before_stale = path.read_bytes()
-        run("post", "acceptance", "--from", "codex", "--reply-through", "3", "--agree", "--text", CONSENSUS, success=False)
+        run("post", "acceptance", "--from", "codex", "--session", "codex-1", "--reply-through", "3", "--agree", "--text", CONSENSUS, success=False)
         assert path.read_bytes() == before_stale
         agreed = generated(metadata(snapshot, "TRAODOI_POST_COMMAND"))
         state = json.loads(metadata(agreed, "TRAODOI_POST_STATE"))
@@ -123,7 +129,7 @@ def main():
         race.write_text(path.read_text(encoding="utf-8").splitlines()[0] + "\n" +
                         json.dumps(initial[1], ensure_ascii=False) + "\n", encoding="utf-8")
         command = [str(exe), "--home", str(home), "post", "race", "--from", "codex",
-                   "--reply-through", "1", "--file", str(reply_file)]
+                   "--session", "codex-1", "--reply-through", "1", "--file", str(reply_file)]
         children = [subprocess.Popen(command, env=env, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE) for _ in range(6)]
         for child in children:

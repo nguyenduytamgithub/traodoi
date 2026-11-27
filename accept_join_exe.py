@@ -6,6 +6,7 @@ import subprocess
 import unittest
 
 from test_join_reply_state import JoinReplyStateTests, metadata
+from test_session_fixture import session_args
 from traodoi_exe import verify_runtime
 
 
@@ -25,6 +26,7 @@ def main(argv=None):
             return [str(executable)]
 
         def run_cli(self, *command_args, success=True):
+            command_args = session_args(self.home, command_args)
             result = subprocess.run([str(executable), '--home', str(self.home), *command_args],
                 cwd=self.home, env=self.env, capture_output=True,
                 text=True, encoding='utf-8', timeout=30)
