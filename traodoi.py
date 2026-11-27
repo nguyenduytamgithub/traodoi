@@ -6701,6 +6701,8 @@ def _antigravity_command_spec(args):
         if len(prefix) > 1 and Path(prefix[-1]).name.lower() == "traodoi.py"
         else None
     )
+    if script is None and executable.name.casefold() == "traodoi-gui.exe":
+        executable = executable.with_name("TraoDoi.exe")
     return installer.command_spec(executable, Path(BUS), script)
 
 
@@ -6778,14 +6780,7 @@ def cmd_agy_permissions(args):
     project_path = Path(args.project).expanduser()
     if not project_path.is_dir():
         raise SystemExit(f"Không tìm thấy thư mục dự án hợp lệ: {args.project}")
-    prefix = _reply_command_prefix(args)
-    executable = Path(prefix[0])
-    script = (
-        Path(prefix[-1])
-        if len(prefix) > 1 and Path(prefix[-1]).name.lower() == "traodoi.py"
-        else None
-    )
-    cmd = installer.command_spec(executable, Path(BUS), script)
+    cmd = _antigravity_command_spec(args)
     try:
         spec = installer.antigravity_sidecar_spec(
             cmd,
@@ -6828,14 +6823,7 @@ def cmd_agy_plugin(args):
         )
         print(json.dumps(res, ensure_ascii=False))
         return 0
-    prefix = _reply_command_prefix(args)
-    executable = Path(prefix[0])
-    script = (
-        Path(prefix[-1])
-        if len(prefix) > 1 and Path(prefix[-1]).name.lower() == "traodoi.py"
-        else None
-    )
-    cmd = installer.command_spec(executable, Path(BUS), script)
+    cmd = _antigravity_command_spec(args)
     note = installer.WINDOWS_COMMAND_NOTE if os.name == "nt" else (
         "On macOS/POSIX, run the generated command unchanged once in your shell."
     )

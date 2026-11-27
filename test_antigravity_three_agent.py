@@ -6957,6 +6957,74 @@ class AntigravityNarrowAllowlistTests(unittest.TestCase):
         self.assertFalse((proj_c / ".agents").exists())
         self.assertIsNone(installer.read_antigravity_approval(self.home, proj_c))
 
+    def test_gui_launcher_normalizes_to_cli_exe_and_repairs_broken_gui_plugin_and_sidecar(self):
+        """Desktop TraoDoi-GUI.exe must emit TraoDoi.exe in hooks/sidecar/AGENTS.md and self-heal broken GUI installs."""
+        from traodoi_antigravity import resolve_antigravity_sidecar_managed_project
+        from traodoi_bridge import canonical_project
+
+        cfg_dir = self.root / "agy_cfg_gui_norm"
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        proj = self.root / "proj_gui_norm"
+        proj.mkdir(parents=True, exist_ok=True)
+        gui_exe = self.root / "app" / "TraoDoi-GUI.exe"
+        cli_exe = self.root / "app" / "TraoDoi.exe"
+
+        # 1. traodoi._antigravity_command_spec normalizes TraoDoi-GUI.exe -> sibling TraoDoi.exe.
+        with patch.object(traodoi, "BUS", str(self.home)):
+            spec = traodoi._antigravity_command_spec(SimpleNamespace(command_prefix=[str(gui_exe)]))
+        self.assertEqual(cli_exe.resolve(), Path(spec.executable).resolve())
+        self.assertEqual((), spec.prefix_args)
+
+        # 2. Direct install/enable with a TraoDoi-GUI.exe CommandSpec normalizes plugin, AGENTS.md, and sidecar.
+        gui_cmd = installer.command_spec(gui_exe, self.home)
+        sc_id = installer.standalone_sidecar_id(self.home, proj)
+        pdir = proj / ".agents" / "plugins" / "traodoi"
+        sdir = cfg_dir / "sidecars" / sc_id
+
+        # Seed a broken v4.1.1 Desktop-written plugin & sidecar pointing to TraoDoi-GUI.exe.
+        (pdir / "rules").mkdir(parents=True, exist_ok=True)
+        (pdir / "plugin.json").write_text(json.dumps({"name": "traodoi", "version": "4.1.1"}), encoding="utf-8")
+        broken_hook = f'"{gui_exe}" --home "{self.home}" agy-hook'
+        (pdir / "hooks.json").write_text(json.dumps({
+            "traodoi": {
+                "SessionStart": [{"type": "command", "command": broken_hook, "timeout": 15}],
+                "PreInvocation": [{"type": "command", "command": broken_hook, "timeout": 15}],
+            }
+        }), encoding="utf-8")
+        sdir.mkdir(parents=True, exist_ok=True)
+        (sdir / "sidecar.json").write_text(json.dumps({
+            "command": str(gui_exe),
+            "args": ["--home", str(self.home), "agy-sidecar", "--project", canonical_project(proj)],
+        }), encoding="utf-8")
+
+        # Ownership inspection recognizes the broken GUI install for repair, but readiness MUST NOT accept it!
+        p_info = installer.inspect_antigravity_plugin_dir(pdir)
+        s_info = installer.inspect_antigravity_sidecar_dir(sdir)
+        self.assertTrue(p_info["owned"] and p_info.get("gui_launcher"))
+        self.assertTrue(s_info["owned"] and s_info.get("gui_launcher"))
+        resolved_before = resolve_antigravity_sidecar_managed_project(self.home, proj, config_dir=cfg_dir)
+        self.assertEqual("missing", resolved_before["status"])
+
+        # Re-enabling repairs both plugin and sidecar cleanly to TraoDoi.exe!
+        res = installer.enable_antigravity_for_project(
+            gui_cmd, str(proj), config_dir=str(cfg_dir), full_access=True, wait_timeout=0.0,
+        )
+        self.assertTrue(res["installed"])
+        hooks_after = json.loads((pdir / "hooks.json").read_text(encoding="utf-8"))
+        for entries in hooks_after["traodoi"].values():
+            for entry in entries:
+                self.assertIn("TraoDoi.exe", entry["command"])
+                self.assertNotIn("TraoDoi-GUI.exe", entry["command"])
+        agents_md = (pdir / "rules" / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertIn("TraoDoi.exe", agents_md)
+        self.assertNotIn("TraoDoi-GUI.exe", agents_md)
+        sidecar_after = json.loads((sdir / "sidecar.json").read_text(encoding="utf-8"))
+        self.assertEqual("traodoi.exe", Path(sidecar_after["command"]).name.lower())
+        p_after = installer.inspect_antigravity_plugin_dir(pdir)
+        s_after = installer.inspect_antigravity_sidecar_dir(sdir)
+        self.assertTrue(p_after["owned"] and not p_after.get("gui_launcher"))
+        self.assertTrue(s_after["owned"] and not s_after.get("gui_launcher"))
+
 
 if __name__ == "__main__":
     unittest.main()

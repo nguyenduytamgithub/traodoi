@@ -274,7 +274,7 @@ def resolve_antigravity_sidecar_managed_project(home, project, *, config_dir=Non
         if not entry.is_dir() or not is_owned_standalone_sidecar_id(entry.name):
             continue
         info = inspect_antigravity_sidecar_dir(entry)
-        if info.get('owned') and info.get('home') == norm_home and info.get('project') == target:
+        if info.get('owned') and not info.get('gui_launcher') and info.get('home') == norm_home and info.get('project') == target:
             owned_sidecars.append(entry.name)
     if not owned_sidecars:
         return {

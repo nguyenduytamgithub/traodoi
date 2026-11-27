@@ -739,9 +739,11 @@ def inspect_antigravity_sidecar_dir(sidecar_dir):
         return {"owned": False, "reason": "thiếu giá trị --home"}
     if not raw_home.strip():
         return {"owned": False, "reason": "--home rỗng"}
+    cmd_name = Path(cmd).name.lower()
     is_py_traodoi = home_idx == 1 and Path(args[0]).name.lower() == "traodoi.py"
-    is_exe_traodoi = home_idx == 0 and Path(cmd).name.lower() in ("traodoi.exe", "traodoi")
-    if not (is_py_traodoi or is_exe_traodoi):
+    is_exe_traodoi = home_idx == 0 and cmd_name in ("traodoi.exe", "traodoi")
+    is_gui_traodoi = home_idx == 0 and cmd_name == "traodoi-gui.exe"
+    if not (is_py_traodoi or is_exe_traodoi or is_gui_traodoi):
         return {"owned": False, "reason": "executable/script không phải TraoDoi"}
     raw_project = None
     if "--project" in args:
@@ -759,7 +761,10 @@ def inspect_antigravity_sidecar_dir(sidecar_dir):
             norm_proj = canonical_project(raw_project)
         except Exception:
             norm_proj = _norm_path(raw_project)
-    return {"owned": True, "home": _norm_path(raw_home), "project": norm_proj}
+    result = {"owned": True, "home": _norm_path(raw_home), "project": norm_proj}
+    if is_gui_traodoi:
+        result["gui_launcher"] = True
+    return result
 
 
 def inspect_antigravity_plugin_dir(plugin_dir):
@@ -780,6 +785,7 @@ def inspect_antigravity_plugin_dir(plugin_dir):
     if not isinstance(hj, dict) or not isinstance(hj.get(_ANTIGRAVITY_PLUGIN_NAME), dict):
         return {"owned": False, "reason": "hooks.json không có khối traodoi"}
     homes = set()
+    has_gui_launcher = False
     for entries in hj[_ANTIGRAVITY_PLUGIN_NAME].values():
         if not isinstance(entries, list):
             return {"owned": False, "reason": "nhóm hook sai kiểu"}
@@ -801,16 +807,24 @@ def inspect_antigravity_plugin_dir(plugin_dir):
                 raw_home = tokens[h_idx + 1]
             except (ValueError, IndexError):
                 return {"owned": False, "reason": "lệnh hook thiếu --home"}
+            tok0_name = Path(tokens[0]).name.lower()
+            is_gui_traodoi = h_idx == 1 and tok0_name == "traodoi-gui.exe"
             is_traodoi_cmd = (
                 (h_idx >= 2 and Path(tokens[h_idx - 1]).name.lower() == "traodoi.py")
-                or (h_idx == 1 and Path(tokens[0]).name.lower() in ("traodoi.exe", "traodoi"))
+                or (h_idx == 1 and tok0_name in ("traodoi.exe", "traodoi"))
+                or is_gui_traodoi
             )
             if not is_traodoi_cmd or not raw_home.strip():
                 return {"owned": False, "reason": "lệnh hook không trỏ TraoDoi"}
+            if is_gui_traodoi:
+                has_gui_launcher = True
             homes.add(_norm_path(raw_home))
     if len(homes) != 1:
         return {"owned": False, "reason": "không xác định được đúng 1 TRAODOI_HOME trong hooks.json"}
-    return {"owned": True, "home": next(iter(homes))}
+    result = {"owned": True, "home": next(iter(homes))}
+    if has_gui_launcher:
+        result["gui_launcher"] = True
+    return result
 
 
 ANTIGRAVITY_FULL_LOOP_SUBCOMMANDS = (
@@ -1024,6 +1038,17 @@ def antigravity_full_loop_access_grants(command, project, *, platform_name=None)
     return grants
 
 
+def _antigravity_cli_command_spec(command):
+    """Normalize Windows GUI launcher TraoDoi-GUI.exe -> sibling CLI TraoDoi.exe."""
+    if not command.prefix_args and Path(command.executable).name.casefold() == "traodoi-gui.exe":
+        return CommandSpec(
+            executable=Path(command.executable).with_name("TraoDoi.exe"),
+            prefix_args=(),
+            home=command.home,
+        )
+    return command
+
+
 def antigravity_sidecar_spec(command, *, project=None, include_full_loop_permissions=False,
                              include_full_access_permissions=False, platform_name=None):
     """Build the ``sidecar.json`` payload for the TraoDoi Antigravity Sidecar.
@@ -1033,6 +1058,7 @@ def antigravity_sidecar_spec(command, *, project=None, include_full_loop_permiss
     set; full-loop (9 additional TraoDoi grants) and full-access (6 wildcard ``*`` grants)
     are included only when explicitly requested (or preserved by an existing project approval).
     """
+    command = _antigravity_cli_command_spec(command)
     sidecar_args = [*command.prefix_args, "--home", str(command.home), "agy-sidecar"]
     display_name = "TraoDoi Bridge"
     agent_permissions = None
@@ -1085,6 +1111,7 @@ def antigravity_plugin_files(command, *, project=None, include_sidecar=True,
     When ``include_sidecar=False`` (project-scoped plugin paired with standalone
     global sidecar), only plugin.json, hooks.json, and rules/AGENTS.md are emitted.
     """
+    command = _antigravity_cli_command_spec(command)
     hook_cmd = _command_base(command) + " agy-hook"
     join_base = _command_base(command) + ' join --as antigravity --project "<project>" --session "<conversation_id>"'
     plugin_json = {
