@@ -641,7 +641,7 @@ class OwnerActions:
                 or (kind == 'meta_update' and (
                     (action == 'close' and event.get('status') == 'closed')
                     or (action == 'reopen' and event.get('status') == 'open')
-                    or (action == 'allow' and 'debate_allowed' in event)
+                    or (action == 'allow' and ('debate_allowed' in event or 'debate_allowed_v2' in event))
                     or (action == 'extend' and 'max_rounds' in event))))
             if primary:
                 return dict(status='saved', action_id=req['action_id'], thread=req['thread'],

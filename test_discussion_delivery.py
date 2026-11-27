@@ -77,9 +77,13 @@ class DiscussionDeliveryTests(TraoDoiCliTestCase):
 
     def test_old_consensus_cannot_end_discussion_restarted_after_its_snapshot(self):
         thread = self.begin_discussion()
+        self.run_cli("post", thread, "--from", "claude", "--reply-through", "2", "--text", "Peer phân tích")
         self.join(thread)
         self.run_cli("post", thread, "--from", "user", "--discussion", "--text", "[THẢO LUẬN] Yêu cầu mới")
-        posted = self.post(thread, 2, CONSENSUS, "--agree")
+        before = self.events(thread)
+        self.post(thread, 3, CONSENSUS, "--agree", success=False)
+        self.assertEqual(before, self.events(thread))
+        posted = self.post(thread, 3, "Trả lời trước yêu cầu mới")
         observed = json.loads(self.metadata(posted.stdout, "TRAODOI_POST_STATE"))
         self.assertTrue(observed["user_reply_due"])
         self.assertTrue(observed["discussion_active"])
@@ -91,7 +95,10 @@ class DiscussionDeliveryTests(TraoDoiCliTestCase):
         self.join(thread)
         self.run_cli("post", thread, "--from", "claude", "--reply-through", "3",
                      "--text", "New evidence contradicts the proposal")
-        result = self.post(thread, 3, CONSENSUS, "--agree")
+        before = self.events(thread)
+        self.post(thread, 3, CONSENSUS, "--agree", success=False)
+        self.assertEqual(before, self.events(thread))
+        result = self.post(thread, 3, "Trao đổi trên snapshot cũ")
         observed = json.loads(self.metadata(result.stdout, "TRAODOI_POST_STATE"))
         self.assertTrue(observed["discussion_active"])
         self.assertTrue(observed["debate_reply_allowed"])
@@ -217,7 +224,8 @@ traodoi.main(['ack', sys.argv[3], '--from', 'codex', '--reply-through', '3', '--
 
     def test_explicit_consensus_with_leading_prose_does_not_end_discussion(self):
         thread = self.begin_discussion()
-        posted = self.post(thread, 2, CONSENSUS, "--agree")
+        self.run_cli("post", thread, "--from", "claude", "--reply-through", "2", "--text", "Peer đã kiểm tra.")
+        posted = self.post(thread, 3, CONSENSUS, "--agree")
         state = traodoi.fold(self.events(thread))
         self.assertTrue(traodoi.discussion_active(state))
         self.assertEqual("open", state["status"])
@@ -243,6 +251,9 @@ traodoi.main(['ack', sys.argv[3], '--from', 'codex', '--reply-through', '3', '--
 
     def test_join_generates_file_post_and_consensus_with_identical_snapshot(self):
         thread = self.begin_discussion()
+        early = self.join(thread).stdout
+        self.assertNotIn("TRAODOI_CONSENSUS_COMMAND=", early)
+        self.run_cli("post", thread, "--from", "claude", "--reply-through", "2", "--text", "Peer phản biện.")
         joined = self.join(thread).stdout
         reply_file = Path(self.metadata(joined, "TRAODOI_REPLY_FILE"))
         normal = command_source(self.metadata(joined, "TRAODOI_POST_COMMAND"))
@@ -251,7 +262,7 @@ traodoi.main(['ack', sys.argv[3], '--from', 'codex', '--reply-through', '3', '--
         self.assertTrue(reply_file.is_absolute())
         self.assertFalse(reply_file.exists())
         for command in (normal, agree):
-            self.assertIn("--reply-through 2", command)
+            self.assertIn("--reply-through 3", command)
         for command in (normal, agree):
             self.assertIn("--file", command)
             self.assertNotIn("--text", command)
@@ -259,6 +270,7 @@ traodoi.main(['ack', sys.argv[3], '--from', 'codex', '--reply-through', '3', '--
         reply_file.write_text("Không được ghi đè", encoding="utf-8")
         self.join(thread)
         self.assertEqual("Không được ghi đè", reply_file.read_text(encoding="utf-8"))
+        self.run_cli("post", thread, "--from", "codex", "--reply-through", "3", "--text", "Codex phản hồi.")
         other = self.metadata(self.join(thread, "claude").stdout, "TRAODOI_REPLY_FILE")
         self.assertNotEqual(str(reply_file), other)
 

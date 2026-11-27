@@ -1,4 +1,5 @@
 """Deep-audit progress on the existing GUI tick; never an authority source."""
+from pathlib import Path
 import time
 from types import SimpleNamespace
 from traodoi_agents import format_absent_summary
@@ -6,7 +7,7 @@ from traodoi_audit import (EXCHANGE_POLICIES, REVIEW_PASS_POLICIES, REVIEW_PASS_
     audit_state, audit_task, autostart_grant, package_digest, passed_rounds, _digest)
 from traodoi_audit_dispatch import AuditDispatcher
 from traodoi_launch_dispatch import verify_reason_text as _reason_text
-from traodoi_bridge import _app_live,_read_app,_project_state_transaction,canonical_project
+from traodoi_bridge import RuntimePaths,_app_live,_read_app,_project_state_transaction,canonical_project,read_mapping
 
 AUDIT_LEVELS=(('1 · Thường',1),('2 · Hai đợt',2),('3 · Ba đợt',3),('N · Đến khi đạt','N'))
 
@@ -129,9 +130,8 @@ def _awaited(state):
     return ', '.join(who.title() for who in pending)
 
 
-def wake_stages(core,thread,state):
+def wake_stages(core,thread,state,*,project=None):
     """SPEC V6.5 F: per awaited auditor, queued wake vs real read; never "đã rà" from a queue."""
-    from traodoi_bridge import read_mapping
     stages={}
     if not state or state['phase'] not in ('scanning','comparing'):return stages
     for agent in state['participants']:
@@ -143,6 +143,12 @@ def wake_stages(core,thread,state):
         if receipt and core._audit_read_receipt_matches(receipt,core._audit_read_identity(thread,task)):
             stages[agent]='đã đọc gói, chờ báo cáo'
         elif read.with_suffix('.notify.json').exists():
+            if agent=='antigravity' and project:
+                from traodoi_antigravity import audit_wake_status
+                wake_st=audit_wake_status(RuntimePaths(Path(core.BUS)),project,session,task['task_key'])
+                if wake_st.get('state') in ('failed','uncertain','cancelled'):
+                    stages[agent]='đánh thức lỗi/bị hủy ('+(wake_st.get('error') or wake_st['state'])+')'
+                    continue
             stages[agent]=f'đã xếp đánh thức, chờ {agent.title()} đọc gói'
         else:
             stages[agent]='chưa xếp đánh thức'
@@ -216,21 +222,37 @@ def _can_reopen(state,status):
     return status in ('expired','verify_expired') and state['phase']=='preparing' and not state['audit_stopped']
 
 
-def _notification_problem(state,record):
+def _notification_problem(state,record,*,paths=None,core=None):
     if not record or record.get('purpose')!='audit' or state['audit_stopped']:return None
     if (state['origin']!=record['audit_scope']['origin'] or state['cycle']!=record['audit_scope']['cycle']):return None
+    if paths is None and core is not None:
+        paths=RuntimePaths(Path(core.BUS))
     for agent in ('codex','antigravity'):
         item=record['agents'].get(agent,{})
-        error=(item.get('dispatch') or {}).get('audit_queue_error')
-        if not error:continue
-        if not isinstance(error,dict):raise ValueError('Biên nhận lỗi đánh thức audit bị hỏng.')
+        session=item.get('session')
         if state['phase']=='preparing' and state['audit_round']+1==record['audit_scope']['audit_round']:
-            task=AuditDispatcher._first_task(record,agent,item.get('session'))
-        else:task=audit_task(state,agent,item.get('session'))
-        if not task or error.get('task_key')!=task['task_key']:continue
-        if set(error)!={'task_key','message'} or not isinstance(error['message'],str) or not error['message'].strip():
-            raise ValueError('Biên nhận lỗi đánh thức audit không hợp lệ; không suy diễn đã đọc.')
-        return error['message']
+            task=AuditDispatcher._first_task(record,agent,session)
+        else:task=audit_task(state,agent,session)
+        error=(item.get('dispatch') or {}).get('audit_queue_error')
+        if error:
+            if not isinstance(error,dict):raise ValueError('Biên nhận lỗi đánh thức audit bị hỏng.')
+            if task and error.get('task_key')==task['task_key']:
+                if set(error)!={'task_key','message'} or not isinstance(error['message'],str) or not error['message'].strip():
+                    raise ValueError('Biên nhận lỗi đánh thức audit không hợp lệ; không suy diễn đã đọc.')
+                return error['message']
+        if agent=='antigravity' and paths is not None and session and task:
+            if core is not None:
+                try:
+                    read=core._audit_read_file(record['work_id'],task)
+                    receipt=read_mapping(read)
+                    if receipt and core._audit_read_receipt_matches(receipt,core._audit_read_identity(record['work_id'],task)):
+                        continue
+                except (OSError,ValueError):
+                    pass
+            from traodoi_antigravity import audit_wake_status
+            wake_st=audit_wake_status(paths,record['project'],session,task['task_key'])
+            if wake_st.get('state') in ('failed','uncertain','cancelled'):
+                return wake_st.get('error') or f"Đánh thức phiên rà Antigravity không thành công ({wake_st['state']}); chưa có biên nhận đọc."
     return None
 
 
@@ -298,7 +320,7 @@ def audit_status_lines(core,project,events,thread=None):
                         message='; '.join(part for part in (sides,message) if part)
         except (OSError,ValueError,TypeError,KeyError,InvalidStateError) as error:
             status,message='blocked',type(error).__name__
-        try:waits=wake_stages(core,thread,state) if status is None and thread else None
+        try:waits=wake_stages(core,thread,state,project=project) if status is None and thread else None
         except (OSError,ValueError,TypeError,KeyError,InvalidStateError):waits=None
         lines[kind]=audit_progress(state,status,message,waits=waits)['text']
     return lines
@@ -320,10 +342,10 @@ def audit_snapshot(core,project,events,thread=None):
                 record=LaunchManager(RuntimePaths(Path(core.BUS))).read(project)
                 if state['phase']=='preparing' and record and record.get('purpose')=='audit' and record['audit_scope']['origin']==state['origin']:
                     status,message=launch_view(record)
-                problem=_notification_problem(state,record)
+                problem=_notification_problem(state,record,core=core)
                 if problem:status,message='notification_failed',problem
         except (OSError,ValueError,TypeError,KeyError) as error:status,message='blocked',str(error)
-        try:waits=wake_stages(core,events_thread,state) if status is None and events_thread else None
+        try:waits=wake_stages(core,events_thread,state,project=project) if status is None and events_thread else None
         except (OSError,ValueError,TypeError,KeyError):waits=None
         result[kind]=audit_progress(state,status,message,waits=waits)
         try:
@@ -455,11 +477,11 @@ class AuditWorkflow:
                         if agy_item.get('status')=='ready' and self.dispatch.current_task(project,'antigravity',agy_item['session']):
                             self.dispatch.queue_antigravity_recipient(project,agy_item['session'])
                         record=self.dispatch.manager._read(project)
-                        problem=_notification_problem(state,record)
+                        problem=_notification_problem(state,record,paths=self.paths,core=self.core)
                         if problem:status,message='notification_failed',problem
                 except (OSError,ValueError,KeyError,TypeError) as error:
                     status,message='blocked',str(error)
-                try:waits=wake_stages(self.core,thread,state) if status is None else None
+                try:waits=wake_stages(self.core,thread,state,project=project) if status is None else None
                 except (OSError,ValueError,TypeError,KeyError):waits=None
                 answers[kind]=audit_progress(state,status,message,waits=waits)
                 answers[kind]['auto_start']=bool(autostart_grant(events,kind,app))

@@ -233,6 +233,9 @@ class AuditDispatchTests(unittest.TestCase):
         req=self.owner.prepare(str(self.project),'test','discussion',body='Rà phạm vi vá',audit_level=2)
         self.assertEqual('saved',self.owner.execute(req,confirmation=req['confirmation'])['status'])
         through=len(core.fold(self.events())['messages'])
+        self.cli(['post','test','--from','claude','--reply-through',str(through),'--session','primary-claude',
+            '--text','Phân tích độc lập trước đồng thuận.'])
+        through=len(core.fold(self.events())['messages'])
         text=('[ĐỒNG THUẬN]\nCHỐT: Giữ phạm vi.\nBẰNG CHỨNG: Đã đọc mã.\nĐÃ LOẠI: Không.\n'
               'CHƯA CHẮC: Không.\nCHỦ DỰ ÁN CẦN LÀM: Duyệt.\n')
         output=self.cli(['post','test','--from','codex','--reply-through',str(through),'--agree',

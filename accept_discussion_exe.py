@@ -87,10 +87,14 @@ def main():
         # A fresh external message must remain actionable after an older agreement.
         run("post", "acceptance", "--from", "user", "--discussion", "--text", "[THẢO LUẬN] Tiếp tục")
         snapshot = read()
+        assert "TRAODOI_CONSENSUS_COMMAND=" not in snapshot
         run("post", "acceptance", "--from", "claude", "--reply-through", "3",
             "--text", "Phản ví dụ mới đến sau snapshot")
         Path(metadata(snapshot, "TRAODOI_REPLY_FILE")).write_text(CONSENSUS, encoding="utf-8")
-        agreed = generated(metadata(snapshot, "TRAODOI_CONSENSUS_COMMAND"))
+        before_stale = path.read_bytes()
+        run("post", "acceptance", "--from", "codex", "--reply-through", "3", "--agree", "--text", CONSENSUS, success=False)
+        assert path.read_bytes() == before_stale
+        agreed = generated(metadata(snapshot, "TRAODOI_POST_COMMAND"))
         state = json.loads(metadata(agreed, "TRAODOI_POST_STATE"))
         assert state["discussion_active"] and state["debate_reply_allowed"]
         final = read()

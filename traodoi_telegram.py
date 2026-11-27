@@ -7,10 +7,12 @@ import threading
 import time
 import unicodedata
 
-from traodoi_agents import (AI_AGENTS, HISTORY_KINDS, PARTICIPANT_GROUP_CHOICES,
-    absent_participants, active_work_participants, format_absent_summary,
-    format_group_label, normalize_group, resolve_assignee_for_group, work_participants)
-from traodoi_bridge import RuntimePaths, canonical_project, session_lock, listener_status
+from traodoi_agents import (AI_AGENTS, HISTORY_KINDS, LEGACY_AI_AGENTS,
+    PARTICIPANT_GROUP_CHOICES, absent_participants, active_work_participants,
+    format_absent_summary, format_group_label, normalize_group,
+    resolve_assignee_for_group, uses_antigravity, work_participants)
+from traodoi_bridge import (RuntimePaths, canonical_project, codex_queue_error,
+    listener_status, session_lock)
 from traodoi_owner import (ASSIGNEES, OwnerActions, PLANS, decision_plan_choices,
                            launch_mode_agents)
 from traodoi_suffixes import load_setting, setting_revision
@@ -490,7 +492,14 @@ class TelegramController:
             else:
                 if payload not in dict((mode,label) for label,mode in DESKTOP_LAUNCH_MODES):
                     raise ValueError('Lựa chọn phiên không hợp lệ.')
-                self._session(draft={**draft,'launch_mode':payload})
+                needed=launch_mode_agents(payload)
+                current_group=normalize_group(draft.get('participants')) or LEGACY_AI_AGENTS
+                updated_draft={**draft,'launch_mode':payload}
+                if draft.get('participants') is None and payload in ('claude+antigravity','codex+antigravity','all'):
+                    updated_draft['participants']=list(normalize_group(payload))
+                elif any(a not in current_group for a in needed):
+                    updated_draft['participants']=[a for a in AI_AGENTS if a in current_group or a in needed]
+                self._session(draft=updated_draft)
                 self._draft_preview()
         elif action in ('launch_cancel','launch_retry','launch_retry_confirm','launch_publish_retry','launch_publish_retry_confirm'):
             ident=payload if action=='launch_cancel' else payload['job_id']
@@ -557,14 +566,24 @@ class TelegramController:
                 group=normalize_group(payload.get('participants'))
                 if group is None:
                     raise ValueError('Nhóm tham gia không hợp lệ.')
-                self._session(draft={**draft,'participants':list(group)})
+                mode=request['payload'].get('launch_mode','current')
+                launch_auto=request['payload'].get('launch_auto_start')
+                if any(a not in group for a in launch_mode_agents(mode)):
+                    mode='current'
+                    launch_auto=None
+                updated_draft={**draft,'participants':list(group),'launch_mode':mode}
+                if launch_auto is None:
+                    updated_draft.pop('launch_auto_start',None)
+                else:
+                    updated_draft['launch_auto_start']=launch_auto
+                self._session(draft=updated_draft)
                 discussion=bool(request['payload'].get('discussion'))
                 self._prepare('new',body='\n'.join(draft.get('parts',[])),discussion=discussion,
                     attachments=draft.get('attachments') or None,
-                    launch_mode=request['payload'].get('launch_mode','current'),
+                    launch_mode=mode,
                     audit_level=request['payload'].get('audit_level',1) if discussion else 1,
                     auto_start=request['payload'].get('auto_start') if discussion else None,
-                    launch_auto_start=request['payload'].get('launch_auto_start'),
+                    launch_auto_start=launch_auto,
                     participants=list(group))
         elif action in ('audit_levels','audit_level'):
             from traodoi_audit_ui import AUDIT_LEVELS
@@ -931,6 +950,8 @@ class TelegramController:
             audit_candidate='Ứng viên Thảo luận', audit_confirm='Xác nhận ứng viên')
         kind = event.get('kind')
         extras = []
+        if kind in ('message', 'message_v2') and event.get('agree'):
+            extras.append('ĐỒNG Ý')
         label = self.core.audit_discussion_label(event) or self.core.review_result_label(event)
         if label:
             extras.append(label)
@@ -1070,9 +1091,24 @@ class TelegramController:
         c = self._context()
         state = self.core.fold(self.core._read_events(c['thread']) or []) if c['thread'] else {}
         paths = RuntimePaths(self.store.home)
-        connections = {agent: listener_status(paths, agent, c['project']) for agent in AI_AGENTS}
-        from traodoi_antigravity import sidecar_is_live
-        show_agy = connections['antigravity'] != 'CHƯA KẾT NỐI' or sidecar_is_live(paths, project=c['project'])
+        from traodoi_antigravity import antigravity_queue_error, sidecar_is_live
+        connections = {
+            'claude': listener_status(paths, 'claude', c['project']),
+            'codex': listener_status(
+                paths, 'codex', c['project'],
+                wake_error=codex_queue_error(paths, c['project']) or False,
+            ),
+            'antigravity': listener_status(
+                paths, 'antigravity', c['project'],
+                wake_error=antigravity_queue_error(paths, c['project']) or False,
+            ),
+        }
+        work_group = work_participants(state.get('events', []))
+        show_agy = (
+            connections['antigravity'] != 'CHƯA KẾT NỐI'
+            or sidecar_is_live(paths, project=c['project'])
+            or uses_antigravity(work_group)
+        )
         absent = absent_participants(state.get('events', []))
         workflow = self.core.iterative_state(state.get('events', []))
         lines = [f"TraoDoi {getattr(self.core, 'VERSION', '')}", f"Mã build: {release_info().get('build_id')}",
@@ -1100,6 +1136,21 @@ class TelegramController:
                 lines.append('Đang chờ: ' + ', '.join(waiting))
         else:
             lines.append('Chưa có CHỐT giao việc đang theo dõi thực hiện và review.')
+            if state.get('messages'):
+                cs = self.core.consensus_state(state)
+                if cs['complete']:
+                    agreed_names = ', '.join(a.title() for a in cs['agreed_active'])
+                    lines.append(
+                        f"Đồng thuận mức 1: ĐỦ {len(cs['agreed_active'])}/{len(cs['participants'])} "
+                        f"({agreed_names}) — chờ CHỐT."
+                    )
+                elif cs['agreed_active']:
+                    agreed_names = ', '.join(a.title() for a in cs['agreed_active'])
+                    missing_names = ', '.join(a.title() for a in cs['missing_agree'])
+                    lines.append(
+                        f"Đồng thuận mức 1: {len(cs['agreed_active'])}/{len(cs['participants'])} "
+                        f"({agreed_names}) — còn chờ {missing_names}."
+                    )
         from traodoi_audit_ui import audit_snapshot
         lines.extend(item['text'] for item in audit_snapshot(self.core,c['project'],state.get('events',[]),thread=c['thread']).values())
         receipt = self.store.read('last-confirmed')

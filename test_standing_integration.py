@@ -17,8 +17,8 @@ class StandingIntegrationTests(TraoDoiCliTestCase):
     def active(self):
         thread=self.quiet();set_enabled(self.home,self.home,True)
         self.run_cli('post',thread,'--from','user','--text','Chat ends owner discussion')
-        self.run_cli('post',thread,'--from','claude','--reply-through','5','--text','Received')
-        self.run_cli('post',thread,'--from','codex','--reply-through','6','--text','Received')
+        self.run_cli('post',thread,'--from','claude','--reply-through','6','--text','Received')
+        self.run_cli('post',thread,'--from','codex','--reply-through','7','--text','Received')
         return thread
 
     def test_on_after_chat_and_chot_keeps_existing_task(self):

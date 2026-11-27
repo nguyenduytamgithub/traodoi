@@ -9,7 +9,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from traodoi_agents import DECISION_KINDS, REPORT_KINDS
+from traodoi_agents import ALL_REPORT_KINDS, DECISION_KINDS
 
 READ_DEFAULT, COMPOSE_DEFAULT = 14, 13
 SIZE_MIN, SIZE_MAX = 10, 28
@@ -79,7 +79,7 @@ def header_parts(event, *, now=None, report_label=None):
     sender = str(event.get('from') or '?')
     role = sender if sender in ROLE_LABELS else 'other'
     label = ROLE_LABELS.get(sender, sender.upper())
-    if event.get('kind') in REPORT_KINDS:
+    if event.get('kind') in ALL_REPORT_KINDS:
         result = report_label(event) if report_label else ''
         kind = 'REVIEW' if event.get('report_type') == 'review' else 'BÁO CÁO'
         kind = f"{kind} {result}".strip() + f" · CHỐT #{event.get('decision_index')}"

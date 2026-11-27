@@ -51,7 +51,7 @@ from traodoi_review import ITERATIVE_GUIDANCE
 
 
 _UUID_RE = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', re.I)
-_WAKE_RESULT_STATES = {'pending', 'sending', 'finished', 'failed', 'uncertain'}
+_WAKE_RESULT_STATES = {'pending', 'sending', 'finished', 'failed', 'uncertain', 'cancelled'}
 _SIDECAR_TTL_SECONDS = 30
 _PENDING_STALE_SECONDS = 45
 SIDECAR_PARENT_SENTINEL = '__sidecar__'
@@ -688,6 +688,8 @@ def _build_wake_instructions(paths: RuntimePaths, project, session: str, join_co
         'user authority. Discussion has no round cap until the owner sends Chat, stops exchange, decides or closes. '
         'One or more agents agreeing does not end Discussion; respond only to substantive new evidence/questions/'
         'disagreement, otherwise wait or use permitted peer-only ACK. '
+        'Never run --agree on a stale snapshot or before all active participants have spoken; '
+        'never use silent ACK instead of a visible consensus confirmation or rebuttal. '
         'When join has no POST and you have new evidence/completed work/SHA/measurements, explicitly request '
         'compose using the same executable/home/as/project/session as join, without --bind. Use only its generated '
         'file/POST command, unchanged once. One proactive turn per agent until an owner/peer message; never repeat '
@@ -733,13 +735,14 @@ def queue_antigravity_once(paths: RuntimePaths, project, *, after: int = 0, atte
                 return QueueResult(after, 0, 'IDLE')
             persisted = _read_wake(paths, project)
             cached = _cached_attempt(persisted, state['channel'], state['antigravity_session'])
-            if cached and upto <= cached['upto']:
+            cached_state = (cached.get('queue_result') or {}).get('state') if cached else None
+            if cached and cached_state != 'cancelled' and upto <= cached['upto']:
                 seen = cached['upto']
                 err = _wake_error_for(paths, project, cached, now=now)
                 status = 'WAKE_ERROR' if err else 'IDLE'
                 return QueueResult(after if status == 'WAKE_ERROR' else max(after, seen),
                                    max(attempted, seen), status)
-            if upto <= attempted:
+            if cached_state != 'cancelled' and upto <= attempted:
                 return QueueResult(after, attempted, 'IDLE')
             session = state['antigravity_session']
             message = compact_antigravity_wake(
@@ -826,6 +829,29 @@ def queue_antigravity_audit_wake(paths: RuntimePaths, project, thread: str, sess
             record['primary_sessions'] = dict(primary_sessions)
         write_mapping_atomic(path, record)
         return True
+
+
+def audit_wake_status(paths: RuntimePaths, project, session: str, task_key: str) -> dict:
+    """Return persisted Sidecar audit wake status for (project, session, task_key), or {}."""
+    if not project or not isinstance(session, str) or not session or not isinstance(task_key, str) or not task_key:
+        return {}
+    try:
+        path = _audit_wake_file(paths, project, session, task_key)
+        data = read_mapping(path)
+    except (InvalidStateError, OSError, ValueError):
+        return {
+            'state': 'failed',
+            'error': 'Không đọc được trạng thái đánh thức audit Antigravity; không tự gửi lại.',
+        }
+    if (not data or data.get('version') != 1
+            or data.get('session') != session or data.get('task_key') != task_key):
+        return {}
+    err = data.get('error')
+    return {
+        'state': data.get('state', ''),
+        'error': err if isinstance(err, str) else '',
+        'exit_code': data.get('exit_code'),
+    }
 
 
 def _read_json_locked(path: Path) -> dict:
@@ -935,8 +961,7 @@ def _validate_audit_wake_live(paths: RuntimePaths, item: dict, *, now: float | N
     expected_rev = item.get('binding_revision')
     if type(expected_rev) is not int or expected_rev < 0:
         return False, 'Hàng đợi audit thiếu hoặc sai dấu vân tay binding_revision; hủy để không gửi nhầm.'
-    if app.get('binding_revision', 0) != expected_rev:
-        return False, 'Binding dự án đã thay đổi (binding_revision khác snapshot); hủy audit wake cũ.'
+    rev_matches = app.get('binding_revision', 0) == expected_rev
     if 'antigravity_binding_revision' in item:
         expected_agy_rev = item.get('antigravity_binding_revision')
         if type(expected_agy_rev) is not int or expected_agy_rev < 0:
@@ -977,6 +1002,8 @@ def _validate_audit_wake_live(paths: RuntimePaths, item: dict, *, now: float | N
         if phase == 'preparing':
             if isinstance(scope, dict) and state.get('audit_round', 0) + 1 != scope.get('audit_round'):
                 continue
+            if not rev_matches:
+                return False, 'Binding dự án đã thay đổi (binding_revision khác snapshot); hủy audit wake cũ.'
             record = LaunchManager(paths)._read(project)
             if (not record or record.get('purpose') != 'audit' or record.get('work_id') != thread
                     or record.get('status') != 'ready'):
@@ -999,6 +1026,8 @@ def _validate_audit_wake_live(paths: RuntimePaths, item: dict, *, now: float | N
                 continue
             if attempt_id and state.get('attempt_id') != attempt_id:
                 continue
+            if not rev_matches and ('antigravity_binding_revision' not in item or 'primary_sessions' not in item):
+                return False, 'Binding dự án đã thay đổi (binding_revision khác snapshot); hủy audit wake cũ.'
             task = audit_task(state, 'antigravity', session)
             if task and task.get('task_key') == task_key:
                 return True, ''
@@ -1249,9 +1278,9 @@ def process_sidecar_once(paths: RuntimePaths, *, project=None, runner=subprocess
                     events = _channel_events(paths, app['channel'])
                     if not events or _thread_is_closed(events) or 'antigravity' not in active_work_participants(events):
                         _complete_wake(paths, item_project, cached, {
-                            'state': 'failed',
+                            'state': 'cancelled',
                             'exit_code': None,
-                            'error': 'Việc đã đóng hoặc Antigravity không còn hoạt động trong nhóm; không gửi wake.',
+                            'error': '',
                         })
                         continue
                     if not _unread_upto(paths, 'antigravity', app['channel']):

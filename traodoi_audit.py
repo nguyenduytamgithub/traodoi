@@ -165,7 +165,7 @@ def _new(event,index,kind,closed,*,active_group=None):
     return dict(kind=kind,level=level,origin=dict(kind=kind,owner_index=index,
         owner_action_id=event['owner_action_id'],owner_digest=owner_digest),
         request=event.get('text',''),participants=participants,group=group,origin_active=origin_active,
-        absent=absent,next_participants=None,presence_nonce=None,presence_changed=False,
+        absent=absent,next_absent=None,next_participants=None,presence_nonce=None,presence_changed=False,
         assignees=assignees,
         audit_round=0,cycle=1,phase='cancelled' if closed else 'execution' if kind=='review' else 'preparing',
         executions={},artifacts={},findings={},confirmations={},contexts={},used_sessions=[],
@@ -245,7 +245,9 @@ def _review_finished(state):
     if not passed:
         if state.get('next_participants'):
             state['participants']=state['next_participants']
+            state['absent']=state.get('next_absent',())
             state['next_participants']=None
+            state['next_absent']=None
         state.update(pass_streak=0,pass_digest=None,cycle=state['cycle']+1,
             phase='execution',executions={},artifacts={})
         return
@@ -256,7 +258,9 @@ def _review_finished(state):
         'preparing' if _room(state) else 'complete')
     if state['phase']=='preparing' and state.get('next_participants'):
         state['participants']=state['next_participants']
+        state['absent']=state.get('next_absent',())
         state['next_participants']=None
+        state['next_absent']=None
     if state['audit_stopped']:state['phase']='stopped'
 
 
@@ -333,7 +337,9 @@ def _finish_confirm(state):
     else:state['phase']='preparing' if _room(state) else 'complete' if accepted else 'exhausted'
     if state['phase']=='preparing' and state.get('next_participants'):
         state['participants']=state['next_participants']
+        state['absent']=state.get('next_absent',())
         state['next_participants']=None
+        state['next_absent']=None
 
 
 def _confirm(state,event):
@@ -359,27 +365,34 @@ def _apply_presence(state,event,active_group,active):
     state['presence_changed']=True
     if _id(event.get('owner_action_id')):
         state['presence_nonce']=event['owner_action_id']
-    state['absent']=tuple(agent for agent in state['group'] if agent not in active_group)
+    new_absent=tuple(agent for agent in state['group'] if agent not in active_group)
     if state['kind']=='discussion':
         new_participants=tuple(active_group)
     else:
         if any(agent not in active_group for agent in state['assignees']):
+            state['absent']=new_absent
             state['phase']='needs_user'
             state['trigger']=event
             return
         new_participants=derive_reviewers(state['assignees'],active_group)
     if not new_participants:
+        state['absent']=new_absent
         state['phase']='needs_user'
         state['trigger']=event
         return
     phase=state['phase']
     if phase in ('execution','preparing'):
+        state['absent']=new_absent
         state['participants']=new_participants
         state['next_participants']=None
-        state['trigger']=event
+        state['next_absent']=None
+        if phase=='preparing':
+            state['trigger']=event
         return
     if phase=='scanning':
         if not active:
+            state['absent']=new_absent
+            state['next_absent']=None
             if (set(new_participants).issubset(set(state['participants']))
                     and all(who in state['findings'] for who in new_participants)):
                 state['findings']={who:state['findings'][who] for who in new_participants}
@@ -394,16 +407,21 @@ def _apply_presence(state,event,active_group,active):
                     result='cancelled_presence',absent=list(state['absent']))
                 state['history'].append(entry)
                 saved_cand=copy.deepcopy(state.get('accepted_candidate'))
-                state.update(phase='preparing',participants=new_participants,next_participants=None,
-                    contexts={},findings={},confirmations={},attempt_id=None,package=None,input_digest=None,
-                    candidate=saved_cand,candidate_digest=state['accepted_digest'],
+                next_phase='stopped' if state['audit_stopped'] else 'preparing'
+                state.update(phase=next_phase,participants=new_participants,next_participants=None,
+                    next_absent=None,contexts={},findings={},confirmations={},attempt_id=None,
+                    package=None,input_digest=None,candidate=saved_cand,
+                    candidate_digest=state['accepted_digest'],
                     exchange_revision=0,exchange_log=[],trigger=event)
         else:
             state['next_participants']=new_participants
+            state['next_absent']=new_absent
             state['trigger']=event
         return
     if phase=='comparing':
         if not active:
+            state['absent']=new_absent
+            state['next_absent']=None
             if (set(new_participants).issubset(set(state['participants']))
                     and all(who in state['confirmations'] for who in new_participants)):
                 state['confirmations']={who:state['confirmations'][who] for who in new_participants}
@@ -418,12 +436,15 @@ def _apply_presence(state,event,active_group,active):
                     result='cancelled_presence',absent=list(state['absent']))
                 state['history'].append(entry)
                 saved_cand=copy.deepcopy(state.get('accepted_candidate'))
-                state.update(phase='preparing',participants=new_participants,next_participants=None,
-                    contexts={},findings={},confirmations={},attempt_id=None,package=None,input_digest=None,
-                    candidate=saved_cand,candidate_digest=state['accepted_digest'],
+                next_phase='stopped' if state['audit_stopped'] else 'preparing'
+                state.update(phase=next_phase,participants=new_participants,next_participants=None,
+                    next_absent=None,contexts={},findings={},confirmations={},attempt_id=None,
+                    package=None,input_digest=None,candidate=saved_cand,
+                    candidate_digest=state['accepted_digest'],
                     exchange_revision=0,exchange_log=[],trigger=event)
         else:
             state['next_participants']=new_participants
+            state['next_absent']=new_absent
             state['trigger']=event
 
 

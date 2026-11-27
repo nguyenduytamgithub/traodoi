@@ -28,10 +28,11 @@ class ProactiveComposeTests(fixtures.TraoDoiCliTestCase):
         thread = self.new_thread(name)
         traodoi._append(traodoi._thread_path(thread), dict(kind='meta_update', debate_allowed=False))
         self.run_cli('post', thread, '--from', 'user', '--discussion', '--text', 'Kiểm chứng cô lập.')
-        self.run_cli('post', thread, '--from', 'claude', '--reply-through', '2', '--agree', '--text', CONSENSUS)
-        self.run_cli('post', thread, '--from', 'codex', '--reply-through', '3', '--agree', '--text', CONSENSUS)
+        self.run_cli('post', thread, '--from', 'codex', '--reply-through', '2', '--text', 'Phân tích độc lập.')
+        self.run_cli('post', thread, '--from', 'claude', '--reply-through', '3', '--agree', '--text', CONSENSUS)
+        self.run_cli('post', thread, '--from', 'codex', '--reply-through', '4', '--agree', '--text', CONSENSUS)
         self.join(thread, 'claude')
-        self.run_cli('ack', thread, '--from', 'claude', '--reply-through', '4')
+        self.run_cli('ack', thread, '--from', 'claude', '--reply-through', '5')
         self.join(thread, 'codex')
         return thread
 
@@ -63,7 +64,7 @@ class ProactiveComposeTests(fixtures.TraoDoiCliTestCase):
         self.assertEqual(before, bridge._unread_upto(bridge.RuntimePaths(self.home), 'codex', thread))
         saved = self.generated(flags['TRAODOI_POST_COMMAND'])
         self.assertIn(f'TRAODOI_POST_SAVED thread={thread} from=claude', saved)
-        self.assertEqual(4, traodoi.fold(self.events(thread))['messages'][-1]['reply_through'])
+        self.assertEqual(5, traodoi.fold(self.events(thread))['messages'][-1]['reply_through'])
         self.assertGreater(bridge._unread_upto(bridge.RuntimePaths(self.home), 'codex', thread), before)
         peer = metadata(self.join(thread, 'codex').stdout)
         self.assertEqual('YES', peer['DEBATE_REPLY_ALLOWED'])
@@ -86,11 +87,11 @@ class ProactiveComposeTests(fixtures.TraoDoiCliTestCase):
 
     def test_handwritten_normal_post_cannot_bypass_proactive_quota(self):
         thread = self.quiet()
-        self.run_cli('post', thread, '--from', 'claude', '--reply-through', '4',
+        self.run_cli('post', thread, '--from', 'claude', '--reply-through', '5',
                      '--text', 'Không tự mở lượt khi im.', success=False)
         self.generated(self.prepared()['TRAODOI_POST_COMMAND'])
         before = self.events(thread)
-        self.run_cli('post', thread, '--from', 'claude', '--reply-through', '5',
+        self.run_cli('post', thread, '--from', 'claude', '--reply-through', '6',
                      '--text', 'Lượt chủ động thứ hai không có tin mới.', success=False)
         self.assertEqual(before, self.events(thread))
 
@@ -102,7 +103,7 @@ class ProactiveComposeTests(fixtures.TraoDoiCliTestCase):
         for process in processes:
             process.communicate(timeout=30)
         self.assertEqual(1, sum(p.returncode == 0 for p in processes))
-        self.assertEqual(5, len(traodoi.fold(self.events(thread))['messages']))
+        self.assertEqual(6, len(traodoi.fold(self.events(thread))['messages']))
 
     def test_closed_stopped_and_reopened_threads_refuse_compose(self):
         for operation in ('close', 'stop', 'reopen'):
@@ -146,7 +147,7 @@ class ProactiveComposeTests(fixtures.TraoDoiCliTestCase):
     def test_only_external_message_resets_quota_not_ack_or_report(self):
         thread = self.quiet()
         self.generated(self.prepared()['TRAODOI_POST_COMMAND'])
-        self.run_cli('ack', thread, '--from', 'claude', '--reply-through', '5', success=False)
+        self.run_cli('ack', thread, '--from', 'claude', '--reply-through', '6', success=False)
         # Historical report events must not count as new permission to start talking.
         traodoi._append(traodoi._thread_path(thread), {'kind': 'report', 'from': 'codex',
                         'status': 'done', 'text': 'Báo cáo chỉ đọc', 'decision_index': 0})
@@ -155,7 +156,7 @@ class ProactiveComposeTests(fixtures.TraoDoiCliTestCase):
         Path(peer['TRAODOI_REPLY_FILE']).write_text('Đã kiểm SHA mới; có số đo mới.', encoding='utf-8')
         self.generated(peer['TRAODOI_POST_COMMAND'])
         self.join(thread, 'claude')
-        self.run_cli('ack', thread, '--from', 'claude', '--reply-through', '6')
+        self.run_cli('ack', thread, '--from', 'claude', '--reply-through', '7')
         self.assertIn('TRAODOI_POST_COMMAND=', self.compose())
 
     def test_peer_proactive_post_wakes_claude_stop_hook_only_once(self):
@@ -201,7 +202,7 @@ class ProactiveComposeTests(fixtures.TraoDoiCliTestCase):
         # Use the persisted local grant only to probe command-handler validation.
         grant = next(e for e in reversed(self.events(thread)) if e['kind'] == 'compose_grant')
         before = self.events(thread)
-        for token, through in [('fake-token', '4'), (grant['token'], '3')]:
+        for token, through in [('fake-token', '5'), (grant['token'], '4')]:
             self.run_cli('post', thread, '--from', 'claude', '--reply-through', through,
                          '--compose-token', token, '--text', 'Không được ghi.', success=False)
         self.assertEqual(before, self.events(thread))
@@ -218,15 +219,15 @@ class ProactiveComposeTests(fixtures.TraoDoiCliTestCase):
     def test_quiet_join_hint_is_information_only_and_not_wake(self):
         thread = self.quiet()
         output = self.join(thread, 'claude').stdout
-        self.assertIn('Đồng thuận #4', output)
+        self.assertIn('Đồng thuận #5', output)
         self.assertIn('chưa được chủ dự án CHỐT', output)
         self.assertIn('TRAODOI_COMPOSE_COMMAND=', output)  # Informational request, never a POST grant.
         for action in ('POST', 'ACK', 'REPORT', 'REVIEW'):
             self.assertNotIn('TRAODOI_' + action + '_COMMAND=', output)
-        self.assertFalse(traodoi.actionable_for(traodoi.fold(self.events(thread)), 'claude', 4))
+        self.assertFalse(traodoi.actionable_for(traodoi.fold(self.events(thread)), 'claude', 5))
         self.run_cli('decide', thread, '--by', 'user', '--assignee', 'none', '--text', 'Chốt.')
         self.join(thread, 'claude')
-        self.assertNotIn('Đồng thuận #4', self.join(thread, 'claude').stdout)
+        self.assertNotIn('Đồng thuận #5', self.join(thread, 'claude').stdout)
 
 
 if __name__ == '__main__':

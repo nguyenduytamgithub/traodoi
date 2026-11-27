@@ -339,18 +339,19 @@ class AuditDispatcher(LaunchDispatcher):
         # Cancelling an unissued preparation does not create an audit_round.
         # Its native children still must not become primaries after active.json
         # moves. Keep the immutable request/dispatch history instead of a cursor.
-        for path in (self.manager._directory(project)/'requests').glob('*.json'):
-            raw=read_mapping(path)
-            if raw.get('request_id')==current_id or (raw.get('purpose')!='audit' and 'audit_scope' not in raw):continue
-            try:
-                if path!=self.manager.request_file(project,raw.get('request_id')):
-                    raise InvalidStateError('Định danh tệp chuẩn bị audit cũ không khớp.')
-                record=self.manager._validate(raw,project,raw['request_id'])
-            except (ValueError,KeyError) as error:
-                raise InvalidStateError('Lịch sử chuẩn bị audit cũ không hợp lệ.') from error
-            if self._contains_recipient(record,session):
-                self._request(record,check=False)
-                return record['work_id']
+        for v2 in (False,True):
+            for path in sorted((self.manager._directory(project,v2=v2)/'requests').glob('*.json')):
+                raw=read_mapping(path)
+                if raw.get('request_id')==current_id or (raw.get('purpose')!='audit' and 'audit_scope' not in raw):continue
+                try:
+                    if path!=self.manager._request_file_in(project,raw.get('request_id'),v2=v2):
+                        raise InvalidStateError('Định danh tệp chuẩn bị audit cũ không khớp.')
+                    record=self.manager._validate(raw,project,raw['request_id'])
+                except (ValueError,KeyError) as error:
+                    raise InvalidStateError('Lịch sử chuẩn bị audit cũ không hợp lệ.') from error
+                if self._contains_recipient(record,session):
+                    self._request(record,check=False)
+                    return record['work_id']
         return None
 
     def route(self,project,agent,session):

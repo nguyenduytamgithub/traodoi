@@ -4818,14 +4818,12 @@ class AntigravityNarrowAllowlistTests(unittest.TestCase):
         cons_m = re.search(r"^TRAODOI_CONSENSUS_COMMAND=(.+)$", join_stdout, re.M)
         reply_m = re.search(r"^TRAODOI_REPLY_FILE=(.+)$", join_stdout, re.M)
         self.assertIsNotNone(post_m)
-        self.assertIsNotNone(cons_m)
+        self.assertIsNone(cons_m)
         self.assertIsNotNone(reply_m)
         self.assertNotIn("EncodedCommand", post_m.group(1))
-        self.assertNotIn("EncodedCommand", cons_m.group(1))
         self.assertIn(" post ", post_m.group(1))
-        self.assertIn(" --agree", cons_m.group(1))
 
-        # Peer-only message triggers TRAODOI_ACK_COMMAND (direct argv, no EncodedCommand).
+        # Peer-only message triggers TRAODOI_ACK_COMMAND (direct argv, no EncodedCommand) and unlocks TRAODOI_CONSENSUS_COMMAND.
         reply_path = Path(reply_m.group(1).strip())
         self.assertTrue(reply_path.parent.is_dir())
         reply_path.write_text("Phản hồi Antigravity bằng tiếng Việt.", encoding="utf-8")
@@ -4848,20 +4846,24 @@ class AntigravityNarrowAllowlistTests(unittest.TestCase):
                 agree=False, discussion=False, reply_through=1, session="antigravity-ProjectP",
                 compose_token=None, attachments=None, attach=None, participants=None,
             ))
-        # Claude replies -> Antigravity gets USER_REPLY_DUE=NO + TRAODOI_ACK_COMMAND.
         traodoi.cmd_post(SimpleNamespace(
-            thread=tid, sender="claude", text="Peer update", file=None,
+            thread=tid, sender="claude", text="Peer phản biện.", file=None,
             agree=False, discussion=False, reply_through=2, session="claude-ProjectP",
             compose_token=None, attachments=None, attach=None, participants=None,
         ))
-        buf_ack = io.StringIO()
-        with contextlib.redirect_stdout(buf_ack):
+        buf2 = io.StringIO()
+        with contextlib.redirect_stdout(buf2):
             traodoi.cmd_join(SimpleNamespace(
                 agent="antigravity", project=str(self.proj_p), session="antigravity-ProjectP",
                 bind=False, auto_bind=False, full=False, peek=False, quiet=False,
                 output_writer=None, command_prefix=None,
             ))
-        ack_out = buf_ack.getvalue()
+        cons_m2 = re.search(r"^TRAODOI_CONSENSUS_COMMAND=(.+)$", buf2.getvalue(), re.M)
+        self.assertIsNotNone(cons_m2)
+        self.assertNotIn("EncodedCommand", cons_m2.group(1))
+        self.assertIn(" post ", cons_m2.group(1))
+        self.assertIn(" --agree", cons_m2.group(1))
+        ack_out = buf2.getvalue()
         ack_m = re.search(r"^TRAODOI_ACK_COMMAND=(.+)$", ack_out, re.M)
         self.assertIsNotNone(ack_m)
         self.assertIn(" ack ", ack_m.group(1))

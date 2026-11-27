@@ -1235,10 +1235,17 @@ class TraoDoiGovernanceTests(unittest.TestCase):
         args = ("join", "--as", "claude", "--project", str(self.home), "--session", "claude-1")
         first, second = self.run_cli(*args, "--bind"), self.run_cli(*args, "--bind")
         self.assertIn("Chu du an mo viec", first.stdout)
-        self.assertNotIn("Chu du an mo viec", second.stdout)
+        self.assertIn("Chu du an mo viec", second.stdout)
+        self.assertNotIn("LỊCH SỬ TỰ ĐỘNG", second.stdout)
+        self.assertNotIn("TRAODOI_DECISION=", second.stdout)
         self.assertIn("USER_REPLY_DUE=YES", second.stdout)
         app = json.loads(RuntimePaths(self.home).app_file(self.home).read_text(encoding="utf-8"))
         self.assertEqual("claude-1", app["claude_session"])
+        self.run_cli("post", "auto-brief", "--from", "claude", "--reply-through", "1",
+                     "--session", "claude-1", "--text", "Đã trả lời đầy đủ.")
+        third = self.run_cli(*args, "--bind")
+        self.assertNotIn("Chu du an mo viec", third.stdout)
+        self.assertNotIn("USER_REPLY_DUE=YES", third.stdout)
 
     def test_join_surfaces_unanswered_user_after_cursor_advanced(self):
         self.new_thread("codex-reply-debt")
@@ -1719,6 +1726,16 @@ class TraoDoiGovernanceTests(unittest.TestCase):
 
     def test_agent_agree_waits_for_user_decider_instead_of_closing(self):
         self.new_thread("agent-agree")
+        self.run_cli(
+            "post",
+            "agent-agree",
+            "--from",
+            "codex",
+            "--reply-through",
+            "1",
+            "--text",
+            "Phân tích độc lập của Codex.",
+        )
 
         result = self.run_cli(
             "post",
@@ -1727,7 +1744,7 @@ class TraoDoiGovernanceTests(unittest.TestCase):
             "claude",
             "--agree",
             "--reply-through",
-            "1",
+            "2",
             "--text",
             "CHỐT: Đồng ý\nBẰNG CHỨNG: Đã kiểm\nĐÃ LOẠI: A\nCHƯA CHẮC: B\nCHỦ DỰ ÁN CẦN LÀM: Duyệt",
         )

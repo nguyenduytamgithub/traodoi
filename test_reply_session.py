@@ -92,7 +92,7 @@ class ReplySessionTests(unittest.TestCase):
         for agent in ('claude', 'codex'):
             for action in ('post', 'consensus', 'ack'):
                 with self.subTest(agent=agent, action=action):
-                    self.fixture(agent, peer=action=='ack', name='handover-'+action)
+                    self.fixture(agent, peer=action in ('ack', 'consensus'), name='handover-'+action)
                     old=self.join('session-A'); new=self.join('session-B')
                     self.generated(old, action, success=False)
                     output=self.generated(new, action)

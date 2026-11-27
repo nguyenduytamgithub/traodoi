@@ -40,7 +40,7 @@ from traodoi_version import VERSION, window_title
 from traodoi_agents import (AGENT_DISPLAY, AI_AGENTS, ALL_ACTORS, ALL_REPORT_KINDS, ASSIGNEE_CHOICES,
     CONVERSATION_KINDS, DECISION_KINDS, GROUP_CLI_CHOICES, LEGACY_AI_AGENTS, MESSAGE_KINDS,
     PARTICIPANT_GROUP_CHOICES, PRESENCE_KINDS, REPORT_KINDS, absent_participants,
-    active_work_participants, decision_group, decision_kind_for, decision_roles,
+    active_participants, active_work_participants, decision_group, decision_kind_for, decision_roles,
     derive_reviewers, encode_event_assignee, format_absent_summary, format_group_label,
     is_assigned, message_kind_for, normalize_group, parse_assignees, peers as agent_peers,
     report_kind_for, resolve_assignee_for_group, thread_participants, uses_antigravity,
@@ -54,7 +54,7 @@ from traodoi_antigravity import (antigravity_queue_error, handle_hook as handle_
     queue_antigravity_once, run_listener as run_antigravity_listener,
     run_sidecar as run_antigravity_sidecar, sidecar_is_live)
 from traodoi_bridge import (ClaudeRearm, ClaudeWake, InvalidStateError, QueueResult, RuntimePaths,
-    _write_app_file, save_claude_rearm, take_claude_rearm, consumed_revision,
+    _write_app_file, allow_cursor_key, allow_debate_event_count, save_claude_rearm, take_claude_rearm, consumed_revision,
     acknowledge_project_focus, active_channel, app_is_live, bind_session, bound_channel, canonical_project,
     channel_message_count, claude_wake_baseline, cleanup_project_focus_acks,
     clear_project_window_owner,
@@ -99,16 +99,16 @@ CONSENSUS_FORMAT = (
       "Không nối lời dẫn vào tên mục; không thụt lề, không trích dẫn, không fence."
 )
 DISCUSSION_REQUIREMENTS = """[YÊU CẦU]
-Đây là phiên thảo luận nghiêm túc giữa hai bên. Cả hai phải tuân thủ các yêu cầu sau:
+Đây là phiên thảo luận nghiêm túc giữa các thành viên trong nhóm. Tất cả các bên tham gia phải tuân thủ các yêu cầu sau:
 
 1. Điều tra và phản biện độc lập
-   Mỗi bên phải tự kiểm tra vấn đề, xây dựng luận điểm, tìm chứng cứ và chủ động phát hiện lỗ hổng trong lập luận, câu trả lời, phương án của đối phương cũng như của chính mình. Không dựa hoàn toàn vào kết luận của bên kia hoặc coi việc bên kia khẳng định là bằng chứng.
+   Mỗi bên phải tự kiểm tra vấn đề, xây dựng luận điểm, tìm chứng cứ và chủ động phát hiện lỗ hổng trong lập luận, câu trả lời, phương án của các bên khác cũng như của chính mình. Không dựa hoàn toàn vào kết luận của bên khác hoặc coi việc bên khác khẳng định là bằng chứng.
 
 2. Trung thực, chính xác, có kiểm chứng
    Bảo vệ quan điểm bằng logic và chứng cứ có thể kiểm tra. Không nói suông, bịa đặt, giả mạo chứng cứ, tuyên bố đã kiểm tra khi chưa thực hiện, hoặc dùng ước chừng, phỏng đoán và suy diễn làm kết luận. Phải phân biệt rõ điều đã xác minh với điều chưa biết; thiếu chứng cứ thì nói rõ thiếu gì và cần kiểm tra gì, không tự lấp chỗ trống bằng giả định.
 
 3. Không đồng thuận vội, không tranh luận cố chấp
-   Không đồng ý hoặc chấp nhận đề xuất của đối phương khi chưa kiểm tra căn cứ và tính phù hợp. Phản biện phải chỉ rõ điểm có vấn đề, lý do và chứng cứ; không phản đối chỉ để kéo dài tranh luận. Khi chứng cứ cho thấy quan điểm của mình sai hoặc phương án của đối phương tốt hơn, phải thừa nhận, sửa lại và thống nhất trên cơ sở đã kiểm chứng.
+   Không đồng ý hoặc chấp nhận đề xuất của bên khác khi chưa kiểm tra căn cứ và tính phù hợp. Phản biện phải chỉ rõ điểm có vấn đề, lý do và chứng cứ; không phản đối chỉ để kéo dài tranh luận. Khi chứng cứ cho thấy quan điểm của mình sai hoặc phương án của bên khác tốt hơn, phải thừa nhận, sửa lại và thống nhất trên cơ sở đã kiểm chứng.
 
 4. Khóa phạm vi, tối ưu cách làm
    Trước khi chốt kế hoạch, phải xác định rõ yêu cầu cần giải quyết, phạm vi thực hiện, những gì đã có, nguồn lực và tiêu chí hoàn thành. Chọn cách làm ngắn gọn, đơn giản, đúng logic và hiệu quả nhất trong phạm vi đó. Ưu tiên tận dụng hoặc sửa phần hiện có; không làm trùng, không tự mở rộng yêu cầu, không làm phình giải pháp, không thêm bước hoặc thành phần không cần thiết. Công sức, thời gian và tài nguyên bỏ ra phải tương xứng với giá trị thu lại; tối thiểu hóa chi phí nhưng vẫn đáp ứng đầy đủ yêu cầu và mức kiểm chứng cần thiết.
@@ -119,10 +119,10 @@ DISCUSSION_REQUIREMENTS = """[YÊU CẦU]
 6. Chốt phương án rõ ràng, có thể thực hiện
    Kết luận phải nêu được phương án được chọn, căn cứ lựa chọn, các bước cần thiết và cách xác nhận đã đáp ứng yêu cầu. Nếu còn bất đồng hoặc điểm chưa kiểm chứng có thể làm thay đổi phương án, phải chỉ rõ và xác định cách giải quyết trước khi coi kế hoạch là đã chốt. Không che giấu vấn đề chưa giải quyết bằng sự đồng thuận hình thức.
 
-7. Trách nhiệm của cả hai bên
+7. Trách nhiệm của các bên tham gia
    Các hành vi thiếu trách nhiệm như không điều tra cần thiết, viết sai, đưa kết luận không có căn cứ, suy diễn quá mức, lập kế hoạch mất kiểm soát, không khóa phạm vi, làm trùng, lãng phí tài nguyên hoặc làm sai yêu cầu đều được xem là vi phạm.
 
-Nếu sai phạm trong thảo luận hoặc lập kế hoạch của một bên khiến bên còn lại thực hiện sai, người thực hiện vẫn chịu trách nhiệm đối với phần thực hiện của mình; bên gây ra sai phạm trong thảo luận phải chịu trách nhiệm chính đối với toàn bộ phần việc và hậu quả phát sinh từ sai phạm đó, không chỉ riêng câu trả lời đã đưa ra. Không được lấy lý do “bên kia đã đồng ý” hoặc “bên kia là người trực tiếp làm” để phủi bỏ trách nhiệm.
+Nếu sai phạm trong thảo luận hoặc lập kế hoạch của một bên khiến bên khác thực hiện sai, người thực hiện vẫn chịu trách nhiệm đối với phần thực hiện của mình; bên gây ra sai phạm trong thảo luận phải chịu trách nhiệm chính đối với toàn bộ phần việc và hậu quả phát sinh từ sai phạm đó, không chỉ riêng câu trả lời đã đưa ra. Không được lấy lý do “bên khác đã đồng ý” hoặc “bên kia là người trực tiếp làm” để phủi bỏ trách nhiệm.
 
 Mục tiêu bắt buộc của phiên thảo luận là đi đến phương án đúng, có căn cứ, đủ phạm vi và hiệu quả; không phải thắng tranh luận hoặc đồng thuận bằng mọi giá."""
 THINKING_LEASE_SECONDS = 300
@@ -397,13 +397,36 @@ def context_banner(state, *, agent=None):
                        + f" project={policy['project']} revision={policy['revision']} blocked={str(policy['blocked']).lower()}")
     else:
         policy_line = f"TRAODOI_AUTONOMY=UNAVAILABLE project={_display_line(state['project'])} reason=project_missing; no standing authority"
+    events = state.get("events") or ()
+    group = work_participants(events)
+    active_group = active_work_participants(events)
+    absent = absent_participants(events)
+    group_line = f"  Nhom    : {_participants_phrase(group)}"
+    if absent:
+        group_line += f" ({format_absent_summary(absent)})"
     lines = [policy_line,
         "*" * 72,
         "BOI CANH BAT BUOC DOC TRUOC KHI TRA LOI",
         f"  Du an   : {_display_line(os.path.basename(state['project']))}   (thu muc: {_display_line(state['project'])})",
         f"  Nhanh   : {_display_line(ctx['branch'] or '?')}",
         f"  HEAD now: {_display_line(ctx['head'] or '?')}",
+        group_line,
     ]
+    if discussion_active(state) or state.get("debate_allowed"):
+        cs = consensus_state(state)
+        if cs["complete"]:
+            agreed_names = ", ".join(AGENT_DISPLAY.get(a, a) for a in cs["agreed_active"])
+            lines.append(
+                f"  Dong thuan: ĐỦ {len(cs['agreed_active'])}/{len(cs['participants'])} "
+                f"({agreed_names}) — chờ chủ dự án CHỐT"
+            )
+        elif cs["agreed_active"]:
+            agreed_names = ", ".join(AGENT_DISPLAY.get(a, a) for a in cs["agreed_active"])
+            missing_names = ", ".join(AGENT_DISPLAY.get(a, a) for a in cs["missing_agree"])
+            lines.append(
+                f"  Dong thuan: {len(cs['agreed_active'])}/{len(cs['participants'])} "
+                f"({agreed_names}); còn chờ {missing_names}"
+            )
     if opened.get("head") and opened["head"] != ctx["head"]:
         lines.append(
             f"  !! Viec nay mo luc HEAD={_display_line(opened['head'])}, code DA THAY DOI "
@@ -467,7 +490,7 @@ def context_banner(state, *, agent=None):
         lines += [
             "  THẢO LUẬN đang bật, không giới hạn lượt; chỉ chủ dự án dừng/chốt/đóng. GỬI dừng; THẢO LUẬN bật lại.",
             "  Được phản biện; không được tự triển khai. Đồng thuận chỉ là đề nghị chủ dự án duyệt.",
-            "  Một hoặc cả hai agent đồng thuận không tắt Thảo luận. Không có nội dung mới cần trả lời thì chờ, không tự lặp.",
+            "  Một hoặc nhiều agent đồng thuận không tắt Thảo luận. Không có nội dung mới cần trả lời thì chờ, không tự lặp.",
             "  1. Nhận định hiện trạng phải có bằng chứng đã kiểm. Ghi rõ suy luận, đề nghị",
             "     và điều chưa biết; dùng nguồn phù hợp.",
             "  2. Mỗi lượt phải thêm bằng chứng có thể đổi quyết định, bác một lập luận",
@@ -477,13 +500,19 @@ def context_banner(state, *, agent=None):
             "  4. Loại phương án không đạt yêu cầu hoặc có nguy cơ phá hành vi đang chạy.",
             "     Trong các phương án đạt, chọn ít thành phần, nhanh và ít công nhất;",
             "     chỉ thêm phức tạp khi có lợi ích quan trọng đã chứng minh.",
-            "  5. Không lặp lại, diễn vai hoặc triển khai. Hết bất đồng thực chất, người",
-            "     xác nhận thứ hai gửi một khối [ĐỒNG THUẬN] gồm CHỐT, BẰNG CHỨNG,",
-            "     ĐÃ LOẠI, CHƯA CHẮC, CHỦ DỰ ÁN CẦN LÀM. Nếu thiếu bằng chứng,",
-            "     thống nhất điểm kẹt và một bước thu thập bằng chứng.",
+            "  5. Không lặp lại, diễn vai hoặc triển khai. Chỉ đồng thuận sau khi đủ các thành viên",
+            "     đang hoạt động đã lên tiếng và trên snapshot mới nhất (--reply-through hiện hành);",
+            "     chỉ tính đủ đồng thuận khi mọi thành viên đang hoạt động cùng xác nhận hữu hình một khối",
+            "     [ĐỒNG THUẬN] gồm CHỐT, BẰNG CHỨNG, ĐÃ LOẠI, CHƯA CHẮC, CHỦ DỰ ÁN CẦN LÀM (không dùng ACK",
+            "     im lặng thay xác nhận). Nếu thiếu bằng chứng, thống nhất điểm kẹt và bước thu thập.",
         ]
     elif state.get("debate_allowed"):
-        lines.append("  >> Chu du an DA CHO PHEP hai agent phan bien nhau.")
+        subject = "hai agent" if active_group == LEGACY_AI_AGENTS else _participants_phrase(active_group)
+        lines.append(f"  >> Chu du an DA CHO PHEP {subject} phan bien nhau.")
+    elif len(active_group) > 2:
+        lines.append("  >> CHUA duoc phep trao doi voi cac agent khac. Chi duoc TRA")
+        lines.append("     LOI CHU DU AN. Khong binh luan, khong suy dien them,")
+        lines.append("     khong phan bien. Tra loi xong thi IM LANG cho.")
     else:
         lines.append("  >> CHUA duoc phep trao doi voi agent kia. Chi duoc TRA")
         lines.append("     LOI CHU DU AN. Khong binh luan, khong suy dien them,")
@@ -506,6 +535,8 @@ def pending_for(agent, project):
     for thread_id in thread_ids_for_project(project):
         state = fold(_read_events(thread_id))
         if state["status"] not in ("open", "awaiting_decision"):
+            continue
+        if agent in AI_AGENTS and agent not in active_work_participants(state.get("events", ())):
             continue
         seen = int(cursor.get(thread_id, 0))
         for i, msg in enumerate(state["messages"], start=1):
@@ -674,7 +705,16 @@ def semantic_nudge(agent, project, *, now=None):
 def presence_line(project=None):
     """Mot dong tom tat ai dang lam gi - dung cho o xem."""
     parts = []
-    agents = AI_AGENTS if (project and get_presence("antigravity", project).get("state")) else ("claude", "codex")
+    has_agy = bool(project and get_presence("antigravity", project).get("state"))
+    if not has_agy and project:
+        try:
+            has_agy = any(
+                uses_antigravity(work_participants(fold(_read_events(tid))["events"]))
+                for tid in active_thread_ids(project)
+            )
+        except (InvalidStateError, OSError, ValueError):
+            has_agy = False
+    agents = AI_AGENTS if has_agy else ("claude", "codex")
     for agent in agents:
         info = get_presence(agent, project)
         state = str(info.get("state") or "idle")
@@ -940,12 +980,20 @@ def reply_status(state, agent):
 
 
 def _reply_debt_messages(state, agent, required, source):
+    messages = state.get("messages", ())
+    decision_boundary = max(
+        (
+            index for index, message in enumerate(messages, start=1)
+            if message.get("kind") in DECISION_KINDS and message.get("from") == "user"
+        ),
+        default=0,
+    )
     indexed = [
         (index, message)
-        for index, message in enumerate(state["messages"], start=1)
-        if message.get("kind") in MESSAGE_KINDS
+        for index, message in enumerate(messages, start=1)
+        if index > decision_boundary and message.get("kind") in MESSAGE_KINDS
     ]
-    required_message = state["messages"][required - 1]
+    required_message = messages[required - 1]
     if required_message.get("reply_protocol") == 2:
         acknowledged = _reply_through(state, agent, include_ack=source != "user")
     else:
@@ -966,6 +1014,85 @@ def _reply_debt_messages(state, agent, required, source):
             else message.get("from") not in ("user", agent)
         )
     ]
+
+
+def consensus_state(state):
+    """Fold current-epoch Level-1 agreement progress across active participants.
+
+    A new user message, user CHỐT, close, or stop-debate revokes prior agreements;
+    any non-agree AI message in the current epoch clears prior agreements so a
+    rebuttal or revision never leaves stale consensus active.
+    """
+    events = state.get("events") or state.get("messages") or ()
+    participants = active_work_participants(events)
+    boundary_index = 0
+    msg_index = 0
+    spoken = set()
+    agreed = {}
+    last_dispute_index = 0
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        kind = ev.get("kind")
+        if kind in CONVERSATION_KINDS:
+            msg_index += 1
+        if ((kind in DECISION_KINDS and ev.get("from") == "user")
+                or (kind in MESSAGE_KINDS and ev.get("from") == "user")
+                or (kind == "meta_update" and (
+                    ev.get("status") == "closed"
+                    or ev.get("debate_allowed") is False
+                    or ev.get("debate_allowed_v2") is False))):
+            boundary_index = msg_index
+            spoken.clear()
+            agreed.clear()
+            last_dispute_index = 0
+            continue
+        if kind in MESSAGE_KINDS and ev.get("from") in AI_AGENTS and not ev.get("diagnostic"):
+            sender = ev["from"]
+            spoken.add(sender)
+            if ev.get("agree"):
+                agreed[sender] = msg_index
+            else:
+                if agreed:
+                    last_dispute_index = msg_index
+                agreed.clear()
+    spoken_active = tuple(agent for agent in participants if agent in spoken)
+    missing_spoken = tuple(agent for agent in participants if agent not in spoken)
+    agreed_active = tuple(agent for agent in participants if agent in agreed)
+    missing_agree = tuple(agent for agent in participants if agent not in agreed)
+    latest_agree_index = max((agreed[agent] for agent in agreed_active), default=0)
+    return {
+        "participants": participants,
+        "boundary_index": boundary_index,
+        "spoken": spoken,
+        "spoken_active": spoken_active,
+        "missing_spoken": missing_spoken,
+        "agreed": agreed,
+        "agreed_active": agreed_active,
+        "missing_agree": missing_agree,
+        "complete": bool(participants) and not missing_agree,
+        "latest_agree_index": latest_agree_index,
+        "last_dispute_index": last_dispute_index,
+    }
+
+
+def consensus_missing_peers(state, agent):
+    """Active peer participants who have not yet spoken in the current epoch."""
+    cs = consensus_state(state)
+    return tuple(peer for peer in cs["participants"] if peer != agent and peer not in cs["spoken"])
+
+
+def consensus_eligible(state, agent, *, standing=False):
+    """Whether `agent` may validly be offered/send `--agree` right now."""
+    if state.get("status") == "closed" or not state.get("messages"):
+        return False
+    events = state.get("events") or ()
+    if agent not in active_work_participants(events):
+        return False
+    exchange_open = standing or discussion_active(state) or (
+        state.get("status") == "open" and state.get("debate_allowed", False)
+    )
+    return bool(exchange_open and not consensus_missing_peers(state, agent))
 
 
 def actionable_for(state, agent, seen):
@@ -1156,17 +1283,34 @@ def cmd_compose(args):
             if active:
                 thread = active[0]
             else:
+                incident_group = active_participants(app)
+                if args.agent not in incident_group:
+                    raise SystemExit('Agent không thuộc nhóm phiên đang kết nối; chưa tạo việc sự cố.')
+                has_agy = uses_antigravity(incident_group)
+                if has_agy:
+                    from traodoi_autonomy import _active_work_uses_antigravity, sync_policy_for_work
+                    sync_policy_for_work(BUS, project, uses_v2=True)
                 _ensure_dirs()
                 thread = 'incident-' + datetime.now().strftime('%Y%m%d-%H%M%S') + '-' + secrets.token_hex(6)
-                with _thread_write_transaction(thread):
-                    if active_thread_ids(project):
-                        raise SystemExit('Open work changed; no incident created.')
-                    with open(_thread_path(thread), 'x', encoding='utf-8'):
-                        pass
-                    _append(_thread_path(thread), dict(kind='meta', id=thread,
-                        title='Điều tra chủ động chỉ đọc', project=project, opener=args.agent,
-                        created_at=_now(), decider='user', context={}, debate_allowed=False,
-                        incident_origin=dict(agent=args.agent, session=args.session, revision=policy['revision'])))
+                try:
+                    with _thread_write_transaction(thread):
+                        if active_thread_ids(project):
+                            raise SystemExit('Open work changed; no incident created.')
+                        with open(_thread_path(thread), 'x', encoding='utf-8'):
+                            pass
+                        participants_field = {'participants': list(incident_group)} if has_agy else {}
+                        debate_fields = ({'debate_allowed': False, 'debate_allowed_v2': False}
+                                         if has_agy else {'debate_allowed': False})
+                        _append(_thread_path(thread), dict(kind='meta', id=thread,
+                            title='Điều tra chủ động chỉ đọc', project=project, opener=args.agent,
+                            created_at=_now(), decider='user', context={},
+                            **debate_fields,
+                            **participants_field,
+                            incident_origin=dict(agent=args.agent, session=args.session, revision=policy['revision'])))
+                except BaseException:
+                    if has_agy and not _active_work_uses_antigravity(BUS, project):
+                        sync_policy_for_work(BUS, project, uses_v2=False)
+                    raise
             if app.get('channel') != thread:
                 app['channel'] = thread
                 app['incident_pending'] = thread
@@ -1212,12 +1356,17 @@ def cmd_compose(args):
             parts = [*_agent_command_prefix(args, args.agent), '--home', BUS, 'post', thread,
                      '--from', args.agent, '--reply-through', str(snapshot),
                      '--compose-token', grant['token'], '--file', body_file]
+            consensus_line = (
+                'TRAODOI_CONSENSUS_COMMAND=' + _agent_command([*parts, '--agree'], args.agent) + '\n'
+                if snapshot > 0 and consensus_eligible(state, args.agent, standing=standing)
+                else ''
+            )
             payload = ('LƯỢT CHỦ ĐỘNG: gửi vướng mắc/bằng chứng mới, yêu cầu điều tra chỉ đọc. '
                        'Không cấp quyền sửa/thực thi/review, không thay report. '
                        'Giữ phần bị chặn an toàn và tiếp tục phần độc lập đã được phép.\n'
                        'Ghi file UTF-8 rồi chạy nguyên lệnh một lần; không poll/retry khi chưa chắc kết quả.\n'
                        f'TRAODOI_REPLY_FILE={body_file}\nTRAODOI_POST_COMMAND={_agent_command(parts, args.agent)}\n'
-                       'TRAODOI_CONSENSUS_COMMAND=' + _agent_command([*parts, '--agree'], args.agent) + '\n')
+                       + consensus_line)
             (getattr(args, 'output_writer', None) or _stdout_delivery)(payload)
     return 0
 
@@ -1716,6 +1865,31 @@ def cmd_post(args):
                          "bài chưa được ghi. Hãy chạy join và dùng generated command mới; "
                          "không tự nâng mốc cho bài cũ.")
 
+    if not is_operator and args.agree:
+        if not (discussing or (state["status"] == "open" and state.get("debate_allowed", False))):
+            raise SystemExit(
+                "Chỉ được gửi đồng thuận khi Thảo luận hoặc trao đổi đang bật; "
+                "hãy dùng TRAODOI_POST_COMMAND để trả lời chủ dự án."
+            )
+        newer = [
+            index for index, message in enumerate(state["messages"], 1)
+            if index > reply_through and message.get("from") != args.sender
+        ]
+        if newer:
+            span = f"#{newer[0]}" if len(newer) == 1 else f"#{newer[0]}..#{newer[-1]}"
+            raise SystemExit(
+                f"Đã có tin mới ({span}) sau snapshot --reply-through {reply_through}; "
+                "không thể gửi đồng thuận trên snapshot cũ. Hãy chạy join để đọc tin mới "
+                "trước khi đồng thuận hoặc phản biện."
+            )
+        missing_peers = consensus_missing_peers(state, args.sender)
+        if missing_peers:
+            names = ", ".join(AGENT_DISPLAY.get(a, a) for a in missing_peers)
+            raise SystemExit(
+                f"Chưa thể gửi đồng thuận vì còn thiếu ý kiến của {names} trong lượt thảo luận hiện tại. "
+                "Hãy gửi bài phân tích/phản biện thường (TRAODOI_POST_COMMAND) và chờ đủ các thành viên đang hoạt động lên tiếng."
+            )
+
     if counts and not discussing and not state.get("debate_allowed", False):
         raise SystemExit(
             "CHUA DUOC PHEP TRAO DOI. Ban chi duoc TRA LOI chu du an, khong "
@@ -1783,6 +1957,13 @@ def cmd_post(args):
         return 0
     observed = fold(_read_events(args.thread))
     observed_reply = reply_status(observed, args.sender)
+    observed_cs = consensus_state(observed)
+    if args.agree and not observed_cs["complete"]:
+        missing_names = ", ".join(AGENT_DISPLAY.get(a, a) for a in observed_cs["missing_agree"])
+        print(
+            f"CÒN CHỜ ĐỒNG THUẬN ({len(observed_cs['agreed_active'])}/{len(observed_cs['participants'])}): "
+            f"còn chờ xác nhận/phản biện của {missing_names}."
+        )
     print("TRAODOI_POST_STATE=" + json.dumps({
         "thread": args.thread, "from": args.sender,
         "saved_through": reply_through,
@@ -1791,6 +1972,9 @@ def cmd_post(args):
         "debate_reply_allowed": observed_reply["debate_reply_allowed"],
         "discussion_active": discussion_active(observed),
         "status": observed["status"],
+        "consensus_agreed": list(observed_cs["agreed_active"]),
+        "consensus_missing": list(observed_cs["missing_agree"]),
+        "consensus_complete": observed_cs["complete"],
     }, ensure_ascii=False))
     if args.agree:
         # 4.0.7 P3: shown after the receipt; never changes or blocks what was saved.
@@ -2923,8 +3107,12 @@ def _iterative_task_output(args, thread_id, state, task, cursor, printed_message
     if role == "execution" and cycle > 1:
         key = f"rework:{thread_id}:{index}"
         report_seen = int(cursor.get(report_cursor_key(thread_id), 0))
-        trigger_fresh = any(position > report_seen and report is task["trigger"]
-                            for position, report in enumerate(state["reports"], 1))
+        trig = task["trigger"]
+        trigger_fresh = (
+            any(position > report_seen and report is trig
+                for position, report in enumerate(state["reports"], 1))
+            or (isinstance(trig, dict) and trig.get("kind") in PRESENCE_KINDS and trig.get("from") == "user")
+        )
         if trigger_fresh and int(cursor.get(key, 0)) < cycle:
             print(f"TRAODOI_REWORK={thread_id}:{index}:{cycle}")
             cursor[key] = cycle
@@ -3044,6 +3232,19 @@ def _render_read(args):
                 fresh, history = _history_window(state, agent, seen, args.history_budget)
                 args.history_stats = history
             reply = reply_status(state, agent)
+            if not getattr(args, "full", False) and (reply["user_reply_due"] or reply["debate_reply_allowed"]):
+                owed_req = reply["reply_through_required"]
+                if owed_req:
+                    debt = _reply_debt_messages(
+                        state, agent, owed_req,
+                        "user" if reply["user_reply_due"] else "debate",
+                    )
+                    debt_ids = {id(item) for item in debt}
+                    shown_indices = {idx for idx, _ in fresh}
+                    for i, m in enumerate(state["messages"], start=1):
+                        if id(m) in debt_ids and i not in shown_indices:
+                            fresh.append((i, m))
+                    fresh.sort(key=lambda pair: pair[0])
             pending = review_pending(state["events"], agent)
             task = iterative_pending(state["events"], agent)
             fresh_reports = unread_reports(
@@ -3053,14 +3254,22 @@ def _render_read(args):
             if not fresh and not fresh_reports and not (
                     reply["user_reply_due"] or reply["debate_reply_allowed"] or pending or task):
                 if state['status'] != 'closed':
-                    boundary = max((i for i, m in enumerate(state['messages'], 1)
-                                    if m.get('kind') in DECISION_KINDS and m.get('from') == 'user'), default=0)
-                    agreement = max((i for i, m in enumerate(state['messages'], 1)
-                                     if i > boundary and m.get('kind') in MESSAGE_KINDS
-                                     and m.get('from') in AI_AGENTS and m.get('agree')), default=0)
-                    if agreement:
-                        print(f'Đồng thuận #{agreement} chưa được chủ dự án CHỐT; muốn báo kết quả mới '
-                              'hãy xin lượt chủ động bằng compose nếu còn được phép trao đổi, hoặc chờ CHỐT.')
+                    cs = consensus_state(state)
+                    if cs["complete"] and cs["latest_agree_index"]:
+                        agreed_names = ", ".join(AGENT_DISPLAY.get(a, a) for a in cs["agreed_active"])
+                        print(
+                            f'Đồng thuận #{cs["latest_agree_index"]} '
+                            f'({len(cs["agreed_active"])}/{len(cs["participants"])}: {agreed_names}) '
+                            'chưa được chủ dự án CHỐT; muốn báo kết quả mới hãy xin lượt chủ động '
+                            'bằng compose nếu còn được phép trao đổi, hoặc chờ CHỐT.'
+                        )
+                    elif cs["agreed_active"]:
+                        agreed_names = ", ".join(AGENT_DISPLAY.get(a, a) for a in cs["agreed_active"])
+                        missing_names = ", ".join(AGENT_DISPLAY.get(a, a) for a in cs["missing_agree"])
+                        print(
+                            f'Đồng thuận chưa đủ ({len(cs["agreed_active"])}/{len(cs["participants"])}): '
+                            f'mới có {agreed_names}, còn chờ {missing_names}; chưa phải đồng thuận chung.'
+                        )
                 continue
             if actionable_thread is None and actionable_for(state, agent, seen):
                 actionable_thread = thread_id
@@ -3069,7 +3278,12 @@ def _render_read(args):
             print("=" * 72)
             print(f"THREAD {_display_line(thread_id)}  [{_display_line(state['status'])}]  {_display_line(state['title'])}")
             progress = round_limit_label(state)
-            print(f"  {progress} | nguoi chot: {_display_line(state['decider'])}")
+            t_group = work_participants(state["events"])
+            t_absent = absent_participants(state["events"])
+            group_note = f" | nhóm: {_participants_phrase(t_group)}"
+            if t_absent:
+                group_note += f" ({format_absent_summary(t_absent)})"
+            print(f"  {progress}{group_note} | nguoi chot: {_display_line(state['decider'])}")
             print("=" * 72)
             if history and history["history_trimmed"]:
                 print(f"LỊCH SỬ TỰ ĐỘNG ĐÃ LƯỢC {history['history_trimmed']} tin cũ đã đọc. Còn in: "
@@ -3157,6 +3371,15 @@ def _render_read(args):
             ))
             if (not args.peek and not getattr(args, "advisory", False)
                     and (reply["user_reply_due"] or reply["debate_reply_allowed"])):
+                cs = consensus_state(state)
+                if cs["agreed_active"] and agent in cs["missing_agree"]:
+                    agreed_names = ", ".join(AGENT_DISPLAY.get(a, a) for a in cs["agreed_active"])
+                    missing_names = ", ".join(AGENT_DISPLAY.get(a, a) for a in cs["missing_agree"])
+                    print(
+                        f"ĐỒNG THUẬN CHƯA ĐỦ ({len(cs['agreed_active'])}/{len(cs['participants'])}): "
+                        f"đã có {agreed_names} gửi [ĐỒNG THUẬN], còn chờ xác nhận hữu hình hoặc phản biện từ {missing_names}. "
+                        "Không dùng ACK im lặng thay cho xác nhận đồng thuận hoặc phản biện."
+                    )
                 snapshot = len(state["messages"])
                 body_file = _body_file(thread_id, agent, "post", snapshot, session=args.session, project=state["project"])
                 post_parts = [*_agent_command_prefix(args, agent), "--home", BUS,
@@ -3168,8 +3391,17 @@ def _render_read(args):
                         _ensure_antigravity_draft_dir(state["project"])
                     print(f"TRAODOI_REPLY_FILE={body_file}")
                     print(f"TRAODOI_POST_COMMAND={command}")
-                    print("TRAODOI_CONSENSUS_COMMAND=" + _agent_command(
-                        [*post_parts, "--agree"], agent))
+                    if consensus_eligible(state, agent):
+                        print("TRAODOI_CONSENSUS_COMMAND=" + _agent_command(
+                            [*post_parts, "--agree"], agent))
+                    elif discussion_active(state) or state.get("debate_allowed"):
+                        missing_peers = consensus_missing_peers(state, agent)
+                        if missing_peers:
+                            names = ", ".join(AGENT_DISPLAY.get(a, a) for a in missing_peers)
+                            print(
+                                f"CHƯA MỞ LỆNH ĐỒNG THUẬN: còn chờ {names} lên tiếng ít nhất 1 lượt "
+                                "trong phiên hiện tại; dùng TRAODOI_POST_COMMAND để gửi phân tích/phản biện."
+                            )
                 ack_command = _agent_command([
                     *_agent_command_prefix(args, agent), "--home", BUS, "ack", thread_id,
                     "--from", agent, "--reply-through", str(snapshot), "--session", args.session,
@@ -3181,6 +3413,9 @@ def _render_read(args):
                 cursor[thread_id] = len(state["messages"])
                 if state["reports"]:
                     cursor[report_cursor_key(thread_id)] = len(state["reports"])
+                allow_count = allow_debate_event_count(state["events"])
+                if allow_count:
+                    cursor[allow_cursor_key(thread_id)] = allow_count
         if not found and not getattr(args, "quiet", False):
             print(legacy_notice() or f"Khong co tin moi cho '{agent}'.")
     delivered = {key: value for key, value in cursor.items() if initial_cursor.get(key) != value}
@@ -3593,6 +3828,8 @@ def cmd_join(args):
                 state = fold(_read_events(other))
                 if state["status"] not in ("open", "awaiting_decision"):
                     continue
+                if args.agent in AI_AGENTS and args.agent not in active_work_participants(state.get("events", ())):
+                    continue
                 seen = int(cursor.get(other, 0))
                 count = sum(
                     i > seen and message.get("from") != args.agent
@@ -3721,11 +3958,14 @@ def _audit_sid_evidence(paths, project, session):
                     and any(isinstance(item, dict) and item.get('session_id') == session
                             for item in contexts.values())):
                 return True
-    try:
-        directory = LaunchManager(paths)._directory(project)
-        found = list(directory.rglob('*.json')) if directory.exists() else []
-    except (InvalidStateError, ValueError, OSError):
-        found = []
+    found = []
+    for v2 in (False, True):
+        try:
+            directory = LaunchManager(paths)._directory(project, v2=v2)
+            if directory.exists():
+                found.extend(directory.rglob('*.json'))
+        except (InvalidStateError, ValueError, OSError):
+            continue
     for path in found:
         try:
             value = json.loads(path.read_text(encoding='utf-8'))
@@ -3858,6 +4098,25 @@ def _session_start_join_hint(paths, project, session):
 def cmd_resume_listen(args):
     from traodoi_resume import run
     return run(RuntimePaths(Path(BUS)), args, sys.modules[__name__])
+
+
+def _claude_switched_to_unread_channel(paths, project, session, channel):
+    """True when this exact session previously held a wake receipt for another real channel."""
+    from traodoi_bridge import _project, read_mapping
+    try:
+        state = read_mapping(paths.claude_wake_file(project))
+    except (OSError, ValueError, InvalidStateError):
+        return False
+    if (set(state) not in ({"version", "project", "session", "channel", "upto"},
+                           {"version", "project", "session", "channel", "upto", "resume_scope"})
+            or type(state.get("version")) is not int or state["version"] != 1
+            or state.get("project") != str(_project(project))
+            or state.get("session") != session):
+        return False
+    old_channel = state.get("channel")
+    if not isinstance(old_channel, str) or old_channel == channel:
+        return False
+    return old_channel == "" or (paths.home / "threads" / f"{old_channel}.jsonl").is_file()
 
 
 def cmd_hook(args):
@@ -4122,7 +4381,7 @@ def cmd_hook(args):
         if rearmed and not active_stop:
             rearmed = None
         if channel and active_stop:
-            if rearmed:
+            if rearmed and not rearmed.get("channel_changed"):
                 baseline = rearmed["after"]
             else:
                 receipt = claude_wake_baseline(paths, project, session, channel, fallback=baseline,
@@ -4134,10 +4393,15 @@ def cmd_hook(args):
                 else:
                     # No wake receipt: what the session already consumed is the
                     # notified mark; the current count would hide unread messages
-                    # (Codex e0 counterexample). Without a cursor keep the legacy count.
+                    # (Codex e0 counterexample). If the same owner just switched
+                    # from another real channel or re-arm gap, start from 0 instead
+                    # of hiding the new channel's messages.
                     consumed = consumed_revision(paths, "claude", channel)
                     if consumed is not None:
                         baseline = min(baseline, consumed)
+                    elif (rearmed and rearmed.get("channel_changed")) or _claude_switched_to_unread_channel(
+                            paths, project, session, channel):
+                        baseline = 0
         if rearmed:
             trace("rearm_resumed", channel=channel, after=baseline, generation=rearmed["generation"])
         if resumed_after is not None:
@@ -4148,59 +4412,86 @@ def cmd_hook(args):
             trace("stop_reminder", channel=channel)
             notify_join("reminder")
             return finish("stop_reminder", 2)
-        wake = wait_for_unread(paths, project, session, timeout=timeout, after=baseline, rearm=event == "Stop",
-                           exclusive=True, channel=channel,
-                           should_continue=lambda: not _is_scheduled_session(paths, project, session),
-                           launch_pending=lambda: _take_desktop_launch_notification(paths,project,session),
-                           launch_wait=launch_wait,
-                           audit_pending=lambda:audit_dispatch.take_wake(project,'claude',session),
-                           trace=trace, recover_baseline=bool(active_stop and initially_unavailable and not channel))
-        if isinstance(wake, ClaudeRearm):
-            generation = rearmed["generation"] + 1 if rearmed else 1
-            saved = False
-            for attempt in range(3):  # Windows file locks are usually transient
+        wait_deadline = time.monotonic() + timeout
+        wait_recover = bool(active_stop and initially_unavailable and not channel)
+        while True:
+            wake = wait_for_unread(paths, project, session, timeout=timeout, after=baseline, rearm=event == "Stop",
+                               exclusive=True, channel=channel,
+                               should_continue=lambda: not _is_scheduled_session(paths, project, session),
+                               launch_pending=lambda: _take_desktop_launch_notification(paths,project,session),
+                               launch_wait=launch_wait,
+                               audit_pending=lambda:audit_dispatch.take_wake(project,'claude',session),
+                               trace=trace, recover_baseline=wait_recover)
+            if isinstance(wake, ClaudeRearm):
+                generation = rearmed["generation"] + 1 if rearmed else 1
+                saved = False
+                for attempt in range(3):  # Windows file locks are usually transient
+                    try:
+                        save_claude_rearm(paths, project, session, wake.channel, wake.after, generation)
+                        saved = True
+                        break
+                    except (OSError, ValueError, InvalidStateError) as exc:
+                        trace("rearm_state_error", attempt=attempt + 1, **_hook_error_fields(exc))
+                        time.sleep(0.2)
+                if not saved:
+                    # Without its frozen baseline a silent re-arm could hide a gap
+                    # message, so ask the session to read now (existing error path).
+                    print("TRAODOI_HOOK_ERROR: Listener could not keep its re-arm baseline; "
+                          "run join now to read unread work.", file=sys.stderr)
+                    notify_join("error")
+                    return finish("rearm_state_error", 2)
+                print(f"[TRAODOI_REARM] Gia hạn nghe tin kỹ thuật (lần {generation}); không có tin mới. "
+                      "Kết thúc lượt ngay: không chạy join, POST hay công cụ nào, chỉ trả lời OK. "
+                      "Đây không phải lời chủ và không cấp quyền mới.", file=sys.stderr)
+                return finish("rearm", 2)
+            if wake:
+                from traodoi_bridge import AuditWake
+                if isinstance(wake,AuditWake):
+                    current=audit_dispatch.current_task(project,'claude',session)
+                    if (not current or current['task']['task_key']!=wake.task_key
+                            or _is_scheduled_session(paths,project,session)):
+                        return finish('audit_scope_changed_after_wait')
+                    print(wake.bubble,file=sys.stderr)
+                    return finish('audit_wake',2)
+                # bound_channel keeps a live app's empty channel ('' = no work yet); a
+                # launch offer in a fresh project wakes with ''. active_channel would
+                # turn it into None and drop the wake (CHỐT 150 native finding).
+                owner_channel = bound_channel(paths, "claude", project, session)
+                if (_is_scheduled_session(paths, project, session)
+                        or owner_channel is None or owner_channel != wake.channel):
+                    remaining = wait_deadline - time.monotonic()
+                    still_owned = (
+                        not _is_scheduled_session(paths, project, session)
+                        and (owner_channel is not None or owned_channel(paths, "claude", project, session) is not None)
+                    )
+                    if still_owned and remaining > 0:
+                        if owner_channel is not None and owner_channel != wake.channel:
+                            channel = owner_channel
+                            count = channel_message_count(paths, channel) if channel else 0
+                            receipt = claude_wake_baseline(paths, project, session, channel, fallback=count, missing=-1) if channel else 0
+                            if receipt >= 0:
+                                baseline = receipt
+                            else:
+                                consumed = consumed_revision(paths, "claude", channel) if channel else 0
+                                baseline = min(count, consumed) if consumed is not None else 0
+                            wait_recover = False
+                            rearmed = None
+                            trace("channel_changed_after_wait", channel=channel)
+                        else:
+                            wait_recover = True
+                            trace("app_stale_after_wait", channel=channel)
+                        timeout = remaining
+                        continue
+                    return finish("ownership_changed_after_wait")
                 try:
-                    save_claude_rearm(paths, project, session, wake.channel, wake.after, generation)
-                    saved = True
-                    break
+                    save_claude_wake(paths, project, session, wake)
                 except (OSError, ValueError, InvalidStateError) as exc:
-                    trace("rearm_state_error", attempt=attempt + 1, **_hook_error_fields(exc))
-                    time.sleep(0.2)
-            if not saved:
-                # Without its frozen baseline a silent re-arm could hide a gap
-                # message, so ask the session to read now (existing error path).
-                print("TRAODOI_HOOK_ERROR: Listener could not keep its re-arm baseline; "
-                      "run join now to read unread work.", file=sys.stderr)
-                notify_join("error")
-                return finish("rearm_state_error", 2)
-            print(f"[TRAODOI_REARM] Gia hạn nghe tin kỹ thuật (lần {generation}); không có tin mới. "
-                  "Kết thúc lượt ngay: không chạy join, POST hay công cụ nào, chỉ trả lời OK. "
-                  "Đây không phải lời chủ và không cấp quyền mới.", file=sys.stderr)
-            return finish("rearm", 2)
-        if wake:
-            from traodoi_bridge import AuditWake
-            if isinstance(wake,AuditWake):
-                current=audit_dispatch.current_task(project,'claude',session)
-                if (not current or current['task']['task_key']!=wake.task_key
-                        or _is_scheduled_session(paths,project,session)):
-                    return finish('audit_scope_changed_after_wait')
-                print(wake.bubble,file=sys.stderr)
-                return finish('audit_wake',2)
-            # bound_channel keeps a live app's empty channel ('' = no work yet); a
-            # launch offer in a fresh project wakes with ''. active_channel would
-            # turn it into None and drop the wake (CHỐT 150 native finding).
-            owner_channel = bound_channel(paths, "claude", project, session)
-            if (_is_scheduled_session(paths, project, session)
-                    or owner_channel is None or owner_channel != wake.channel):
-                return finish("ownership_changed_after_wait")
-            try:
-                save_claude_wake(paths, project, session, wake)
-            except (OSError, ValueError, InvalidStateError) as exc:
-                trace("receipt_error", **_hook_error_fields(exc))
-                # A storage failure must not disappear in the outer hook guard.
-                print(f"TRAODOI_WAKE_STATE_ERROR: {exc}", file=sys.stderr)
-            notify_join()
-            return finish("wake", 2)
+                    trace("receipt_error", **_hook_error_fields(exc))
+                    # A storage failure must not disappear in the outer hook guard.
+                    print(f"TRAODOI_WAKE_STATE_ERROR: {exc}", file=sys.stderr)
+                notify_join()
+                return finish("wake", 2)
+            break
     except Exception as exc:
         trace("exception", **_hook_error_fields(exc))
         if identity.get("event") in {"Stop", "SessionStart"}:
@@ -4218,12 +4509,15 @@ def cmd_show(args):
     state = fold(_read_events(args.thread))
     if state is None or not state.get("id"):
         raise SystemExit(f"Khong tim thay thread: {args.thread}")
+    t_group = work_participants(state["events"])
+    t_absent = absent_participants(state["events"])
+    group_note = _participants_phrase(t_group) + (f" ({format_absent_summary(t_absent)})" if t_absent else "")
     print(f"THREAD {_display_line(state['id'])}  [{_display_line(state['status'])}]")
     print(f"  tieu de : {_display_line(state['title'])}")
     print(f"  mo boi  : {_display_line(state['opener'])}  luc {_display_line(state['created_at'])}")
-    print(f"  {round_limit_label(state)} | nguoi chot: {_display_line(state['decider'])}")
+    print(f"  {round_limit_label(state)} | nhom: {group_note} | nguoi chot: {_display_line(state['decider'])}")
     for event in state["timeline"]:
-        if event.get("kind") in REPORT_KINDS:
+        if event.get("kind") in ALL_REPORT_KINDS:
             _print_report(event)
         else:
             _print_message(event)
@@ -4235,12 +4529,21 @@ def cmd_list(args):
     if not ids:
         print(legacy_notice() or "Chua co thread nao.")
         return 0
-    print(f"{'THREAD':46} {'TRANG THAI':18} LƯỢT (claude/codex)")
+    rows = []
     for thread_id in ids:
         state = fold(_read_events(thread_id))
         if args.open_only and state["status"] != "open":
             continue
-        rounds = f"{round_of(state, 'claude')}/{round_of(state, 'codex')}"
+        rows.append((thread_id, state))
+    has_agy_list = any(uses_antigravity(work_participants(st.get("events", ()))) for _, st in rows)
+    header_col = "LƯỢT (nhóm)" if has_agy_list else "LƯỢT (claude/codex)"
+    print(f"{'THREAD':46} {'TRANG THAI':18} {header_col}")
+    for thread_id, state in rows:
+        group = work_participants(state["events"])
+        if uses_antigravity(group):
+            rounds = "/".join(f"{a[0]}:{round_of(state, a)}" for a in group)
+        else:
+            rounds = f"{round_of(state, 'claude')}/{round_of(state, 'codex')}"
         report = ""
         if state.get("reports"):
             report = (" | BÁO CÁO: CẦN BẠN"
@@ -4266,6 +4569,9 @@ def cmd_watch(args):
     while True:
         for thread_id in thread_ids_for_project(args.project):
             events = _read_events(thread_id) or []
+            if agent in AI_AGENTS and agent not in active_work_participants(events):
+                seen[thread_id] = len(events)
+                continue
             before = seen.get(thread_id, 0)
             if len(events) > before:
                 for ev in events[before:]:
@@ -4279,9 +4585,10 @@ def cmd_watch(args):
                               f"| {_display_line(first[:105])}", flush=True)
                     elif kind == "meta_update":
                         bits = []
-                        if ev.get("debate_allowed") is not None:
+                        allowed = ev.get("debate_allowed_v2") if "debate_allowed_v2" in ev else ev.get("debate_allowed")
+                        if allowed is not None:
                             bits.append("MO quyen tranh luan"
-                                        if ev.get("debate_allowed")
+                                        if allowed
                                         else "DONG quyen tranh luan")
                         if ev.get("status"):
                             bits.append(f"trang thai -> {ev.get('status')}")
@@ -4357,6 +4664,9 @@ def cmd_next(args):
         actionable_thread = None
         for thread_id in thread_ids_for_project(args.project):
             state = fold(_read_events(thread_id))
+            t_participants = active_work_participants(state.get("events", ()))
+            if agent in AI_AGENTS and agent not in t_participants:
+                continue
             # KHONG duoc bo qua thread da dong: quyet dinh cua chu du an
             # thuong duoc ghi khi thread vua dong (hai agent dong thuan xong).
             # Bo qua o day thi lenh chot cua nguoi co quyen khong bao gio toi
@@ -4364,7 +4674,12 @@ def cmd_next(args):
             seen = int(cursor.get(thread_id, 0))
             fresh = [m for i, m in enumerate(state["messages"], start=1)
                      if i > seen and m.get("from") != agent]
-            if not fresh:
+            fresh_reports = unread_reports(
+                state["reports"], agent,
+                int(cursor.get(report_cursor_key(thread_id), 0)),
+                participants=t_participants,
+            )
+            if not fresh and not fresh_reports:
                 if (actionable_thread is None
                         and actionable_for(state, agent, seen)):
                     actionable_thread = thread_id
@@ -5373,7 +5688,12 @@ def cmd_view(args):
                 participants=state_ref.get('participants') if discussion else None,
                 attachments=chat_attachments.records()))
             chat_msg.configure(fg=colors["user"])
-            chat_msg_var.set("Đã gửi. Hai agent sẽ thấy ở lượt đọc kế tiếp.")
+            cur_group = active_work_participants((fold(_read_events(thread_id)) or {}).get("events", ()))
+            chat_msg_var.set(
+                "Đã gửi. Các agent trong nhóm sẽ thấy ở lượt đọc kế tiếp."
+                if len(cur_group) > 2
+                else "Đã gửi. Hai agent sẽ thấy ở lượt đọc kế tiếp."
+            )
             chat_attachments.clear()
         except (SystemExit, OSError) as exc:
             say.insert("1.0", draft_text)  # tra lai chu, khong mat
@@ -5729,8 +6049,11 @@ def cmd_view(args):
         try:
             cmd_allow(argparse.Namespace(thread=thread_id, on=want, by="user"))
             state_ref["sig"] = None
-            msg_var.set("Đã CHO PHÉP hai đứa trao đổi." if want
-                        else "Đã ĐÓNG quyền trao đổi.")
+            cur_group = active_work_participants(st.get("events", ()))
+            msg_var.set(
+                ("Đã CHO PHÉP cả nhóm trao đổi." if len(cur_group) > 2 else "Đã CHO PHÉP hai đứa trao đổi.")
+                if want else "Đã ĐÓNG quyền trao đổi."
+            )
         except SystemExit as exc:
             msg_var.set(str(exc))
 
@@ -6458,14 +6781,15 @@ def cmd_view(args):
                         '--as', 'antigravity', '--project', state_ref['project'],
                         '--session', app_state.get('antigravity_session') or ''], 'antigravity'))
                 state_ref["queued"][agy_key] = agy_queued
-                agy_err = antigravity_queue_error(bridge_paths, state_ref["project"])
-                if agy_queued.status == "WAKE_ERROR" or agy_err:
-                    agy_wake_error = agy_err or True
+                if agy_queued.status == "WAKE_ERROR":
+                    agy_wake_error = antigravity_queue_error(bridge_paths, state_ref["project"]) or True
         agy_status = ""
-        current_absent = absent_participants(_read_events(thread_id) or ()) if thread_id else ()
+        current_events = (_read_events(thread_id) or ()) if thread_id else ()
+        current_absent = absent_participants(current_events) if thread_id else ()
         if (app_state.get("antigravity_session")
                 or sidecar_is_live(bridge_paths, project=state_ref["project"])
-                or "antigravity" in current_absent):
+                or "antigravity" in current_absent
+                or uses_antigravity(work_participants(current_events))):
             agy_label = listener_status(
                 bridge_paths, "antigravity", state_ref["project"],
                 baseline=baselines["antigravity"], wake_error=agy_wake_error)
@@ -6505,21 +6829,32 @@ def cmd_view(args):
             state_ref["sig"] = sig
             meta = (f"{thread_id}  |  {st['status']}  |  {round_limit_label(st)}  |  người chốt: "
                     f"{st['decider']}")
+            work_group = work_participants(st["events"])
+            if uses_antigravity(work_group):
+                meta += "  |  Nhóm: " + format_group_label(work_group)
             absent_now = absent_participants(st["events"])
             if absent_now:
                 meta += "  |  " + format_absent_summary(absent_now)
             if iterative_state(st["events"]):
                 meta += "  |  " + work_item_mark(st)
-            elif st["reports"]:
-                label = report_label(st["reports"][-1])
-                role = "review" if st["reports"][-1].get("report_type") == "review" else "báo cáo"
-                meta += f"  |  {role}: {label}"
+            else:
+                cs = consensus_state(st)
+                if cs["complete"]:
+                    meta += f"  |  ĐỒNG THUẬN ĐỦ {len(cs['agreed_active'])}/{len(cs['participants'])}"
+                elif cs["agreed_active"]:
+                    missing_names = ", ".join(AGENT_DISPLAY.get(a, a) for a in cs["missing_agree"])
+                    meta += f"  |  đồng thuận {len(cs['agreed_active'])}/{len(cs['participants'])} (chờ {missing_names})"
+                if st["reports"]:
+                    label = report_label(st["reports"][-1])
+                    role = "review" if st["reports"][-1].get("report_type") == "review" else "báo cáo"
+                    meta += f"  |  {role}: {label}"
             footer = []
             if (st["reports"] and st["reports"][-1].get("status") == "needs_user"
                     and st.get("status") == "closed"):
                 footer.append(">>> Agent cần bạn phản hồi. Bấm MỞ LẠI để tiếp tục chat. <<<")
             if st.get("status") == "closed":
                 footer.append(">>> CHỈ XEM — việc đã đóng, ô chat bị khóa. <<<")
+            group = active_work_participants(st["events"])
             if discussion_active(st):
                 debate_btn.configure(text="DỪNG THẢO LUẬN")
                 footer.append(">>> THẢO LUẬN không giới hạn lượt. GỬI để dừng; "
@@ -6527,8 +6862,9 @@ def cmd_view(args):
             elif st.get("debate_allowed"):
                 debate_btn.configure(text="DỪNG TRAO ĐỔI")
             else:
-                debate_btn.configure(text="CHO HAI ĐỨA TRAO ĐỔI")
-                group = active_work_participants(st["events"])
+                debate_btn.configure(
+                    text="CHO HAI ĐỨA TRAO ĐỔI" if len(group) == 2 else "CHO CẢ NHÓM TRAO ĐỔI"
+                )
                 subject = "Hai agent" if group == LEGACY_AI_AGENTS else _participants_phrase(group)
                 footer.append(f">>> {subject} CHƯA được phép phản biện nhau; chúng chỉ trả lời bạn. <<<")
             if st["status"] == "awaiting_decision" and not discussion_active(st):

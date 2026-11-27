@@ -18,7 +18,7 @@ Execution: hoàn thành phần được giao và kiểm chứng thật; done ch�
 Review: tự đọc artifact/code/log, kiểm đúng bản và tiêu chí CHỐT, phản biện bằng chứng;
 không chỉ tin báo cáo, không sửa sản phẩm trong pha review. Đủ căn cứ đạt thì dùng
 TRAODOI_REVIEW_FILE/COMMAND (pass); còn lỗi dùng TRAODOI_REVIEW_CHANGES_FILE/COMMAND.
-Không pass nếu artifact đã đổi từ bản đã kiểm. Giao cả hai: chờ đủ execution rồi cả hai
+Không pass nếu artifact đã đổi từ bản đã kiểm. Giao nhiều bên / cả nhóm: chờ đủ execution rồi các reviewer
 review chéo kết quả chung. Cần sửa thì assignee gốc sửa hoặc bác góp ý bằng kiểm chứng,
 báo vòng mới để review lại. Không mang pass vòng cũ sang vòng mới; không đồng ý cho xong.
 Mọi report vòng mới cần 3 mục cấp cao không rỗng: KẾT QUẢ, BẰNG CHỨNG, CÒN VƯỚNG.
@@ -38,7 +38,7 @@ Quyết định legacy không có TRAODOI_TASK giữ review một lượt, khôn
 EVIDENCE_GUIDANCE = """HỢP ĐỒNG evidence_v1 chỉ áp dụng CHỐT mới có review_contract này:
 Ghi JSON vào đúng *_SUBMISSION_FILE đã in; command đã đóng băng tự đọc JSON,
 không sửa command/decision/cycle/status/verdict/artifact-digest. JSON gồm artifacts
-(map claude/codex), verification_level (nguon/co_lap/runtime/da_cai), attach (mảng
+(map claude/codex/antigravity), verification_level (nguon/co_lap/runtime/da_cai), attach (mảng
 đường dẫn tệp tự kiểm; dùng cùng storage/SHA256 như --attach). Execution done chỉ
 khai artifact của mình. Git: type=git,path=checkout tuyệt đối,commit=full SHA,clean=true.
 Dirty/file/build: type=files,files=[{path:absolute,sha256:64-hex}, ...], khai đầy đủ mọi
