@@ -15,6 +15,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
+from xml.parsers.expat import ExpatError
 
 from traodoi_bridge import write_mapping_atomic
 
@@ -40,7 +41,7 @@ def _running_desktop():
         bundle = binary.parent.parent.parent
         try:
             info = plistlib.loads((bundle / 'Contents/Info.plist').read_bytes())
-        except (OSError, ValueError, plistlib.InvalidFileException):
+        except (OSError, ValueError, plistlib.InvalidFileException, ExpatError):
             continue
         if (info.get('CFBundleIdentifier') == 'com.openai.codex'
                 and info.get('CFBundleExecutable') == binary.name):

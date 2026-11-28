@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 from pathlib import Path, PurePosixPath
 import plistlib
+from xml.parsers.expat import ExpatError
 import shlex
 import shutil
 import subprocess
@@ -149,7 +150,7 @@ def _owned_launcher(path):
     try:
         with (Path(path) / "Contents" / "Info.plist").open("rb") as stream:
             return plistlib.load(stream).get("CFBundleIdentifier") == BUNDLE_ID
-    except (OSError, ValueError, plistlib.InvalidFileException):
+    except (OSError, ValueError, plistlib.InvalidFileException, ExpatError):
         return False
 
 

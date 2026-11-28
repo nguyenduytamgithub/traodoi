@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import plistlib
+from xml.parsers.expat import ExpatError
 import re
 import stat
 import subprocess
@@ -135,7 +136,7 @@ def inspect_bundle(bundle, *, expected=None):
         tree = inventory(bundle, declared_links=info['symlinks'])
         if EXECUTABLE not in tree['files']:
             raise ValueError('native executable')
-    except (OSError, ValueError, KeyError, TypeError, plistlib.InvalidFileException) as error:
+    except (OSError, ValueError, KeyError, TypeError, plistlib.InvalidFileException, ExpatError) as error:
         raise BundleError('Metadata/cây ứng dụng không hợp lệ') from error
     verify_signature(bundle, info['signing_certificate_sha1'])
     manifest = {key: info[key] for key in ('schema', 'product', 'version', 'source_sha',

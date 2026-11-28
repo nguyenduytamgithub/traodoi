@@ -1011,22 +1011,36 @@ def antigravity_full_loop_access_grants(command, project, *, platform_name=None)
 
     home_str = str(command.home)
     grants = []
+    _posix_forbidden = set("()'\"|;&`$\r\n\t\x0b\x0c")
     for subcmd in ANTIGRAVITY_FULL_LOOP_SUBCOMMANDS:
         parts = [*cli_prefix, "--home", home_str, subcmd]
         rendered = _antigravity_cli_command(parts, platform_name=platform_name)
-        if (not rendered
-                or rendered != " ".join(parts)
-                or any(any(ch.isspace() for ch in tok) or "(" in tok or ")" in tok for tok in parts)):
-            _fail(
-                f"Không thể sinh grant cho lệnh TraoDoi '{subcmd}' vì đường dẫn chứa khoảng trắng hoặc ký tự cần trích dẫn/ngoặc",
-                "dùng đường dẫn cài đặt/Python/TRAODOI_HOME không có khoảng trắng hoặc ngoặc; không tự nới sang regex rộng",
-            )
         if is_windows:
+            if (not rendered
+                    or rendered != " ".join(parts)
+                    or any(any(ch.isspace() for ch in tok) or "(" in tok or ")" in tok for tok in parts)):
+                _fail(
+                    f"Không thể sinh grant cho lệnh TraoDoi '{subcmd}' vì đường dẫn chứa khoảng trắng hoặc ký tự cần trích dẫn/ngoặc",
+                    "dùng đường dẫn cài đặt/Python/TRAODOI_HOME không có khoảng trắng hoặc ngoặc; không tự nới sang regex rộng",
+                )
             pattern = " ".join(re.escape(tok) for tok in parts) + r" [^;&|\r\n]+"
             grants.append(f"command(regex:{pattern})")
-        else:
-            # macOS/POSIX: chưa đo native trên Mac; giữ tiền tố nguyên văn, không tự đoán.
+        elif (rendered
+                and rendered == " ".join(parts)
+                and not any(any(ch.isspace() for ch in tok) or "(" in tok or ")" in tok for tok in parts)):
             grants.append(f"command({rendered})")
+        else:
+            if (not rendered
+                    or any(not tok or not tok.isprintable() or any(ch in _posix_forbidden for ch in tok)
+                           for tok in parts)):
+                _fail(
+                    f"Không thể sinh grant cho lệnh TraoDoi '{subcmd}' vì đường dẫn chứa khoảng trắng hoặc ký tự cần trích dẫn/ngoặc",
+                    "dùng đường dẫn cài đặt/Python/TRAODOI_HOME không có khoảng trắng hoặc ngoặc; không tự nới sang regex rộng",
+                )
+            # Escape regex metacharacters only (never backslash-space, which is invalid in Go RE2).
+            escaped = re.sub(r"([.^$*+?{}\[\]\\|()])", r"\\\1", rendered)
+            pattern = "^" + escaped + r" [^;&|`$\r\n]+$"
+            grants.append(f"command(regex:{pattern})")
 
     resolved_home = str(Path(command.home).resolve()) if (os.name == "nt") == is_windows else home_str
     sep = "\\" if is_windows else "/"

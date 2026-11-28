@@ -4563,13 +4563,44 @@ class AntigravityPluginInstallRollbackTests(unittest.TestCase):
         posix_grants = installer.antigravity_full_loop_access_grants(posix_cmd, proj_p, platform_name="posix")
         self.assertEqual("command(/usr/bin/python3 -X utf8 /opt/traodoi/traodoi.py --home /Users/admin/.traodoi join)", posix_grants[0])
 
-        # Fail-closed when executable, script, or --home contains spaces or parens (never loosens to broad regex!).
+        # POSIX paths with spaces (e.g. macOS ~/Library/Application Support/TraoDoi/app/traodoi.py)
+        # emit anchored RE2 full-line regex grants without invalid backslash-space escapes.
+        posix_spaced_cmd = installer.CommandSpec(
+            executable="/Library/Frameworks/Python.framework/Versions/3.14/bin/python3",
+            prefix_args=("/Users/My User/Library/Application Support/TraoDoi/app/traodoi.py",),
+            home="/Users/My User/.traodoi",
+        )
+        posix_spaced_grants = installer.antigravity_full_loop_access_grants(posix_spaced_cmd, proj_p, platform_name="posix")
+        self.assertEqual(9, len(posix_spaced_grants))
+        for subcmd, grant in zip(installer.ANTIGRAVITY_FULL_LOOP_SUBCOMMANDS, posix_spaced_grants[:7]):
+            self.assertTrue(grant.startswith("command(regex:^") and grant.endswith("$)"), grant)
+            pat = grant[len("command(regex:"):-1]
+            self.assertNotIn("\\ ", pat)
+            rx = re.compile(pat)
+            emitted_mac = traodoi._antigravity_cli_command(
+                [str(posix_spaced_cmd.executable), "-X", "utf8", *posix_spaced_cmd.prefix_args,
+                 "--home", str(posix_spaced_cmd.home), subcmd, "--as", "antigravity", "--project", "/Users/My User/My Repo"],
+                platform_name="posix",
+            )
+            self.assertIsNotNone(rx.match(emitted_mac))
+            for bad_mac in (emitted_mac + "; id", emitted_mac + " | sh", emitted_mac + " && id", emitted_mac + " $(id)", emitted_mac + " `id`", emitted_mac + "\nid"):
+                self.assertIsNone(rx.match(bad_mac))
+            bad_sub_mac = traodoi._antigravity_cli_command(
+                [str(posix_spaced_cmd.executable), "-X", "utf8", *posix_spaced_cmd.prefix_args,
+                 "--home", str(posix_spaced_cmd.home), "decide", "--as", "antigravity"],
+                platform_name="posix",
+            )
+            self.assertIsNone(rx.match(bad_sub_mac))
+
+        # Fail-closed when Windows paths contain spaces/parens or POSIX paths contain parens/quotes/metachars.
         for label, bad_cmd, plat in (
             ("win_exe_space", installer.command_spec(Path(r"C:\Program Files\TraoDoi\TraoDoi.exe"), Path(r"C:\Users\Admin\.traodoi")), "nt"),
             ("win_home_space", installer.command_spec(Path(r"C:\TraoDoi\TraoDoi.exe"), Path(r"C:\Users\Nguyen Van A\.traodoi")), "nt"),
             ("win_script_space", installer.command_spec(Path(r"C:\py\python.exe"), Path(r"C:\Users\Admin\.traodoi"), Path(r"C:\My Code\traodoi.py")), "nt"),
             ("win_paren_exe", installer.command_spec(Path(r"C:\Tools(x86)\TraoDoi.exe"), Path(r"C:\Users\Admin\.traodoi")), "nt"),
-            ("posix_home_space", installer.command_spec(Path("/usr/bin/python3"), Path("/Users/My User/.traodoi"), Path("/opt/traodoi/traodoi.py")), "posix"),
+            ("posix_paren_exe", installer.command_spec(Path("/opt/py(3)/python3"), Path("/Users/admin/.traodoi"), Path("/opt/traodoi/traodoi.py")), "posix"),
+            ("posix_quote_script", installer.command_spec(Path("/usr/bin/python3"), Path("/Users/admin/.traodoi"), Path("/opt/it's/traodoi.py")), "posix"),
+            ("posix_semicolon_home", installer.command_spec(Path("/usr/bin/python3"), Path("/Users/a;b/.traodoi"), Path("/opt/traodoi/traodoi.py")), "posix"),
         ):
             with self.subTest(bad_full_loop=label):
                 with self.assertRaises(installer.InstallError) as ctx:
@@ -4690,16 +4721,30 @@ class AntigravityPluginInstallRollbackTests(unittest.TestCase):
             )
             self.assertIn(expected_exe_join, exe_out["access_grants"])
 
-        # 4. Fail-closed on --home with spaces under --full-loop, and on non-existent --project.
+        # 4. On Windows fail-closed on --home with spaces; on POSIX spaces emit anchored RE2 grants while parens fail-closed.
         spaced_home = root / "home with spaces"
         proc_space = subprocess.run(
             [sys.executable, "-X", "utf8", "-B", str(ROOT / "traodoi.py"),
              "--home", str(spaced_home), "agy-permissions", "--project", str(proj_p), "--full-loop"],
             capture_output=True, text=True, encoding="utf-8", timeout=20, env=clean_env,
         )
-        self.assertNotEqual(0, proc_space.returncode)
-        self.assertEqual("", proc_space.stdout.strip())
         self.assertFalse(spaced_home.exists())
+        if os.name == "nt":
+            self.assertNotEqual(0, proc_space.returncode)
+            self.assertEqual("", proc_space.stdout.strip())
+        else:
+            self.assertEqual(0, proc_space.returncode, proc_space.stderr)
+            spaced_out = json.loads(proc_space.stdout)
+            self.assertEqual(11, len(spaced_out["access_grants"]))
+            paren_home = root / "home(bad)"
+            proc_paren = subprocess.run(
+                [sys.executable, "-X", "utf8", "-B", str(ROOT / "traodoi.py"),
+                 "--home", str(paren_home), "agy-permissions", "--project", str(proj_p), "--full-loop"],
+                capture_output=True, text=True, encoding="utf-8", timeout=20, env=clean_env,
+            )
+            self.assertNotEqual(0, proc_paren.returncode)
+            self.assertEqual("", proc_paren.stdout.strip())
+            self.assertFalse(paren_home.exists())
 
         proc_missing = subprocess.run(
             [sys.executable, "-X", "utf8", "-B", str(ROOT / "traodoi.py"),
@@ -5755,8 +5800,8 @@ class AntigravityNarrowAllowlistTests(unittest.TestCase):
         self.assertTrue(installer.read_antigravity_auto_enable(self.home)["enabled"])
         self.assertFalse(installer.write_antigravity_auto_enable(self.home, False, source="desktop")["enabled"])
 
-        # 2. Fail-closed before ANY disk mutation when path has spaces.
-        bad_exe = self.root / "Path With Space" / "TraoDoi.exe"
+        # 2. Fail-closed before ANY disk mutation when path is rejected (spaces on Windows, parens on POSIX).
+        bad_exe = self.root / ("Path With Space" if os.name == "nt" else "Path(bad)") / "TraoDoi.exe"
         bad_exe.parent.mkdir(parents=True, exist_ok=True)
         bad_exe.write_bytes(b"exe")
         cfg_dir = self.root / "gemini-n7a"

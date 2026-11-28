@@ -5117,12 +5117,13 @@ def cmd_view(args):
                  "window_executable": None,
                  "last_owner_touch_at": -1e9, "last_owner_project": None,
                  "last_app_touch_at": -1e9, "last_app_project": None}
-    if sys.platform == 'darwin' and (globals().get('__compiled__') or getattr(sys, 'frozen', False)):
-        from traodoi_mac_install_session import attach_close_handler
+    if sys.platform == 'darwin':
         root.protocol('WM_DELETE_WINDOW', root.destroy)
         root.createcommand('tk::mac::Quit', lambda: root.tk.call(root.protocol('WM_DELETE_WINDOW')))
-        attach_close_handler(root, BUS, lambda: read_project_window_owner(
-            bridge_paths, state_ref['project']) if state_ref.get('project') else None)
+        if globals().get('__compiled__') or getattr(sys, 'frozen', False):
+            from traodoi_mac_install_session import attach_close_handler
+            attach_close_handler(root, BUS, lambda: read_project_window_owner(
+                bridge_paths, state_ref['project']) if state_ref.get('project') else None)
     try:
         project = resolve_view_project(bridge_paths, args.project, lambda:
             filedialog.askdirectory(parent=root, title="Chọn dự án"))
@@ -6509,6 +6510,7 @@ def cmd_view(args):
                         wait_timeout=30.0,
                         cancel_event=cancel_ev,
                         source='desktop',
+                        command_note=_antigravity_command_note(installer),
                     )
                     err = None
                 except Exception as exc:
@@ -7035,6 +7037,8 @@ def cmd_view(args):
         root.destroy()
 
     root.protocol("WM_DELETE_WINDOW", close_view)
+    if sys.platform == "darwin":
+        root.createcommand("tk::mac::Quit", close_view)
     # Áp nền tối sau khi mọi widget (kể cả Telegram ở đầu cửa sổ) đã được tạo.
     if resolve_theme(view_prefs["value"]["theme"], system_dark=system_dark) == "dark":
         set_theme("dark", save=False)
@@ -7157,6 +7161,20 @@ def _antigravity_enable_summary(command, project, *, full_access=True):
     )
 
 
+def _antigravity_command_note(installer):
+    if os.name == "nt":
+        return installer.WINDOWS_COMMAND_NOTE
+    try:
+        import install_mac
+        return install_mac.POSIX_COMMAND_NOTE
+    except ImportError:
+        return (
+            "On macOS/POSIX, every generated action is one POSIX shell command whose paths are "
+            "already quoted. Run it unchanged once in your shell. Do not re-quote it, edit paths "
+            "or flags, or insert message text into shell source."
+        )
+
+
 def _ensure_antigravity_auto_enabled_desktop(args, project, *, config_dir=None, wait_timeout=30.0,
                                              poll_interval=0.5, readiness_fn=None, sleep_fn=time.sleep,
                                              cancel_event=None):
@@ -7188,6 +7206,7 @@ def _ensure_antigravity_auto_enabled_desktop(args, project, *, config_dir=None, 
             sleep_fn=sleep_fn,
             cancel_event=cancel_event,
             source="desktop",
+            command_note=_antigravity_command_note(installer),
         )
     except installer.InstallError as exc:
         raise ValueError(f"Tự bật Antigravity thất bại: {exc}") from exc
@@ -7251,9 +7270,7 @@ def cmd_agy_plugin(args):
         print(json.dumps(res, ensure_ascii=False))
         return 0
     cmd = _antigravity_command_spec(args)
-    note = installer.WINDOWS_COMMAND_NOTE if os.name == "nt" else (
-        "On macOS/POSIX, run the generated command unchanged once in your shell."
-    )
+    note = _antigravity_command_note(installer)
     if enable_project:
         res = installer.enable_antigravity_for_project(
             cmd,

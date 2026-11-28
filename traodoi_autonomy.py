@@ -656,6 +656,14 @@ def _read_process_command(pid: int) -> list[str] | None:
         if os.name == "nt":
             from traodoi_install_session import WindowsBackend
             return WindowsBackend().command(int(pid))
+        if sys.platform == "darwin":
+            try:
+                from traodoi_mac_install_session import MacBackend
+                argv = MacBackend(Path.home() / ".traodoi").raw_command(int(pid))
+                if argv:
+                    return list(argv)
+            except (OSError, ValueError, RuntimeError, ImportError):
+                pass
         import shlex
         import subprocess
         result = subprocess.run(

@@ -5,6 +5,7 @@ import os
 from pathlib import Path, PurePosixPath
 import platform
 import plistlib
+from xml.parsers.expat import ExpatError
 import queue
 import re
 import secrets
@@ -151,7 +152,7 @@ def _legacy_current(paths):
     try:
         _unredirected(app)
         metadata = json.loads((app/'install-manifest.json').read_text('utf-8'))
-        if version_tuple(metadata['version']) > (4, 0, 9):
+        if version_tuple(metadata['version']) > version_tuple(VERSION):
             raise ValueError('source version')
         files = metadata['files']
         if not isinstance(files, dict) or 'traodoi.py' not in files or not files:
@@ -176,7 +177,7 @@ def _legacy_current(paths):
         if not image.is_file():
             raise ValueError('legacy Python image')
         return dict(python=legacy.PYTHON, image=image, script=script, source_manifest=metadata)
-    except (OSError, ValueError, KeyError, TypeError, plistlib.InvalidFileException) as error:
+    except (OSError, ValueError, KeyError, TypeError, plistlib.InvalidFileException, ExpatError) as error:
         raise InstallError('Ứng dụng hiện có không phải bundle hoặc launcher nguồn đã xác minh') from error
 
 

@@ -245,11 +245,12 @@ class _Skip(Exception):
 
 def _console():
     import plistlib
+    from xml.parsers.expat import ExpatError
     try:
         result = subprocess.run(['/usr/sbin/ioreg', '-n', 'Root', '-d1', '-a'],
             capture_output=True, timeout=3)
         return result.returncode == 0 and console_unlocked(plistlib.loads(result.stdout), os.getuid())
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError, plistlib.InvalidFileException, ExpatError):
         return False
 
 
@@ -821,10 +822,11 @@ class _Api:
         self.ax.AXUIElementSetMessagingTimeout(self.system, ctypes.c_float(1))
         self.app, self.build = None, None
         import plistlib
+        from xml.parsers.expat import ExpatError
         try:
             info = plistlib.loads(Path('/Applications/Claude.app/Contents/Info.plist').read_bytes())
             self.build = str(info.get('CFBundleVersion') or info.get('CFBundleShortVersionString') or '')
-        except (OSError,ValueError):
+        except (OSError, ValueError, plistlib.InvalidFileException, ExpatError):
             pass
 
     def __enter__(self): return self
@@ -894,8 +896,14 @@ class _Api:
                 return None
             info = subprocess.run(['/usr/bin/lsappinfo','info','-only','pid',name],
                 capture_output=True,text=True,timeout=3)
-            match = re.fullmatch(r'"pid"=([1-9][0-9]*)',(info.stdout or '').strip())
-            return int(match[1]) if not info.returncode and match else None
+            if info.returncode:
+                return None
+            text = info.stdout or ''
+            match = re.fullmatch(r'"pid"=([1-9][0-9]*)',text.strip())
+            if match:
+                return int(match[1])
+            matches = re.findall(r'(?m)^\s*pid\s*=\s*([1-9][0-9]*)(?:\s|$)',text)
+            return int(matches[0]) if len(matches) == 1 else None
         except (OSError,ValueError,subprocess.SubprocessError):
             return None
 
