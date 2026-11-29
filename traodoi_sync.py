@@ -66,10 +66,17 @@ RESERVED_EMAIL_SUFFIXES = (
     ".invalid",
     ".localhost",
 )
-_SECRET_PATTERN_NAMES = frozenset(name for name, _ in SECRET_PATTERNS)
 _GIT_TRAILER_LINE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9-]*:\s+\S")
-_GIT_IDENTITY_TRAILER_RE = re.compile(r"^(?:co-authored-by|signed-off-by):\s+", re.IGNORECASE)
+_GIT_STRUCTURED_IDENTITY_TRAILER_RE = re.compile(
+    r"^(?:Co-Authored-By|Signed-off-by):\s+[^<>@\r\n]+?\s*"
+    r"<(?P<email>[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})>\s*$",
+    re.IGNORECASE,
+)
 _ALLOWED_BINARY_GIT_MODES = frozenset({"100644", "100755"})
+_GIT_SCAN_ALLOWLIST_APPROVED_PATTERNS = frozenset({"email", "phone_vn", "password_assign", "secret_marker"})
+_APPROVED_GIT_SCAN_ALLOWLIST_SHA256: dict[str, str] = {
+    "traodoi": "057db5b2b375408ac023e04b71f95f66f7c5a03dd8b0d09bab1a1153c3be58d1",
+}
 
 
 class SyncError(RuntimeError):
@@ -563,7 +570,7 @@ def _read_git_objects(repo: Path, obj_entries, max_file_bytes):
 
 
 def _scan_commit_message(msg_part: str) -> list[tuple[int, str]]:
-    """Scan commit/tag body; skip email ONLY on Co-Authored-By/Signed-off-by in a valid final Git trailer block."""
+    """Scan commit/tag body; skip ONLY the exact <email> span of a valid structured Co-Authored-By/Signed-off-by trailer in the final Git trailer block."""
     lines = msg_part.splitlines()
     end = len(lines)
     while end > 0 and not lines[end - 1].strip():
@@ -575,17 +582,43 @@ def _scan_commit_message(msg_part: str) -> list[tuple[int, str]]:
     is_valid_trailer_block = bool(para) and all(_GIT_TRAILER_LINE_RE.match(ln) for ln in para)
     hits: list[tuple[int, str]] = []
     for lineno, line in enumerate(lines, 1):
-        if is_valid_trailer_block and start < lineno <= end and _GIT_IDENTITY_TRAILER_RE.match(line):
-            for _, pat in _scan_text_non_email(line):
-                hits.append((lineno, pat))
-        else:
-            for _, pat in scan_text_for_secrets(line):
-                hits.append((lineno, pat))
+        id_match = (
+            _GIT_STRUCTURED_IDENTITY_TRAILER_RE.fullmatch(line)
+            if (is_valid_trailer_block and start < lineno <= end)
+            else None
+        )
+        exempt_span = (id_match.start("email"), id_match.end("email")) if id_match else None
+        for name, pattern in SECRET_PATTERNS:
+            for m in pattern.finditer(line):
+                if name == "email":
+                    if _is_allowed_email(m.group(0)):
+                        continue
+                    if exempt_span is not None and (m.start(), m.end()) == exempt_span:
+                        continue
+                hits.append((lineno, name))
+                break
     return hits
 
 
+def _canonical_git_scan_allowlist_sha256(normalized: dict) -> str:
+    canonical_obj = {
+        "schema": 1,
+        "project_id": normalized["project_id"],
+        "text_findings": sorted(
+            normalized["text_findings"],
+            key=lambda r: (r["blob_sha"], r["path"], r["line"], r["pattern"]),
+        ),
+        "binary_blobs": sorted(
+            normalized["binary_blobs"],
+            key=lambda r: (r["blob_sha"], r["path"], r["mode"]),
+        ),
+    }
+    raw = json.dumps(canonical_obj, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    return _sha256_bytes(raw)
+
+
 def validate_git_scan_allowlist(data: dict, *, expected_project_id: str | None = None) -> dict:
-    """Validate project-scoped, blob-SHA-pinned scan allowlist without storing secret values."""
+    """Validate reviewed, project-locked, blob-SHA-pinned scan allowlist without storing secret values."""
     if not isinstance(data, dict):
         raise SyncError("invalid_git_scan_allowlist", "Danh sách miễn quét Git phải là đối tượng JSON.")
     allowed_top = {"schema", "project_id", "text_findings", "binary_blobs"}
@@ -597,11 +630,21 @@ def validate_git_scan_allowlist(data: dict, *, expected_project_id: str | None =
     pid = hub_ctl._validate_project_id(str(data.get("project_id") or ""))
     if expected_project_id is not None:
         exp_pid = hub_ctl._validate_project_id(expected_project_id)
+        if exp_pid not in _APPROVED_GIT_SCAN_ALLOWLIST_SHA256:
+            raise SyncError(
+                "git_scan_allowlist_project_not_approved",
+                f"Dự án {exp_pid} không thuộc chính sách miễn quét Git đã duyệt.",
+            )
         if pid != exp_pid:
             raise SyncError(
                 "git_scan_allowlist_project_mismatch",
                 f"Danh sách miễn quét của dự án {pid} không được áp cho dự án {exp_pid}.",
             )
+    if pid not in _APPROVED_GIT_SCAN_ALLOWLIST_SHA256:
+        raise SyncError(
+            "git_scan_allowlist_project_not_approved",
+            f"Dự án {pid} không thuộc chính sách miễn quét Git đã duyệt.",
+        )
     raw_text = data.get("text_findings", [])
     raw_bin = data.get("binary_blobs", [])
     if not isinstance(raw_text, list) or not isinstance(raw_bin, list):
@@ -616,8 +659,8 @@ def validate_git_scan_allowlist(data: dict, *, expected_project_id: str | None =
         if isinstance(line, bool) or not isinstance(line, int) or line < 1:
             raise SyncError("invalid_git_scan_allowlist", f"Số dòng không hợp lệ trong text_findings: {line!r}")
         pat = str(item["pattern"])
-        if pat not in _SECRET_PATTERN_NAMES:
-            raise SyncError("invalid_git_scan_allowlist", f"Mẫu pattern không hợp lệ trong text_findings: {pat!r}")
+        if pat not in _GIT_SCAN_ALLOWLIST_APPROVED_PATTERNS:
+            raise SyncError("invalid_git_scan_allowlist", f"Mẫu pattern không được phép miễn trong text_findings: {pat!r}")
         text_rows.append({"blob_sha": bsha, "path": rel, "line": line, "pattern": pat})
     bin_rows: list[dict] = []
     for item in raw_bin:
@@ -629,7 +672,15 @@ def validate_git_scan_allowlist(data: dict, *, expected_project_id: str | None =
         if mode not in _ALLOWED_BINARY_GIT_MODES:
             raise SyncError("invalid_git_scan_allowlist", f"Chế độ tệp Git không được phép trong binary_blobs: {mode!r}")
         bin_rows.append({"blob_sha": bsha, "path": rel, "mode": mode})
-    return {"schema": 1, "project_id": pid, "text_findings": text_rows, "binary_blobs": bin_rows}
+    normalized = {"schema": 1, "project_id": pid, "text_findings": text_rows, "binary_blobs": bin_rows}
+    actual_digest = _canonical_git_scan_allowlist_sha256(normalized)
+    expected_digest = _APPROVED_GIT_SCAN_ALLOWLIST_SHA256[pid]
+    if actual_digest != expected_digest:
+        raise SyncError(
+            "git_scan_allowlist_unapproved_digest",
+            f"Danh sách miễn quét của {pid} không khớp SHA-256 bản đã thẩm định ({actual_digest[:12]} != {expected_digest[:12]}).",
+        )
+    return normalized
 
 
 def _parse_git_tree(data: bytes) -> list[tuple[str, str, str]]:
