@@ -28,7 +28,7 @@ RUNTIME_FILES = ("traodoi.py", "traodoi_agents.py", "traodoi_antigravity.py", "t
                  "traodoi_keychain.py", "install_mac.py", "traodoi_install_session.py",
                  "traodoi_mac_bundle.py", "traodoi_mac_install_session.py", "install_mac_app.py",
                  "traodoi_view_ui.py", "traodoi_conversation.py", "traodoi_drop.py",
-                 "traodoi_hub_ctl.py", "traodoi_sync.py", "traodoi_sync_ui.py",
+                 "traodoi_hub_ctl.py", "traodoi_sync.py", "traodoi_sync_hub_v2.py", "traodoi_sync_ui.py",
                  # Pinned tkdnd builds for file drop (GĐ2); source installs load them by path.
                  *("vendor/tkdnd/" + _name for _name in _TKDND_PINNED))
 CODEX_START = "<!-- TRAODOI_CONNECT_START -->"

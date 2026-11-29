@@ -41,13 +41,29 @@ DEFAULT_MIN_FREE_BYTES = 5 * 1024 * 1024 * 1024  # 5 GiB
 STAGING_TTL_SECONDS = 24 * 3600
 MAX_RETAINED_CHECKPOINTS = 3  # published + 2 previous
 
+HUB_RELEASE = "r4.4"
+HUB_PROTOCOL_VERSION = 2
+HUB_SUPPORTED_PROTOCOLS = (1, 2)
+STORAGE_MODE_LEGACY = "hub_legacy"
+STORAGE_MODE_EXTERNAL = "external_blob"
+VALID_STORAGE_MODES = (STORAGE_MODE_LEGACY, STORAGE_MODE_EXTERNAL)
+VALID_EXTERNAL_BACKENDS = ("rclone_gdrive",)
+VALID_VERIFY_KINDS = ("sha256", "md5_only")
+MAX_RECENT_RECEIPTS = 20
+
 _MACHINE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _PROJECT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _THREAD_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_MD5_RE = re.compile(r"^[0-9a-f]{32}$")
 _SHA1_RE = re.compile(r"^[0-9a-f]{40}$")
 _STAGING_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 _BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
+_NONCE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{7,127}$")
+_DRIVE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,128}$")
+_FORBIDDEN_SECRET_KEY_RE = re.compile(
+    r"(?i)(token|secret|password|passwd|credential|private_key|cookie|auth_header|authorization)"
+)
 
 
 class HubError(RuntimeError):
@@ -159,6 +175,162 @@ def _validate_relpath(value: str) -> str:
     if normalized != value:
         raise HubError("invalid_path", f"Đường dẫn chưa chuẩn hóa: {value!r}")
     return normalized
+
+
+def _validate_md5(value: str, label: str = "md5") -> str:
+    if not isinstance(value, str) or not _MD5_RE.fullmatch(value):
+        raise HubError("invalid_md5", f"{label} không hợp lệ: {value!r}")
+    return value
+
+
+def _validate_nonce(value: str, label: str = "nonce") -> str:
+    if not isinstance(value, str) or not _NONCE_RE.fullmatch(value):
+        raise HubError("invalid_nonce", f"{label} không hợp lệ: {value!r}")
+    return value
+
+
+def _validate_drive_id(value: str, label: str = "drive_file_id") -> str:
+    if not isinstance(value, str) or not _DRIVE_ID_RE.fullmatch(value):
+        raise HubError("invalid_drive_id", f"{label} không hợp lệ: {value!r}")
+    return value
+
+
+def _reject_secret_keys(obj: object, *, label: str = "payload", depth: int = 0) -> None:
+    if depth > 8:
+        raise HubError("invalid_payload", f"{label} lồng nhau quá sâu.")
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if not isinstance(k, str):
+                raise HubError("invalid_payload", f"Khóa không hợp lệ trong {label}.")
+            if _FORBIDDEN_SECRET_KEY_RE.search(k):
+                raise HubError("secret_key_forbidden", f"Không cho phép lưu khóa bí mật ({k!r}) vào Hub ({label}).")
+            _reject_secret_keys(v, label=f"{label}.{k}", depth=depth + 1)
+    elif isinstance(obj, list):
+        for item in obj:
+            _reject_secret_keys(item, label=label, depth=depth + 1)
+
+
+def _validate_protocol_version(value: object) -> int:
+    if value is None:
+        return 1
+    if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+        raise HubError("invalid_protocol_version", f"protocol_version không hợp lệ: {value!r}")
+    if value not in HUB_SUPPORTED_PROTOCOLS:
+        raise HubError(
+            "unsupported_protocol_version",
+            f"Hub chỉ hỗ trợ giao thức {HUB_SUPPORTED_PROTOCOLS}, nhận {value}.",
+            details={"supported_protocols": list(HUB_SUPPORTED_PROTOCOLS), "client_protocol_version": value},
+        )
+    return value
+
+
+def _state_storage_mode(state: dict) -> str:
+    mode = state.get("storage_mode")
+    if isinstance(mode, str) and mode in VALID_STORAGE_MODES:
+        return mode
+    return STORAGE_MODE_LEGACY
+
+
+def _state_min_protocol(state: dict) -> int:
+    raw = state.get("min_protocol_version")
+    if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 1:
+        return raw
+    return 2 if _state_storage_mode(state) == STORAGE_MODE_EXTERNAL else 1
+
+
+def _require_project_protocol(state: dict, req: dict, *, op_name: str) -> int:
+    """Fail closed with protocol_upgrade_required before any state mutation or payload transfer."""
+    client_proto = _validate_protocol_version(req.get("protocol_version"))
+    min_proto = _state_min_protocol(state)
+    if client_proto < min_proto:
+        raise HubError(
+            "protocol_upgrade_required",
+            f"Dự án {state.get('project_id')} dùng kho ngoài Hub (yêu cầu giao thức v{min_proto}); "
+            f"client v{client_proto} phải nâng cấp trước khi thực hiện {op_name}.",
+            details={
+                "project_id": state.get("project_id"),
+                "op": op_name,
+                "storage_mode": _state_storage_mode(state),
+                "required_protocol_version": min_proto,
+                "client_protocol_version": client_proto,
+            },
+        )
+    return client_proto
+
+
+def _validate_external_store(raw: object, project_id: str) -> dict:
+    if not isinstance(raw, dict):
+        raise HubError("invalid_external_store", "external_store phải là JSON object.")
+    _reject_secret_keys(raw, label="external_store")
+    backend = str(raw.get("backend") or "").strip()
+    if backend not in VALID_EXTERNAL_BACKENDS:
+        raise HubError("invalid_external_store", f"backend kho ngoài không hỗ trợ: {backend!r}")
+    folder_id = _validate_drive_id(str(raw.get("folder_id") or "").strip(), "folder_id")
+    object_prefix = _validate_relpath(str(raw.get("object_prefix") or f"{project_id}/objects").strip())
+    manifest_prefix = _validate_relpath(str(raw.get("manifest_prefix") or f"{project_id}/manifests").strip())
+    return {
+        "backend": backend,
+        "folder_id": folder_id,
+        "object_prefix": object_prefix,
+        "manifest_prefix": manifest_prefix,
+    }
+
+
+def _validate_external_locator(raw: object, *, label: str = "manifest_locator") -> dict:
+    if not isinstance(raw, dict):
+        raise HubError("invalid_locator", f"{label} phải là JSON object.")
+    _reject_secret_keys(raw, label=label)
+    sha256 = _validate_sha256(str(raw.get("sha256", "")), f"{label}.sha256")
+    raw_md5 = raw.get("md5")
+    md5 = _validate_md5(str(raw_md5), f"{label}.md5") if raw_md5 not in (None, "") else ""
+    size = raw.get("size")
+    if not isinstance(size, int) or isinstance(size, bool) or size < 0:
+        raise HubError("invalid_locator", f"{label}.size không hợp lệ.")
+    drive_file_id = _validate_drive_id(str(raw.get("drive_file_id", "")), f"{label}.drive_file_id")
+    remote_path = _validate_relpath(str(raw.get("remote_path", "")))
+    verify_kind = str(raw.get("verify_kind") or "").strip()
+    if verify_kind not in VALID_VERIFY_KINDS:
+        raise HubError(
+            "unverified_locator",
+            f"{label}.verify_kind phải là một trong {VALID_VERIFY_KINDS}, nhận {verify_kind!r}.",
+        )
+    if verify_kind == "md5_only" and not md5:
+        raise HubError("unverified_locator", f"{label} khai verify_kind=md5_only nhưng thiếu md5.")
+    out = {
+        "sha256": sha256,
+        "md5": md5,
+        "size": size,
+        "drive_file_id": drive_file_id,
+        "remote_path": remote_path,
+        "verify_kind": verify_kind,
+    }
+    if raw.get("bundle_ref") is not None:
+        bref = str(raw["bundle_ref"])
+        if not bref.startswith("refs/heads/") or ".." in bref or "\x00" in bref:
+            raise HubError("invalid_branch", f"{label}.bundle_ref không hợp lệ: {bref!r}")
+        out["bundle_ref"] = bref
+    return out
+
+
+def _find_receipt(state: dict, *, op: str | None, nonce: str) -> dict | None:
+    receipts = state.get("recent_receipts")
+    if not isinstance(receipts, list):
+        return None
+    for rec in reversed(receipts):
+        if not isinstance(rec, dict):
+            continue
+        if rec.get("nonce") != nonce:
+            continue
+        if op is not None and rec.get("op") != op:
+            continue
+        return rec
+    return None
+
+
+def _record_receipt(state: dict, receipt: dict) -> None:
+    receipts = [r for r in state.get("recent_receipts", []) if isinstance(r, dict)]
+    receipts.append(receipt)
+    state["recent_receipts"] = receipts[-MAX_RECENT_RECEIPTS:]
 
 
 def _ensure_no_symlink_escape(root: Path, target: Path) -> Path:
@@ -497,7 +669,7 @@ def _prune_project_retention(hub_root: Path, project_id: str, state: dict) -> li
                 child.unlink(missing_ok=True)
 
     # 2. Remove internal Git refs outside keep set while preserving closure of retained commits.
-    if state.get("kind") == "git":
+    if state.get("kind") == "git" and _state_storage_mode(state) == STORAGE_MODE_LEGACY:
         bare = _safe_child(pdir, "repo.git")
         if bare.is_dir():
             refs_out = _run_git(
@@ -513,16 +685,17 @@ def _prune_project_retention(hub_root: Path, project_id: str, state: dict) -> li
     # 3. Collect all attachment SHA256 referenced by retained checkpoints; delete orphan attachments.
     referenced_attachments: set[str] = set()
     for r in keep:
-        mpath = croot / f"rev-{r}" / "manifest.json"
-        if mpath.is_file():
-            try:
-                manifest = _read_json(mpath)
-                for att in manifest.get("attachments", []):
-                    sha = att.get("sha256")
-                    if isinstance(sha, str) and _SHA256_RE.fullmatch(sha):
-                        referenced_attachments.add(sha)
-            except HubError:
-                pass
+        for meta_name in ("manifest.json", "checkpoint_meta.json"):
+            mpath = croot / f"rev-{r}" / meta_name
+            if mpath.is_file():
+                try:
+                    manifest = _read_json(mpath)
+                    for att in manifest.get("attachments", []):
+                        sha = att.get("sha256")
+                        if isinstance(sha, str) and _SHA256_RE.fullmatch(sha):
+                            referenced_attachments.add(sha)
+                except HubError:
+                    pass
     aroot = pdir / "attachments"
     if aroot.is_dir():
         for child in list(aroot.iterdir()):
@@ -541,6 +714,8 @@ def _op_ping(hub_root: Path, machine: str, _req: dict) -> dict:
     return {
         "ok": True,
         "machine": machine,
+        "hub_release": HUB_RELEASE,
+        "protocol_versions": list(HUB_SUPPORTED_PROTOCOLS),
         "hub_root": str(hub_root),
         "hub_bytes": _hub_used_bytes(hub_root),
         "free_bytes": _free_disk_bytes(hub_root),
@@ -582,6 +757,26 @@ def _op_init_project(hub_root: Path, machine: str, req: dict) -> dict:
     kind = req.get("kind", "git")
     if kind not in ("git", "docs"):
         raise HubError("invalid_kind", f"Loại dự án không hỗ trợ: {kind!r}")
+    storage_mode = str(req.get("storage_mode") or STORAGE_MODE_LEGACY).strip()
+    if storage_mode not in VALID_STORAGE_MODES:
+        raise HubError("invalid_storage_mode", f"storage_mode không hỗ trợ: {storage_mode!r}")
+    client_proto = _validate_protocol_version(req.get("protocol_version"))
+    min_proto = 2 if storage_mode == STORAGE_MODE_EXTERNAL else 1
+    if client_proto < min_proto:
+        raise HubError(
+            "protocol_upgrade_required",
+            f"Khởi tạo dự án kho ngoài Hub ({storage_mode}) yêu cầu giao thức v{min_proto}.",
+            details={
+                "project_id": pid,
+                "op": "init_project",
+                "storage_mode": storage_mode,
+                "required_protocol_version": min_proto,
+                "client_protocol_version": client_proto,
+            },
+        )
+    external_store = None
+    if storage_mode == STORAGE_MODE_EXTERNAL:
+        external_store = _validate_external_store(req.get("external_store"), pid)
     default_branch = _validate_branch(req.get("default_branch", "main")) if kind == "git" else "docs"
     approved_origin = str(req.get("approved_origin") or "").strip()
     if "\n" in approved_origin or "\r" in approved_origin:
@@ -619,7 +814,7 @@ def _op_init_project(hub_root: Path, machine: str, req: dict) -> dict:
             (pdir / "staging").mkdir(exist_ok=True)
             (pdir / "checkpoints").mkdir(exist_ok=True)
             (pdir / "attachments").mkdir(exist_ok=True)
-            if kind == "git":
+            if kind == "git" and storage_mode == STORAGE_MODE_LEGACY:
                 bare = _safe_child(pdir, "repo.git")
                 _run_git(["init", "--bare", str(bare)])
             now = _now_iso()
@@ -628,6 +823,9 @@ def _op_init_project(hub_root: Path, machine: str, req: dict) -> dict:
                 "project_id": pid,
                 "name": name,
                 "kind": kind,
+                "storage_mode": storage_mode,
+                "min_protocol_version": min_proto,
+                "external_store": external_store,
                 "default_branch": default_branch,
                 "approved_origin": approved_origin,
                 "approved_hook": approved_hook,
@@ -637,6 +835,7 @@ def _op_init_project(hub_root: Path, machine: str, req: dict) -> dict:
                 "active_host": machine,
                 "published_checkpoint": None,
                 "retained_checkpoints": [],
+                "recent_receipts": [],
                 "created_at": now,
                 "updated_at": now,
             }
@@ -654,6 +853,7 @@ def _op_toggle_sync(hub_root: Path, machine: str, req: dict) -> dict:
     with _exclusive_lock(_project_lock_path(hub_root, pid)):
         sp = _safe_child(pdir, "state.json")
         state = _read_json(sp)
+        _require_project_protocol(state, req, op_name="toggle_sync")
         if state["revision"] != expected_rev:
             raise HubError(
                 "revision_mismatch",
@@ -684,6 +884,7 @@ def _op_stage_begin(hub_root: Path, machine: str, req: dict) -> dict:
     with _exclusive_lock(_project_lock_path(hub_root, pid)):
         sp = _safe_child(pdir, "state.json")
         state = _read_json(sp)
+        _require_project_protocol(state, req, op_name="stage_begin")
         if state.get("protected_production"):
             raise HubError("protected_production", "Dự án production bị chặn đồng bộ.")
         if not state.get("sync_enabled"):
@@ -762,10 +963,17 @@ def _op_stage_write(hub_root: Path, machine: str, req: dict) -> dict:
     rkey = _reservation_key(pid, sid)
 
     # Strict fixed lock order: project.lock -> .quota.lock.
-    # Re-verify current project state (sync_enabled, active_host, revision) on EVERY chunk write!
+    # Re-verify current project state (protocol, sync_enabled, active_host, revision) on EVERY chunk write!
     with _exclusive_lock(_project_lock_path(hub_root, pid)):
         sp = _safe_child(pdir, "state.json")
         state = _read_json(sp)
+        _require_project_protocol(state, req, op_name="stage_write")
+        if _state_storage_mode(state) == STORAGE_MODE_EXTERNAL and role not in ("thread", "attachment"):
+            raise HubError(
+                "external_blob_disallows_hub_payload",
+                f"Dự án kho ngoài Hub không cho ghi tệp loại {role!r} qua VPS Hub; chỉ cho phép thread/attachment.",
+                details={"project_id": pid, "role": role, "storage_mode": STORAGE_MODE_EXTERNAL},
+            )
         if state.get("protected_production"):
             raise HubError("protected_production", "Dự án production bị chặn đồng bộ.")
         if not state.get("sync_enabled"):
@@ -823,9 +1031,20 @@ def _op_stage_write(hub_root: Path, machine: str, req: dict) -> dict:
 def _op_stage_abort(hub_root: Path, machine: str, req: dict) -> dict:
     pid = _validate_project_id(req.get("project_id", ""))
     sid = _validate_staging_id(req.get("staging_id", ""))
-    with _exclusive_lock(_quota_lock_path(hub_root)):
-        reservations = _load_reservations(hub_root)
-        _prune_old_staging(hub_root, pid, reservations, remove_staging_id=sid)
+    pdir = _project_dir(hub_root, pid)
+    # Strict fixed lock order: project.lock -> .quota.lock.
+    with _exclusive_lock(_project_lock_path(hub_root, pid)):
+        sp = _safe_child(pdir, "state.json")
+        if sp.is_file():
+            state = _read_json(sp)
+            _require_project_protocol(state, req, op_name="stage_abort")
+        with _exclusive_lock(_quota_lock_path(hub_root)):
+            reservations = _load_reservations(hub_root)
+            rkey = _reservation_key(pid, sid)
+            rec = reservations.get(rkey)
+            if isinstance(rec, dict) and rec.get("machine") not in (None, machine):
+                raise HubError("not_staging_owner", f"Máy {machine} không sở hữu phiên staging {sid}.")
+            _prune_old_staging(hub_root, pid, reservations, remove_staging_id=sid)
     return {"ok": True, "machine": machine, "aborted": sid}
 
 
@@ -835,16 +1054,37 @@ def _op_publish(hub_root: Path, machine: str, req: dict) -> dict:
     expected_rev = req.get("expected_revision")
     if not isinstance(expected_rev, int) or isinstance(expected_rev, bool):
         raise HubError("invalid_revision", "expected_revision phải là số nguyên.")
+    raw_nonce = req.get("publish_nonce")
+    publish_nonce = _validate_nonce(str(raw_nonce), "publish_nonce") if raw_nonce not in (None, "") else None
     _, max_file, _ = _limits()
     pdir = _project_dir(hub_root, pid)
 
     # Strict fixed lock order: project.lock -> .quota.lock.
     with _exclusive_lock(_project_lock_path(hub_root, pid)):
+        sp = _safe_child(pdir, "state.json")
+        state = _read_json(sp)
+        _require_project_protocol(state, req, op_name="publish")
+        if _state_storage_mode(state) == STORAGE_MODE_EXTERNAL:
+            raise HubError(
+                "use_ext_publish",
+                f"Dự án {pid} dùng kho ngoài Hub; phải công bố bằng lệnh ext_publish.",
+                details={"project_id": pid, "storage_mode": STORAGE_MODE_EXTERNAL},
+            )
         with _exclusive_lock(_quota_lock_path(hub_root)):
             reservations = _load_reservations(hub_root)
             try:
-                sp = _safe_child(pdir, "state.json")
-                state = _read_json(sp)
+                if publish_nonce is not None:
+                    existing_rec = _find_receipt(state, op="publish", nonce=publish_nonce)
+                    if existing_rec is not None:
+                        if existing_rec.get("machine") != machine:
+                            raise HubError("nonce_conflict", f"publish_nonce đã được máy khác sử dụng: {publish_nonce}")
+                        return {
+                            "ok": True,
+                            "machine": machine,
+                            "idempotent_replay": True,
+                            "receipt": existing_rec,
+                            "project": state,
+                        }
                 if state.get("protected_production"):
                     raise HubError("protected_production", "Dự án production bị chặn đồng bộ.")
                 if not state.get("sync_enabled"):
@@ -1067,6 +1307,19 @@ def _op_publish(hub_root: Path, machine: str, req: dict) -> dict:
                     "thread_count": len(verified_threads),
                     "attachment_count": len(verified_attachments),
                 }
+                receipt = None
+                if publish_nonce is not None:
+                    published_cp["publish_nonce"] = publish_nonce
+                    receipt = {
+                        "op": "publish",
+                        "nonce": publish_nonce,
+                        "machine": machine,
+                        "rev": new_rev,
+                        "checkpoint_hash": checkpoint_hash,
+                        "manifest_sha256": manifest_sha256,
+                        "at": canonical_manifest["at"],
+                    }
+                    _record_receipt(state, receipt)
                 state["revision"] = new_rev
                 state["published_checkpoint"] = published_cp
                 retained_list = [int(r) for r in state.get("retained_checkpoints", []) if isinstance(r, int)]
@@ -1081,10 +1334,408 @@ def _op_publish(hub_root: Path, machine: str, req: dict) -> dict:
                     state["retained_checkpoints"] = kept
                     _atomic_write_json(sp, state)
 
-                return {"ok": True, "machine": machine, "project": state}
+                out = {"ok": True, "machine": machine, "project": state}
+                if receipt is not None:
+                    out["receipt"] = receipt
+                    out["idempotent_replay"] = False
+                return out
             finally:
                 # Always delete staging for this publish attempt (success or failure) + stale >24h staging.
                 _prune_old_staging(hub_root, pid, reservations, remove_staging_id=sid)
+
+
+def _op_ext_publish(hub_root: Path, machine: str, req: dict) -> dict:
+    """Protocol v2 atomic metadata/locator publish for external-blob projects (r4.4)."""
+    pid = _validate_project_id(req.get("project_id", ""))
+    expected_rev = req.get("expected_revision")
+    if not isinstance(expected_rev, int) or isinstance(expected_rev, bool):
+        raise HubError("invalid_revision", "expected_revision phải là số nguyên.")
+    publish_nonce = _validate_nonce(str(req.get("publish_nonce", "")), "publish_nonce")
+    req_store = _validate_external_store(req.get("external_store"), pid)
+    manifest_locator = _validate_external_locator(req.get("manifest_locator"), label="manifest_locator")
+
+    cp_raw = req.get("checkpoint")
+    if not isinstance(cp_raw, dict):
+        raise HubError("invalid_checkpoint", "checkpoint phải là JSON object.")
+    _reject_secret_keys(cp_raw, label="checkpoint")
+
+    raw_sid = req.get("staging_id")
+    sid = _validate_staging_id(str(raw_sid)) if raw_sid not in (None, "") else None
+    _, max_file, _ = _limits()
+    pdir = _project_dir(hub_root, pid)
+
+    # Strict fixed lock order: project.lock -> .quota.lock.
+    with _exclusive_lock(_project_lock_path(hub_root, pid)):
+        sp = _safe_child(pdir, "state.json")
+        state = _read_json(sp)
+        _require_project_protocol(state, req, op_name="ext_publish")
+        if _state_storage_mode(state) != STORAGE_MODE_EXTERNAL:
+            raise HubError(
+                "not_external_blob_project",
+                f"Dự án {pid} dùng kho legacy; không áp dụng ext_publish.",
+                details={"project_id": pid, "storage_mode": _state_storage_mode(state)},
+            )
+        pinned_store = state.get("external_store")
+        if not isinstance(pinned_store, dict):
+            raise HubError("corrupt_state", f"Dự án {pid} thiếu cấu hình external_store trên Hub.")
+        if (
+            req_store["backend"] != pinned_store.get("backend")
+            or req_store["folder_id"] != pinned_store.get("folder_id")
+        ):
+            raise HubError(
+                "external_store_mismatch",
+                "Kho đích external_store không khớp folder_id/backend đã ghim trên Hub.",
+                details={"expected": pinned_store, "got": req_store},
+            )
+
+        kind = state["kind"]
+        if kind == "git":
+            branch = _validate_branch(str(cp_raw.get("branch", state.get("default_branch", "main"))))
+            commit_sha = _validate_sha1(str(cp_raw.get("commit_sha", "")), "commit_sha")
+            tree_sha = _validate_sha1(str(cp_raw.get("tree_sha", "")), "tree_sha")
+            git_source = str(cp_raw.get("git_source") or "remote").strip()
+            if git_source not in ("remote", "external_bundle"):
+                raise HubError("invalid_git_source", f"git_source không hợp lệ: {git_source!r}")
+            git_bundle_locator = None
+            if git_source == "external_bundle":
+                git_bundle_locator = _validate_external_locator(
+                    cp_raw.get("git_bundle_locator"),
+                    label="git_bundle_locator",
+                )
+            elif not str(state.get("approved_origin") or "").strip():
+                raise HubError(
+                    "missing_approved_origin",
+                    "Dự án Git dùng git_source=remote phải có approved_origin trên Hub hoặc dùng external_bundle.",
+                )
+        else:
+            branch = "docs"
+            raw_tree = str(cp_raw.get("tree_sha") or manifest_locator["sha256"][:40])
+            if not (_SHA1_RE.fullmatch(raw_tree) or _SHA256_RE.fullmatch(raw_tree)):
+                raise HubError("invalid_tree_sha", f"tree_sha không hợp lệ: {raw_tree!r}")
+            tree_sha = raw_tree[:40]
+            raw_commit = str(cp_raw.get("commit_sha") or tree_sha)
+            commit_sha = _validate_sha1(raw_commit, "commit_sha")
+            git_source = ""
+            git_bundle_locator = None
+
+        checkpoint_hash = _canonical_checkpoint_hash(
+            commit_sha=commit_sha,
+            tree_sha=tree_sha,
+            branch=branch,
+            manifest_sha256=manifest_locator["sha256"],
+        )
+
+        file_count = cp_raw.get("file_count", 0)
+        total_bytes = cp_raw.get("total_bytes", 0)
+        deleted_count = cp_raw.get("deleted_count", 0)
+        renamed_count = cp_raw.get("renamed_count", 0)
+        for lbl, val in (
+            ("file_count", file_count),
+            ("total_bytes", total_bytes),
+            ("deleted_count", deleted_count),
+            ("renamed_count", renamed_count),
+        ):
+            if not isinstance(val, int) or isinstance(val, bool) or val < 0:
+                raise HubError("invalid_checkpoint", f"{lbl} phải là số nguyên không âm.")
+        verified_summary = cp_raw.get("verified_summary", {})
+        if not isinstance(verified_summary, dict):
+            raise HubError("invalid_checkpoint", "verified_summary phải là dict.")
+        base_cp_hash = cp_raw.get("base_checkpoint_hash")
+        if base_cp_hash not in (None, ""):
+            base_cp_hash = _validate_sha256(str(base_cp_hash), "base_checkpoint_hash")
+        else:
+            base_cp_hash = ""
+
+        # Idempotent replay check BEFORE revision/OFF guards (for lost SSH replies).
+        existing_rec = _find_receipt(state, op="ext_publish", nonce=publish_nonce)
+        if existing_rec is not None:
+            if (
+                existing_rec.get("machine") == machine
+                and existing_rec.get("manifest_sha256") == manifest_locator["sha256"]
+                and existing_rec.get("checkpoint_hash") == checkpoint_hash
+            ):
+                if sid is not None:
+                    with _exclusive_lock(_quota_lock_path(hub_root)):
+                        reservations = _load_reservations(hub_root)
+                        rec = reservations.get(_reservation_key(pid, sid))
+                        if not isinstance(rec, dict) or rec.get("machine") == machine:
+                            _prune_old_staging(hub_root, pid, reservations, remove_staging_id=sid)
+                return {
+                    "ok": True,
+                    "machine": machine,
+                    "idempotent_replay": True,
+                    "receipt": existing_rec,
+                    "project": state,
+                }
+            raise HubError(
+                "nonce_conflict",
+                f"publish_nonce đã được dùng cho một mốc công bố khác: {publish_nonce}",
+                details={"existing_receipt": existing_rec},
+            )
+
+        # Strict lease & OFF/OFF->ON/ownership guards.
+        if state.get("protected_production"):
+            raise HubError("protected_production", "Dự án production bị chặn đồng bộ.")
+        if not state.get("sync_enabled"):
+            raise HubError("sync_disabled", "Dự án đang TẮT đồng bộ; chặn công bố mốc mới.")
+        if state.get("active_host") != machine:
+            raise HubError(
+                "not_active_host",
+                f"Máy {machine} không còn giữ quyền ghi (hiện tại: {state.get('active_host')}).",
+            )
+        if state.get("revision") != expected_rev:
+            raise HubError(
+                "revision_mismatch",
+                f"Revision đã đổi trước khi công bố (kỳ vọng {expected_rev}, hiện tại {state.get('revision')}).",
+                details={"current_revision": state.get("revision")},
+            )
+
+        with _exclusive_lock(_quota_lock_path(hub_root)):
+            reservations = _load_reservations(hub_root)
+            sdir = None
+            owns_sid = False
+            try:
+                if sid is not None:
+                    rkey = _reservation_key(pid, sid)
+                    rec = reservations.get(rkey)
+                    if not isinstance(rec, dict) or rec.get("machine") != machine:
+                        raise HubError("staging_missing", f"Không tìm thấy phiên staging hợp lệ: {sid}")
+                    owns_sid = True
+                    sdir = _safe_child(pdir, "staging", sid)
+                    if not sdir.is_dir():
+                        raise HubError("staging_missing", f"Thư mục staging không tồn tại: {sid}")
+
+                verified_threads = []
+                for t_item in req.get("threads", []) if isinstance(req.get("threads"), list) else []:
+                    if sdir is None:
+                        raise HubError("staging_missing", "Có threads nhưng không cung cấp staging_id.")
+                    tid = _validate_thread_id(str(t_item.get("thread_id", "")))
+                    t_sha = _validate_sha256(str(t_item.get("sha256", "")), "thread_sha256")
+                    t_file = _safe_child(sdir, "threads", f"{tid}.jsonl")
+                    if not t_file.is_file():
+                        raise HubError("missing_staged_file", f"Thiếu thread đã khai báo: {tid}")
+                    if t_file.stat().st_size > max_file:
+                        raise HubError("file_too_large", f"Thread vượt trần {max_file} byte: {tid}")
+                    if _sha256_file(t_file) != t_sha:
+                        raise HubError("sha_mismatch", f"SHA thread không khớp: {tid}")
+                    verified_threads.append({"thread_id": tid, "sha256": t_sha, "size": t_file.stat().st_size})
+
+                verified_attachments = []
+                for a_item in req.get("attachments", []) if isinstance(req.get("attachments"), list) else []:
+                    a_sha = _validate_sha256(str(a_item.get("sha256", "")), "attachment_sha256")
+                    staged_att = _safe_child(sdir, "attachments", a_sha) if sdir is not None else None
+                    existing_att = _safe_child(pdir, "attachments", a_sha)
+                    if staged_att is not None and staged_att.is_file():
+                        if staged_att.stat().st_size > max_file:
+                            raise HubError("file_too_large", f"Đính kèm vượt trần {max_file} byte: {a_sha}")
+                        if _sha256_file(staged_att) != a_sha:
+                            raise HubError("sha_mismatch", f"SHA đính kèm không khớp: {a_sha}")
+                        att_size = staged_att.stat().st_size
+                    elif existing_att.is_file() and _sha256_file(existing_att) == a_sha:
+                        att_size = existing_att.stat().st_size
+                    else:
+                        raise HubError("missing_staged_file", f"Thiếu đính kèm đã khai báo: {a_sha}")
+                    verified_attachments.append(
+                        {
+                            "sha256": a_sha,
+                            "size": att_size,
+                            "name": str(a_item.get("name", a_sha))[:180],
+                        }
+                    )
+
+                exclude_key = _reservation_key(pid, sid) if sid is not None else None
+                _check_budget(hub_root, reservations, 0, exclude_key=exclude_key)
+
+                if sdir is not None:
+                    for a_item in verified_attachments:
+                        a_sha = a_item["sha256"]
+                        staged_att = _safe_child(sdir, "attachments", a_sha)
+                        dest_att = _safe_child(pdir, "attachments", a_sha)
+                        if staged_att.is_file() and not dest_att.exists():
+                            shutil.copy2(staged_att, dest_att)
+
+                new_rev = state["revision"] + 1
+                now = _now_iso()
+                croot = _safe_child(pdir, "checkpoints")
+                croot.mkdir(exist_ok=True)
+                final_cp_dir = _safe_child(croot, f"rev-{new_rev}")
+                if final_cp_dir.exists():
+                    _rmtree_force(final_cp_dir)
+                tmp_cp_dir = Path(tempfile.mkdtemp(prefix=f".tmp-rev-{new_rev}-", dir=str(croot)))
+                try:
+                    (tmp_cp_dir / "threads").mkdir()
+                    for t_item in verified_threads:
+                        tid = t_item["thread_id"]
+                        assert sdir is not None
+                        shutil.copy2(_safe_child(sdir, "threads", f"{tid}.jsonl"), tmp_cp_dir / "threads" / f"{tid}.jsonl")
+
+                    open_items = cp_raw.get("open_items", []) if isinstance(cp_raw.get("open_items"), list) else []
+                    excluded_items = cp_raw.get("excluded_items", []) if isinstance(cp_raw.get("excluded_items"), list) else []
+                    summary = str(cp_raw.get("summary", ""))[:2000]
+                    checkpoint_meta = {
+                        "schema": 2,
+                        "project_id": pid,
+                        "kind": kind,
+                        "storage_mode": STORAGE_MODE_EXTERNAL,
+                        "rev": new_rev,
+                        "machine": machine,
+                        "at": now,
+                        "publish_nonce": publish_nonce,
+                        "branch": branch,
+                        "commit_sha": commit_sha,
+                        "tree_sha": tree_sha,
+                        "checkpoint_hash": checkpoint_hash,
+                        "base_checkpoint_hash": base_cp_hash,
+                        "external_store": pinned_store,
+                        "manifest_locator": manifest_locator,
+                        "git_source": git_source,
+                        "git_bundle_locator": git_bundle_locator,
+                        "file_count": file_count,
+                        "total_bytes": total_bytes,
+                        "deleted_count": deleted_count,
+                        "renamed_count": renamed_count,
+                        "verified_summary": verified_summary,
+                        "summary": summary,
+                        "open_items": open_items,
+                        "excluded_items": excluded_items,
+                        "threads": sorted(verified_threads, key=lambda x: x["thread_id"]),
+                        "attachments": sorted(verified_attachments, key=lambda x: x["sha256"]),
+                    }
+                    meta_bytes = (
+                        json.dumps(checkpoint_meta, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+                    ).encode("utf-8")
+                    (tmp_cp_dir / "checkpoint_meta.json").write_bytes(meta_bytes)
+                    receipt = {
+                        "op": "ext_publish",
+                        "nonce": publish_nonce,
+                        "machine": machine,
+                        "rev": new_rev,
+                        "checkpoint_hash": checkpoint_hash,
+                        "manifest_sha256": manifest_locator["sha256"],
+                        "drive_file_id": manifest_locator["drive_file_id"],
+                        "at": now,
+                    }
+                    (tmp_cp_dir / "receipt.json").write_bytes(
+                        (json.dumps(receipt, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
+                    )
+                    os.replace(tmp_cp_dir, final_cp_dir)
+                except Exception:
+                    _rmtree_force(tmp_cp_dir)
+                    raise
+
+                staging_bytes = _hub_used_bytes(sdir) if sdir is not None else 0
+                try:
+                    _check_budget(hub_root, reservations, -staging_bytes, exclude_key=exclude_key)
+                except Exception:
+                    _rmtree_force(final_cp_dir)
+                    raise
+
+                if os.environ.get("TRAODOI_HUB_FAIL_BEFORE_STATE_REPLACE") == "1":
+                    raise HubError("simulated_crash_before_state_replace", "Mô phỏng dừng lỗi ngay trước khi thay state.json.")
+
+                published_cp = {
+                    "rev": new_rev,
+                    "checkpoint_hash": checkpoint_hash,
+                    "commit_sha": commit_sha,
+                    "tree_sha": tree_sha,
+                    "branch": branch,
+                    "bundle_sha256": git_bundle_locator["sha256"] if git_bundle_locator else "",
+                    "manifest_sha256": manifest_locator["sha256"],
+                    "machine": machine,
+                    "at": now,
+                    "summary": checkpoint_meta["summary"],
+                    "open_items": checkpoint_meta["open_items"],
+                    "thread_count": len(verified_threads),
+                    "attachment_count": len(verified_attachments),
+                    "storage_mode": STORAGE_MODE_EXTERNAL,
+                    "publish_nonce": publish_nonce,
+                    "manifest_locator": manifest_locator,
+                    "git_source": git_source,
+                    "git_bundle_locator": git_bundle_locator,
+                    "file_count": file_count,
+                    "total_bytes": total_bytes,
+                    "deleted_count": deleted_count,
+                    "renamed_count": renamed_count,
+                    "verified_summary": verified_summary,
+                    "base_checkpoint_hash": base_cp_hash,
+                }
+                state["revision"] = new_rev
+                state["published_checkpoint"] = published_cp
+                retained_list = [int(r) for r in state.get("retained_checkpoints", []) if isinstance(r, int)]
+                retained_list.append(new_rev)
+                state["retained_checkpoints"] = sorted(set(retained_list))
+                _record_receipt(state, receipt)
+                state["updated_at"] = now
+                _atomic_write_json(sp, state)
+
+                kept = _prune_project_retention(hub_root, pid, state)
+                if kept != state["retained_checkpoints"]:
+                    state["retained_checkpoints"] = kept
+                    _atomic_write_json(sp, state)
+
+                return {
+                    "ok": True,
+                    "machine": machine,
+                    "idempotent_replay": False,
+                    "receipt": receipt,
+                    "project": state,
+                }
+            finally:
+                if owns_sid and sid is not None:
+                    _prune_old_staging(hub_root, pid, reservations, remove_staging_id=sid)
+
+
+def _build_ext_checkpoint_response(pdir: Path, machine: str, state: dict) -> dict:
+    pub = state.get("published_checkpoint")
+    if not isinstance(pub, dict):
+        raise HubError("no_checkpoint", "Dự án chưa có checkpoint nào được công bố.")
+    cp_dir = _safe_child(pdir, "checkpoints", f"rev-{int(pub['rev'])}")
+    meta_path = _safe_child(cp_dir, "checkpoint_meta.json")
+    meta = _read_json(meta_path)
+    loc = meta.get("manifest_locator")
+    if not isinstance(loc, dict) or loc.get("sha256") != pub.get("manifest_sha256"):
+        raise HubError("corrupt_checkpoint", "manifest_locator trong checkpoint_meta.json không khớp state.json.")
+    if meta.get("checkpoint_hash") != pub.get("checkpoint_hash"):
+        raise HubError("corrupt_checkpoint", "checkpoint_hash trong checkpoint_meta.json không khớp state.json.")
+    return {
+        "ok": True,
+        "machine": machine,
+        "project": state,
+        "checkpoint_meta": meta,
+        "manifest_locator": loc,
+        "manifest_sha256": pub["manifest_sha256"],
+        "threads": meta.get("threads", []),
+        "attachments": meta.get("attachments", []),
+    }
+
+
+def _op_ext_get_checkpoint(hub_root: Path, machine: str, req: dict) -> dict:
+    pid = _validate_project_id(req.get("project_id", ""))
+    pdir = _project_dir(hub_root, pid)
+    with _exclusive_lock(_project_lock_path(hub_root, pid)):
+        state = _read_json(_safe_child(pdir, "state.json"))
+        _require_project_protocol(state, req, op_name="ext_get_checkpoint")
+        if _state_storage_mode(state) != STORAGE_MODE_EXTERNAL:
+            raise HubError("not_external_blob_project", f"Dự án {pid} không dùng kho ngoài Hub.")
+        return _build_ext_checkpoint_response(pdir, machine, state)
+
+
+def _op_get_receipt(hub_root: Path, machine: str, req: dict) -> dict:
+    pid = _validate_project_id(req.get("project_id", ""))
+    nonce = _validate_nonce(str(req.get("nonce", "")), "nonce")
+    raw_op = req.get("receipt_op")
+    op_filter = str(raw_op) if raw_op not in (None, "") else None
+    pdir = _project_dir(hub_root, pid)
+    with _exclusive_lock(_project_lock_path(hub_root, pid)):
+        state = _read_json(_safe_child(pdir, "state.json"))
+        rec = _find_receipt(state, op=op_filter, nonce=nonce)
+        return {
+            "ok": True,
+            "machine": machine,
+            "found": rec is not None,
+            "receipt": rec,
+            "project": state,
+        }
 
 
 def _op_download_manifest(hub_root: Path, machine: str, req: dict) -> dict:
@@ -1092,6 +1743,9 @@ def _op_download_manifest(hub_root: Path, machine: str, req: dict) -> dict:
     pdir = _project_dir(hub_root, pid)
     with _exclusive_lock(_project_lock_path(hub_root, pid)):
         state = _read_json(_safe_child(pdir, "state.json"))
+        _require_project_protocol(state, req, op_name="download_manifest")
+        if _state_storage_mode(state) == STORAGE_MODE_EXTERNAL:
+            return _build_ext_checkpoint_response(pdir, machine, state)
         pub = state.get("published_checkpoint")
         if not isinstance(pub, dict):
             raise HubError("no_checkpoint", "Dự án chưa có checkpoint nào được công bố.")
@@ -1127,6 +1781,13 @@ def _op_download_chunk(hub_root: Path, machine: str, req: dict) -> dict:
     pdir = _project_dir(hub_root, pid)
     with _exclusive_lock(_project_lock_path(hub_root, pid)):
         state = _read_json(_safe_child(pdir, "state.json"))
+        _require_project_protocol(state, req, op_name="download_chunk")
+        if _state_storage_mode(state) == STORAGE_MODE_EXTERNAL and role not in ("thread", "attachment", "checkpoint_meta"):
+            raise HubError(
+                "external_blob_disallows_hub_payload",
+                f"Dự án kho ngoài Hub không tải payload loại {role!r} qua VPS Hub; phải tải từ kho ngoài.",
+                details={"project_id": pid, "role": role, "storage_mode": STORAGE_MODE_EXTERNAL},
+            )
         pub = state.get("published_checkpoint")
         if not isinstance(pub, dict) or int(pub["rev"]) != rev or pub["checkpoint_hash"] != checkpoint_hash:
             raise HubError(
@@ -1139,6 +1800,8 @@ def _op_download_chunk(hub_root: Path, machine: str, req: dict) -> dict:
             src = _safe_child(cp_dir, "repo.bundle")
         elif role == "manifest":
             src = _safe_child(cp_dir, "manifest.json")
+        elif role == "checkpoint_meta":
+            src = _safe_child(cp_dir, "checkpoint_meta.json")
         elif role == "thread":
             src = _safe_child(cp_dir, "threads", f"{_validate_thread_id(item_id)}.jsonl")
         elif role == "attachment":
@@ -1169,10 +1832,29 @@ def _op_claim(hub_root: Path, machine: str, req: dict) -> dict:
     expected_hash = _validate_sha256(str(req.get("expected_checkpoint_hash", "")), "expected_checkpoint_hash")
     if not isinstance(expected_rev, int) or isinstance(expected_rev, bool):
         raise HubError("invalid_revision", "expected_revision phải là số nguyên.")
+    raw_nonce = req.get("claim_nonce")
+    claim_nonce = _validate_nonce(str(raw_nonce), "claim_nonce") if raw_nonce not in (None, "") else None
     pdir = _project_dir(hub_root, pid)
     with _exclusive_lock(_project_lock_path(hub_root, pid)):
         sp = _safe_child(pdir, "state.json")
         state = _read_json(sp)
+        _require_project_protocol(state, req, op_name="claim")
+        if claim_nonce is not None:
+            existing_rec = _find_receipt(state, op="claim", nonce=claim_nonce)
+            if existing_rec is not None:
+                if existing_rec.get("machine") == machine and existing_rec.get("checkpoint_hash") == expected_hash:
+                    return {
+                        "ok": True,
+                        "machine": machine,
+                        "idempotent_replay": True,
+                        "receipt": existing_rec,
+                        "project": state,
+                    }
+                raise HubError(
+                    "nonce_conflict",
+                    f"claim_nonce đã được dùng cho lượt nhận quyền khác: {claim_nonce}",
+                    details={"existing_receipt": existing_rec},
+                )
         if state.get("protected_production"):
             raise HubError("protected_production", "Dự án production bị chặn đồng bộ.")
         if not state.get("sync_enabled"):
@@ -1190,12 +1872,31 @@ def _op_claim(hub_root: Path, machine: str, req: dict) -> dict:
                 "checkpoint_hash không khớp bản công bố hiện hành; từ chối chuyển quyền.",
             )
         previous_host = state.get("active_host")
+        now = _now_iso()
+        new_rev = state["revision"] + 1
         state["active_host"] = machine
-        state["revision"] = state["revision"] + 1
-        state["updated_at"] = _now_iso()
-        state["last_claim"] = {"from": previous_host, "to": machine, "at": state["updated_at"], "checkpoint_rev": pub["rev"]}
+        state["revision"] = new_rev
+        state["updated_at"] = now
+        state["last_claim"] = {"from": previous_host, "to": machine, "at": now, "checkpoint_rev": pub["rev"]}
+        receipt = None
+        if claim_nonce is not None:
+            state["last_claim"]["claim_nonce"] = claim_nonce
+            receipt = {
+                "op": "claim",
+                "nonce": claim_nonce,
+                "machine": machine,
+                "rev": new_rev,
+                "checkpoint_rev": pub["rev"],
+                "checkpoint_hash": expected_hash,
+                "at": now,
+            }
+            _record_receipt(state, receipt)
         _atomic_write_json(sp, state)
-        return {"ok": True, "machine": machine, "project": state}
+        out = {"ok": True, "machine": machine, "project": state}
+        if receipt is not None:
+            out["receipt"] = receipt
+            out["idempotent_replay"] = False
+        return out
 
 
 OPS = {
@@ -1208,6 +1909,9 @@ OPS = {
     "stage_write": _op_stage_write,
     "stage_abort": _op_stage_abort,
     "publish": _op_publish,
+    "ext_publish": _op_ext_publish,
+    "ext_get_checkpoint": _op_ext_get_checkpoint,
+    "get_receipt": _op_get_receipt,
     "download_manifest": _op_download_manifest,
     "download_chunk": _op_download_chunk,
     "claim": _op_claim,
