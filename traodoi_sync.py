@@ -56,6 +56,20 @@ SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("secret_marker", re.compile(r"\bTRAODOI_SECRET_MARKER_[A-Za-z0-9_-]+\b")),
 )
 ALLOWED_EMAILS = {"noreply@anthropic.com", "noreply@github.com"}
+RESERVED_EMAIL_DOMAINS = {"example.com", "example.org", "example.net", "localhost"}
+RESERVED_EMAIL_SUFFIXES = (
+    ".example.com",
+    ".example.org",
+    ".example.net",
+    ".example",
+    ".test",
+    ".invalid",
+    ".localhost",
+)
+_SECRET_PATTERN_NAMES = frozenset(name for name, _ in SECRET_PATTERNS)
+_GIT_TRAILER_LINE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9-]*:\s+\S")
+_GIT_IDENTITY_TRAILER_RE = re.compile(r"^(?:co-authored-by|signed-off-by):\s+", re.IGNORECASE)
+_ALLOWED_BINARY_GIT_MODES = frozenset({"100644", "100755"})
 
 
 class SyncError(RuntimeError):
@@ -393,12 +407,20 @@ def transport_from_config(home: Path) -> SshHubTransport:
 # Secret / PII scanning (working tree, reachable Git history, threads)
 # ---------------------------------------------------------------------------
 
+def _is_allowed_email(addr: str) -> bool:
+    low = addr.lower()
+    if low in ALLOWED_EMAILS:
+        return True
+    domain = low.rsplit("@", 1)[-1]
+    return domain in RESERVED_EMAIL_DOMAINS or domain.endswith(RESERVED_EMAIL_SUFFIXES)
+
+
 def scan_text_for_secrets(text: str) -> list[tuple[int, str]]:
     hits: list[tuple[int, str]] = []
     for lineno, line in enumerate(text.splitlines(), 1):
         for name, pattern in SECRET_PATTERNS:
             for m in pattern.finditer(line):
-                if name == "email" and m.group(0).lower() in ALLOWED_EMAILS:
+                if name == "email" and _is_allowed_email(m.group(0)):
                     continue
                 hits.append((lineno, name))
                 break
@@ -540,19 +562,201 @@ def _read_git_objects(repo: Path, obj_entries, max_file_bytes):
                 raise SyncError("git_scan_failed", errors.read(4096).decode("utf-8", errors="replace"))
 
 
+def _scan_commit_message(msg_part: str) -> list[tuple[int, str]]:
+    """Scan commit/tag body; skip email ONLY on Co-Authored-By/Signed-off-by in a valid final Git trailer block."""
+    lines = msg_part.splitlines()
+    end = len(lines)
+    while end > 0 and not lines[end - 1].strip():
+        end -= 1
+    start = end
+    while start > 0 and lines[start - 1].strip():
+        start -= 1
+    para = lines[start:end]
+    is_valid_trailer_block = bool(para) and all(_GIT_TRAILER_LINE_RE.match(ln) for ln in para)
+    hits: list[tuple[int, str]] = []
+    for lineno, line in enumerate(lines, 1):
+        if is_valid_trailer_block and start < lineno <= end and _GIT_IDENTITY_TRAILER_RE.match(line):
+            for _, pat in _scan_text_non_email(line):
+                hits.append((lineno, pat))
+        else:
+            for _, pat in scan_text_for_secrets(line):
+                hits.append((lineno, pat))
+    return hits
+
+
+def validate_git_scan_allowlist(data: dict, *, expected_project_id: str | None = None) -> dict:
+    """Validate project-scoped, blob-SHA-pinned scan allowlist without storing secret values."""
+    if not isinstance(data, dict):
+        raise SyncError("invalid_git_scan_allowlist", "Danh sách miễn quét Git phải là đối tượng JSON.")
+    allowed_top = {"schema", "project_id", "text_findings", "binary_blobs"}
+    extra_top = set(data.keys()) - allowed_top
+    if extra_top:
+        raise SyncError("invalid_git_scan_allowlist", f"Danh sách miễn quét Git chứa trường không hợp lệ: {sorted(extra_top)}")
+    if data.get("schema") != 1:
+        raise SyncError("invalid_git_scan_allowlist", "Danh sách miễn quét Git phải có schema=1.")
+    pid = hub_ctl._validate_project_id(str(data.get("project_id") or ""))
+    if expected_project_id is not None:
+        exp_pid = hub_ctl._validate_project_id(expected_project_id)
+        if pid != exp_pid:
+            raise SyncError(
+                "git_scan_allowlist_project_mismatch",
+                f"Danh sách miễn quét của dự án {pid} không được áp cho dự án {exp_pid}.",
+            )
+    raw_text = data.get("text_findings", [])
+    raw_bin = data.get("binary_blobs", [])
+    if not isinstance(raw_text, list) or not isinstance(raw_bin, list):
+        raise SyncError("invalid_git_scan_allowlist", "text_findings và binary_blobs phải là mảng.")
+    text_rows: list[dict] = []
+    for item in raw_text:
+        if not isinstance(item, dict) or set(item.keys()) != {"blob_sha", "path", "line", "pattern"}:
+            raise SyncError("invalid_git_scan_allowlist", "Mục text_findings chỉ được chứa đúng blob_sha, path, line, pattern.")
+        bsha = hub_ctl._validate_sha1(str(item["blob_sha"]))
+        rel = hub_ctl._validate_relpath(str(item["path"]))
+        line = item["line"]
+        if isinstance(line, bool) or not isinstance(line, int) or line < 1:
+            raise SyncError("invalid_git_scan_allowlist", f"Số dòng không hợp lệ trong text_findings: {line!r}")
+        pat = str(item["pattern"])
+        if pat not in _SECRET_PATTERN_NAMES:
+            raise SyncError("invalid_git_scan_allowlist", f"Mẫu pattern không hợp lệ trong text_findings: {pat!r}")
+        text_rows.append({"blob_sha": bsha, "path": rel, "line": line, "pattern": pat})
+    bin_rows: list[dict] = []
+    for item in raw_bin:
+        if not isinstance(item, dict) or set(item.keys()) != {"blob_sha", "path", "mode"}:
+            raise SyncError("invalid_git_scan_allowlist", "Mục binary_blobs chỉ được chứa đúng blob_sha, path, mode.")
+        bsha = hub_ctl._validate_sha1(str(item["blob_sha"]))
+        rel = hub_ctl._validate_relpath(str(item["path"]))
+        mode = str(item["mode"])
+        if mode not in _ALLOWED_BINARY_GIT_MODES:
+            raise SyncError("invalid_git_scan_allowlist", f"Chế độ tệp Git không được phép trong binary_blobs: {mode!r}")
+        bin_rows.append({"blob_sha": bsha, "path": rel, "mode": mode})
+    return {"schema": 1, "project_id": pid, "text_findings": text_rows, "binary_blobs": bin_rows}
+
+
+def _parse_git_tree(data: bytes) -> list[tuple[str, str, str]]:
+    entries: list[tuple[str, str, str]] = []
+    i = 0
+    n = len(data)
+    while i < n:
+        sp = data.index(b" ", i)
+        mode = data[i:sp].decode("ascii")
+        nul = data.index(b"\x00", sp + 1)
+        name = data[sp + 1:nul].decode("utf-8", errors="replace")
+        sha_hex = data[nul + 1:nul + 21].hex()
+        entries.append((mode, name, sha_hex))
+        i = nul + 21
+    return entries
+
+
+def _collect_blob_tree_occurrences(repo: Path, ref: str, target_blob_shas: set[str]) -> dict[str, set[tuple[str, str]]]:
+    """Return every reachable (path, 6-char mode) occurrence for each blob SHA in target_blob_shas."""
+    if not target_blob_shas:
+        return {}
+    root_trees = sorted(set(_run_git(repo, ["log", "--format=%T", ref]).stdout.splitlines()))
+    if not root_trees:
+        return {}
+    raw_objs = _run_git(repo, ["rev-list", "--objects", ref], binary=True).stdout
+    tree_candidates: list[str] = []
+    seen: set[str] = set()
+    for line in raw_objs.splitlines():
+        if not line:
+            continue
+        sha = line.split(b" ", 1)[0].decode("ascii", errors="replace").strip()
+        if sha and sha not in seen:
+            seen.add(sha)
+            tree_candidates.append(sha)
+    parsed_trees: dict[str, list[tuple[str, str, str]]] = {}
+    with tempfile.TemporaryFile() as errors:
+        with subprocess.Popen(
+            ["git", "cat-file", "--batch"], cwd=str(repo),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
+        ) as batch:
+            try:
+                for sha in tree_candidates:
+                    batch.stdin.write(f"{sha}\n".encode("ascii"))
+                    batch.stdin.flush()
+                    header = batch.stdout.readline().decode("ascii", errors="replace").strip().split(" ")
+                    if len(header) == 2 and header == [sha, "missing"]:
+                        continue
+                    if len(header) != 3 or header[0] != sha or not header[2].isdigit():
+                        raise SyncError("git_scan_failed", f"Không đọc được cây Git: {sha}")
+                    kind, size = header[1], int(header[2])
+                    if kind == "tree":
+                        raw = batch.stdout.read(size)
+                        if len(raw) != size:
+                            raise SyncError("git_scan_failed", f"Đọc dở cây Git: {sha}")
+                        parsed_trees[sha] = _parse_git_tree(raw)
+                    else:
+                        remaining = size
+                        while remaining:
+                            part = batch.stdout.read(min(remaining, 1024 * 1024))
+                            if not part:
+                                raise SyncError("git_scan_failed", f"Đọc dở đối tượng Git: {sha}")
+                            remaining -= len(part)
+                    if batch.stdout.read(1) != b"\n":
+                        raise SyncError("git_scan_failed", f"Luồng đối tượng cây Git lỗi tại {sha}")
+            finally:
+                batch.stdin.close()
+                batch.stdout.close()
+            if batch.wait():
+                errors.seek(0)
+                raise SyncError("git_scan_failed", errors.read(4096).decode("utf-8", errors="replace"))
+    occurrences: dict[str, set[tuple[str, str]]] = {}
+    visited: set[tuple[str, str]] = set()
+
+    def _walk(tsha: str, prefix: str) -> None:
+        key = (tsha, prefix)
+        if key in visited:
+            return
+        visited.add(key)
+        for mode, name, sha_hex in parsed_trees.get(tsha, []):
+            full = f"{prefix}/{name}" if prefix else name
+            if mode in ("40000", "040000"):
+                _walk(sha_hex, full)
+            elif sha_hex in target_blob_shas:
+                occurrences.setdefault(sha_hex, set()).add((full, mode.zfill(6)))
+
+    for rt in root_trees:
+        if rt:
+            _walk(rt, "")
+    return occurrences
+
+
 def scan_git_reachable_history(
     repo: Path,
     ref: str = "HEAD",
     *,
     max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
     allow_binary: bool = False,
+    project_id: str | None = None,
+    scan_allowlist: dict | None = None,
 ) -> list[dict]:
     """Scan EVERY reachable Git object (commits, tags, blobs) from ref before upload.
 
-    - Scans commit & tag message bodies (all secret/PII patterns) and headers (non-email patterns).
-    - Scans every blob; blocks non-UTF-8/opaque blobs by default (allow_binary=False) for text pilots.
+    - Scans commit & tag message bodies (all secret/PII patterns; email skipped only on Co-Authored-By/Signed-off-by
+      lines inside a valid final Git trailer block) and headers (non-email patterns).
+    - Scans every blob; blocks non-UTF-8/opaque blobs by default (allow_binary=False).
+    - Optional project-scoped, blob-SHA-pinned scan_allowlist only exempts exact (blob_sha, path, line, pattern)
+      text findings or exact (blob_sha, path, mode) binary blobs across ALL reachable tree occurrences.
     - Treats any missing or unreadable object as a hard violation.
     """
+    allowed_text: set[tuple[str, str, int, str]] = set()
+    allowed_binary: set[tuple[str, str, str]] = set()
+    blob_occurrences: dict[str, set[tuple[str, str]]] = {}
+    if scan_allowlist is not None:
+        if not project_id:
+            raise SyncError("git_scan_allowlist_project_mismatch", "Cần chỉ rõ project_id khi áp danh sách miễn quét Git.")
+        validated = validate_git_scan_allowlist(scan_allowlist, expected_project_id=project_id)
+        allowed_text = {
+            (row["blob_sha"], row["path"], row["line"], row["pattern"])
+            for row in validated["text_findings"]
+        }
+        allowed_binary = {
+            (row["blob_sha"], row["path"], row["mode"])
+            for row in validated["binary_blobs"]
+        }
+        pinned_shas = {r[0] for r in allowed_text} | {r[0] for r in allowed_binary}
+        if pinned_shas:
+            blob_occurrences = _collect_blob_tree_occurrences(repo, ref, pinned_shas)
     raw_objs = _run_git(repo, ["rev-list", "--objects", ref], binary=True).stdout
     obj_entries: list[tuple[str, str]] = []
     seen_shas: set[str] = set()
@@ -608,7 +812,7 @@ def scan_git_reachable_history(
                         "pattern": pat,
                     }
                 )
-            for lineno, pat in scan_text_for_secrets(msg_part):
+            for lineno, pat in _scan_commit_message(msg_part):
                 violations.append(
                     {
                         "object_sha": sha,
@@ -634,6 +838,14 @@ def scan_git_reachable_history(
             violations.append({"blob_sha": sha, "path": path_str, "line": 0, "pattern": "file_too_large", "size": obj_size})
             continue
         for lineno, pat in scan_bytes_for_secrets(data, allow_binary=allow_binary):
+            if pat == "khong_phai_utf8" and allowed_binary:
+                occs = blob_occurrences.get(sha)
+                if occs and all((sha, occ_path, occ_mode) in allowed_binary for occ_path, occ_mode in occs):
+                    continue
+            elif allowed_text:
+                occs = blob_occurrences.get(sha)
+                if occs and all((sha, occ_path, lineno, pat) in allowed_text for occ_path, _ in occs):
+                    continue
             violations.append({"blob_sha": sha, "path": path_str, "line": lineno, "pattern": pat})
     return violations
 
@@ -1255,7 +1467,16 @@ def handoff_send(
             tree_sha = wt_after["tree_sha"]
 
             # Scan EVERY reachable object (commits, tags, blobs, missing) BEFORE bundling/uploading byte 1 (T6(b)).
-            history_violations = scan_git_reachable_history(lpath, branch, max_file_bytes=max_file_bytes, allow_binary=allow_binary)
+            local_proj_cfg = load_machine_config(home).get("projects", {}).get(pid, {})
+            git_scan_allowlist = local_proj_cfg.get("git_scan_allowlist") if isinstance(local_proj_cfg, dict) else None
+            history_violations = scan_git_reachable_history(
+                lpath,
+                branch,
+                max_file_bytes=max_file_bytes,
+                allow_binary=allow_binary,
+                project_id=pid,
+                scan_allowlist=git_scan_allowlist,
+            )
             if history_violations:
                 first = history_violations[0]
                 raise SyncError(
@@ -1762,6 +1983,27 @@ def set_document_scope(home: Path, project_id: str, path: Path) -> dict:
     return {"project_id": pid, "included": len(include), "removed": len(remove)}
 
 
+def set_git_scan_allowlist(home: Path, project_id: str, path: Path) -> dict:
+    pid = hub_ctl._validate_project_id(project_id)
+    try:
+        body = json.loads(path.read_text(encoding="utf-8"))
+        validated = validate_git_scan_allowlist(body, expected_project_id=pid)
+    except (OSError, ValueError) as exc:
+        raise SyncError("invalid_git_scan_allowlist", f"Danh sách miễn quét Git không hợp lệ: {exc}") from exc
+    with _LOCAL_CONFIG_LOCK:
+        cfg = load_machine_config(home)
+        row = cfg["projects"].get(pid)
+        if not isinstance(row, dict):
+            raise SyncError("local_not_mapped", "Đăng ký hoặc nhận dự án trước khi lưu danh sách miễn quét Git.")
+        row["git_scan_allowlist"] = validated
+        save_machine_config(home, cfg)
+    return {
+        "project_id": pid,
+        "text_findings": len(validated["text_findings"]),
+        "binary_blobs": len(validated["binary_blobs"]),
+    }
+
+
 def recover_project(home: Path, transport: HubTransport, *, project_id: str, progress_cb=None) -> dict:
     from traodoi_sync_drive import DriveSyncError
     from traodoi_sync_external import recover
@@ -1894,6 +2136,9 @@ def cmd_sync(args, *, bus_home: str) -> int:
             return 0
         if action == "scope":
             print(json.dumps(set_document_scope(home, args.project_id, Path(args.file)), ensure_ascii=False))
+            return 0
+        if action == "scan-allowlist":
+            print(json.dumps(set_git_scan_allowlist(home, args.project_id, Path(args.file)), ensure_ascii=False))
             return 0
         if action == "recover":
             print(json.dumps(recover_project(home, transport, project_id=args.project_id), ensure_ascii=False))

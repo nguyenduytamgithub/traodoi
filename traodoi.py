@@ -7669,6 +7669,10 @@ def build_parser():
     sy_scope.add_argument("--project-id", required=True)
     sy_scope.add_argument("--file", required=True, help="JSON chứa include, remove, allow_binary")
 
+    sy_allow = sy_sub.add_parser("scan-allowlist", help="Lưu danh sách miễn quét lịch sử Git theo dấu vết blob cho một dự án")
+    sy_allow.add_argument("--project-id", required=True)
+    sy_allow.add_argument("--file", required=True, help="JSON chứa schema, project_id, text_findings, binary_blobs")
+
     sy_tog = sy_sub.add_parser("toggle", help="Bật/tắt đồng bộ dự án")
     sy_tog.add_argument("--project-id", required=True)
     sy_tog.add_argument("state", choices=("on", "off"))

@@ -999,5 +999,226 @@ class SyncBackgroundUiTests(unittest.TestCase):
                 pass
 
 
+class GitScanAllowlistAndTrailerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory(prefix="traodoi-r44-scan-")
+        self.root = Path(self.tmp.name)
+        self.home = self.root / "home"
+        self.home.mkdir(parents=True)
+        self.hub_root = self.root / "hub"
+        self.hub_root.mkdir(parents=True)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _init_repo(self, name: str) -> Path:
+        repo = self.root / name
+        repo.mkdir(parents=True)
+        sync_mod._run_git(repo, ["init", "-b", "main"])
+        sync_mod._run_git(repo, ["config", "--local", "user.name", "Test User"])
+        sync_mod._run_git(repo, ["config", "--local", "user.email", "tester@example.test"])
+        return repo
+
+    def test_commit_trailer_rules_and_reserved_email_domains(self) -> None:
+        # Reserved RFC 2606/6761 domains are exempt; real non-reserved domain is blocked.
+        reserved_lines = "\n".join(
+            [
+                "a@" + "example.com",
+                "b@" + "sub.example.org",
+                "c@" + "example.net",
+                "d@" + "unit.test",
+                "e@" + "host.invalid",
+                "f@" + "dev.localhost",
+            ]
+        )
+        self.assertEqual(sync_mod.scan_text_for_secrets(reserved_lines), [])
+        non_reserved = "contact@" + "realvendor.org"
+        self.assertEqual(sync_mod.scan_text_for_secrets(non_reserved), [(1, "email")])
+
+        # 1. Valid final trailer block: Co-Authored-By / Signed-off-by skip email ONLY.
+        repo_ok = self._init_repo("trailer-ok")
+        (repo_ok / "ok.txt").write_text("clean\n", encoding="utf-8")
+        sync_mod._run_git(repo_ok, ["add", "ok.txt"])
+        ok_msg = (
+            "Normal commit subject\n\n"
+            "Co-Authored-By: Partner <partner@" + "realvendor.org>\n"
+            "Signed-off-by: Maintainer <maint@" + "realvendor.org>\n"
+        )
+        sync_mod._run_git(repo_ok, ["commit", "-m", ok_msg])
+        self.assertEqual(sync_mod.scan_git_reachable_history(repo_ok, "main"), [])
+
+        # 2. Non-email secret on valid Co-Authored-By trailer line MUST STILL BE BLOCKED.
+        repo_sec = self._init_repo("trailer-secret")
+        (repo_sec / "ok.txt").write_text("clean\n", encoding="utf-8")
+        sync_mod._run_git(repo_sec, ["add", "ok.txt"])
+        sec_msg = (
+            "Subject\n\n"
+            "Co-Authored-By: Partner <partner@" + "realvendor.org> "
+            + "app_" + "secret=FIXTURE_TRAILER_SECRET_99\n"
+        )
+        sync_mod._run_git(repo_sec, ["commit", "-m", sec_msg])
+        viols_sec = sync_mod.scan_git_reachable_history(repo_sec, "main")
+        self.assertTrue(any(v["pattern"] == "password_assign" for v in viols_sec))
+
+        # 3. Co-Authored-By OUTSIDE final trailer block MUST BE BLOCKED for email.
+        repo_mid = self._init_repo("trailer-outside")
+        (repo_mid / "ok.txt").write_text("clean\n", encoding="utf-8")
+        sync_mod._run_git(repo_mid, ["add", "ok.txt"])
+        mid_msg = (
+            "Subject\n\n"
+            "Co-Authored-By: Partner <partner@" + "realvendor.org>\n\n"
+            "Trailing non-trailer body paragraph.\n"
+        )
+        sync_mod._run_git(repo_mid, ["commit", "-m", mid_msg])
+        viols_mid = sync_mod.scan_git_reachable_history(repo_mid, "main")
+        self.assertTrue(any(v["pattern"] == "email" for v in viols_mid))
+
+    def test_binary_blob_pinning_blocks_unlisted_secret_and_dual_mode_alias(self) -> None:
+        # 1. Unlisted non-UTF-8 blob with planted secret is ALWAYS blocked under default allow_binary=False.
+        repo = self._init_repo("bin-guard")
+        payload = b"\xff\x00\n" + ("pass" + "word=UNLISTED_BINARY_SECRET_123\n").encode("utf-8")
+        (repo / "vendor.dll").write_bytes(payload)
+        sync_mod._run_git(repo, ["add", "vendor.dll"])
+        sync_mod._run_git(repo, ["commit", "-m", "add binary"])
+        blob_sha = sync_mod._run_git(repo, ["rev-parse", "HEAD:vendor.dll"]).stdout.strip()
+        viols = sync_mod.scan_git_reachable_history(repo, "main")
+        self.assertEqual(len(viols), 1)
+        self.assertEqual(viols[0]["pattern"], "khong_phai_utf8")
+
+        allow_one = {
+            "schema": 1,
+            "project_id": "traodoi",
+            "text_findings": [],
+            "binary_blobs": [{"blob_sha": blob_sha, "path": "vendor.dll", "mode": "100644"}],
+        }
+        self.assertEqual(
+            sync_mod.scan_git_reachable_history(repo, "main", project_id="traodoi", scan_allowlist=allow_one),
+            [],
+        )
+
+        # 2. Same binary blob added at second path with mode 100755 -> MUST BE BLOCKED because not all occurrences match!
+        (repo / "alias.bin").write_bytes(payload)
+        sync_mod._run_git(repo, ["add", "alias.bin"])
+        sync_mod._run_git(repo, ["update-index", "--chmod=+x", "alias.bin"])
+        sync_mod._run_git(repo, ["commit", "-m", "add executable alias of same blob"])
+        viols_dual = sync_mod.scan_git_reachable_history(repo, "main", project_id="traodoi", scan_allowlist=allow_one)
+        self.assertEqual(len(viols_dual), 1)
+        self.assertEqual(viols_dual[0]["pattern"], "khong_phai_utf8")
+
+        # Allowing BOTH exact (blob_sha, path, mode) entries passes; wrong mode still blocks.
+        allow_wrong_mode = {
+            "schema": 1,
+            "project_id": "traodoi",
+            "text_findings": [],
+            "binary_blobs": [
+                {"blob_sha": blob_sha, "path": "vendor.dll", "mode": "100644"},
+                {"blob_sha": blob_sha, "path": "alias.bin", "mode": "100644"},
+            ],
+        }
+        self.assertEqual(
+            len(sync_mod.scan_git_reachable_history(repo, "main", project_id="traodoi", scan_allowlist=allow_wrong_mode)),
+            1,
+        )
+        allow_both = {
+            "schema": 1,
+            "project_id": "traodoi",
+            "text_findings": [],
+            "binary_blobs": [
+                {"blob_sha": blob_sha, "path": "vendor.dll", "mode": "100644"},
+                {"blob_sha": blob_sha, "path": "alias.bin", "mode": "100755"},
+            ],
+        }
+        self.assertEqual(
+            sync_mod.scan_git_reachable_history(repo, "main", project_id="traodoi", scan_allowlist=allow_both),
+            [],
+        )
+
+    def test_text_blob_pinning_rescan_on_edit_project_isolation_and_remote_gate(self) -> None:
+        repo = self._init_repo("text-pin")
+        fixture_line = "marker = " + "TRAODOI_SECRET_" + "MARKER_FIXTURE1\n"
+        (repo / "fixture.py").write_text(fixture_line, encoding="utf-8")
+        sync_mod._run_git(repo, ["add", "fixture.py"])
+        sync_mod._run_git(repo, ["commit", "-m", "fixture commit"])
+        blob_v1 = sync_mod._run_git(repo, ["rev-parse", "HEAD:fixture.py"]).stdout.strip()
+
+        allow_traodoi = {
+            "schema": 1,
+            "project_id": "traodoi",
+            "text_findings": [
+                {"blob_sha": blob_v1, "path": "fixture.py", "line": 1, "pattern": "secret_marker"},
+            ],
+            "binary_blobs": [],
+        }
+        # Exact match for project_id='traodoi' passes.
+        self.assertEqual(
+            sync_mod.scan_git_reachable_history(repo, "main", project_id="traodoi", scan_allowlist=allow_traodoi),
+            [],
+        )
+        # Reusing traodoi's allowlist for another project MUST fail closed!
+        with self.assertRaises(sync_mod.SyncError) as mis:
+            sync_mod.scan_git_reachable_history(repo, "main", project_id="salework-dev", scan_allowlist=allow_traodoi)
+        self.assertEqual(mis.exception.code, "git_scan_allowlist_project_mismatch")
+
+        # Extra fields (e.g. storing values) MUST be rejected.
+        with self.assertRaises(sync_mod.SyncError) as bad_schema:
+            sync_mod.validate_git_scan_allowlist({**allow_traodoi, "extra": True}, expected_project_id="traodoi")
+        self.assertEqual(bad_schema.exception.code, "invalid_git_scan_allowlist")
+
+        # Editing the file creates a NEW blob SHA -> MUST be scanned and blocked!
+        (repo / "fixture.py").write_text(fixture_line + "# edited\n", encoding="utf-8")
+        sync_mod._run_git(repo, ["add", "fixture.py"])
+        sync_mod._run_git(repo, ["commit", "-m", "edit fixture"])
+        viols_v2 = sync_mod.scan_git_reachable_history(repo, "main", project_id="traodoi", scan_allowlist=allow_traodoi)
+        self.assertEqual(len(viols_v2), 1)
+        self.assertEqual(viols_v2[0]["pattern"], "secret_marker")
+
+        # End-to-end handoff_send with external_blob + approved_origin STILL runs history scan before send_git,
+        # and project_id='other-proj' does NOT inherit traodoi's allowlist from machine_projects.json!
+        tr = sync_mod.LocalHubTransport(hub_root=self.hub_root, machine_id="desktop-kgchmet")
+        bare = self.root / "origin.git"
+        sync_mod._run_git(self.root, ["init", "--bare", str(bare)])
+        repo_a = self._init_repo("proj-traodoi")
+        (repo_a / "fixture.py").write_text(fixture_line, encoding="utf-8")
+        sync_mod._run_git(repo_a, ["add", "fixture.py"])
+        sync_mod._run_git(repo_a, ["commit", "-m", "v1"])
+        sync_mod._run_git(repo_a, ["remote", "add", "origin", str(bare)])
+        sync_mod._run_git(repo_a, ["push", "-u", "origin", "main"])
+
+        hub_v2.register_external_project(
+            self.home,
+            tr,
+            project_id="traodoi",
+            local_path=repo_a,
+            external_store=_external_store("traodoi"),
+            kind="git",
+            approved_origin=str(bare),
+        )
+        hub_v2.register_external_project(
+            self.home,
+            tr,
+            project_id="other-proj",
+            local_path=repo_a,
+            external_store=_external_store("other-proj"),
+            kind="git",
+            approved_origin=str(bare),
+        )
+        allow_file = self.root / "allow_traodoi.json"
+        allow_file.write_text(json.dumps(allow_traodoi), encoding="utf-8")
+        sync_mod.set_git_scan_allowlist(self.home, "traodoi", allow_file)
+
+        # other-proj MUST still be blocked before send_git is ever called!
+        with patch("traodoi_sync_external.send_git") as mock_send_git:
+            with self.assertRaises(sync_mod.SyncError) as blocked:
+                sync_mod.handoff_send(self.home, tr, project_id="other-proj", summary="should block")
+            self.assertEqual(blocked.exception.code, "secret_detected_in_git_history")
+            mock_send_git.assert_not_called()
+
+        # traodoi with its own allowlist reaches send_git cleanly!
+        with patch("traodoi_sync_external.send_git", return_value={"project": {"revision": 1}}) as mock_send_git:
+            res = sync_mod.handoff_send(self.home, tr, project_id="traodoi", summary="allowed")
+            self.assertEqual(res["project"]["revision"], 1)
+            mock_send_git.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()
