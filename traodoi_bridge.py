@@ -238,8 +238,8 @@ def _non_git_session_project(paths, original, agent, session, bindings, *,
 
 
 _CLAUDE_SHELL_WRAPPERS = frozenset({
-    "cmd", "cmd.exe", "sh", "bash", "bash.exe", "zsh",
-    "powershell", "powershell.exe", "pwsh", "pwsh.exe",
+    "cmd", "cmd.exe", "sh", "dash", "bash", "bash.exe", "zsh",
+    "env", "arch", "powershell", "powershell.exe", "pwsh", "pwsh.exe",
 })
 
 
@@ -324,11 +324,19 @@ def _read_process_argv_and_ppid(pid: int) -> tuple[list[str] | None, int | None]
             from traodoi_mac_install_session import MacBackend, _BSDInfo
 
             backend = MacBackend(Path.home())
-            argv = list(backend.raw_command(pid))
             info = _BSDInfo()
             ppid = None
             if backend.proc.proc_pidinfo(pid, 3, 0, ctypes.byref(info), ctypes.sizeof(info)) == ctypes.sizeof(info):
                 ppid = int(info.ppid)
+            argv = None
+            try:
+                argv = list(backend.raw_command(pid))
+            except (OSError, ValueError, RuntimeError):
+                buf = ctypes.create_string_buffer(4096)
+                if backend.proc.proc_pidpath(pid, buf, len(buf)) > 0:
+                    path_str = os.fsdecode(buf.value)
+                    if path_str:
+                        argv = [path_str]
             return (argv or None), ppid
 
         raw = Path(f"/proc/{pid}/cmdline").read_bytes()
@@ -361,6 +369,8 @@ def _extract_claude_add_dirs_from_argv(argv, session: str | None) -> tuple[str, 
         )):
             return None
     resume_session = None
+    explicit_session_id = None
+    forked = False
     dirs: list[str] = []
     idx = 1
     total = len(argv)
@@ -369,29 +379,52 @@ def _extract_claude_add_dirs_from_argv(argv, session: str | None) -> tuple[str, 
         if not isinstance(tok, str):
             idx += 1
             continue
-        if tok.startswith("--resume="):
-            val = tok[len("--resume="):].strip()
+        if tok == "--fork-session":
+            forked = True
+            idx += 1
+        elif tok.startswith("--resume=") or tok.startswith("-r="):
+            val = tok.split("=", 1)[1].strip()
             if val:
                 resume_session = val
             idx += 1
-        elif tok == "--resume" and idx + 1 < total and isinstance(argv[idx + 1], str):
-            val = argv[idx + 1].strip()
+        elif tok in ("--resume", "-r"):
+            if idx + 1 < total and isinstance(argv[idx + 1], str):
+                nxt = argv[idx + 1].strip()
+                if nxt and not nxt.startswith("-"):
+                    resume_session = nxt
+                    idx += 2
+                    continue
+            idx += 1
+        elif tok.startswith("--session-id="):
+            val = tok[len("--session-id="):].strip()
             if val:
-                resume_session = val
-            idx += 2
+                explicit_session_id = val
+            idx += 1
+        elif tok == "--session-id" and idx + 1 < total and isinstance(argv[idx + 1], str):
+            val = argv[idx + 1].strip()
+            if val and not val.startswith("-"):
+                explicit_session_id = val
+                idx += 2
+            else:
+                idx += 1
         elif tok.startswith("--add-dir="):
             val = tok[len("--add-dir="):].strip()
             if val:
                 dirs.append(val)
             idx += 1
-        elif tok == "--add-dir" and idx + 1 < total and isinstance(argv[idx + 1], str):
-            val = argv[idx + 1].strip()
-            if val:
+        elif tok == "--add-dir":
+            idx += 1
+            while idx < total and isinstance(argv[idx], str):
+                val = argv[idx].strip()
+                if not val or val.startswith("-"):
+                    break
                 dirs.append(val)
-            idx += 2
+                idx += 1
         else:
             idx += 1
-    if resume_session and session and resume_session != session:
+    if explicit_session_id and session and explicit_session_id != session:
+        return ()
+    if not forked and resume_session and session and resume_session != session:
         return ()
     seen: list[str] = []
     for item in dirs:
@@ -401,18 +434,20 @@ def _extract_claude_add_dirs_from_argv(argv, session: str | None) -> tuple[str, 
 
 
 def _claude_parent_add_dirs(session: str | None, *, start_pid: int | None = None) -> tuple[str, ...]:
-    """Walk at most two ancestor hops (direct or 1 shell wrapper) to inspect Claude --add-dir flags."""
+    """Walk up to four ancestor hops across known shell wrappers to inspect Claude --add-dir flags."""
     pid = os.getppid() if start_pid is None else int(start_pid)
-    for _ in range(2):
-        if not pid or pid <= 0:
+    visited: set[int] = set()
+    for _ in range(4):
+        if not pid or pid <= 1 or pid in visited:
             break
+        visited.add(pid)
         argv, ppid = _read_process_argv_and_ppid(pid)
         if not argv:
             break
         dirs = _extract_claude_add_dirs_from_argv(argv, session)
         if dirs is not None:
             return tuple(d for d in dirs if Path(d).expanduser().is_dir())
-        exe = re.split(r"[\\/]", str(argv[0]))[-1].lower()
+        exe = re.split(r"[\\/]", str(argv[0]))[-1].lstrip("-").lower()
         if exe not in _CLAUDE_SHELL_WRAPPERS or not ppid or ppid == pid:
             break
         pid = ppid

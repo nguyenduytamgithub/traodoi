@@ -304,6 +304,51 @@ class ClaudeHookProjectResolutionTests(unittest.TestCase):
             self.assertEqual((0, "", ""), (c_st, out_st, err_st))
         marker.unlink()
 
+    def test_extract_claude_add_dirs_session_id_fork_and_short_resume(self):
+        ext = bridge._extract_claude_add_dirs_from_argv
+        # --session-id must match the hook session.
+        self.assertEqual(("/p/a",), ext(["claude", "--session-id", "s-1", "--add-dir", "/p/a"], "s-1"))
+        self.assertEqual((), ext(["claude", "--session-id=other", "--add-dir=/p/a"], "s-1"))
+        # --fork-session gives the child a new id, so a different --resume value is not a mismatch.
+        self.assertEqual(
+            ("/p/a",),
+            ext(["claude", "--resume", "parent", "--fork-session", "--add-dir", "/p/a"], "s-child"),
+        )
+        # Short -r forms keep the session guard.
+        self.assertEqual((), ext(["claude", "-r", "other", "--add-dir", "/p/a"], "s-1"))
+        self.assertEqual((), ext(["claude", "-r=other", "--add-dir", "/p/a"], "s-1"))
+        self.assertEqual(("/p/a",), ext(["claude", "-r", "s-1", "--add-dir", "/p/a"], "s-1"))
+        # -r without a value (interactive picker) does not swallow the next flag.
+        self.assertEqual(("/p/a",), ext(["claude", "-r", "--add-dir", "/p/a"], "s-1"))
+        # Variadic --add-dir stops at the next flag and de-duplicates.
+        self.assertEqual(
+            ("/p/a", "/p/b", "/p/c"),
+            ext(["claude", "--add-dir", "/p/a", "/p/b", "--verbose", "--add-dir=/p/c", "--add-dir", "/p/a"], "s-1"),
+        )
+
+    def test_claude_parent_add_dirs_walks_four_wrapper_hops_with_loop_guard(self):
+        target = str(self.bound_proj)
+        chain = {
+            101: (["-zsh"], 102),
+            102: (["/usr/bin/env", "node"], 103),
+            103: (["arch", "-arm64", "node"], 104),
+            104: (["/opt/homebrew/bin/claude", "--add-dir", target], 1),
+        }
+
+        def walk(table, start):
+            with patch.object(bridge, "_read_process_argv_and_ppid",
+                              side_effect=lambda pid: table.get(pid, (None, None))):
+                return bridge._claude_parent_add_dirs(self.session, start_pid=start)
+
+        # Login shell, env and arch wrappers are crossed within four hops.
+        self.assertEqual((target,), walk(chain, 101))
+        # A fifth hop is out of range.
+        self.assertEqual((), walk({200: (["sh"], 101), **chain}, 200))
+        # A parent cycle stops instead of looping.
+        self.assertEqual((), walk({301: (["bash"], 302), 302: (["sh"], 301)}, 301))
+        # A non-wrapper parent stops the walk.
+        self.assertEqual((), walk({401: (["python3", "x.py"], 104), **chain}, 401))
+
     def test_live_read_process_argv_and_ppid_reads_self_process(self):
         argv, ppid = bridge._read_process_argv_and_ppid(os.getpid())
         self.assertIsInstance(argv, list)
