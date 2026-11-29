@@ -6,7 +6,9 @@ from unittest.mock import patch
 
 import traodoi_sync as sync
 import traodoi_sync_hub_v2 as v2
-from traodoi_sync_drive import RcloneDriveStore
+from traodoi_sync_apply import DocumentApply
+from traodoi_sync_drive import DriveSyncError, RcloneDriveStore
+from test_traodoi_sync import _make_clean_thread
 
 
 class MemoryDrive:
@@ -106,20 +108,109 @@ class ExternalCheckpointTests(unittest.TestCase):
         self.assertTrue(recovered["applied"])
         self.assertEqual(b"sample", (self.mac_project / "original.txt").read_bytes())
 
+    def test_rejected_claim_leaves_the_same_checkpoint_eligible_for_retry(self):
+        self.publish()
 
-    def test_external_bundle_restores_a_verified_git_checkpoint(self):
+        def change_revision(_project, _workspace):
+            for enabled in (False, True):
+                v2.toggle_project_sync_v2(self.pc_home, self.pc, project_id="tet", enabled=enabled)
+
+        with self.assertRaises(sync.SyncError) as rejected:
+            sync.handoff_receive(
+                self.mac_home, self.mac, project_id="tet", target_dir=self.mac_project,
+                on_before_claim=change_revision,
+            )
+        self.assertEqual("claim_rejected_revision", rejected.exception.code)
+        self.assertFalse(self.mac_project.exists())
+        self.assertFalse(sync.recover_project(self.mac_home, self.mac, project_id="tet")["recovered"])
+        self.assertTrue(sync.handoff_receive(
+            self.mac_home, self.mac, project_id="tet", target_dir=self.mac_project,
+        )["applied"])
+        self.assertEqual(b"sample", (self.mac_project / "original.txt").read_bytes())
+
+    def test_recover_retries_the_same_claim_after_a_clean_document_rollback(self):
+        self.publish()
+        sync.handoff_receive(self.mac_home, self.mac, project_id="tet", target_dir=self.mac_project)
+        (self.mac_project / "original.txt").write_bytes(b"updated on the other host")
+        sent = sync.handoff_send(self.mac_home, self.mac, project_id="tet", doc_allowlist=["original.txt"])
+        (self.pc_project / "local-notes.txt").write_bytes(b"local work")
+
+        with patch.object(DocumentApply, "_promote", side_effect=DriveSyncError("fixture", "interrupted promotion")):
+            with self.assertRaises(sync.SyncError) as interrupted:
+                sync.handoff_receive(self.pc_home, self.pc, project_id="tet")
+        self.assertEqual("fixture", interrupted.exception.code)
+        self.assertEqual(b"sample", (self.pc_project / "original.txt").read_bytes())
+        self.assertEqual(b"local work", (self.pc_project / "local-notes.txt").read_bytes())
+
+        download = MemoryDrive.download
+
+        def change_revision_during_retry(store, rows, workspace):
+            blobs = download(store, rows, workspace)
+            for enabled in (False, True):
+                v2.toggle_project_sync_v2(self.pc_home, self.pc, project_id="tet", enabled=enabled)
+            return blobs
+
+        with patch.object(MemoryDrive, "download", new=change_revision_during_retry):
+            with self.assertRaises(sync.SyncError) as stale:
+                sync.recover_project(self.pc_home, self.pc, project_id="tet")
+        self.assertEqual("claim_changed", stale.exception.code)
+        self.assertEqual(b"sample", (self.pc_project / "original.txt").read_bytes())
+
+        claimed = self.pc.call({"op": "get_project", "project_id": "tet"})["project"]
+        recovered = sync.recover_project(self.pc_home, self.pc, project_id="tet")
+        self.assertTrue(recovered["applied"])
+        self.assertEqual(sent["project"]["published_checkpoint"], recovered["project"]["published_checkpoint"])
+        self.assertEqual(claimed["revision"], recovered["project"]["revision"])
+        self.assertEqual(b"updated on the other host", (self.pc_project / "original.txt").read_bytes())
+        self.assertEqual(b"local work", (self.pc_project / "local-notes.txt").read_bytes())
+
+    def test_stage_abort_failure_preserves_the_rejection_and_allows_another_send(self):
+        (self.pc_project / "original.txt").write_bytes(b"sample")
+        thread_id, _ = _make_clean_thread(self.pc_home, self.pc_project, "test-thread", "Test thread")
+        actual_call = self.pc.call
+
+        def reject_publish_and_lose_abort(payload):
+            if payload["op"] == "ext_publish":
+                actual_call({
+                    "op": "toggle_sync", "protocol_version": 2, "project_id": "tet",
+                    "enabled": False, "expected_revision": payload["expected_revision"],
+                })
+            if payload["op"] == "stage_abort":
+                raise sync.SyncOfflineError("ssh_offline", "fixture cleanup failed")
+            return actual_call(payload)
+
+        with patch.object(self.pc, "call", side_effect=reject_publish_and_lose_abort):
+            with self.assertRaises(sync.SyncError) as rejected:
+                sync.handoff_send(
+                    self.pc_home, self.pc, project_id="tet", doc_allowlist=["original.txt"],
+                    selected_thread_ids=[thread_id],
+                )
+        self.assertEqual("sync_disabled", rejected.exception.code)
+        self.assertFalse(self.pc.call({"op": "get_project", "project_id": "tet"})["project"]["published_checkpoint"])
+        v2.toggle_project_sync_v2(self.pc_home, self.pc, project_id="tet", enabled=True)
+        self.assertEqual(1, self.publish()["project"]["published_checkpoint"]["file_count"])
+
+    def test_external_bundle_restores_a_verified_git_checkpoint_with_approved_hook(self):
         source = self.pc_project.parent / "git"
         source.mkdir()
         sync._run_git(source, ["init", "-b", "main"])
         sync._run_git(source, ["config", "user.name", "Fixture"])
         sync._run_git(source, ["config", "user.email", "fixture@example.com"])
         (source / "README.md").write_text("test-only tree\n", encoding="utf-8")
-        sync._run_git(source, ["add", "README.md"])
+        hooks = source / ".githooks"
+        hooks.mkdir()
+        hook = hooks / "pre-commit"
+        hook.write_bytes(b"#!/bin/sh\nexit 0\n")
+        hook.chmod(0o755)
+        sync._run_git(source, ["add", "README.md", ".githooks/pre-commit"])
+        sync._run_git(source, ["update-index", "--chmod=+x", ".githooks/pre-commit"])
         sync._run_git(source, ["commit", "-m", "fixture checkpoint"])
+        sync._run_git(source, ["config", "--local", "core.hooksPath", ".githooks"])
         commit = sync._run_git(source, ["rev-parse", "HEAD"]).stdout.strip()
         v2.register_external_project(
             self.pc_home, self.pc, project_id="git-fixture", local_path=source,
             kind="git", external_store={"backend": "rclone_gdrive", "folder_id": "folder_id"},
+            approved_hook=sync.compute_approved_hook_spec(source, ".githooks"),
         )
         sent = sync.handoff_send(self.pc_home, self.pc, project_id="git-fixture", selected_untracked=[])
         self.assertEqual("external_bundle", sent["project"]["published_checkpoint"]["git_source"])
@@ -127,6 +218,7 @@ class ExternalCheckpointTests(unittest.TestCase):
         result = sync.handoff_receive(self.mac_home, self.mac, project_id="git-fixture", target_dir=target)
         self.assertTrue(result["applied"])
         self.assertEqual(commit, sync._run_git(target, ["rev-parse", "HEAD"]).stdout.strip())
+        self.assertEqual(".githooks", sync._run_git(target, ["config", "--local", "--get", "core.hooksPath"]).stdout.strip())
         self.assertEqual("test-only tree", (target / "README.md").read_text(encoding="utf-8").strip())
 
 

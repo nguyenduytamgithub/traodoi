@@ -181,7 +181,10 @@ def _send_metadata(
         except sync.SyncError as exc:
             if not exc.details.get("uncertain_delivery"):
                 if staging_id:
-                    stored.call({"op": "stage_abort", "project_id": pid, "staging_id": staging_id})
+                    try:
+                        stored.call({"op": "stage_abort", "project_id": pid, "staging_id": staging_id})
+                    except Exception:
+                        pass
                 _save_status(home, pid, status="completed")
             raise
     updated = transport.call({"op": "get_project", "project_id": pid})["project"]
@@ -302,7 +305,8 @@ def _receive_finish(home, transport, project, state):
     else:
         op = DocumentApply.load(target, work)
         op.apply()
-    history = sync.install_synced_history_readonly(home, pid, work / "history", state["manifest"])
+    history_source = Path(state["history_source"]) if "history_source" in state else work / "history"
+    history = sync.install_synced_history_readonly(home, pid, history_source, state["manifest"])
     _finalize_local(home, project, target, state["manifest"])
     return {
         "applied": True, "fresh_clone": state["fresh"], "project": project, "local_path": str(target),
@@ -357,17 +361,24 @@ def receive_external(
         _fetch_history(transport, pid, cp, manifest, history)
         if on_before_claim is not None:
             on_before_claim(project, work)
-        if project["kind"] == "docs":
-            DocumentApply.prepare(target, work, plan, blobs)
+        document_apply = DocumentApply.prepare(target, work, plan, blobs) if project["kind"] == "docs" else None
         nonce = v2.new_nonce("clm")
         state = _save_status(
             home, pid, status="claiming", nonce=nonce, workspace=str(work), target=str(target),
             recovery_path=str(work), manifest=manifest, checkpoint_hash=cp["checkpoint_hash"], fresh=fresh,
         )
-        reply = v2.ext_claim_with_receipt(
-            transport, project_id=pid, expected_revision=project["revision"],
-            expected_checkpoint_hash=cp["checkpoint_hash"], claim_nonce=nonce,
-        )
+        try:
+            reply = v2.ext_claim_with_receipt(
+                transport, project_id=pid, expected_revision=project["revision"],
+                expected_checkpoint_hash=cp["checkpoint_hash"], claim_nonce=nonce,
+            )
+        except sync.SyncError as exc:
+            if not exc.details.get("uncertain_delivery"):
+                if document_apply is not None:
+                    # Local apply never started. Keep the verified downloads available for retry.
+                    document_apply.journal_path.unlink(missing_ok=True)
+                _save_status(home, pid, status="completed")
+            raise
         claimed = reply["project"]
         _save_status(home, pid, **dict(state, status="applying"))
         if on_after_claim_before_apply is not None:
@@ -397,8 +408,36 @@ def recover(home, transport, pid, progress_cb=None):
             return {"recovered": True, "project": current}
         if cp.get("checkpoint_hash") != state["checkpoint_hash"] or current.get("active_host") != transport.machine_id:
             raise sync.SyncError("claim_changed", "Quyền hoặc checkpoint đã đổi. Giữ cây tạm để khôi phục.")
+        if state["manifest"]["kind"] == "docs":
+            op = DocumentApply.load(Path(state["target"]), Path(state["workspace"]))
+            if op.journal["phase"] == "rolled_back":
+                state = _prepare_rolled_back_retry(home, transport, current, state, op)
         _emit(progress_cb, "Phục hồi", "Đang áp dụng đúng mốc Hub đã cấp quyền.")
         return _receive_finish(home, transport, current, state)
+
+
+def _prepare_rolled_back_retry(home, transport, project, state, previous):
+    pid = project["project_id"]
+    if not project.get("sync_enabled"):
+        raise sync.SyncError("sync_disabled", "Đồng bộ đang tắt. Cây cũ đã được phục hồi.")
+    if (project.get("last_claim") or {}).get("claim_nonce") != state["nonce"]:
+        raise sync.SyncError("claim_changed", "Biên nhận cũ không còn là lượt nhận quyền hiện hành.")
+
+    # The old apply journal and retained bytes survive until the new plan is fully verified.
+    work = Path(tempfile.mkdtemp(prefix="retry-", dir=previous.workspace.parent))
+    store, _ = _stores(home, project)
+    for locator in previous.plan.required_blobs.values():
+        store.require_locator(locator)
+    blobs = store.download(previous.plan.required_blobs.values(), work / "objects")
+    DocumentApply.prepare(previous.target, work, previous.plan, blobs)
+    current = v2.ext_get_checkpoint(transport, project_id=pid)["project"]
+    if current["revision"] != project["revision"]:
+        raise sync.SyncError("claim_changed", "Revision đổi trong lúc chuẩn bị áp lại. Cây cũ vẫn nguyên trạng.")
+
+    return _save_status(home, pid, **dict(
+        state, status="applying", workspace=str(work), recovery_path=str(work),
+        history_source=state.get("history_source", str(previous.workspace / "history")),
+    ))
 
 
 def send_git(
@@ -513,7 +552,7 @@ def _prepare_git(store, target, checkpoint, project, manifest, work, fresh):
     else:
         _verify_git_target(target, checkpoint)
     if project.get("approved_hook"):
-        sync.verify_and_apply_approved_hook(repository, project["approved_hook"], apply_config=False)
+        sync.verify_and_apply_approved_hook(repository, project["approved_hook"], apply_config=fresh)
 
 
 def _finish_git(target, work, project):
