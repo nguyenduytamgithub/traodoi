@@ -475,26 +475,60 @@ def inspect_working_tree(repo: Path) -> dict:
     }
 
 
+def _scan_text_non_email(text: str) -> list[tuple[int, str]]:
+    """Scan commit/tag header lines for secrets without flagging git author/committer email headers."""
+    hits: list[tuple[int, str]] = []
+    for lineno, line in enumerate(text.splitlines(), 1):
+        for name, pattern in SECRET_PATTERNS:
+            if name == "email":
+                continue
+            if pattern.search(line):
+                hits.append((lineno, name))
+    return hits
+
+
+def _resolve_branch_sha(repo: Path, branch_name: str) -> str | None:
+    proc = _run_git(
+        repo,
+        ["rev-parse", "--verify", "--quiet", f"refs/heads/{branch_name}^{{commit}}"],
+        check=False,
+    )
+    if proc.returncode != 0:
+        return None
+    val = proc.stdout.strip()
+    return val or None
+
+
 def scan_git_reachable_history(
     repo: Path,
     ref: str = "HEAD",
     *,
     max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
-    allow_binary: bool = True,
+    allow_binary: bool = False,
 ) -> list[dict]:
-    """Scan EVERY blob reachable from ref (including older commits deleted from HEAD)."""
+    """Scan EVERY reachable Git object (commits, tags, blobs) from ref before upload.
+
+    - Scans commit & tag message bodies (all secret/PII patterns) and headers (non-email patterns).
+    - Scans every blob; blocks non-UTF-8/opaque blobs by default (allow_binary=False) for text pilots.
+    - Treats any missing or unreadable object as a hard violation.
+    """
     raw_objs = _run_git(repo, ["rev-list", "--objects", ref], binary=True).stdout
-    blob_entries: list[tuple[str, str]] = []
+    obj_entries: list[tuple[str, str]] = []
+    seen_shas: set[str] = set()
     for line in raw_objs.splitlines():
+        if not line:
+            continue
         parts = line.split(b" ", 1)
-        if len(parts) == 2 and parts[1]:
-            sha = parts[0].decode("ascii", errors="replace")
-            path_str = parts[1].decode("utf-8", errors="replace")
-            blob_entries.append((sha, path_str))
-    if not blob_entries:
+        sha = parts[0].decode("ascii", errors="replace").strip()
+        if not sha or sha in seen_shas:
+            continue
+        seen_shas.add(sha)
+        path_str = parts[1].decode("utf-8", errors="replace") if len(parts) == 2 else ""
+        obj_entries.append((sha, path_str))
+    if not obj_entries:
         return []
-    # Stream blobs via git cat-file --batch (fast, single process).
-    batch_input = "".join(f"{sha}\n" for sha, _ in blob_entries).encode("ascii")
+    # Stream ALL reachable objects via git cat-file --batch (fast, single process).
+    batch_input = "".join(f"{sha}\n" for sha, _ in obj_entries).encode("ascii")
     proc = subprocess.run(
         ["git", "cat-file", "--batch"],
         cwd=str(repo),
@@ -508,28 +542,100 @@ def scan_git_reachable_history(
     buf = proc.stdout
     pos = 0
     idx = 0
-    while pos < len(buf) and idx < len(blob_entries):
+    while pos < len(buf) and idx < len(obj_entries):
         nl = buf.find(b"\n", pos)
         if nl < 0:
             break
         header = buf[pos:nl].decode("ascii", errors="replace")
         pos = nl + 1
-        sha, path_str = blob_entries[idx]
+        sha, path_str = obj_entries[idx]
         idx += 1
         hparts = header.split(" ")
         if len(hparts) < 3 or hparts[1] == "missing":
+            violations.append(
+                {
+                    "object_sha": sha,
+                    "object_type": "missing",
+                    "path": path_str or sha,
+                    "line": 0,
+                    "pattern": "missing_git_object",
+                }
+            )
             continue
         obj_type = hparts[1]
         obj_size = int(hparts[2])
         data = buf[pos : pos + obj_size]
         pos += obj_size + 1  # trailing LF
+        if obj_type == "tree":
+            continue
+        if obj_type in ("commit", "tag"):
+            try:
+                text = data.decode("utf-8")
+            except UnicodeDecodeError:
+                violations.append(
+                    {
+                        "object_sha": sha,
+                        "object_type": obj_type,
+                        "path": f"{obj_type}:{sha[:12]}",
+                        "line": 0,
+                        "pattern": "khong_phai_utf8",
+                    }
+                )
+                continue
+            if "\n\n" in text:
+                hdr_part, msg_part = text.split("\n\n", 1)
+                hdr_lines = len(hdr_part.splitlines()) + 1
+            else:
+                hdr_part, msg_part = text, ""
+                hdr_lines = 0
+            for lineno, pat in _scan_text_non_email(hdr_part):
+                violations.append(
+                    {
+                        "object_sha": sha,
+                        "object_type": obj_type,
+                        "path": f"{obj_type}:{sha[:12]}",
+                        "line": lineno,
+                        "pattern": pat,
+                    }
+                )
+            for lineno, pat in scan_text_for_secrets(msg_part):
+                violations.append(
+                    {
+                        "object_sha": sha,
+                        "object_type": obj_type,
+                        "path": f"{obj_type}:{sha[:12]}",
+                        "line": hdr_lines + lineno,
+                        "pattern": pat,
+                    }
+                )
+            continue
         if obj_type != "blob":
+            violations.append(
+                {
+                    "object_sha": sha,
+                    "object_type": obj_type,
+                    "path": path_str or f"{obj_type}:{sha[:12]}",
+                    "line": 0,
+                    "pattern": "unsupported_git_object",
+                }
+            )
             continue
         if obj_size > max_file_bytes:
             violations.append({"blob_sha": sha, "path": path_str, "line": 0, "pattern": "file_too_large", "size": obj_size})
             continue
         for lineno, pat in scan_bytes_for_secrets(data, allow_binary=allow_binary):
             violations.append({"blob_sha": sha, "path": path_str, "line": lineno, "pattern": pat})
+    if idx < len(obj_entries):
+        for sha, path_str in obj_entries[idx:]:
+            violations.append(
+                {
+                    "object_sha": sha,
+                    "object_type": "unreadable",
+                    "path": path_str or sha,
+                    "line": 0,
+                    "pattern": "unreadable_git_object",
+                }
+            )
     return violations
 
 
@@ -679,8 +785,13 @@ def prepare_threads_for_sync(
     max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
     strict_scan: bool = True,
 ) -> tuple[list[dict], list[dict], list[dict], list[dict]]:
-    """Scan & validate selected threads + referenced attachments BEFORE uploading byte 1."""
-    tids = list(selected_thread_ids) if selected_thread_ids is not None else _iter_project_threads(home, local_path)
+    """Scan & validate explicitly selected threads belonging to local_path BEFORE uploading byte 1.
+
+    Default when selected_thread_ids is None: export ZERO threads (explicit opt-in required).
+    Always enforces canonical_project(local_path) membership even for explicitly passed IDs.
+    """
+    allowed_project_tids = set(_iter_project_threads(home, local_path))
+    tids = list(selected_thread_ids) if selected_thread_ids is not None else []
     approved_threads: list[dict] = []
     approved_attachments: dict[str, dict] = {}
     open_items: list[dict] = []
@@ -688,8 +799,15 @@ def prepare_threads_for_sync(
     tdir = Path(home) / "threads"
     adir = Path(home) / "attachments"
 
+    seen_tids: set[str] = set()
     for tid in tids:
         tid_clean = hub_ctl._validate_thread_id(tid)
+        if tid_clean in seen_tids:
+            continue
+        seen_tids.add(tid_clean)
+        if tid_clean not in allowed_project_tids:
+            excluded_items.append({"type": "thread", "id": tid_clean, "reason": "thread_not_in_project"})
+            continue
         tpath = tdir / f"{tid_clean}.jsonl"
         if not tpath.is_file() or tpath.is_symlink():
             excluded_items.append({"type": "thread", "id": tid_clean, "reason": "not_found"})
@@ -986,6 +1104,7 @@ def handoff_send(
     selected_untracked: list[str] | None = None,
     selected_thread_ids: list[str] | None = None,
     strict_thread_scan: bool = True,
+    allow_binary: bool = False,
     max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
     doc_allowlist: list[str] | None = None,
     on_before_publish=None,
@@ -1029,6 +1148,23 @@ def handoff_send(
         doc_files_meta: list[dict] = []
         doc_files_src: list[tuple[str, Path]] = []
 
+        # Validate selected threads BEFORE mutating Git working tree or contacting staging!
+        approved_threads, approved_attachments, open_items, excluded_items = prepare_threads_for_sync(
+            home,
+            lpath,
+            transport.machine_id,
+            selected_thread_ids=selected_thread_ids,
+            max_file_bytes=max_file_bytes,
+            strict_scan=strict_thread_scan,
+        )
+        foreign_excluded = [item["id"] for item in excluded_items if item.get("reason") == "thread_not_in_project"]
+        if foreign_excluded and strict_thread_scan:
+            raise SyncError(
+                "thread_not_in_project",
+                f"Thread không thuộc dự án {pid} ({', '.join(foreign_excluded)}); chặn trước khi gửi.",
+                details={"foreign_thread_ids": foreign_excluded},
+            )
+
         if kind == "git":
             check_git_identity(lpath)
             if state.get("approved_hook"):
@@ -1039,8 +1175,16 @@ def handoff_send(
                 raise UntrackedSelectionRequired(wt["untracked_files"])
             chosen_untracked = [p for p in (selected_untracked or []) if p in wt["untracked_files"]]
 
-            # Check size & secrets on all files about to be committed.
+            # Check size & secrets on all files about to be committed, AND protect diverged wip/<pid> ref!
             if wt["tracked_dirty"] or chosen_untracked:
+                commit_msg = f"WIP handoff ({transport.machine_id}): {summary or 'bàn giao'}"
+                msg_hits = scan_text_for_secrets(commit_msg)
+                if msg_hits:
+                    raise SyncError(
+                        "secret_detected_in_git_history",
+                        f"Phát hiện mẫu bí mật/PII trong tóm tắt commit WIP ({msg_hits[0][1]}); chặn trước khi commit.",
+                        details={"hits": msg_hits[:10]},
+                    )
                 for rel in list(wt["tracked_dirty"]) + list(chosen_untracked):
                     fp = lpath / rel
                     if fp.is_symlink():
@@ -1048,7 +1192,7 @@ def handoff_send(
                     if fp.is_file():
                         if fp.stat().st_size > max_file_bytes:
                             raise SyncError("file_too_large", f"Tệp vượt trần {max_file_bytes} byte: {rel}")
-                        hits = scan_bytes_for_secrets(fp.read_bytes(), allow_binary=True)
+                        hits = scan_bytes_for_secrets(fp.read_bytes(), allow_binary=allow_binary)
                         if hits:
                             raise SyncError(
                                 "secret_detected_in_working_tree",
@@ -1057,13 +1201,25 @@ def handoff_send(
                             )
                 wip_branch = f"wip/{pid}"
                 if branch != wip_branch:
-                    _run_git(lpath, ["checkout", "-B", wip_branch])
+                    wip_ref = _resolve_branch_sha(lpath, wip_branch)
+                    if wip_ref is not None:
+                        if wip_ref != wt["head_sha"] and not _is_ancestor(lpath, wip_ref, wt["head_sha"]):
+                            raise SyncError(
+                                "diverged_wip_branch",
+                                f"Nhánh {wip_branch} ({wip_ref[:10]}) đã có commit phân nhánh so với HEAD ({wt['head_sha'][:10]}); dừng để không ghi đè ref cũ.",
+                                details={"wip_branch": wip_branch, "wip_ref": wip_ref, "head_sha": wt["head_sha"]},
+                            )
+                        # Safe: wip_ref equals HEAD or is a proven ancestor of HEAD -> fast-forward only!
+                        if wip_ref != wt["head_sha"]:
+                            _run_git(lpath, ["branch", "-f", wip_branch, wt["head_sha"]])
+                        _run_git(lpath, ["checkout", wip_branch])
+                    else:
+                        _run_git(lpath, ["checkout", "-b", wip_branch])
                     branch = wip_branch
                 if wt["tracked_dirty"]:
                     _run_git(lpath, ["add", "-u"])
                 if chosen_untracked:
                     _run_git(lpath, ["add", "--", *chosen_untracked])
-                commit_msg = f"WIP handoff ({transport.machine_id}): {summary or 'bàn giao'}"
                 # NEVER pass --no-verify: repository hooks (e.g. .githooks/pre-commit) MUST run!
                 _run_git(lpath, ["commit", "-m", commit_msg])
 
@@ -1074,8 +1230,8 @@ def handoff_send(
             commit_sha = wt_after["head_sha"]
             tree_sha = wt_after["tree_sha"]
 
-            # Scan EVERY reachable blob in Git history BEFORE bundling/uploading byte 1 (T6(b)).
-            history_violations = scan_git_reachable_history(lpath, branch, max_file_bytes=max_file_bytes, allow_binary=True)
+            # Scan EVERY reachable object (commits, tags, blobs, missing) BEFORE bundling/uploading byte 1 (T6(b)).
+            history_violations = scan_git_reachable_history(lpath, branch, max_file_bytes=max_file_bytes, allow_binary=allow_binary)
             if history_violations:
                 first = history_violations[0]
                 raise SyncError(
@@ -1119,16 +1275,7 @@ def handoff_send(
                 doc_files_meta.append({"path": clean_rel, "sha256": _sha256_bytes(raw), "size": len(raw)})
                 doc_files_src.append((clean_rel, src))
 
-        # Step 3: Scan selected threads & referenced attachments BEFORE uploading byte 1.
-        approved_threads, approved_attachments, open_items, excluded_items = prepare_threads_for_sync(
-            home,
-            lpath,
-            transport.machine_id,
-            selected_thread_ids=selected_thread_ids,
-            max_file_bytes=max_file_bytes,
-            strict_scan=strict_thread_scan,
-        )
-
+        # Threads already validated & scanned before Git mutation / staging.
         manifest = {
             "schema": 1,
             "project_id": pid,
@@ -1398,7 +1545,23 @@ def handoff_receive(
                 raise SyncError(
                     "diverged_checkout",
                     f"Nhánh cục bộ ({wt['head_sha'][:10]}) đã phân nhánh so với mốc bàn giao ({pub['commit_sha'][:10]}); dừng để không ghi đè. Có thể mở worktree riêng.",
-                    details={"local_head": wt["head_sha"], "incoming_head": pub["commit_sha"], "staging_dir": str(stage_dir), "bundle_path": str(staged_bundle)},
+                    details={"local_head": wt["head_sha"], "incoming_head": pub["commit_sha"], "staging_dir": str(stage_dir), "bundle_path": str(staged_bundle), "commit_sha": pub["commit_sha"]},
+                )
+            # Also check target branch ref refs/heads/<branch> (even if HEAD is on clean main!).
+            target_ref_sha = _resolve_branch_sha(dest_path, pub["branch"])
+            if target_ref_sha is not None and target_ref_sha != pub["commit_sha"] and not _is_ancestor(dest_path, target_ref_sha, pub["commit_sha"]):
+                raise SyncError(
+                    "diverged_branch",
+                    f"Ref nhánh đích {pub['branch']} ({target_ref_sha[:10]}) đã phân nhánh so với mốc bàn giao ({pub['commit_sha'][:10]}); dừng trước claim để không ghi đè. Có thể mở worktree riêng.",
+                    details={
+                        "branch": pub["branch"],
+                        "local_ref": target_ref_sha,
+                        "local_head": wt["head_sha"],
+                        "incoming_head": pub["commit_sha"],
+                        "staging_dir": str(stage_dir),
+                        "bundle_path": str(staged_bundle),
+                        "commit_sha": pub["commit_sha"],
+                    },
                 )
 
     if on_before_claim is not None:
@@ -1452,7 +1615,27 @@ def handoff_receive(
                     "Chưa tiếp nối: checkout cục bộ vừa bị bẩn ngay trước khi áp dụng; 0 byte bị ghi đè.",
                     details={"staging_dir": str(stage_dir), "applied": False},
                 )
-            _run_git(dest_path, ["checkout", "-B", pub["branch"], pub["commit_sha"]])
+            if wt_now["head_sha"] != pub["commit_sha"] and not _is_ancestor(dest_path, wt_now["head_sha"], pub["commit_sha"]):
+                raise SyncError(
+                    "target_changed_before_apply",
+                    "Chưa tiếp nối: HEAD cục bộ vừa phân nhánh ngay trước khi áp dụng; 0 ref bị ghi đè.",
+                    details={"staging_dir": str(stage_dir), "applied": False},
+                )
+            ref_now = _resolve_branch_sha(dest_path, pub["branch"])
+            if ref_now is not None and ref_now != pub["commit_sha"] and not _is_ancestor(dest_path, ref_now, pub["commit_sha"]):
+                raise SyncError(
+                    "target_changed_before_apply",
+                    f"Chưa tiếp nối: ref nhánh {pub['branch']} vừa phân nhánh ngay trước khi áp dụng; 0 ref bị ghi đè.",
+                    details={"staging_dir": str(stage_dir), "applied": False},
+                )
+            # Non-destructive apply ONLY (never force-reset via checkout -B!).
+            if ref_now is None:
+                _run_git(dest_path, ["checkout", "-b", pub["branch"], pub["commit_sha"]])
+            elif ref_now == pub["commit_sha"]:
+                _run_git(dest_path, ["checkout", pub["branch"]])
+            else:
+                _run_git(dest_path, ["checkout", pub["branch"]])
+                _run_git(dest_path, ["merge", "--ff-only", pub["commit_sha"]])
             got_commit = _run_git(dest_path, ["rev-parse", "--verify", "HEAD"]).stdout.strip()
             got_tree = _run_git(dest_path, ["rev-parse", "--verify", "HEAD^{tree}"]).stdout.strip()
             if got_commit != pub["commit_sha"] or got_tree != pub["tree_sha"]:

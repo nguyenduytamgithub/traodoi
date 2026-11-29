@@ -680,46 +680,49 @@ def _op_stage_begin(hub_root: Path, machine: str, req: dict) -> dict:
     if not isinstance(expected_bytes, int) or isinstance(expected_bytes, bool) or expected_bytes < 0:
         raise HubError("invalid_size", "expected_bytes không hợp lệ.")
     pdir = _project_dir(hub_root, pid)
-    sp = _safe_child(pdir, "state.json")
-    state = _read_json(sp)
-    if state.get("protected_production"):
-        raise HubError("protected_production", "Dự án production bị chặn đồng bộ.")
-    if not state.get("sync_enabled"):
-        raise HubError("sync_disabled", "Dự án đang tắt đồng bộ.")
-    if state.get("active_host") != machine:
-        raise HubError(
-            "not_active_host",
-            f"Máy {machine} không giữ quyền ghi (hiện tại: {state.get('active_host')}).",
-        )
-    if state.get("revision") != expected_rev:
-        raise HubError(
-            "revision_mismatch",
-            f"Revision lệch khi mở staging: kỳ vọng {expected_rev}, hiện tại {state.get('revision')}.",
-            details={"current_revision": state.get("revision")},
-        )
-    with _exclusive_lock(_quota_lock_path(hub_root)):
-        reservations = _load_reservations(hub_root)
-        rkey = _reservation_key(pid, sid)
-        if rkey in reservations:
-            raise HubError("staging_exists", f"staging_id đã tồn tại: {sid}")
-        _check_budget(hub_root, reservations, expected_bytes)
-        sdir = _safe_child(pdir, "staging", sid)
-        if sdir.exists():
-            raise HubError("staging_exists", f"Thư mục staging đã tồn tại: {sid}")
-        sdir.mkdir(parents=True, exist_ok=False)
-        (sdir / "threads").mkdir()
-        (sdir / "attachments").mkdir()
-        (sdir / "docs").mkdir()
-        reservations[rkey] = {
-            "project_id": pid,
-            "staging_id": sid,
-            "machine": machine,
-            "reserved_bytes": expected_bytes,
-            "written_bytes": 0,
-            "created_at_epoch": time.time(),
-        }
-        _save_reservations(hub_root, reservations)
-        return {"ok": True, "machine": machine, "staging_id": sid, "reserved_bytes": expected_bytes}
+    # Strict fixed lock order: project.lock -> .quota.lock.
+    with _exclusive_lock(_project_lock_path(hub_root, pid)):
+        sp = _safe_child(pdir, "state.json")
+        state = _read_json(sp)
+        if state.get("protected_production"):
+            raise HubError("protected_production", "Dự án production bị chặn đồng bộ.")
+        if not state.get("sync_enabled"):
+            raise HubError("sync_disabled", "Dự án đang tắt đồng bộ.")
+        if state.get("active_host") != machine:
+            raise HubError(
+                "not_active_host",
+                f"Máy {machine} không giữ quyền ghi (hiện tại: {state.get('active_host')}).",
+            )
+        if state.get("revision") != expected_rev:
+            raise HubError(
+                "revision_mismatch",
+                f"Revision lệch khi mở staging: kỳ vọng {expected_rev}, hiện tại {state.get('revision')}.",
+                details={"current_revision": state.get("revision")},
+            )
+        with _exclusive_lock(_quota_lock_path(hub_root)):
+            reservations = _load_reservations(hub_root)
+            rkey = _reservation_key(pid, sid)
+            if rkey in reservations:
+                raise HubError("staging_exists", f"staging_id đã tồn tại: {sid}")
+            _check_budget(hub_root, reservations, expected_bytes)
+            sdir = _safe_child(pdir, "staging", sid)
+            if sdir.exists():
+                raise HubError("staging_exists", f"Thư mục staging đã tồn tại: {sid}")
+            sdir.mkdir(parents=True, exist_ok=False)
+            (sdir / "threads").mkdir()
+            (sdir / "attachments").mkdir()
+            (sdir / "docs").mkdir()
+            reservations[rkey] = {
+                "project_id": pid,
+                "staging_id": sid,
+                "machine": machine,
+                "expected_revision": expected_rev,
+                "reserved_bytes": expected_bytes,
+                "written_bytes": 0,
+                "created_at_epoch": time.time(),
+            }
+            _save_reservations(hub_root, reservations)
+            return {"ok": True, "machine": machine, "staging_id": sid, "reserved_bytes": expected_bytes}
 
 
 def _resolve_stage_target(sdir: Path, role: str, item_id: str) -> Path:
@@ -758,42 +761,63 @@ def _op_stage_write(hub_root: Path, machine: str, req: dict) -> dict:
     pdir = _project_dir(hub_root, pid)
     rkey = _reservation_key(pid, sid)
 
-    with _exclusive_lock(_quota_lock_path(hub_root)):
-        reservations = _load_reservations(hub_root)
-        rec = reservations.get(rkey)
-        if not isinstance(rec, dict) or rec.get("machine") != machine:
-            raise HubError("staging_missing", f"Không tìm thấy phiên staging hợp lệ: {sid}")
-        sdir = _safe_child(pdir, "staging", sid)
-        if not sdir.is_dir():
-            raise HubError("staging_missing", f"Thư mục staging không tồn tại: {sid}")
-        target = _resolve_stage_target(sdir, role, item_id)
-        current_file_size = target.stat().st_size if target.is_file() else 0
-        if offset != current_file_size:
+    # Strict fixed lock order: project.lock -> .quota.lock.
+    # Re-verify current project state (sync_enabled, active_host, revision) on EVERY chunk write!
+    with _exclusive_lock(_project_lock_path(hub_root, pid)):
+        sp = _safe_child(pdir, "state.json")
+        state = _read_json(sp)
+        if state.get("protected_production"):
+            raise HubError("protected_production", "Dự án production bị chặn đồng bộ.")
+        if not state.get("sync_enabled"):
+            raise HubError("sync_disabled", "Dự án đang tắt đồng bộ; chặn ghi chunk vào staging.")
+        if state.get("active_host") != machine:
             raise HubError(
-                "invalid_offset",
-                f"Offset không khớp kích thước hiện tại ({offset} != {current_file_size}).",
+                "not_active_host",
+                f"Máy {machine} không còn giữ quyền ghi (hiện tại: {state.get('active_host')}).",
             )
-        new_file_size = current_file_size + len(chunk)
-        if new_file_size > max_file:
-            raise HubError(
-                "file_too_large",
-                f"Tệp vượt trần {max_file} byte ({new_file_size} byte).",
-                details={"size": new_file_size, "max_file": max_file},
-            )
-        new_written = int(rec.get("written_bytes", 0)) + len(chunk)
-        if new_written > int(rec.get("reserved_bytes", 0)):
-            raise HubError(
-                "reservation_exceeded",
-                f"Dữ liệu ghi vượt ngân sách đã cấp ({new_written} > {rec.get('reserved_bytes')} byte).",
-            )
-        _check_budget(hub_root, reservations, len(chunk), exclude_key=rkey)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        with target.open("ab") as fh:
-            fh.write(chunk)
-            fh.flush()
-        rec["written_bytes"] = new_written
-        _save_reservations(hub_root, reservations)
-        return {"ok": True, "machine": machine, "size": new_file_size, "written_bytes": new_written}
+        with _exclusive_lock(_quota_lock_path(hub_root)):
+            reservations = _load_reservations(hub_root)
+            rec = reservations.get(rkey)
+            if not isinstance(rec, dict) or rec.get("machine") != machine:
+                raise HubError("staging_missing", f"Không tìm thấy phiên staging hợp lệ: {sid}")
+            rec_rev = rec.get("expected_revision")
+            if not isinstance(rec_rev, int) or state.get("revision") != rec_rev:
+                raise HubError(
+                    "revision_mismatch",
+                    f"Revision dự án đã đổi sau khi mở staging ({rec_rev} != {state.get('revision')}); chặn ghi chunk.",
+                    details={"expected_revision": rec_rev, "current_revision": state.get("revision")},
+                )
+            sdir = _safe_child(pdir, "staging", sid)
+            if not sdir.is_dir():
+                raise HubError("staging_missing", f"Thư mục staging không tồn tại: {sid}")
+            target = _resolve_stage_target(sdir, role, item_id)
+            current_file_size = target.stat().st_size if target.is_file() else 0
+            if offset != current_file_size:
+                raise HubError(
+                    "invalid_offset",
+                    f"Offset không khớp kích thước hiện tại ({offset} != {current_file_size}).",
+                )
+            new_file_size = current_file_size + len(chunk)
+            if new_file_size > max_file:
+                raise HubError(
+                    "file_too_large",
+                    f"Tệp vượt trần {max_file} byte ({new_file_size} byte).",
+                    details={"size": new_file_size, "max_file": max_file},
+                )
+            new_written = int(rec.get("written_bytes", 0)) + len(chunk)
+            if new_written > int(rec.get("reserved_bytes", 0)):
+                raise HubError(
+                    "reservation_exceeded",
+                    f"Dữ liệu ghi vượt ngân sách đã cấp ({new_written} > {rec.get('reserved_bytes')} byte).",
+                )
+            _check_budget(hub_root, reservations, len(chunk), exclude_key=rkey)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("ab") as fh:
+                fh.write(chunk)
+                fh.flush()
+            rec["written_bytes"] = new_written
+            _save_reservations(hub_root, reservations)
+            return {"ok": True, "machine": machine, "size": new_file_size, "written_bytes": new_written}
 
 
 def _op_stage_abort(hub_root: Path, machine: str, req: dict) -> dict:

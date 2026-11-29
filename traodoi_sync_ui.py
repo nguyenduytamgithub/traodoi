@@ -80,6 +80,60 @@ def _ask_untracked_selection(parent, untracked_files: list[str]) -> list[str] | 
     return result["chosen"]
 
 
+def _ask_thread_selection(parent, thread_ids: list[str]) -> list[str] | None:
+    """Modal dialog letting owner explicitly choose which project threads enter handoff (default: none selected)."""
+    win = tk.Toplevel(parent)
+    win.title("Chọn thread lịch sử bàn giao (mặc định không chọn)")
+    win.geometry("560x360")
+    win.transient(parent)
+    win.grab_set()
+    result: dict[str, list[str] | None] = {"chosen": None}
+
+    tk.Label(
+        win,
+        text="Chọn rõ các thread thuộc dự án này muốn đóng gói lịch sử chỉ đọc (mặc định bỏ chọn hết):",
+        anchor="w",
+        justify="left",
+        wraplength=530,
+    ).pack(fill="x", padx=12, pady=(10, 6))
+
+    frame = tk.Frame(win)
+    frame.pack(fill="both", expand=True, padx=12, pady=4)
+    canvas = tk.Canvas(frame, highlightthickness=0)
+    vsb = ttk.Scrollbar(frame, orient="vertical", command=canvas.yview)
+    inner = tk.Frame(canvas)
+    inner.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
+    canvas.create_window((0, 0), window=inner, anchor="nw")
+    canvas.configure(yscrollcommand=vsb.set)
+    canvas.pack(side="left", fill="both", expand=True)
+    vsb.pack(side="right", fill="y")
+
+    vars_map: list[tuple[str, tk.BooleanVar]] = []
+    for tid in thread_ids:
+        var = tk.BooleanVar(value=False)
+        tk.Checkbutton(inner, text=tid, variable=var, anchor="w").pack(fill="x", anchor="w")
+        vars_map.append((tid, var))
+
+    btns = tk.Frame(win)
+    btns.pack(fill="x", padx=12, pady=10)
+
+    def select_all(val: bool):
+        for _, v in vars_map:
+            v.set(val)
+
+    def confirm():
+        result["chosen"] = [tid for tid, v in vars_map if v.get()]
+        win.destroy()
+
+    tk.Button(btns, text="Chọn hết", command=lambda: select_all(True)).pack(side="left", padx=(0, 6))
+    tk.Button(btns, text="Bỏ chọn hết", command=lambda: select_all(False)).pack(side="left")
+    tk.Button(btns, text="Hủy", command=win.destroy).pack(side="right")
+    tk.Button(btns, text="Xác nhận", command=confirm).pack(side="right", padx=(0, 6))
+
+    parent.wait_window(win)
+    return result["chosen"]
+
+
 def render_readonly_history_text(history: dict) -> str:
     """Format read-only synced history snapshot for display in GUI (pure read-only)."""
     if not history.get("exists") or not history.get("manifest"):
@@ -308,10 +362,26 @@ def open_sync_dialog(
         summary = simpledialog.askstring("Gửi bàn giao", f"Tóm tắt bàn giao cho {p['project_id']}:", parent=win)
         if summary is None:
             return
+        chosen_threads: list[str] = []
+        lpath = sync_mod.get_local_project_path(home, p["project_id"])
+        if lpath is not None and lpath.is_dir():
+            avail_threads = sync_mod._iter_project_threads(home, lpath)
+            if avail_threads:
+                picked = _ask_thread_selection(win, avail_threads)
+                if picked is None:
+                    status_var.set("Đã hủy gửi bàn giao.")
+                    return
+                chosen_threads = picked
         chosen_untracked = None
         try:
             try:
-                res = sync_mod.handoff_send(home, get_transport(), project_id=p["project_id"], summary=summary)
+                res = sync_mod.handoff_send(
+                    home,
+                    get_transport(),
+                    project_id=p["project_id"],
+                    summary=summary,
+                    selected_thread_ids=chosen_threads,
+                )
             except sync_mod.UntrackedSelectionRequired as req:
                 chosen_untracked = _ask_untracked_selection(win, req.untracked_files)
                 if chosen_untracked is None:
@@ -323,6 +393,7 @@ def open_sync_dialog(
                     project_id=p["project_id"],
                     summary=summary,
                     selected_untracked=chosen_untracked,
+                    selected_thread_ids=chosen_threads,
                 )
             proj = res["project"]
             cp = proj["published_checkpoint"]
@@ -353,7 +424,7 @@ def open_sync_dialog(
             )
             refresh()
         except sync_mod.SyncError as exc:
-            if exc.code in ("dirty_checkout", "diverged_checkout") and exc.details.get("bundle_path"):
+            if exc.code in ("dirty_checkout", "diverged_checkout", "diverged_branch") and exc.details.get("bundle_path"):
                 if messagebox.askyesno(
                     "Checkout cục bộ bẩn/phân nhánh",
                     exc.message + "\n\nBạn có muốn mở mốc bàn giao ở một thư mục worktree riêng (giữ nguyên thư mục cũ)?",

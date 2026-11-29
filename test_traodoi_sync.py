@@ -135,11 +135,12 @@ class TraoDoiSyncTests(unittest.TestCase):
         self.assertEqual(init_state["revision"], 0)
         self.assertIsNone(init_state["published_checkpoint"])
 
-        # Windows send rev 0 -> 1
+        # Windows send rev 0 -> 1 (explicitly selecting clean thread!)
         sent1 = sync_mod.handoff_send(
             self.home_win, self.t_win,
             project_id="javis-os-ho-so",
             summary="Lan ban giao dau tien",
+            selected_thread_ids=[tid],
         )
         p1 = sent1["project"]
         self.assertEqual(p1["revision"], 1)
@@ -423,7 +424,12 @@ class TraoDoiSyncTests(unittest.TestCase):
         (tdir_win / "t5-legacy.jsonl").write_bytes(("\n".join(json.dumps(e) for e in legacy_events) + "\n").encode("utf-8"))
 
         sync_mod.register_project(self.home_win, self.t_win, project_id="pilot-t5", local_path=repo_win)
-        sync_mod.handoff_send(self.home_win, self.t_win, project_id="pilot-t5", summary="Chuyen lich su")
+        sync_mod.handoff_send(
+            self.home_win, self.t_win,
+            project_id="pilot-t5",
+            summary="Chuyen lich su",
+            selected_thread_ids=["t5-iter", "t5-legacy"],
+        )
         recv_mac = sync_mod.handoff_receive(self.home_mac, self.t_mac, project_id="pilot-t5")
         repo_mac = Path(recv_mac["local_path"])
 
@@ -470,12 +476,17 @@ class TraoDoiSyncTests(unittest.TestCase):
         sroot = self.hub_root / "projects" / "pilot-secret" / "staging"
         self.assertEqual(list(sroot.iterdir()), [])
 
-        # Thread body secret test
+        # Thread body secret test (with explicit thread selection)
         repo2 = _init_git_repo(self.ws_win / "pilot-secret-thread")
         _make_clean_thread(self.home_win, repo2, "t6-leak", "Chu gui so dien thoai 0901234567 trong thread")
         sync_mod.register_project(self.home_win, self.t_win, project_id="pilot-secret-thread", local_path=repo2)
         with self.assertRaises(sync_mod.SyncError) as err_th:
-            sync_mod.handoff_send(self.home_win, self.t_win, project_id="pilot-secret-thread", summary="thread leak")
+            sync_mod.handoff_send(
+                self.home_win, self.t_win,
+                project_id="pilot-secret-thread",
+                summary="thread leak",
+                selected_thread_ids=["t6-leak"],
+            )
         self.assertEqual(err_th.exception.code, "secret_detected_in_thread")
         self.assertEqual(list((self.hub_root / "projects" / "pilot-secret-thread" / "staging").iterdir()), [])
 
@@ -530,7 +541,12 @@ class TraoDoiSyncTests(unittest.TestCase):
                 self.home_win, repo10, "t-rot", f"Tin sach lan {i}",
                 attachment_bytes=f"unique-attachment-payload-{i}\n".encode("utf-8"),
             )
-            sync_mod.handoff_send(self.home_win, self.t_win, project_id="pilot-10", summary=f"handoff {i}")
+            sync_mod.handoff_send(
+                self.home_win, self.t_win,
+                project_id="pilot-10",
+                summary=f"handoff {i}",
+                selected_thread_ids=["t-rot"],
+            )
 
         pdir = self.hub_root / "projects" / "pilot-10"
         cp_dirs = sorted(
@@ -614,6 +630,134 @@ class TraoDoiSyncTests(unittest.TestCase):
             ])
         self.assertEqual(rc2, 0)
         self.assertEqual(json.loads(out2.getvalue())["machine"], "cli-box")
+
+    # ------------------------------------------------------------------
+    # Cycle 2 review hardening: diverged send/receive ref, stage_write after OFF/OFF->ON/claim,
+    # explicit thread selection/project scope, commit/tag/opaque blob scan
+    # ------------------------------------------------------------------
+    def test_cycle2_review_hardening_T2_T4_T5_T6(self):
+        # 1. T2 Receive-side: clean main HEAD, but existing local wip/<pid> diverged -> blocked BEFORE claim!
+        pid = "branch-guard"
+        sender_repo = _init_git_repo(self.ws_win / pid)
+        recv_repo = self.ws_mac / pid
+        _git(self.ws_mac, "clone", "--no-local", str(sender_repo), str(recv_repo))
+        _git(recv_repo, "remote", "remove", "origin")
+        _git(recv_repo, "config", "--local", "user.name", "Test Owner")
+        _git(recv_repo, "config", "--local", "user.email", "owner@example.test")
+        _git(recv_repo, "checkout", "-b", f"wip/{pid}")
+        (recv_repo / "README.md").write_text("local diverged wip on receiver\n", encoding="utf-8")
+        _git(recv_repo, "add", "README.md")
+        _git(recv_repo, "commit", "-m", "local diverged wip")
+        local_wip_sha = _git(recv_repo, "rev-parse", f"refs/heads/wip/{pid}").stdout.strip()
+        _git(recv_repo, "checkout", "main")
+        main_sha = _git(recv_repo, "rev-parse", "HEAD").stdout.strip()
+
+        sync_mod.register_project(self.home_win, self.t_win, project_id=pid, local_path=sender_repo)
+        sync_mod.set_local_project_entry(self.home_mac, pid, recv_repo, last_revision=0)
+        (sender_repo / "README.md").write_text("sender incoming wip\n", encoding="utf-8")
+        sent = sync_mod.handoff_send(self.home_win, self.t_win, project_id=pid, summary="sender wip", selected_thread_ids=[])
+        incoming_sha = sent["project"]["published_checkpoint"]["commit_sha"]
+
+        with self.assertRaises(sync_mod.SyncError) as recv_div:
+            sync_mod.handoff_receive(self.home_mac, self.t_mac, project_id=pid)
+        self.assertEqual(recv_div.exception.code, "diverged_branch")
+        self.assertEqual(_git(recv_repo, "rev-parse", f"refs/heads/wip/{pid}").stdout.strip(), local_wip_sha)
+        self.assertEqual(_git(recv_repo, "rev-parse", "HEAD").stdout.strip(), main_sha)
+        st_after_div = self.t_win.call({"op": "get_project", "project_id": pid})["project"]
+        self.assertEqual(st_after_div["active_host"], "desktop-kgchmet")
+        self.assertEqual(st_after_div["revision"], 1)
+        # Separate worktree STILL opens cleanly from the staged bundle!
+        wt_div = sync_mod.open_handoff_worktree(
+            recv_repo, recv_div.exception.details["bundle_path"], incoming_sha, self.ws_mac / f"{pid}-wt",
+        )
+        self.assertEqual(_git(wt_div, "rev-parse", "HEAD").stdout.strip(), incoming_sha)
+        self.assertEqual(_git(recv_repo, "rev-parse", f"refs/heads/wip/{pid}").stdout.strip(), local_wip_sha)
+
+        # 2. T2 Send-side: dirty main HEAD + diverged local wip/<pid> -> blocked BEFORE mutating ref/Hub!
+        pid_s = "send-branch-guard"
+        repo_s = _init_git_repo(self.ws_win / pid_s)
+        _git(repo_s, "checkout", "-b", f"wip/{pid_s}")
+        (repo_s / "README.md").write_text("old diverged wip on sender\n", encoding="utf-8")
+        _git(repo_s, "add", "README.md")
+        _git(repo_s, "commit", "-m", "old diverged wip")
+        old_wip = _git(repo_s, "rev-parse", f"refs/heads/wip/{pid_s}").stdout.strip()
+        _git(repo_s, "checkout", "main")
+        s_main = _git(repo_s, "rev-parse", "HEAD").stdout.strip()
+        (repo_s / "README.md").write_text("dirty edit on main\n", encoding="utf-8")
+        sync_mod.register_project(self.home_win, self.t_win, project_id=pid_s, local_path=repo_s)
+        with self.assertRaises(sync_mod.SyncError) as send_div:
+            sync_mod.handoff_send(self.home_win, self.t_win, project_id=pid_s, summary="blocked send", selected_thread_ids=[])
+        self.assertEqual(send_div.exception.code, "diverged_wip_branch")
+        self.assertEqual(_git(repo_s, "rev-parse", f"refs/heads/wip/{pid_s}").stdout.strip(), old_wip)
+        self.assertEqual(_git(repo_s, "rev-parse", "HEAD").stdout.strip(), s_main)
+        self.assertEqual(self.t_win.call({"op": "get_project", "project_id": pid_s})["project"]["revision"], 0)
+
+        # 3. T4: stage_write blocked with 0 bytes written after OFF, OFF->ON (revision change), and claim!
+        off_hub = self.root / "off-chunk-hub"
+        off_hub.mkdir()
+        self.assertTrue(hub_ctl.dispatch_request(off_hub, "desktop-kgchmet", {"op": "init_project", "project_id": "chunk-guard", "kind": "docs"})["ok"])
+        sid = "a" * 32
+        self.assertTrue(hub_ctl.dispatch_request(off_hub, "desktop-kgchmet", {
+            "op": "stage_begin", "project_id": "chunk-guard", "staging_id": sid, "expected_revision": 0, "expected_bytes": 1024,
+        })["ok"])
+        # Flip OFF (rev 0 -> 1) -> stage_write MUST reject & write 0 bytes!
+        self.assertTrue(hub_ctl.dispatch_request(off_hub, "desktop-kgchmet", {
+            "op": "toggle_sync", "project_id": "chunk-guard", "enabled": False, "expected_revision": 0,
+        })["ok"])
+        r_off = hub_ctl.dispatch_request(off_hub, "desktop-kgchmet", {
+            "op": "stage_write", "project_id": "chunk-guard", "staging_id": sid, "role": "manifest", "item_id": "",
+            "offset": 0, "data_b64": base64.b64encode(b"{}").decode("ascii"),
+        })
+        self.assertFalse(r_off["ok"])
+        self.assertEqual(r_off["code"], "sync_disabled")
+        self.assertEqual(sum(p.stat().st_size for p in (off_hub / "projects" / "chunk-guard" / "staging").rglob("manifest.json")), 0)
+        # Flip back ON (rev 1 -> 2) -> old rev 0 reservation STILL rejected with revision_mismatch & 0 bytes!
+        self.assertTrue(hub_ctl.dispatch_request(off_hub, "desktop-kgchmet", {
+            "op": "toggle_sync", "project_id": "chunk-guard", "enabled": True, "expected_revision": 1,
+        })["ok"])
+        r_rev = hub_ctl.dispatch_request(off_hub, "desktop-kgchmet", {
+            "op": "stage_write", "project_id": "chunk-guard", "staging_id": sid, "role": "manifest", "item_id": "",
+            "offset": 0, "data_b64": base64.b64encode(b"{}").decode("ascii"),
+        })
+        self.assertFalse(r_rev["ok"])
+        self.assertEqual(r_rev["code"], "revision_mismatch")
+        self.assertEqual(sum(p.stat().st_size for p in (off_hub / "projects" / "chunk-guard" / "staging").rglob("manifest.json")), 0)
+
+        # 4. T5/T6: explicit thread selection + foreign project rejection + commit/tag/opaque blob scan
+        repo_a = _init_git_repo(self.ws_win / "scope-a")
+        repo_b = _init_git_repo(self.ws_win / "scope-b")
+        _make_clean_thread(self.home_win, repo_a, "ta-clean", "Tin sach thuoc A")
+        _make_clean_thread(self.home_win, repo_b, "tb-foreign", "Tin thuoc du an B")
+        auto_threads, _, _, _ = sync_mod.prepare_threads_for_sync(self.home_win, repo_a, "desktop-kgchmet", selected_thread_ids=None)
+        self.assertEqual(auto_threads, [])
+        sync_mod.register_project(self.home_win, self.t_win, project_id="scope-a", local_path=repo_a)
+        with self.assertRaises(sync_mod.SyncError) as foreign_err:
+            sync_mod.handoff_send(self.home_win, self.t_win, project_id="scope-a", summary="bad thread", selected_thread_ids=["tb-foreign"])
+        self.assertEqual(foreign_err.exception.code, "thread_not_in_project")
+        ok_send = sync_mod.handoff_send(self.home_win, self.t_win, project_id="scope-a", summary="good thread", selected_thread_ids=["ta-clean"])
+        self.assertEqual(ok_send["project"]["published_checkpoint"]["thread_count"], 1)
+
+        # Commit message secret blocked before upload
+        repo_cm = _init_git_repo(self.ws_win / "commit-msg-leak")
+        (repo_cm / "safe.txt").write_text("clean text\n", encoding="utf-8")
+        _git(repo_cm, "add", "safe.txt")
+        _git(repo_cm, "commit", "-m", "leak app_secret=FIXTURE_ONLY_NON_SECRET_VALUE")
+        sync_mod.register_project(self.home_win, self.t_win, project_id="commit-msg-leak", local_path=repo_cm)
+        with self.assertRaises(sync_mod.SyncError) as cm_err:
+            sync_mod.handoff_send(self.home_win, self.t_win, project_id="commit-msg-leak", summary="clean")
+        self.assertEqual(cm_err.exception.code, "secret_detected_in_git_history")
+        self.assertEqual(list((self.hub_root / "projects" / "commit-msg-leak" / "staging").iterdir()), [])
+
+        # Unapproved opaque non-UTF-8 blob blocked before upload
+        repo_bin = _init_git_repo(self.ws_win / "opaque-blob-leak")
+        (repo_bin / "opaque.dat").write_bytes(b"\xff\x00\xfeopaque")
+        _git(repo_bin, "add", "opaque.dat")
+        _git(repo_bin, "commit", "-m", "clean msg")
+        sync_mod.register_project(self.home_win, self.t_win, project_id="opaque-blob-leak", local_path=repo_bin)
+        with self.assertRaises(sync_mod.SyncError) as bin_err:
+            sync_mod.handoff_send(self.home_win, self.t_win, project_id="opaque-blob-leak", summary="clean")
+        self.assertEqual(bin_err.exception.code, "secret_detected_in_git_history")
+        self.assertEqual(list((self.hub_root / "projects" / "opaque-blob-leak" / "staging").iterdir()), [])
 
 
 if __name__ == "__main__":
