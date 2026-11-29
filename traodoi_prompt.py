@@ -8,8 +8,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 import time
 
-from traodoi_bridge import (InvalidStateError, _read_app, canonical_project, read_mapping, session_lock,
-                            session_project, write_mapping_atomic)
+from traodoi_bridge import (InvalidStateError, _read_app, canonical_project, read_mapping,
+                            resolve_claude_hook_project, session_lock, session_project,
+                            write_mapping_atomic)
 from traodoi_launch_native import claude_desktop_input_text
 
 
@@ -137,7 +138,7 @@ def prompt_handover(paths, payload):
                 and all(isinstance(payload.get(key), str) and payload[key]
                     for key in ('cwd', 'session_id', 'prompt_id', 'transcript_path')))
             if valid:
-                project = session_project(paths, 'claude', payload['cwd'], session, for_bind=True)
+                project = resolve_claude_hook_project(paths, payload, session, for_bind=True)
                 record = {'version': 1, 'created_at': time.time(), 'submitted_ns': time.time_ns(), 'project': project,
                     'expected_owner': _read_app(paths, project).get('claude_session'),
                     **{key: payload[key] for key in ('cwd', 'session_id', 'prompt_id', 'transcript_path')}}
@@ -167,7 +168,7 @@ def prompt_handover(paths, payload):
             yield None
             return
         path.unlink(missing_ok=True)  # Consume once; failed binds are never replayed.
-        project = session_project(paths, 'claude', payload['cwd'], session, for_bind=True)
+        project = resolve_claude_hook_project(paths, payload, session, for_bind=True)
         if project != record['project']:
             yield None
             return

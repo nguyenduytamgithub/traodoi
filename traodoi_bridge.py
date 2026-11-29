@@ -237,7 +237,280 @@ def _non_git_session_project(paths, original, agent, session, bindings, *,
     return original
 
 
-def session_project(paths, agent, project, session, *, for_bind=False, for_diagnostic=False):
+_CLAUDE_SHELL_WRAPPERS = frozenset({
+    "cmd", "cmd.exe", "sh", "bash", "bash.exe", "zsh",
+    "powershell", "powershell.exe", "pwsh", "pwsh.exe",
+})
+
+
+def _read_process_argv_and_ppid(pid: int) -> tuple[list[str] | None, int | None]:
+    """Read live process argv and parent PID without spawning external commands."""
+    if type(pid) is not int or pid <= 0:
+        return None, None
+    try:
+        if os.name == "nt":
+            import ctypes
+            import ctypes.wintypes as wintypes
+
+            class _UNICODE_STRING(ctypes.Structure):
+                _fields_ = [
+                    ("Length", wintypes.USHORT),
+                    ("MaximumLength", wintypes.USHORT),
+                    ("Buffer", ctypes.c_void_p),
+                ]
+
+            class _PROCESS_BASIC_INFORMATION(ctypes.Structure):
+                _fields_ = [
+                    ("Reserved1", ctypes.c_void_p),
+                    ("PebBaseAddress", ctypes.c_void_p),
+                    ("Reserved2", ctypes.c_void_p * 2),
+                    ("UniqueProcessId", ctypes.c_void_p),
+                    ("InheritedFromUniqueProcessId", ctypes.c_void_p),
+                ]
+
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            nt = ctypes.WinDLL("ntdll", use_last_error=True)
+            s32 = ctypes.WinDLL("shell32", use_last_error=True)
+            k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            k32.OpenProcess.restype = wintypes.HANDLE
+            k32.CloseHandle.argtypes = [wintypes.HANDLE]
+            k32.CloseHandle.restype = wintypes.BOOL
+            k32.LocalFree.argtypes = [wintypes.HLOCAL]
+            nt.NtQueryInformationProcess.argtypes = [
+                wintypes.HANDLE, wintypes.ULONG, ctypes.c_void_p,
+                wintypes.ULONG, ctypes.POINTER(wintypes.ULONG),
+            ]
+            nt.NtQueryInformationProcess.restype = ctypes.c_long
+            s32.CommandLineToArgvW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_int)]
+            s32.CommandLineToArgvW.restype = ctypes.POINTER(wintypes.LPWSTR)
+
+            handle = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+            if not handle:
+                return None, None
+            try:
+                needed = wintypes.ULONG(0)
+                nt.NtQueryInformationProcess(handle, 60, None, 0, ctypes.byref(needed))
+                if not (0 < needed.value <= 2 * 1024 * 1024):
+                    return None, None
+                buf = ctypes.create_string_buffer(needed.value + 64)
+                if nt.NtQueryInformationProcess(handle, 60, buf, len(buf), ctypes.byref(needed)) != 0:
+                    return None, None
+                us = _UNICODE_STRING.from_buffer(buf)
+                if not us.Buffer or us.Length <= 0:
+                    return None, None
+                cmdline = ctypes.wstring_at(us.Buffer, us.Length // 2)
+                if not cmdline.strip():
+                    return None, None
+                argc = ctypes.c_int(0)
+                ptr = s32.CommandLineToArgvW(cmdline, ctypes.byref(argc))
+                if not ptr or argc.value <= 0:
+                    return None, None
+                try:
+                    argv = [ptr[idx] for idx in range(argc.value)]
+                finally:
+                    k32.LocalFree(ptr)
+                ppid = None
+                pbi = _PROCESS_BASIC_INFORMATION()
+                ret_len = wintypes.ULONG(0)
+                if nt.NtQueryInformationProcess(handle, 0, ctypes.byref(pbi), ctypes.sizeof(pbi), ctypes.byref(ret_len)) == 0:
+                    if pbi.InheritedFromUniqueProcessId:
+                        ppid = int(pbi.InheritedFromUniqueProcessId)
+                return argv, ppid
+            finally:
+                k32.CloseHandle(handle)
+
+        if sys.platform == "darwin":
+            import ctypes
+            from traodoi_mac_install_session import MacBackend, _BSDInfo
+
+            backend = MacBackend(Path.home())
+            argv = list(backend.raw_command(pid))
+            info = _BSDInfo()
+            ppid = None
+            if backend.proc.proc_pidinfo(pid, 3, 0, ctypes.byref(info), ctypes.sizeof(info)) == ctypes.sizeof(info):
+                ppid = int(info.ppid)
+            return (argv or None), ppid
+
+        raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+        argv = [os.fsdecode(part) for part in raw.rstrip(b"\0").split(b"\0") if part]
+        if not argv:
+            return None, None
+        ppid = None
+        stat_text = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+        rparen = stat_text.rfind(")")
+        if rparen >= 0:
+            fields = stat_text[rparen + 1:].split()
+            if len(fields) >= 2:
+                ppid = int(fields[1])
+        return argv, ppid
+    except (OSError, ValueError, RuntimeError, ImportError, AttributeError):
+        return None, None
+
+
+def _extract_claude_add_dirs_from_argv(argv, session: str | None) -> tuple[str, ...] | None:
+    """Return ``--add-dir`` paths if ``argv`` belongs to a matching Claude process, else None."""
+    if not isinstance(argv, (list, tuple)) or not argv or not isinstance(argv[0], str) or not argv[0]:
+        return None
+    exe = re.split(r"[\\/]", argv[0])[-1].lower()
+    is_claude = exe in ("claude", "claude.exe")
+    if not is_claude:
+        is_node = exe in ("node", "node.exe")
+        if not (is_node and any(
+            isinstance(tok, str) and not tok.startswith("-") and "claude" in tok.lower()
+            for tok in argv[1:4]
+        )):
+            return None
+    resume_session = None
+    dirs: list[str] = []
+    idx = 1
+    total = len(argv)
+    while idx < total:
+        tok = argv[idx]
+        if not isinstance(tok, str):
+            idx += 1
+            continue
+        if tok.startswith("--resume="):
+            val = tok[len("--resume="):].strip()
+            if val:
+                resume_session = val
+            idx += 1
+        elif tok == "--resume" and idx + 1 < total and isinstance(argv[idx + 1], str):
+            val = argv[idx + 1].strip()
+            if val:
+                resume_session = val
+            idx += 2
+        elif tok.startswith("--add-dir="):
+            val = tok[len("--add-dir="):].strip()
+            if val:
+                dirs.append(val)
+            idx += 1
+        elif tok == "--add-dir" and idx + 1 < total and isinstance(argv[idx + 1], str):
+            val = argv[idx + 1].strip()
+            if val:
+                dirs.append(val)
+            idx += 2
+        else:
+            idx += 1
+    if resume_session and session and resume_session != session:
+        return ()
+    seen: list[str] = []
+    for item in dirs:
+        if item not in seen:
+            seen.append(item)
+    return tuple(seen)
+
+
+def _claude_parent_add_dirs(session: str | None, *, start_pid: int | None = None) -> tuple[str, ...]:
+    """Walk at most two ancestor hops (direct or 1 shell wrapper) to inspect Claude --add-dir flags."""
+    pid = os.getppid() if start_pid is None else int(start_pid)
+    for _ in range(2):
+        if not pid or pid <= 0:
+            break
+        argv, ppid = _read_process_argv_and_ppid(pid)
+        if not argv:
+            break
+        dirs = _extract_claude_add_dirs_from_argv(argv, session)
+        if dirs is not None:
+            return tuple(d for d in dirs if Path(d).expanduser().is_dir())
+        exe = re.split(r"[\\/]", str(argv[0]))[-1].lower()
+        if exe not in _CLAUDE_SHELL_WRAPPERS or not ppid or ppid == pid:
+            break
+        pid = ppid
+    return ()
+
+
+def _claude_transcript_initial_cwd(transcript_path, session: str | None) -> str | None:
+    """Read the earliest matching ``sessionId`` ``cwd`` from the bounded transcript head."""
+    if not isinstance(transcript_path, str) or not transcript_path or not isinstance(session, str) or not session:
+        return None
+    try:
+        with Path(transcript_path).open("rb") as stream:
+            raw = stream.read(256 * 1024)
+        for line in raw.splitlines()[:40]:
+            try:
+                row = json.loads(line)
+            except (ValueError, UnicodeError):
+                continue
+            if not isinstance(row, dict) or row.get("sessionId") != session:
+                continue
+            cwd = row.get("cwd")
+            if isinstance(cwd, str) and cwd.strip() and Path(cwd).expanduser().is_dir():
+                return cwd
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _claude_hook_extra_roots(payload, session: str | None) -> tuple[str, ...]:
+    """Collect verified extra roots from transcript initial cwd and parent Claude --add-dir."""
+    transcript_path = payload.get("transcript_path") if isinstance(payload, Mapping) else None
+    raw_roots: list[str] = []
+    init_cwd = _claude_transcript_initial_cwd(transcript_path, session)
+    if init_cwd:
+        raw_roots.append(init_cwd)
+    raw_roots.extend(_claude_parent_add_dirs(session))
+    seen_canon: set[str] = set()
+    unique: list[str] = []
+    for root in raw_roots:
+        try:
+            resolved = _current_project(root)
+        except (InvalidStateError, OSError, ValueError):
+            continue
+        if resolved not in seen_canon:
+            seen_canon.add(resolved)
+            unique.append(root)
+    return tuple(unique)
+
+
+def _resolve_from_extra_roots(paths, agent, original, session, bindings, app, extra_roots, *,
+                              for_bind=False, for_diagnostic=False):
+    """Resolve a unique eligible TraoDoi project across verified workspace/transcript roots."""
+    from traodoi_autonomy import read_policy
+
+    original_known = (
+        original in bindings
+        or bool(app)
+        or bool(read_policy(paths.home, original)["revision"])
+    )
+    if for_bind and original_known:
+        return original
+    if for_diagnostic:
+        owned = _resolve_from_extra_roots(
+            paths, agent, original, session, bindings, app, extra_roots,
+            for_bind=False, for_diagnostic=False,
+        )
+        if owned != original:
+            return owned
+        if original_known:
+            return original
+    if not (for_bind or for_diagnostic) and owned_channel(paths, agent, original, session) is not None:
+        return original
+
+    candidates: list[str] = []
+    for root in extra_roots:
+        try:
+            root_canon = _current_project(root)
+        except (InvalidStateError, OSError, ValueError):
+            continue
+        if root_canon == original:
+            continue
+        candidate = session_project(
+            paths, agent, root_canon, session,
+            for_bind=for_bind, for_diagnostic=for_diagnostic,
+        )
+        if for_bind or for_diagnostic:
+            eligible = _app_live(_read_app(paths, candidate))
+        else:
+            eligible = (
+                owned_channel(paths, agent, candidate, session) is not None
+                and (not original_known or _app_live(_read_app(paths, candidate)))
+            )
+        if eligible and candidate not in candidates:
+            candidates.append(candidate)
+    return candidates[0] if len(candidates) == 1 else original
+
+
+def session_project(paths, agent, project, session, *, for_bind=False, for_diagnostic=False, extra_roots=()):
     """Resolve project scope; only direct binds may select a new live owner."""
     original = _current_project(project)
     app = _read_app(paths, original)
@@ -245,11 +518,23 @@ def session_project(paths, agent, project, session, *, for_bind=False, for_diagn
         return original  # An explicitly opened worktree has its own project scope.
     bindings = _read_bindings(paths)["projects"]
     if not for_bind and original in bindings:
-        return original  # An offline exact project must not borrow another binding.
+        if not extra_roots:
+            return original  # An offline exact project must not borrow another binding.
+        if not for_diagnostic:
+            if owned_channel(paths, agent, original, session) is not None:
+                return original
+            return _resolve_from_extra_roots(
+                paths, agent, original, session, bindings, app, extra_roots,
+                for_bind=False, for_diagnostic=False,
+            )
     if for_diagnostic:
         from traodoi_autonomy import read_policy
-        # Even an offline app or an explicit OFF policy identifies a separate scope.
-        if app or read_policy(paths.home, original)['revision']:
+        if extra_roots:
+            owned = session_project(paths, agent, original, session, extra_roots=extra_roots)
+            if owned != original:
+                return owned
+        # Even an offline app, known binding, or explicit OFF policy identifies a separate scope.
+        if (extra_roots and original in bindings) or app or read_policy(paths.home, original)['revision']:
             return original
         # A separate exact project wins even over a session owned in the parent.
         owned = session_project(paths, agent, original, session)
@@ -259,28 +544,64 @@ def session_project(paths, agent, project, session, *, for_bind=False, for_diagn
     if agent not in AI_AGENTS or not session:
         return original
     if not common:
-        return _non_git_session_project(paths, original, agent, session, bindings,
+        resolved = _non_git_session_project(paths, original, agent, session, bindings,
             for_bind=for_bind, for_diagnostic=for_diagnostic)
-    candidates = []
-    for candidate, sessions in bindings.items():
-        if candidate == original:
-            continue
-        if not (for_bind or for_diagnostic):
-            if agent == "antigravity":
-                agy_ext = _read_antigravity_binding(paths, candidate)
-                if agy_ext.get("antigravity_session") != session:
-                    continue
-            elif sessions.get(f"{agent}_session") != session:
+    else:
+        candidates = []
+        for candidate, sessions in bindings.items():
+            if candidate == original:
                 continue
-        try:
-            candidate = _current_project(candidate)
-            eligible = (_app_live(_read_app(paths, candidate)) if for_bind or for_diagnostic else
-                        owned_channel(paths, agent, candidate, session) is not None)
-            if eligible and _git_common_dir(candidate) == common:
-                candidates.append(candidate)
-        except (InvalidStateError, OSError, ValueError):
-            continue
-    return candidates[0] if len(candidates) == 1 else original
+            if not (for_bind or for_diagnostic):
+                if agent == "antigravity":
+                    agy_ext = _read_antigravity_binding(paths, candidate)
+                    if agy_ext.get("antigravity_session") != session:
+                        continue
+                elif sessions.get(f"{agent}_session") != session:
+                    continue
+            try:
+                candidate = _current_project(candidate)
+                eligible = (_app_live(_read_app(paths, candidate)) if for_bind or for_diagnostic else
+                            owned_channel(paths, agent, candidate, session) is not None)
+                if eligible and _git_common_dir(candidate) == common:
+                    candidates.append(candidate)
+            except (InvalidStateError, OSError, ValueError):
+                continue
+        resolved = candidates[0] if len(candidates) == 1 else original
+    if resolved != original or not extra_roots:
+        return resolved
+    return _resolve_from_extra_roots(
+        paths, agent, original, session, bindings, app, extra_roots,
+        for_bind=for_bind, for_diagnostic=for_diagnostic,
+    )
+
+
+def resolve_claude_hook_project(paths, payload, session, *, project=None,
+                                for_bind=False, for_diagnostic=False, resolver=None):
+    """Resolve Claude hook scope, falling back to transcript cwd / ``--add-dir`` roots safely."""
+    resolve_fn = session_project if resolver is None else resolver
+    raw_project = project if project is not None else payload["cwd"]
+    original = _current_project(raw_project)
+    resolved = resolve_fn(
+        paths, "claude", original, session,
+        for_bind=for_bind, for_diagnostic=for_diagnostic,
+    )
+    if (resolved != original or not session or _app_live(_read_app(paths, original))
+            or (not for_bind and not for_diagnostic
+                and owned_channel(paths, "claude", original, session) is not None)):
+        return resolved
+    bindings = _read_bindings(paths)["projects"]
+    if not (for_bind or for_diagnostic):
+        if not any(isinstance(val, Mapping) and val.get("claude_session") == session for val in bindings.values()):
+            return original
+    elif not bindings and (not paths.apps_dir.exists() or not any(paths.apps_dir.glob("*.json"))):
+        return original
+    extra_roots = _claude_hook_extra_roots(payload, session)
+    if not extra_roots:
+        return original
+    return resolve_fn(
+        paths, "claude", original, session,
+        for_bind=for_bind, for_diagnostic=for_diagnostic, extra_roots=extra_roots,
+    )
 
 
 def _read_bindings(paths):

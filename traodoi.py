@@ -63,7 +63,8 @@ from traodoi_bridge import (ClaudeRearm, ClaudeWake, InvalidStateError, QueueRes
     consume_project_focus_requests,
     claude_listener_observation, listener_status, owned_channel, project_window_lock, queue_codex_once, codex_queue_error,
     read_project_window_owner, remembered_project, report_cursor_key, request_project_focus,
-    save_claude_wake, session_lock, session_project, touch_app, wait_for_project_focus_ack, wait_for_unread,
+    resolve_claude_hook_project, save_claude_wake, session_lock, session_project, touch_app,
+    wait_for_project_focus_ack, wait_for_unread,
     unread_reports, write_mapping_atomic, write_project_window_owner)
 
 # Kiem thu PHAI tro sang thu muc khac bang bien moi truong TRAODOI_HOME.
@@ -3652,7 +3653,7 @@ def _desktop_launch_offer(args, project, due=None):
         return 'TRAODOI_DESKTOP_LAUNCH_ERROR='+json.dumps({'operation':'offer','error':type(error).__name__})+'\n'
 
 
-def _launch_due_line(paths, session, args, hook_project, *, join=True):
+def _launch_due_line(paths, session, args, hook_project, *, join=True, payload=None):
     """4.0.7 P2: one short read-only reminder for the bound Claude parent of a pending offer.
 
     No lock, claim, notification, bind or cursor change, and no claim command:
@@ -3672,7 +3673,14 @@ def _launch_due_line(paths, session, args, hook_project, *, join=True):
             return ''
         # Codex 08:46 #1: the hook's own scope, by the existing resolver, must be that project;
         # another open project never borrows this offer. Resolved only when an offer exists.
-        if canonical_project(session_project(paths, 'claude', hook_project, session)) != canonical_project(project):
+        resolved_scope = (
+            resolve_claude_hook_project(
+                paths, payload, session, project=hook_project, resolver=session_project,
+            )
+            if payload is not None
+            else session_project(paths, 'claude', hook_project, session)
+        )
+        if canonical_project(resolved_scope) != canonical_project(project):
             return ''
         # Codex 09:03 #2: a final read after resolution must still give the same offer and deadline.
         if dispatch.peek_due(project, 'claude', session) != due:
@@ -4233,9 +4241,15 @@ def cmd_hook(args):
                 # diagnostic source a stable distinct ID, never the parent's ownership.
                 child = session + '\0' + str(payload['agent_id'])
                 context_session = 'subagent:' + hashlib.sha256(child.encode('utf-8')).hexdigest()
-            resolved = session_project(paths, "claude", project, context_session, for_diagnostic=True)
+            resolved = resolve_claude_hook_project(
+                paths, payload, context_session, for_diagnostic=True, resolver=session_project,
+            )
+            if resolved != canonical_project(project):
+                trace("project_resolved", hook_cwd=project, resolved_project=resolved)
             context = autonomy_context(resolved, "claude", context_session)
-            if not payload.get('agent_id') and not _is_scheduled_session(paths, project, session):
+            if (not payload.get('agent_id')
+                    and not _is_scheduled_session(paths, project, session)
+                    and not _is_scheduled_session(paths, resolved, session)):
                 context += _session_start_join_hint(paths, resolved, session)
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
                 "additionalContext": context}}, ensure_ascii=False))
@@ -4244,7 +4258,9 @@ def cmd_hook(args):
                 context_length=len(context), context_sha256=hashlib.sha256(context.encode()).hexdigest(),
                 has_unread='CHƯA ĐỌC' in context,
                 duration_ms=round((time.monotonic()-context_started)*1000, 3))
-            if not payload.get('agent_id') and not _is_scheduled_session(paths, project, session):
+            if (not payload.get('agent_id')
+                    and not _is_scheduled_session(paths, project, session)
+                    and not _is_scheduled_session(paths, resolved, session)):
                 from traodoi_resume import arm
                 arm(paths, payload, resolved, session, _reply_command_prefix(args),
                     timeout=args.timeout, trace=trace)
@@ -4285,14 +4301,15 @@ def cmd_hook(args):
             direct_prompt = True
         if event == 'PreToolUse' and not deferred:
             # 4.0.7 P2: a busy parent sees a pending, unclaimed offer before each tool.
-            reminder = _launch_due_line(paths, session, args, project)
+            reminder = _launch_due_line(paths, session, args, project, payload=payload)
             if reminder:
                 print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
                     "additionalContext": reminder}}, ensure_ascii=False))
                 return finish('launch_due_reminder')
             return finish('no_pending_prompt')
         resolved = (handover['project'] if direct_prompt and handover else
-                    session_project(paths, "claude", project, session, for_bind=direct_prompt))
+                    resolve_claude_hook_project(paths, payload, session,
+                                                for_bind=direct_prompt, resolver=session_project))
         if resolved != canonical_project(project):
             original = project
             project = resolved
@@ -4367,7 +4384,7 @@ def cmd_hook(args):
             join_command = _shell_command([*_reply_command_prefix(args), "--home", BUS,
                 "join", "--as", "claude", "--project", project, "--session", session])
             advisory = _connection_notice("claude", project, session, channel, changed)
-            advisory += _launch_due_line(paths, session, args, project, join=False)
+            advisory += _launch_due_line(paths, session, args, project, join=False, payload=payload)
             if join_command:
                 advisory += ("Chạy TRAODOI_JOIN_COMMAND ngay trong lượt này để đọc tin; "
                              "không thêm --bind, không hỏi lại chủ và không đợi lời nhắc thứ hai.\n"
