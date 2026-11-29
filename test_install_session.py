@@ -323,6 +323,23 @@ class InstallSessionTests(unittest.TestCase):
         self.assertEqual(backend.current_identity()["user"], observed["user"])
         self.assertEqual(backend.current_identity()["session"], observed["session"])
 
+    @unittest.skipUnless(os.name == "nt", "Windows native adapter")
+    def test_windows_enum_clears_stale_lasterror_and_distinguishes_real_winerror(self):
+        backend = WindowsBackend()
+        backend.c.set_last_error(122)
+        with patch.object(backend, "enum_windows", return_value=0):
+            with self.assertRaises(SessionError):
+                backend._windows(os.getpid())
+
+        def fake_enum_denied(_callback, _param):
+            backend.c.set_last_error(5)
+            return 0
+
+        with patch.object(backend, "enum_windows", side_effect=fake_enum_denied):
+            with self.assertRaises(OSError) as ctx:
+                backend._windows(os.getpid())
+        self.assertEqual(5, ctx.exception.winerror)
+
     @unittest.skipUnless(os.name == "nt" and os.environ.get("TRAODOI_NATIVE_INSTALL_TESTS") == "1",
                          "explicit isolated native Tk close test")
     def test_native_wm_close_runs_tk_cleanup_instead_of_terminating_process(self):
