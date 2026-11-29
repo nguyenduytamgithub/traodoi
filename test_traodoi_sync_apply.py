@@ -2,6 +2,8 @@
 import ctypes
 import hashlib
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from ctypes import wintypes
@@ -180,6 +182,29 @@ class DocumentApplyTests(unittest.TestCase):
         recovery = DocumentApply.load(self.target, self.work)
         recovery.rollback()
         self.assertEqual(b"old", (self.target / "notes.txt").read_bytes())
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS open-file behavior")
+    def test_mac_rejects_a_file_open_in_another_process(self):
+        old = self.write_target("photo.pdf", b"old PDF")
+        new, staged = self.write_incoming("photo.pdf", b"new PDF")
+        operation = DocumentApply.prepare(
+            self.target, self.work, plan_document_delta(self.target, [old], [new], []), staged,
+        )
+        with subprocess.Popen(
+            [sys.executable, "-c", "import sys; h=open(sys.argv[1],'rb'); print('ready',flush=True); sys.stdin.read()",
+             str(self.target / "photo.pdf")],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+        ) as child:
+            try:
+                self.assertEqual("ready", child.stdout.readline().strip())
+                with self.assertRaises(DriveSyncError) as error:
+                    operation.apply()
+                self.assertEqual("project_in_use", error.exception.code)
+                self.assertEqual(b"old PDF", (self.target / "photo.pdf").read_bytes())
+            finally:
+                child.stdin.close()
+        operation.apply()
+        self.assertEqual(b"new PDF", (self.target / "photo.pdf").read_bytes())
 
     def test_case_only_rename_has_no_transfer_and_exact_case_at_target(self):
         old = self.write_target("Templates/Photo.JPEG", b"image")

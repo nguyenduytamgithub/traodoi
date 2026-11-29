@@ -219,6 +219,44 @@ class InstallSessionTests(unittest.TestCase):
         self.assertIsNotNone(self.backend.snapshot(400))
         self.assertEqual([], self.backend.launched)
 
+    def test_wm_close_waits_through_transient_image_query_failures(self):
+        original = self.backend.snapshot
+        ending_errors = iter((5, 31))
+        seen = []
+
+        def transient(pid):
+            if pid in self.backend.closed:
+                code = next(ending_errors, None)
+                if code is not None:
+                    error = OSError("fixture exiting process no longer has an image")
+                    error.winerror = code
+                    seen.append(code)
+                    raise error
+            return original(pid)
+
+        self.session.capture()
+        with patch.object(self.backend, "snapshot", side_effect=transient):
+            self.session.close_and_drain()
+        self.assertEqual([5, 31], seen)
+        self.assertEqual([400], self.backend.closed)
+        self.assertTrue(any(event["event"] == "worker_drained" for event in self.session.events))
+
+    def test_persistent_image_access_denial_still_prevents_promotion(self):
+        original = self.backend.snapshot
+
+        def denied(pid):
+            if pid in self.backend.closed:
+                error = PermissionError("fixture process still cannot be verified")
+                error.winerror = 5
+                raise error
+            return original(pid)
+
+        self.session.capture()
+        with patch.object(self.backend, "snapshot", side_effect=denied):
+            with self.assertRaisesRegex(SessionError, "Hết thời hạn chờ cửa sổ"):
+                self.session.close_and_drain()
+        self.assertFalse(any(event["event"] == "worker_drained" for event in self.session.events))
+
     def test_drained_upgrade_reopens_same_project_once_and_preserves_binding(self):
         before = (self.paths.home / "bindings.json").read_bytes()
         self.session.capture()

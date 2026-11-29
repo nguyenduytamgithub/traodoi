@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
@@ -177,6 +178,20 @@ def plan_document_delta(target: Path, previous, current, tombstones) -> Document
     return plan
 
 
+def _check_closed_mac_tree(target: Path) -> None:
+    if sys.platform != "darwin":
+        return
+    result = subprocess.run(
+        ["/usr/sbin/lsof", "-nP", "-t", "+D", str(target)],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True,
+    )
+    active = {word for word in result.stdout.split() if word.isdecimal() and int(word) != os.getpid()}
+    if active:
+        raise DriveSyncError("project_in_use", "Hãy đóng ứng dụng Mac đang mở tệp trong dự án rồi nhận lại.")
+    if result.returncode not in (0, 1) or result.stderr.strip():
+        raise DriveSyncError("lock_check_failed", "Chưa xác minh được tệp mở trong thư mục trên Mac.")
+
+
 def _move_without_replace(source: Path, dest: Path) -> None:
     if sys.platform == "darwin":
         rename = ctypes.CDLL(None, use_errno=True).renamex_np
@@ -304,6 +319,7 @@ class DocumentApply:
             _verify_tree(self.target, self.plan.previous, "dirty_managed_tree")
             _check_overlaps(self.target, self.plan.previous, self.plan.current)
             if self.journal["had_target"]:
+                _check_closed_mac_tree(self.target)
                 _move_without_replace(self.target, self.working_root)
             else:
                 if _present(self.target):

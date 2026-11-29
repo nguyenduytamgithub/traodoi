@@ -389,7 +389,14 @@ class InstallSession:
             self.sleep(min(.05, max(0., deadline - self.clock())))
 
     def _gone(self, view):
-        return self.backend.snapshot(view["process"]["pid"]) != view["process"]
+        try:
+            return self.backend.snapshot(view["process"]["pid"]) != view["process"]
+        except OSError as exc:
+            # QueryFullProcessImageName can fail during exit even after WM_CLOSE.
+            # Keep waiting for positive exit evidence under the existing deadline.
+            if getattr(exc, "winerror", None) in (5, 31):
+                return False
+            raise
 
     def _drain(self, deadline):
         while True:
