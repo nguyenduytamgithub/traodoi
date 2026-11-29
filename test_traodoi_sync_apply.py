@@ -24,7 +24,9 @@ def entry(name, data):
 
 class DocumentApplyTests(unittest.TestCase):
     def setUp(self):
-        self.temp = self.enterContext(tempfile.TemporaryDirectory())
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.temp = temp.name
         self.base = Path(self.temp)
         self.target = self.base / "project"
         self.work = self.base / "receive"

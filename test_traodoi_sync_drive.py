@@ -92,7 +92,9 @@ class DriveManifestTests(unittest.TestCase):
 
 class RcloneStoreTests(unittest.TestCase):
     def setUp(self):
-        self.temp = self.enterContext(tempfile.TemporaryDirectory())
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.temp = temp.name
         self.root = Path(self.temp)
         config = self.root / "rclone.conf"
         config.write_text(
