@@ -186,6 +186,8 @@ class RcloneDriveStore:
         remote: str,
         folder_id: str,
         project_id: str,
+        *,
+        prefix: str | None = None,
     ):
         self.executable = Path(executable)
         self.config = Path(config)
@@ -221,7 +223,26 @@ class RcloneDriveStore:
                 "invalid_drive_config", "Cần cấu hình rclone cục bộ đã cấp quyền drive.file.",
             ) from None
         self.folder_id = folder_id
-        self.objects = f"{remote}:{project_id}/objects"
+        self.prefix = prefix if prefix is not None else f"{project_id}/objects"
+        _portable_parts(self.prefix)
+        self.objects = f"{remote}:{self.prefix}"
+
+    def locator(self, entry: Mapping, observed: Mapping) -> dict:
+        return {
+            **{key: entry[key] for key in ("size", "sha256", "md5")},
+            "drive_file_id": observed["drive_file_id"],
+            "verify_kind": "sha256" if observed["verification"] == "sha256" else "md5_only",
+            "remote_path": f"{self.prefix}/{blob_relative_path(entry)}",
+        }
+
+    def require_locator(self, entry: Mapping) -> None:
+        if (
+            entry.get("remote_path") != f"{self.prefix}/{blob_relative_path(entry)}"
+            or not isinstance(entry.get("drive_file_id"), str)
+            or not _FILE_ID.fullmatch(entry["drive_file_id"])
+            or entry.get("verify_kind") not in ("sha256", "md5_only")
+        ):
+            raise DriveSyncError("invalid_drive_locator", "Locator không thuộc đường dẫn hash đã ghim.")
 
     def _run(self, command: str, *args: str, missing_directory_ok: bool = False) -> str:
         env = {key: value for key, value in os.environ.items() if not key.upper().startswith("RCLONE_")}

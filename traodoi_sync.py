@@ -499,6 +499,47 @@ def _resolve_branch_sha(repo: Path, branch_name: str) -> str | None:
     return val or None
 
 
+def _read_git_objects(repo: Path, obj_entries, max_file_bytes):
+    # Read one object at a time so the repository's total history size is not a RAM limit.
+    with tempfile.TemporaryFile() as errors:
+        with subprocess.Popen(
+            ["git", "cat-file", "--batch"], cwd=str(repo),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
+        ) as batch:
+            try:
+                for sha, path_str in obj_entries:
+                    batch.stdin.write(f"{sha}\n".encode("ascii"))
+                    batch.stdin.flush()
+                    header = batch.stdout.readline().decode("ascii", errors="replace").strip().split(" ")
+                    if len(header) == 2 and header == [sha, "missing"]:
+                        yield sha, path_str, "missing", 0, b""
+                        continue
+                    if len(header) != 3 or header[0] != sha or not header[2].isdigit():
+                        raise SyncError("git_scan_failed", f"Không đọc được đối tượng Git: {sha}")
+                    kind, size = header[1], int(header[2])
+                    if kind == "tree" or kind == "blob" and size > max_file_bytes:
+                        remaining = size
+                        while remaining:
+                            part = batch.stdout.read(min(remaining, 1024 * 1024))
+                            if not part:
+                                raise SyncError("git_scan_failed", f"Đọc dở đối tượng Git: {sha}")
+                            remaining -= len(part)
+                        data = b""
+                    else:
+                        data = batch.stdout.read(size)
+                        if len(data) != size:
+                            raise SyncError("git_scan_failed", f"Đọc dở đối tượng Git: {sha}")
+                    if batch.stdout.read(1) != b"\n":
+                        raise SyncError("git_scan_failed", f"Luồng đối tượng Git lỗi tại {sha}")
+                    yield sha, path_str, kind, size, data
+            finally:
+                batch.stdin.close()
+                batch.stdout.close()
+            if batch.wait():
+                errors.seek(0)
+                raise SyncError("git_scan_failed", errors.read(4096).decode("utf-8", errors="replace"))
+
+
 def scan_git_reachable_history(
     repo: Path,
     ref: str = "HEAD",
@@ -527,45 +568,14 @@ def scan_git_reachable_history(
         obj_entries.append((sha, path_str))
     if not obj_entries:
         return []
-    # Stream ALL reachable objects via git cat-file --batch (fast, single process).
-    batch_input = "".join(f"{sha}\n" for sha, _ in obj_entries).encode("ascii")
-    proc = subprocess.run(
-        ["git", "cat-file", "--batch"],
-        cwd=str(repo),
-        input=batch_input,
-        capture_output=True,
-    )
-    if proc.returncode != 0:
-        raise SyncError("git_scan_failed", proc.stderr.decode("utf-8", errors="replace").strip())
-
     violations: list[dict] = []
-    buf = proc.stdout
-    pos = 0
-    idx = 0
-    while pos < len(buf) and idx < len(obj_entries):
-        nl = buf.find(b"\n", pos)
-        if nl < 0:
-            break
-        header = buf[pos:nl].decode("ascii", errors="replace")
-        pos = nl + 1
-        sha, path_str = obj_entries[idx]
-        idx += 1
-        hparts = header.split(" ")
-        if len(hparts) < 3 or hparts[1] == "missing":
-            violations.append(
-                {
-                    "object_sha": sha,
-                    "object_type": "missing",
-                    "path": path_str or sha,
-                    "line": 0,
-                    "pattern": "missing_git_object",
-                }
-            )
+    for sha, path_str, obj_type, obj_size, data in _read_git_objects(repo, obj_entries, max_file_bytes):
+        if obj_type == "missing":
+            violations.append({
+                "object_sha": sha, "object_type": "missing", "path": path_str or sha,
+                "line": 0, "pattern": "missing_git_object",
+            })
             continue
-        obj_type = hparts[1]
-        obj_size = int(hparts[2])
-        data = buf[pos : pos + obj_size]
-        pos += obj_size + 1  # trailing LF
         if obj_type == "tree":
             continue
         if obj_type in ("commit", "tag"):
@@ -625,17 +635,6 @@ def scan_git_reachable_history(
             continue
         for lineno, pat in scan_bytes_for_secrets(data, allow_binary=allow_binary):
             violations.append({"blob_sha": sha, "path": path_str, "line": lineno, "pattern": pat})
-    if idx < len(obj_entries):
-        for sha, path_str in obj_entries[idx:]:
-            violations.append(
-                {
-                    "object_sha": sha,
-                    "object_type": "unreadable",
-                    "path": path_str or sha,
-                    "line": 0,
-                    "pattern": "unreadable_git_object",
-                }
-            )
     return violations
 
 
@@ -1108,6 +1107,8 @@ def handoff_send(
     max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
     doc_allowlist: list[str] | None = None,
     on_before_publish=None,
+    doc_removed_paths: list[str] | None = None,
+    progress_cb=None,
 ) -> dict:
     """Gửi bàn giao: preflight, optional WIP commit (no --no-verify), deep scan, 2-phase publish."""
     pid = hub_ctl._validate_project_id(project_id)
@@ -1131,11 +1132,34 @@ def handoff_send(
             "not_active_host",
             f"Máy này ({transport.machine_id}) không giữ quyền ghi dự án {pid} (hiện tại: {state.get('active_host')}).",
         )
+    external_store = state.get("storage_mode") == hub_ctl.STORAGE_MODE_EXTERNAL
+    if external_store and state["kind"] == "docs":
+        from traodoi_sync_drive import DriveSyncError
+        from traodoi_sync_external import send_docs
+
+        try:
+            return send_docs(
+                home, transport, state, lpath, summary=summary,
+                selected_thread_ids=selected_thread_ids, strict_thread_scan=strict_thread_scan,
+                allow_binary=allow_binary, max_file_bytes=max_file_bytes, doc_allowlist=doc_allowlist,
+                doc_removed_paths=doc_removed_paths, progress_cb=progress_cb,
+                on_before_publish=on_before_publish,
+            )
+        except DriveSyncError as exc:
+            raise SyncError(exc.code, str(exc)) from exc
+
     expected_rev = int(state["revision"])
     kind = state["kind"]
 
     # Step 2: Prepare Git or Docs payload and scan ALL outgoing bytes BEFORE contacting staging.
-    tmp_dir = Path(tempfile.mkdtemp(prefix=f"traodoi-send-{pid}-"))
+    tmp_parent = None
+    if external_store:
+        from traodoi_sync_external import _read_file, _status_file, _workspace
+
+        if _read_file(_status_file(home, pid)).get("status") not in (None, "completed"):
+            raise SyncError("apply_pending", "Còn giao dịch cần phục hồi trước khi gửi Git.")
+        tmp_parent = _workspace(lpath, pid, "outgoing")
+    tmp_dir = Path(tempfile.mkdtemp(prefix=f"traodoi-send-{pid}-", dir=tmp_parent))
     staging_id = f"st-{int(time.time())}-{secrets.token_hex(6)}"
     staging_opened = False
     try:
@@ -1239,6 +1263,20 @@ def handoff_send(
                     f"Phát hiện mẫu bí mật/PII hoặc tệp quá lớn trong lịch sử Git ({first['path']}:{first['line']} {first['pattern']}); chặn trước khi gửi lên VPS.",
                     details={"violations": history_violations[:10]},
                 )
+
+            if external_store:
+                from traodoi_sync_drive import DriveSyncError
+                from traodoi_sync_external import send_git
+
+                try:
+                    return send_git(
+                        home, transport, state, lpath, tmp_dir, branch=branch, commit_sha=commit_sha,
+                        tree_sha=tree_sha, summary=summary, threads=approved_threads,
+                        attachments=approved_attachments, open_items=open_items, excluded=excluded_items,
+                        on_before_publish=on_before_publish, progress_cb=progress_cb,
+                    )
+                except DriveSyncError as exc:
+                    raise SyncError(exc.code, str(exc)) from exc
 
             bundle_path = tmp_dir / "repo.bundle"
             bundle_ref = f"refs/heads/{branch}"
@@ -1388,9 +1426,23 @@ def handoff_receive(
     workspace_root: str | Path | None = None,
     on_before_claim=None,
     on_after_claim_before_apply=None,
+    progress_cb=None,
 ) -> dict:
     """Nhận tiếp nối: download to local staging -> preflight/clone in temp -> CAS claim -> apply."""
     pid = hub_ctl._validate_project_id(project_id)
+    project = transport.call({"op": "get_project", "project_id": pid})["project"]
+    if project.get("storage_mode") == hub_ctl.STORAGE_MODE_EXTERNAL:
+        from traodoi_sync_drive import DriveSyncError
+        from traodoi_sync_external import receive_external
+
+        try:
+            return receive_external(
+                home, transport, pid, target_dir=target_dir, workspace_root=workspace_root,
+                on_before_claim=on_before_claim, on_after_claim_before_apply=on_after_claim_before_apply,
+                progress_cb=progress_cb,
+            )
+        except DriveSyncError as exc:
+            raise SyncError(exc.code, str(exc)) from exc
     dl_meta = transport.call({"op": "download_manifest", "project_id": pid})
     state = dl_meta["project"]
     manifest = dl_meta["manifest"]
@@ -1673,6 +1725,53 @@ def handoff_receive(
     }
 
 
+def preview_handoff_send(home: Path, project_id: str) -> dict | None:
+    from traodoi_sync_external import _base_file, _read_file
+
+    pid = hub_ctl._validate_project_id(project_id)
+    scope = load_machine_config(home)["projects"].get(pid, {})
+    selected = scope.get("doc_allowlist")
+    if not isinstance(selected, list):
+        return None
+    old = {row["path"] for row in _read_file(_base_file(home, pid)).get("doc_files", [])}
+    return {"added": sorted(set(selected) - old), "deleted": scope.get("doc_removed_paths", []),
+            "selected": len(selected)}
+
+
+def set_document_scope(home: Path, project_id: str, path: Path) -> dict:
+    from traodoi_sync_drive import DriveSyncError, validate_path_set
+
+    pid = hub_ctl._validate_project_id(project_id)
+    try:
+        body = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(body, dict) or not isinstance(body.get("include"), list) or not isinstance(body.get("remove", []), list):
+            raise ValueError("Scope must list relative paths")
+        include = validate_path_set(body["include"])
+        remove = validate_path_set(body.get("remove", []))
+        if set(include) & set(remove):
+            raise ValueError("Selected path is also removed")
+    except (OSError, ValueError, DriveSyncError) as exc:
+        raise SyncError("invalid_doc_scope", f"Phạm vi tài liệu không hợp lệ: {exc}") from exc
+    with _LOCAL_CONFIG_LOCK:
+        cfg = load_machine_config(home)
+        row = cfg["projects"].get(pid)
+        if not isinstance(row, dict):
+            raise SyncError("local_not_mapped", "Đăng ký hoặc nhận dự án trước khi lưu phạm vi gửi.")
+        row.update(doc_allowlist=include, doc_removed_paths=remove, doc_allow_binary=body.get("allow_binary") is True)
+        save_machine_config(home, cfg)
+    return {"project_id": pid, "included": len(include), "removed": len(remove)}
+
+
+def recover_project(home: Path, transport: HubTransport, *, project_id: str, progress_cb=None) -> dict:
+    from traodoi_sync_drive import DriveSyncError
+    from traodoi_sync_external import recover
+
+    try:
+        return recover(home, transport, hub_ctl._validate_project_id(project_id), progress_cb=progress_cb)
+    except DriveSyncError as exc:
+        raise SyncError(exc.code, str(exc)) from exc
+
+
 def open_handoff_worktree(
     repo_path: str | Path,
     bundle_path: str | Path,
@@ -1704,6 +1803,8 @@ def toggle_project_sync(
     updated = transport.call(
         {
             "op": "toggle_sync",
+            **({"protocol_version": hub_ctl.HUB_PROTOCOL_VERSION}
+               if current.get("storage_mode") == hub_ctl.STORAGE_MODE_EXTERNAL else {}),
             "project_id": pid,
             "enabled": bool(enabled),
             "expected_revision": int(current["revision"]),
@@ -1772,6 +1873,16 @@ def cmd_sync(args, *, bus_home: str) -> int:
                 cfg["ssh_key"] = str(Path(args.ssh_key).expanduser())
             if args.ssh_known_hosts:
                 cfg["ssh_known_hosts"] = str(Path(args.ssh_known_hosts).expanduser())
+            values = getattr(args, "rclone_executable", None), getattr(args, "rclone_config", None), getattr(args, "rclone_remote", None)
+            if any(values):
+                if not all(values):
+                    raise SyncError("drive_config_incomplete", "Cần đủ đường dẫn rclone, tệp config và tên remote.")
+                executable, rclone_config, remote_name = values
+                cfg["rclone"] = {
+                    "executable": str(Path(executable).expanduser().absolute()),
+                    "config": str(Path(rclone_config).expanduser().absolute()),
+                    "remote": remote_name,
+                }
             save_machine_config(home, cfg)
             print(json.dumps(cfg, ensure_ascii=False, indent=2))
             return 0
@@ -1781,9 +1892,22 @@ def cmd_sync(args, *, bus_home: str) -> int:
         if action == "list":
             print(json.dumps(list_hub_projects(home, transport), ensure_ascii=False, indent=2))
             return 0
+        if action == "scope":
+            print(json.dumps(set_document_scope(home, args.project_id, Path(args.file)), ensure_ascii=False))
+            return 0
+        if action == "recover":
+            print(json.dumps(recover_project(home, transport, project_id=args.project_id), ensure_ascii=False))
+            return 0
         if action == "init":
             hook_spec = compute_approved_hook_spec(Path(args.path), args.approved_hook) if args.approved_hook else None
-            res = register_project(
+            register = register_project
+            extra = {}
+            if getattr(args, "drive_folder_id", None):
+                from traodoi_sync_hub_v2 import register_external_project
+
+                register = register_external_project
+                extra["external_store"] = {"backend": "rclone_gdrive", "folder_id": args.drive_folder_id}
+            res = register(
                 home,
                 transport,
                 project_id=args.project_id,
@@ -1794,6 +1918,7 @@ def cmd_sync(args, *, bus_home: str) -> int:
                 approved_origin=args.approved_origin or "",
                 approved_hook=hook_spec,
                 protected_production=args.protected_production,
+                **extra,
             )
             print(json.dumps(res, ensure_ascii=False, indent=2))
             return 0
@@ -1811,6 +1936,7 @@ def cmd_sync(args, *, bus_home: str) -> int:
                 summary=args.summary or "",
                 selected_untracked=untracked,
                 selected_thread_ids=tids,
+                allow_binary=getattr(args, "allow_binary", False),
             )
             print(json.dumps(res, ensure_ascii=False, indent=2))
             return 0

@@ -357,7 +357,8 @@ def _confirm_send_scope_preview(parent, project_id: str, preview: dict) -> bool:
     modified = preview.get("modified", [])
     deleted = preview.get("deleted", [])
     renamed = preview.get("renamed", [])
-    if not deleted and not renamed:
+    selected = preview.get("selected")
+    if not deleted and not renamed and selected is None:
         return True
     lines = [
         f"Phạm vi gửi bàn giao cho dự án {project_id}:",
@@ -366,6 +367,8 @@ def _confirm_send_scope_preview(parent, project_id: str, preview: dict) -> bool:
         f"- Tệp đổi tên: {len(renamed)}",
         f"- Tệp xóa (tombstone): {len(deleted)}",
     ]
+    if selected is not None:
+        lines.insert(1, f"- Tổng số tệp trong phạm vi đã lưu: {selected}")
     if renamed:
         lines.append("\nMẫu đổi tên:")
         for item in renamed[:8]:

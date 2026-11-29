@@ -7647,6 +7647,9 @@ def build_parser():
     sy_cfg.add_argument("--ssh-key", default=argparse.SUPPRESS)
     sy_cfg.add_argument("--workspace-root")
     sy_cfg.add_argument("--ssh-known-hosts")
+    sy_cfg.add_argument("--rclone-executable")
+    sy_cfg.add_argument("--rclone-config")
+    sy_cfg.add_argument("--rclone-remote")
 
     sy_sub.add_parser("ping", help="Kiểm kết nối Hub")
     sy_sub.add_parser("list", help="Liệt kê danh mục dự án trên Hub")
@@ -7660,6 +7663,11 @@ def build_parser():
     sy_init.add_argument("--approved-origin", default="")
     sy_init.add_argument("--approved-hook", help="Thư mục hook được phê duyệt (vd .githooks)")
     sy_init.add_argument("--protected-production", action="store_true")
+    sy_init.add_argument("--drive-folder-id", help="ID thư mục riêng đã ghim của kho Drive")
+
+    sy_scope = sy_sub.add_parser("scope", help="Lưu danh sách tài liệu đã duyệt trên máy này")
+    sy_scope.add_argument("--project-id", required=True)
+    sy_scope.add_argument("--file", required=True, help="JSON chứa include, remove, allow_binary")
 
     sy_tog = sy_sub.add_parser("toggle", help="Bật/tắt đồng bộ dự án")
     sy_tog.add_argument("--project-id", required=True)
@@ -7671,11 +7679,15 @@ def build_parser():
     sy_send.add_argument("--include-untracked", nargs="*")
     sy_send.add_argument("--no-untracked", action="store_true")
     sy_send.add_argument("--threads", nargs="*")
+    sy_send.add_argument("--allow-binary", action="store_true")
 
     sy_recv = sy_sub.add_parser("receive", help="Nhận tiếp nối từ Hub")
     sy_recv.add_argument("--project-id", required=True)
     sy_recv.add_argument("--target-dir")
     sy_recv.add_argument("--workspace-root")
+
+    sy_rec = sy_sub.add_parser("recover", help="Đọc biên nhận và tiếp tục đúng mốc đang dở")
+    sy_rec.add_argument("--project-id", required=True)
 
     sy_hist = sy_sub.add_parser("history", help="Đọc kho lịch sử bàn giao chỉ đọc")
     sy_hist.add_argument("--project-id", required=True)
