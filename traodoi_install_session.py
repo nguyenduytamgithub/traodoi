@@ -136,6 +136,7 @@ class WindowsBackend:
             self.token_info(token, 1, None, 0, c.byref(needed))  # TokenUser
             if not needed.value:
                 raise self._error()
+            c.set_last_error(0)
             buffer = c.create_string_buffer(needed.value)
             if not self.token_info(token, 1, buffer, needed.value, c.byref(needed)):
                 raise self._error()
@@ -236,8 +237,14 @@ class WindowsBackend:
             if owner.value == pid and self.visible(hwnd) and not self.get_window(hwnd, 4):
                 windows.append(hwnd)
             return True
+        self.c.set_last_error(0)
         if not self.enum_windows(collect, 0):
-            raise self._error()
+            err = self.c.get_last_error()
+            if err:
+                raise self.c.WinError(err)
+            raise SessionError(
+                "Không liệt kê được cửa sổ trên desktop hiện tại (desktop rỗng hoặc bị cách ly)"
+            )
         return windows
 
     def has_window(self, pid):
