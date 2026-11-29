@@ -903,10 +903,14 @@ def _channel_events(paths, channel):
                 _CHANNEL_EVENTS_CACHE.pop(key, None)
             return []
         stamp = (st.st_mtime_ns, st.st_size)
-    except OSError:
+    except FileNotFoundError:
         with _CHANNEL_EVENTS_LOCK:
             _CHANNEL_EVENTS_CACHE.pop(key, None)
         return []
+    except OSError:
+        with _CHANNEL_EVENTS_LOCK:
+            _CHANNEL_EVENTS_CACHE.pop(key, None)
+        raise
     with _CHANNEL_EVENTS_LOCK:
         cached = _CHANNEL_EVENTS_CACHE.get(key)
         if cached is not None and cached[0] == stamp:
@@ -915,10 +919,14 @@ def _channel_events(paths, channel):
             return list(cached[1])
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
-    except OSError:
+    except FileNotFoundError:
         with _CHANNEL_EVENTS_LOCK:
             _CHANNEL_EVENTS_CACHE.pop(key, None)
         return []
+    except OSError:
+        with _CHANNEL_EVENTS_LOCK:
+            _CHANNEL_EVENTS_CACHE.pop(key, None)
+        raise
     events = []
     for line in lines:
         try:
