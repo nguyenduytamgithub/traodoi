@@ -6193,6 +6193,17 @@ def cmd_view(args):
                            command=reopen_item)
     reopen_btn.pack(side="left", padx=(6, 0))
 
+    def open_sync_manager():
+        import traodoi_sync_ui
+        traodoi_sync_ui.open_sync_dialog(
+            root,
+            bus_home=BUS,
+            current_project=state_ref.get("project"),
+        )
+
+    sync_btn = tk.Button(toolbar, text="ĐỒNG BỘ", command=open_sync_manager)
+    sync_btn.pack(side="left", padx=(6, 0))
+
     def return_to_active_item():
         active = filtered_thread_ids(state_ref["project"], "open")
         if not active:
@@ -7605,6 +7616,58 @@ def build_parser():
     c.add_argument("--max-rounds", type=int, dest="max_rounds", help=argparse.SUPPRESS)
     c.add_argument("--decider", choices=AGENTS)
     c.set_defaults(func=cmd_config)
+
+    sy = sub.add_parser("sync", help="Đồng bộ dự án và lịch sử bàn giao qua Hub VPS")
+    sy.add_argument("--hub-root", help="Đường dẫn Hub cục bộ (dùng kiểm thử cô lập)")
+    sy.add_argument("--machine", help="Ghi đè mã máy cục bộ")
+    sy.add_argument("--ssh-target", help="Đích SSH Hub (vd user@host)")
+    sy.add_argument("--ssh-key", help="Đường dẫn khóa SSH sync riêng")
+    sy_sub = sy.add_subparsers(dest="sync_action", required=True)
+
+    sy_cfg = sy_sub.add_parser("config", help="Lưu cấu hình máy đồng bộ cục bộ")
+    sy_cfg.add_argument("--machine", default=argparse.SUPPRESS)
+    sy_cfg.add_argument("--ssh-target", default=argparse.SUPPRESS)
+    sy_cfg.add_argument("--ssh-key", default=argparse.SUPPRESS)
+    sy_cfg.add_argument("--workspace-root")
+    sy_cfg.add_argument("--ssh-known-hosts")
+
+    sy_sub.add_parser("ping", help="Kiểm kết nối Hub")
+    sy_sub.add_parser("list", help="Liệt kê danh mục dự án trên Hub")
+
+    sy_init = sy_sub.add_parser("init", help="Đăng ký dự án mới ở revision 0")
+    sy_init.add_argument("--project-id", required=True)
+    sy_init.add_argument("--path", required=True)
+    sy_init.add_argument("--name")
+    sy_init.add_argument("--kind", choices=("git", "docs"), default="git")
+    sy_init.add_argument("--branch", default="main")
+    sy_init.add_argument("--approved-origin", default="")
+    sy_init.add_argument("--approved-hook", help="Thư mục hook được phê duyệt (vd .githooks)")
+    sy_init.add_argument("--protected-production", action="store_true")
+
+    sy_tog = sy_sub.add_parser("toggle", help="Bật/tắt đồng bộ dự án")
+    sy_tog.add_argument("--project-id", required=True)
+    sy_tog.add_argument("state", choices=("on", "off"))
+
+    sy_send = sy_sub.add_parser("send", help="Gửi bàn giao lên Hub")
+    sy_send.add_argument("--project-id", required=True)
+    sy_send.add_argument("--summary", default="")
+    sy_send.add_argument("--include-untracked", nargs="*")
+    sy_send.add_argument("--no-untracked", action="store_true")
+    sy_send.add_argument("--threads", nargs="*")
+
+    sy_recv = sy_sub.add_parser("receive", help="Nhận tiếp nối từ Hub")
+    sy_recv.add_argument("--project-id", required=True)
+    sy_recv.add_argument("--target-dir")
+    sy_recv.add_argument("--workspace-root")
+
+    sy_hist = sy_sub.add_parser("history", help="Đọc kho lịch sử bàn giao chỉ đọc")
+    sy_hist.add_argument("--project-id", required=True)
+
+    def _run_sync(args):
+        import traodoi_sync
+        return traodoi_sync.cmd_sync(args, bus_home=BUS)
+
+    sy.set_defaults(func=_run_sync)
     return p
 
 
