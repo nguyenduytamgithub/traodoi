@@ -27,6 +27,18 @@ def _folder(value):
     return str(Path(value).resolve())
 
 
+def _extra_folders(row):
+    extras = []
+    for key in ('additionalDirectories', 'additionalWorkingDirectories', 'workspaceFolders'):
+        items = row.get(key)
+        if isinstance(items, list):
+            for entry in items:
+                folder = _folder(entry) if isinstance(entry, str) else None
+                if folder:
+                    extras.append(folder)
+    return extras
+
+
 def parent_context(session, project, *, data_root=None):
     """Identify one current normal-folder parent, without changing its metadata."""
     project = _folder(str(project))
@@ -52,16 +64,20 @@ def parent_context(session, project, *, data_root=None):
             return None
         parent = parents[0]
         title, local_id = parent.get('title'), parent.get('sessionId')
+        cwd = _folder(parent.get('cwd'))
+        origin = _folder(parent.get('originCwd', parent.get('cwd')))
+        cwd_match = (cwd == project and origin == project)
+        extra_match = (cwd is not None and project in _extra_folders(parent))
         if (parent.get('isArchived') is not False or not isinstance(title, str) or not title.strip()
                 or not isinstance(local_id, str) or not _LOCAL_ID.fullmatch(local_id)
-                or parent.get('worktreePath') or _folder(parent.get('cwd')) != project
-                or _folder(parent.get('originCwd', parent.get('cwd'))) != project
+                or parent.get('worktreePath') or not (cwd_match or extra_match)
                 or sum(row.get('title') == title for row in rows) != 1):
             return None
-        group = Path(project).name
+        group_origin = origin or cwd
+        group = Path(group_origin).name
         for row in rows:
-            origin = _folder(row.get('originCwd') or row.get('cwd'))
-            if origin and Path(origin).name == group and origin != project:
+            row_origin = _folder(row.get('originCwd') or row.get('cwd'))
+            if row_origin and Path(row_origin).name == group and row_origin != group_origin:
                 group = None
                 break
         return dict(title=title, local_id=local_id, group=group)

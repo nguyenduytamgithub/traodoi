@@ -438,7 +438,10 @@ class LaunchDispatcher:
     def _proof_to_store(self,record,agent,proof):
         return proof
 
-    def collect(self, project, request_id, *, codex_home=None, claude_home=None, antigravity_app_data=None, metadata_fetcher=None):
+    def _skip_reverify_ready(self,record,agent,item,dispatch):
+        return False
+
+    def collect(self, project, request_id, *, codex_home=None, claude_home=None, antigravity_app_data=None, metadata_fetcher=None, reverify_ready=True):
         with _project_state_transaction(self.paths, project):
             # Collection is identity-only. Claim and final publication still do
             # the complete owner/control/attachment validation at their boundary.
@@ -448,6 +451,8 @@ class LaunchDispatcher:
                 dispatch = self._dispatch(record, agent, item)
                 if (item['status'] not in ('pending','uncertain','ready') or not dispatch
                         or dispatch['state'] not in ('claimed','created','uncertain')):
+                    continue
+                if not reverify_ready and item['status'] == 'ready' and self._skip_reverify_ready(record, agent, item, dispatch):
                     continue
                 try:
                     ready = self._read_result(dispatch['ready_file'])

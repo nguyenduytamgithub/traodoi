@@ -6038,7 +6038,7 @@ def cmd_view(args):
                 row.pack(fill='x')
             else:row.pack_forget()
         discussion=progress.get('discussion',{})
-        if discussion.get('count',0)>0 and discussion.get('status') in (
+        if discussion.get('audit_round',0)>0 and discussion.get('has_candidate') and discussion.get('status') in (
                 'complete','exhausted','stopped','needs_user','artifact_changed'):candidate_button.pack(side='right',padx=(6,0))
         else:candidate_button.pack_forget()
         if visible:

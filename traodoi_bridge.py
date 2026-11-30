@@ -864,9 +864,11 @@ def bind_session(paths, agent, project, session, *, now=None, return_changed=Fal
             channel = state['channel'] if state.get(session_key) == session else None
             return (channel, False) if return_changed else channel
         changed = state.get(session_key) != session
+        same_sid_human = (not changed and submitted_ns is not None and "binding_revision" in state)
         state["project"] = canonical
         state[session_key] = session
-        state["binding_revision"] = state.get("binding_revision", 0) + 1
+        if not same_sid_human:
+            state["binding_revision"] = state.get("binding_revision", 0) + 1
         if agent == 'claude':
             if submitted_ns is not None:
                 write_mapping_atomic(handover_file, dict(session=session, submitted_ns=submitted_ns, kind='human'))
@@ -874,16 +876,18 @@ def bind_session(paths, agent, project, session, *, now=None, return_changed=Fal
                 # Fence even same-session reconnects and owner A -> B -> A.
                 write_mapping_atomic(handover_file, dict(session=session, submitted_ns=time.time_ns(), kind='manual'))
         elif agent == 'antigravity':
-            next_agy_rev = state.get("antigravity_binding_revision", 0) + 1
-            _write_antigravity_binding(paths, canonical, session, next_agy_rev, now=now)
+            if not same_sid_human:
+                next_agy_rev = state.get("antigravity_binding_revision", 0) + 1
+                _write_antigravity_binding(paths, canonical, session, next_agy_rev, now=now)
             if submitted_ns is not None:
                 write_mapping_atomic(handover_file, dict(
                     session=session, submitted_ns=submitted_ns, kind='human', turn_id=turn_id))
             else:
                 write_mapping_atomic(handover_file, dict(
                     session=session, submitted_ns=time.time_ns(), kind='manual', turn_id=None))
-        _remember_binding(paths, canonical, state.get("claude_session"), state.get("codex_session"))
-        _write_app_file(paths, canonical, state)
+        if not same_sid_human:
+            _remember_binding(paths, canonical, state.get("claude_session"), state.get("codex_session"))
+            _write_app_file(paths, canonical, state)
         channel = state["channel"]
     return (channel, changed) if return_changed else channel
 def bound_channel(paths, agent, project, session, *, now=None, trace=None):

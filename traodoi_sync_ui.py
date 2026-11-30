@@ -393,13 +393,39 @@ def render_readonly_history_text(history: dict) -> str:
     if not history.get("exists") or not history.get("manifest"):
         return "Chưa có bản chụp lịch sử bàn giao nào cho dự án này trên máy."
     m = history["manifest"]
-    lines = [
-        f"Dự án: {m.get('project_id')}  |  Mốc rev {m.get('rev')}  |  Máy gửi: {m.get('machine')}  |  Lúc: {m.get('at')}",
-        f"Nhánh: {m.get('branch')}  |  Commit: {m.get('commit_sha', '')[:12]}  |  Tree: {m.get('tree_sha', '')[:12]}",
-        f"Tóm tắt: {m.get('summary') or '(không có)'}",
-        "CHẾ ĐỘ CHỈ ĐỌC: bản chụp tách hoàn toàn khỏi ~/.traodoi/threads, không cấp lại CHỐT/REWORK cũ.",
-        "",
-    ]
+    if m.get("schema") == 2:
+        proj = m.get("project_id") or history.get("project_id") or "(không rõ)"
+        base_cp = (m.get("base_checkpoint_hash") or "")[:12] or "(bản đầu)"
+        kind = m.get("kind") or "unknown"
+        if kind == "docs":
+            doc_count = len(m.get("doc_files") or [])
+            rem_count = len(m.get("removed_files") or [])
+            exc_count = len(m.get("excluded_items") or [])
+            summary_lines = [
+                f"Dự án: {proj}  |  Đồng bộ external_blob v2 (tài liệu)",
+                f"Số tệp tài liệu: {doc_count}  |  Đã xóa: {rem_count}  |  Bỏ qua: {exc_count}  |  Mốc gốc: {base_cp}",
+            ]
+        else:
+            branch = m.get("branch") or "(không rõ)"
+            commit = (m.get("commit_sha") or "")[:12] or "(không rõ)"
+            tree = (m.get("tree_sha") or "")[:12] or "(không rõ)"
+            summary_lines = [
+                f"Dự án: {proj}  |  Đồng bộ external_blob v2 ({kind})",
+                f"Nhánh: {branch}  |  Commit: {commit}  |  Tree: {tree}  |  Mốc gốc: {base_cp}",
+            ]
+        lines = [
+            *summary_lines,
+            "CHẾ ĐỘ CHỈ ĐỌC: bản chụp tách hoàn toàn khỏi ~/.traodoi/threads, không cấp lại CHỐT/REWORK cũ.",
+            "",
+        ]
+    else:
+        lines = [
+            f"Dự án: {m.get('project_id')}  |  Mốc rev {m.get('rev')}  |  Máy gửi: {m.get('machine')}  |  Lúc: {m.get('at')}",
+            f"Nhánh: {m.get('branch')}  |  Commit: {m.get('commit_sha', '')[:12]}  |  Tree: {m.get('tree_sha', '')[:12]}",
+            f"Tóm tắt: {m.get('summary') or '(không có)'}",
+            "CHẾ ĐỘ CHỈ ĐỌC: bản chụp tách hoàn toàn khỏi ~/.traodoi/threads, không cấp lại CHỐT/REWORK cũ.",
+            "",
+        ]
     open_items = history.get("open_items") or []
     lines.append(f"=== VIỆC CÒN MỞ TẠI THỜI ĐIỂM BÀN GIAO ({len(open_items)}) ===")
     if not open_items:

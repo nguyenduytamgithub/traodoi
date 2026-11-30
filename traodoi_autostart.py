@@ -64,33 +64,35 @@ def parent_card_call(parent_session, bootstrap_text, title, *, claude_home=None)
     Returns the tool_use id, or None when the parent has not (yet) made exactly one such call.
     """
     home = Path(claude_home or os.environ.get('CLAUDE_CONFIG_DIR') or Path.home()/'.claude').expanduser()
-    found = list((home/'projects').glob('*/'+parent_session+'.jsonl'))
-    if len(found) != 1:
+    found = sorted((home/'projects').glob('*/'+parent_session+'.jsonl'))
+    if not found:
         return None
-    calls, results = set(), set()
-    try:
-        rows = list(_rows(found[0]))
-    except OSError:
-        return None
-    for row in rows:
-        message = row.get('message')
-        content = message.get('content') if isinstance(message, dict) else None
-        if not isinstance(content, list):
+    calls, seen_results = set(), set()
+    for path in found:
+        try:
+            rows = list(_rows(path))
+        except OSError:
             continue
-        for item in content:
-            if not isinstance(item, dict):
+        for row in rows:
+            message = row.get('message')
+            content = message.get('content') if isinstance(message, dict) else None
+            if not isinstance(content, list):
                 continue
-            if (row.get('type') == 'assistant' and item.get('type') == 'tool_use'
-                    and item.get('name') in _START_TOOLS and isinstance(item.get('id'), str)):
-                value = item.get('input') or {}
-                if (value.get('prompt') == bootstrap_text and value.get('title') == title
-                        and value.get('background') == CLAUDE_CARD_BACKGROUND
-                        and value.get('initiation') == 'own_initiative' and value.get('context') == 'fresh'
-                        and value.get('use_worktree') is False):
-                    calls.add(item['id'])
-            elif (row.get('type') == 'user' and item.get('type') == 'tool_result'
-                    and item.get('tool_use_id') in calls and not item.get('is_error')):
-                results.add(item['tool_use_id'])
+            for item in content:
+                if not isinstance(item, dict):
+                    continue
+                if (row.get('type') == 'assistant' and item.get('type') == 'tool_use'
+                        and item.get('name') in _START_TOOLS and isinstance(item.get('id'), str)):
+                    value = item.get('input') or {}
+                    if (value.get('prompt') == bootstrap_text and value.get('title') == title
+                            and value.get('background') == CLAUDE_CARD_BACKGROUND
+                            and value.get('initiation') == 'own_initiative' and value.get('context') == 'fresh'
+                            and value.get('use_worktree') is False):
+                        calls.add(item['id'])
+                elif (row.get('type') == 'user' and item.get('type') == 'tool_result'
+                        and isinstance(item.get('tool_use_id'), str) and not item.get('is_error')):
+                    seen_results.add(item['tool_use_id'])
+    results = calls & seen_results
     return next(iter(results)) if len(calls) == 1 and len(results) == 1 else None
 
 
@@ -118,12 +120,23 @@ def _folder(path):
     return text.casefold(), re.split(r'\\', text)[-1]
 
 
+def _extra_folders(value):
+    extras = []
+    for key in ('additionalDirectories', 'additionalWorkingDirectories', 'workspaceFolders'):
+        items = value.get(key)
+        if isinstance(items, list):
+            for entry in items:
+                if isinstance(entry, str) and entry.strip():
+                    extras.append(_folder(entry))
+    return extras
+
+
 def parent_group(parent_session, project=None, *, data_root=None):
     """The sidebar group (folder name) of the parent, only when the mapping is proven.
 
-    Proven means: exactly one Desktop record of the parent; its cwd is the request's project
-    itself (not a worktree or another folder); and no other Desktop session has a different
-    folder with the same name, so the group header cannot belong to another project.
+    Proven means: exactly one Desktop record of the parent without worktreePath; its cwd
+    (or explicit additional directory list) includes the request's project; and no other
+    Desktop session has a different folder with the same name as the parent's cwd leaf.
     """
     if not project:
         return None
@@ -138,11 +151,12 @@ def parent_group(parent_session, project=None, *, data_root=None):
             continue
         cwds.append(_folder(value['cwd']))
         if not value.get('isArchived') and value.get('cliSessionId') == parent_session:
-            mine.append(_folder(value['cwd']))
+            mine.append((_folder(value['cwd']), value.get('worktreePath'), _extra_folders(value)))
     if len(mine) != 1:
         return None
-    full, leaf = mine[0]
-    if not leaf or full != _folder(str(project))[0]:
+    (full, leaf), wt_path, extras = mine[0]
+    proj_full, _ = _folder(str(project))
+    if wt_path or not leaf or (full != proj_full and not any(ex_full == proj_full for ex_full, _ in extras)):
         return None
     if any(other_leaf.casefold() == leaf.casefold() and other_full != full for other_full, other_leaf in cwds):
         return None
@@ -179,6 +193,7 @@ public static class TDA {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
   // Visible top-level windows of one process, read without sending any window a message: a window that
   // does not answer (TraoDoi's own Tk window while it waits on this helper) can never stall the count.
   delegate bool EnumProc(IntPtr h, IntPtr l);
@@ -206,7 +221,7 @@ public static class TDA {
 '@
 $T=[System.Windows.Automation.ControlType]; $W=[System.Windows.Automation.TreeWalker]::ControlViewWalker
 $EC=[System.Windows.Automation.ExpandCollapsePattern]::Pattern; $IV=[System.Windows.Automation.InvokePattern]::Pattern
-$out=[ordered]@{status='error';reason='';navigated=$false;intent=$false;view_restored=$null;draft_kept=$null;focus_restored=$null;foreground_restored=$null;group_expanded=$false;group_restored=$null;path=$(if($P.force){'B'}else{'idle'});waited=$null;input_seen=$false;restore_skipped=$null;scrolled=$false}
+$out=[ordered]@{status='error';reason='';navigated=$false;intent=$false;view_restored=$null;draft_kept=$null;focus_restored=$null;foreground_restored=$null;group_expanded=$false;group_restored=$null;window_restored=$false;window_reminimized=$null;path=$(if($P.force){'B'}else{'idle'});waited=$null;input_seen=$false;restore_skipped=$null;scrolled=$false}
 $script:last=$null; $script:acted=$null; $script:endStatus='manual'; $script:endReason=''; $script:leftFg=$null; $script:leftFocus=$null; $script:foreign=$null; $script:findFence=$null
 function Done($status,$reason){ $out.status=$status; $out.reason=$reason; [Console]::Out.Write(($out|ConvertTo-Json -Compress)); exit 0 }
 function Now(){ [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()/1000.0 }
@@ -324,14 +339,14 @@ function GroupButtons($all,$leaf){
   ,@($all|Where-Object {$_.Current.ControlType -eq $T::Button -and $_.Current.Name -cmatch ('^'+[regex]::Escape($leaf)+'(?: (?:Running|Unread response))*$')}) }
 function Collapsed($g){ try{ return [string]$g.GetCurrentPattern($EC).Current.ExpandCollapseState -eq 'Collapsed' }catch{ return $false } }
 function Finish($st,$why){
-  # Leaving after the helper opened a project group: close only that group, and only while the
-  # owner is still away (Guard ends the run otherwise and the group stays as the owner sees it).
-  $script:endStatus=$st; $script:endReason=$why
-  if($out.group_expanded -and $null -eq $out.group_restored){
-    $g=GroupButtons (All $root) $P.parent_group
+  # Leaving after the helper opened a project group or restored a minimized window: undo only what it changed,
+  # and only while the owner is still away (Guard ends the run otherwise and the screen stays as the owner sees it).
+  $script:endStatus=$st;$script:endReason=$why
+  if($out.group_expanded -and $null -eq $out.group_restored){$g=GroupButtons (All $root) $P.parent_group
     # CHỐT #360 (2): the pattern is read first; after the checks only the prepared action runs.
-    if($g.Count -eq 1 -and -not (Collapsed $g[0])){ $ec=$g[0].GetCurrentPattern($EC); Mine 'restore_group'; Guard 'restore_group'; Last 'restore_group'; $ec.Collapse(); $out.group_restored=$true } else { $out.group_restored=$false } }
-  Done $st $why }
+    if($g.Count -eq 1 -and -not (Collapsed $g[0])){$ec=$g[0].GetCurrentPattern($EC);Mine 'restore_group';Guard 'restore_group';Last 'restore_group';$ec.Collapse();$out.group_restored=$true}else{$out.group_restored=$false}}
+  if($out.window_restored -and $null -eq $out.window_reminimized){Mine 'restore_minimize';Guard 'restore_minimize';Last 'restore_minimize';[void][TDA]::ShowWindow($hwnd,6);$out.window_reminimized=$true}
+  Done $st $why}
 function Opener($e){
   # CHỐT #327 (Codex 20:09): the pattern is chosen while reading, before the checks; an Invoke that fails is
   # never followed by a Select (its effect is unknown) and nothing waits here.
@@ -447,7 +462,8 @@ try{
   if($P.mode -eq 'open'){
     # Owner pressed "Mở đúng chat Claude": show the parent chat only; never Start, type or send.
     # "opened" only after reading the parent back; foregrounding Claude alone is not success.
-    if(-not $P.parent_title){ Done 'manual' 'parent_unknown' }
+    if(-not $P.parent_title){Done 'manual' 'parent_unknown'}
+    if([TDA].GetMethod('IsIconic') -and [TDA]::IsIconic($hwnd)){$b=Blocked (All $root);if(-not $b){$b=Ctl 'open_win'};if($b){Done 'manual' $b};[void][TDA]::ShowWindow($hwnd,9);Start-Sleep -Milliseconds 600}
     $go=Entry (All $root) $P.parent_title
     if($go.Count -eq 0 -and $P.parent_group){
       $grp=GroupButtons (All $root) $P.parent_group
@@ -466,15 +482,14 @@ try{
     if((Views (All $root)) -contains $P.parent_title){ Done 'opened' '' }
     Done 'failed' 'parent_not_shown' }
   Guard 'start'
-  $fg0=[TDA]::GetForegroundWindow(); $frid=Focused
-  $all=All $root; $views0=Views $all; $match=FindCard $P.parent_title
-  if($script:findFence){ Done 'manual' $script:findFence }
-  if($match.Count -gt 1){ Done 'manual' 'card_not_unique' }
+  $fg0=[TDA]::GetForegroundWindow();$frid=Focused
+  if([TDA]::IsIconic($hwnd)){Guard 'unminimize';$f=Gate 'unminimize';if($f){Done 'manual' $f};if($null -eq $script:acted){$script:acted=Now};[void][TDA]::ShowWindow($hwnd,9);$out.window_restored=$true;Start-Sleep -Milliseconds 600;Left}
+  $all=All $root;$views0=Views $all;$match=FindCard $P.parent_title
+  if($script:findFence){Finish 'manual' $script:findFence}
+  if($match.Count -gt 1){Finish 'manual' 'card_not_unique'}
   if($match.Count -eq 0){
-    if(-not $P.allow_nav -or -not $P.parent_title){ Done 'manual' 'card_not_visible' }
-    if([TDA]::IsIconic($hwnd)){ Done 'manual' 'window_minimized' }
-    if($views0.Count -ne 1){ Done 'manual' "views:$($views0.Count)" }
-    $all=All $root; $go=Entry $all $P.parent_title
+    if(-not $P.allow_nav -or -not $P.parent_title){Finish 'manual' 'card_not_visible'}
+    $all=All $root;$go=Entry $all $P.parent_title
     if($go.Count -eq 0 -and $P.parent_group){
       # The parent row is hidden inside its collapsed project group: open that one group only.
       # CHỐT #327 (Codex 18:11 #1): wait first, read the group again, then the checks and fences, then act.
@@ -482,37 +497,34 @@ try{
       if($grp.Count -eq 1 -and (Collapsed $grp[0])){
         Guard 'expand_group'
         $grp=GroupButtons (All $root) $P.parent_group
-        if($grp.Count -ne 1 -or -not (Collapsed $grp[0])){ Done 'manual' 'group_changed' }
+        if($grp.Count -ne 1 -or -not (Collapsed $grp[0])){Finish 'manual' 'group_changed'}
         # CHỐT #360 (2): the pattern is read before the checks; after them only the prepared action runs.
         $ec=$grp[0].GetCurrentPattern($EC)
-        $fence=Gate 'expand_group'; if($fence){ Done 'manual' $fence }
-        if($null -eq $script:acted){ $script:acted=Now }; $ec.Expand(); $out.group_expanded=$true
-        Start-Sleep -Milliseconds 900; Left } }
+        $fence=Gate 'expand_group';if($fence){Finish 'manual' $fence}
+        if($null -eq $script:acted){$script:acted=Now};$ec.Expand();$out.group_expanded=$true
+        Start-Sleep -Milliseconds 900;Left}}
     Guard 'open_parent'
-    # Read the view, the way back, the parent row and the draft after the wait, right before the checks.
-    $all=All $root; $views0=Views $all
-    if($views0.Count -ne 1){ Finish 'manual' "views:$($views0.Count)" }
-    $back=Entry $all $views0[0]; $go=Entry $all $P.parent_title
-    if($back.Count -ne 1 -or $go.Count -ne 1){ Finish 'manual' "sidebar_back:$($back.Count),parent:$($go.Count)" }
-    $draft0=Draft $all
-    $o=Opener $go[0]; if(-not $o){ Finish 'manual' 'open_unavailable:open_parent' }
-    $fence=Gate 'open_parent'; if($fence){ Finish 'manual' $fence }
-    $out.navigated=$true; if($null -eq $script:acted){ $script:acted=Now }; Open $o; Start-Sleep -Milliseconds 1200; Left
-    $all=All $root; if(-not (PaneOf $all $P.parent_title)){ Finish 'user_active' 'parent_not_shown' }
+    # Read the view, the way back (when unique), the parent row and the draft after the wait, right before the checks.
+    $all=All $root;$views0=Views $all
+    $back=$(if($views0.Count -eq 1){Entry $all $views0[0]}else{,@()})
+    $go=Entry $all $P.parent_title
+    if($go.Count -ne 1){Finish 'manual' "parent_entries:$($go.Count)"}
+    $draft0=$(if($back.Count -eq 1){Draft $all}else{$null})
+    $o=Opener $go[0];if(-not $o){Finish 'manual' 'open_unavailable:open_parent'}
+    $fence=Gate 'open_parent';if($fence){Finish 'manual' $fence}
+    $out.navigated=$true;if($null -eq $script:acted){$script:acted=Now};Open $o;Start-Sleep -Milliseconds 1200;Left
+    $all=All $root;if(-not (PaneOf $all $P.parent_title)){Finish 'user_active' 'parent_not_shown'}
     $match=FindCard $P.parent_title
-    if($script:findFence){ Finish 'manual' $script:findFence }
+    if($script:findFence){Finish 'manual' $script:findFence}
     if($match.Count -eq 0){
       $pane=PaneOf (All $root) $P.parent_title
       if($pane -and @(All $pane|Where-Object {$_.Current.ControlType -eq $T::Button -and $_.Current.Name -match '^Show \d+ more$'}).Count -gt 0){
         Guard 'expand'
         $pane=PaneOf (All $root) $P.parent_title
-        if($pane){
-          foreach($more in @(All $pane|Where-Object {$_.Current.ControlType -eq $T::Button -and $_.Current.Name -match '^Show \d+ more$'})){
-            $ec=$more.GetCurrentPattern($EC); $fence=Gate 'expand'; if($fence){ Finish 'manual' $fence }; $ec.Expand() } }
-        Start-Sleep -Milliseconds 700 }
+        if($pane){foreach($more in @(All $pane|Where-Object {$_.Current.ControlType -eq $T::Button -and $_.Current.Name -match '^Show \d+ more$'})){$ec=$more.GetCurrentPattern($EC);$fence=Gate 'expand';if($fence){Finish 'manual' $fence};$ec.Expand()}}
+        Start-Sleep -Milliseconds 700}
       $pane=PaneOf (All $root) $P.parent_title
-      if($pane){ $match=Card (All $pane) } }
-  }
+      if($pane){$match=Card (All $pane)}}}
   $fence=$null
   if($match.Count -ne 1){ $status='manual'; $reason="card_after_open:$($match.Count)" }
   else{
@@ -559,20 +571,16 @@ try{
   # another program (or the owner) moved the view, focus or foreground, leave it and record why.
   if($out.navigated){
     $all=All $root
-    if(-not ((Views $all) -contains $P.parent_title)){ $out.restore_skipped='changed:view'; Done $status $reason }
-    $back=Entry $all $views0[0]
-    $o=$(if($back.Count -eq 1){ Opener $back[0] }else{ $null })
-    if($o){ Mine 'restore_view'; Guard 'restore_view'; Last 'restore_view'; Open $o; Start-Sleep -Milliseconds 1200; $all=All $root; Left }
-    $out.view_restored=((Views $all) -contains $views0[0]); $out.draft_kept=($null -ne $draft0 -and (Draft $all) -eq $draft0) }
+    if(-not ((Views $all) -contains $P.parent_title)){$out.restore_skipped='changed:view';Done $status $reason}
+    if($views0 -and $views0.Count -eq 1){$back=Entry $all $views0[0];$o=$(if($back.Count -eq 1){Opener $back[0]}else{$null});if($o){Mine 'restore_view';Guard 'restore_view';Last 'restore_view';Open $o;Start-Sleep -Milliseconds 1200;$all=All $root;Left};$out.view_restored=((Views $all) -contains $views0[0]);$out.draft_kept=($null -ne $draft0 -and (Draft $all) -eq $draft0)}else{$out.view_restored=$false}}
   if($out.group_expanded){
     $g=GroupButtons (All $root) $P.parent_group
-    if($g.Count -eq 1 -and -not (Collapsed $g[0])){ $ec=$g[0].GetCurrentPattern($EC); Mine 'restore_group'; Guard 'restore_group'; Last 'restore_group'; $ec.Collapse(); $out.group_restored=$true; Left } else { $out.group_restored=$false } }
+    if($g.Count -eq 1 -and -not (Collapsed $g[0])){$ec=$g[0].GetCurrentPattern($EC);Mine 'restore_group';Guard 'restore_group';Last 'restore_group';$ec.Collapse();$out.group_restored=$true;Left}else{$out.group_restored=$false}}
   $all=All $root
-  $again=@($all|Where-Object { (Rid $_) -eq $frid })
-  if($again.Count -eq 1){ Mine 'restore_focus'; Guard 'restore_focus'; Last 'restore_focus'; try{ $again[0].SetFocus(); $out.focus_restored=$true }catch{ $out.focus_restored=$false }; Left } else { $out.focus_restored=$false }
-  if([TDA]::GetForegroundWindow() -ne $fg0){
-    Mine 'restore_foreground'; Guard 'restore_foreground'; Last 'restore_foreground'
-    $out.foreground_restored=[TDA]::SetForegroundWindow($fg0) } else { $out.foreground_restored=$true }
+  $again=@($all|Where-Object {(Rid $_) -eq $frid})
+  if($again.Count -eq 1){Mine 'restore_focus';Guard 'restore_focus';Last 'restore_focus';try{$again[0].SetFocus();$out.focus_restored=$true}catch{$out.focus_restored=$false};Left}else{$out.focus_restored=$false}
+  if([TDA]::GetForegroundWindow() -ne $fg0){Mine 'restore_foreground';Guard 'restore_foreground';Last 'restore_foreground';$out.foreground_restored=[TDA]::SetForegroundWindow($fg0)}else{$out.foreground_restored=$true}
+  if($out.window_restored){Mine 'restore_minimize';Guard 'restore_minimize';Last 'restore_minimize';[void][TDA]::ShowWindow($hwnd,6);$out.window_reminimized=$true}
   Done $status $reason
 }catch{ Done ($(if($out.intent){'invoke_error'}else{'error'})) ($_.Exception.GetType().Name) }
 '''
@@ -784,8 +792,9 @@ class AutoStart:
         if status == 'busy':
             return None
         fields = {key: answer.get(key) for key in ('view_restored', 'draft_kept', 'focus_restored',
-            'foreground_restored', 'navigated', 'group_expanded', 'group_restored', 'build',
-            'path', 'waited', 'input_seen', 'restore_skipped', 'web_ax', 'web_ax_restored')}
+            'foreground_restored', 'navigated', 'group_expanded', 'group_restored', 'window_restored',
+            'window_reminimized', 'build', 'path', 'waited', 'input_seen', 'restore_skipped', 'web_ax',
+            'web_ax_restored')}
         if force:
             fields['budget_started_at'] = budget and started
         if status == 'invoked':

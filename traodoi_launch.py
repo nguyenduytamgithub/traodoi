@@ -414,8 +414,13 @@ class LaunchManager:
 
     def cancel(self, project, request_id):
         with _project_state_transaction(self.paths, project):
-            record = self._read(project)
-            if not record or record['request_id'] != request_id:
+            record = None
+            for flag in (False, True):
+                candidate = self._read_active_from(project, v2=flag)
+                if candidate and candidate['request_id'] == request_id:
+                    record = candidate
+                    break
+            if not record:
                 raise ValueError('Yêu cầu không còn hiện hành.')
             if record['status'] in {'publishing', 'published','activated'}:
                 raise ValueError('Đang/đã công bố việc; không hủy như một yêu cầu chuẩn bị.')

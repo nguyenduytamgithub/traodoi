@@ -4,10 +4,11 @@ import time
 from types import SimpleNamespace
 from traodoi_agents import format_absent_summary
 from traodoi_audit import (EXCHANGE_POLICIES, REVIEW_PASS_POLICIES, REVIEW_PASS_POLICY,
-    audit_state, audit_task, autostart_grant, package_digest, passed_rounds, _digest)
+    audit_state, audit_task, autostart_grant, package_digest, passed_rounds, _digest, _owner_of)
 from traodoi_audit_dispatch import AuditDispatcher
 from traodoi_launch_dispatch import verify_reason_text as _reason_text
-from traodoi_bridge import RuntimePaths,_app_live,_read_app,_project_state_transaction,canonical_project,read_mapping
+from traodoi_bridge import (RuntimePaths,_app_live,_read_app,_project_state_transaction,
+    canonical_project,claude_listener_observation,read_mapping)
 
 AUDIT_LEVELS=(('1 · Thường',1),('2 · Hai đợt',2),('3 · Ba đợt',3),('N · Đến khi đạt','N'))
 
@@ -181,6 +182,7 @@ def audit_progress(state,status=None,message='',waits=None):
             +_PHASES.get(status,status)+(f' · chờ {awaited}' if awaited else '')+presence_note)
         short=f"Rà {label} {_agreed(state)}/{state['level']} thống nhất · "+_PHASES.get(status,status)+presence_note
         return dict(scope=state['kind'],origin=state['origin'],level=state['level'],count=_agreed(state),
+            audit_round=state['audit_round'],has_candidate=bool(state.get('candidate') or state.get('package')),
             status=status,summary=text,short_text=short,message=message,text=text+(f' · {message}' if message else ''),
             can_stop=not state['audit_stopped'] and state['phase'] not in
                 ('complete','cancelled','stopped','needs_user','exhausted','artifact_changed'),
@@ -200,6 +202,7 @@ def audit_progress(state,status=None,message='',waits=None):
         text+=f" · đạt liên tiếp {state['pass_streak']}/2"
         short+=f" · PASS {state['pass_streak']}/2"
     return dict(scope=state['kind'],origin=state['origin'],level=state['level'],count=count,
+        audit_round=state['audit_round'],has_candidate=bool(state.get('candidate') or state.get('package')),
         status=status,summary=text,short_text=short,message=message,text=text+(f' · {message}' if message else ''),
         can_stop=not state['audit_stopped'] and state['phase'] not in
             ('complete','cancelled','stopped','needs_user','exhausted','artifact_changed'),
@@ -231,8 +234,16 @@ def _notification_problem(state,record,*,paths=None,core=None):
         item=record['agents'].get(agent,{})
         session=item.get('session')
         if state['phase']=='preparing' and state['audit_round']+1==record['audit_scope']['audit_round']:
-            task=AuditDispatcher._first_task(record,agent,session)
+            task=AuditDispatcher._first_task(record,agent,session) if session else None
         else:task=audit_task(state,agent,session)
+        if core is not None and session and task:
+            try:
+                read=core._audit_read_file(record['work_id'],task)
+                receipt=read_mapping(read)
+                if receipt and core._audit_read_receipt_matches(receipt,core._audit_read_identity(record['work_id'],task)):
+                    continue
+            except (OSError,ValueError):
+                pass
         error=(item.get('dispatch') or {}).get('audit_queue_error')
         if error:
             if not isinstance(error,dict):raise ValueError('Biên nhận lỗi đánh thức audit bị hỏng.')
@@ -241,14 +252,6 @@ def _notification_problem(state,record,*,paths=None,core=None):
                     raise ValueError('Biên nhận lỗi đánh thức audit không hợp lệ; không suy diễn đã đọc.')
                 return error['message']
         if agent=='antigravity' and paths is not None and session and task:
-            if core is not None:
-                try:
-                    read=core._audit_read_file(record['work_id'],task)
-                    receipt=read_mapping(read)
-                    if receipt and core._audit_read_receipt_matches(receipt,core._audit_read_identity(record['work_id'],task)):
-                        continue
-                except (OSError,ValueError):
-                    pass
             from traodoi_antigravity import audit_wake_status
             wake_st=audit_wake_status(paths,record['project'],session,task['task_key'])
             if wake_st.get('state') in ('failed','uncertain','cancelled'):
@@ -293,6 +296,17 @@ def discussion_result(core,thread):
     body='\n\n'.join(lines)
     signature=_digest(dict(origin=state['origin'],round=state['audit_round'],phase=state['phase'],body=body))
     return dict(body=body,signature=signature,complete=complete,phase=state['phase'])
+
+
+def _autostart_absent_reason(events,state):
+    owner=_owner_of(events,state['origin'])
+    autostart_off=any(event.get('kind')=='audit_autostart' and event.get('from')=='user'
+        and event.get('on') is False and event.get('origin')==state['origin'] for event in events)
+    if not owner or owner.get('from')!='user' or owner.get('auto_start') is not True or autostart_off:
+        return 'Tự Start đang tắt — bấm "Mở đúng chat Claude" rồi bấm Start thủ công trên thẻ'
+    if state.get('presence_changed'):
+        return 'Tự Start đã bị thu hồi do nhóm thành viên thay đổi — bấm "Mở đúng chat Claude" rồi bấm Start thủ công trên thẻ'
+    return 'Tự Start đã bị thu hồi do phiên/kết nối thay đổi — bấm "Mở đúng chat Claude" rồi bấm Start thủ công trên thẻ'
 
 
 def audit_status_lines(core,project,events,thread=None):
@@ -429,12 +443,14 @@ class AuditWorkflow:
             events=self.core._read_events(thread)
             states={kind:audit_state(events,kind) for kind in ('discussion','review')}
             for kind in states:states[kind]=self._observe_artifacts(thread,states[kind])
-            record=self.dispatch.manager._read(project)
-            self._retire(project,thread,states,record)
+            for v2 in (False,True):
+                self._retire(project,thread,states,self.dispatch.manager._read_active_from(project,v2=v2))
             answers={}
             for kind,state in states.items():
                 if not state:continue
                 status,message=None,''
+                grant_now=autostart_grant(events,kind,app)
+                kind_record=None
                 try:
                     if state['phase']=='preparing':
                         current=self.dispatch.manager._read(project)
@@ -457,13 +473,13 @@ class AuditWorkflow:
                                 # A parent may report uncertain while its native
                                 # card awaits Start. Collect identity-only READY;
                                 # the persisted claim still forbids another send.
-                                record=self.dispatch.collect(project,record['request_id'])
+                                record=self.dispatch.collect(project,record['request_id'],reverify_ready=False)
                                 item=record['agents'].get('codex',{})
                                 if item.get('status')=='pending' and item.get('dispatch') is None and item.get('notification') is None:
                                     self.parent_notifier(project)
                                     record=self.dispatch.manager._read(project)
                                 # SPEC V6.5 B: press the owner-granted card at most once, only when safe.
-                                self.autostart.step(project,record,autostart_grant(events,kind,app))
+                                self.autostart.step(project,record,grant_now)
                                 record=self.dispatch.manager._read(project)
                             status,message=launch_view(record)
                     # Existing issued tasks remain valid after Stop. The native
@@ -477,18 +493,44 @@ class AuditWorkflow:
                         if agy_item.get('status')=='ready' and self.dispatch.current_task(project,'antigravity',agy_item['session']):
                             self.dispatch.queue_antigravity_recipient(project,agy_item['session'])
                         record=self.dispatch.manager._read(project)
+                        if record and record.get('purpose')=='audit' and record['work_id']==thread and record['audit_scope']['origin']['kind']==kind:
+                            kind_record=record
                         problem=_notification_problem(state,record,paths=self.paths,core=self.core)
                         if problem:status,message='notification_failed',problem
                 except (OSError,ValueError,KeyError,TypeError) as error:
                     status,message='blocked',str(error)
+                if kind_record and status=='awaiting_start' and not grant_now and not message:
+                    message=_autostart_absent_reason(events,state)
+                elif kind_record and status=='awaiting_parent':
+                    claude_item=kind_record['agents'].get('claude') or {}
+                    if claude_item and not claude_item.get('dispatch'):
+                        try:obs=claude_listener_observation(self.paths,project)
+                        except (OSError,ValueError):obs=''
+                        if obs!='ĐANG NGHE':
+                            mins=max(1,int((max(0,kind_record['deadline']-time.time())+59)//60))
+                            hint=f'Claude chính chưa ở trạng thái ĐANG NGHE (còn ~{mins} phút trước hết hạn) — mở chat Claude hoặc nhắc chạy join'
+                            message=f'{message}; {hint}' if message else hint
+                elif status in ('expired','verify_expired'):
+                    hint='Không bấm Start trên thẻ cũ — bấm "Mở lại đợt này" để tạo thẻ mới'
+                    message=f'{message}; {hint}' if message else hint
                 try:waits=wake_stages(self.core,thread,state,project=project) if status is None else None
                 except (OSError,ValueError,TypeError,KeyError):waits=None
                 answers[kind]=audit_progress(state,status,message,waits=waits)
-                answers[kind]['auto_start']=bool(autostart_grant(events,kind,app))
-                record=self.dispatch.manager._read(project)
-                start=(((record or {}).get('agents',{}).get('claude') or {}).get('dispatch') or {}).get('start') or {}
-                answers[kind]['open_parent']=bool(record and record.get('purpose')=='audit'
-                    and start.get('result')=='manual' and status in ('awaiting_start',))
+                answers[kind]['auto_start']=bool(grant_now)
+                claude_disp=((kind_record or {}).get('agents',{}).get('claude') or {}).get('dispatch') or {}
+                start=claude_disp.get('start') or {}
+                ready_file=claude_disp.get('ready_file')
+                has_ready_or_intent=bool(ready_file and (
+                    Path(ready_file).exists() or Path(ready_file).with_name('start-intent.json').exists()))
+                answers[kind]['open_parent']=bool(
+                    kind_record
+                    and status=='awaiting_start'
+                    and kind_record.get('status') in ('pending','uncertain')
+                    and time.time()<kind_record.get('deadline',0)
+                    and start.get('result')!='blocked'
+                    and start.get('intent_at') is None
+                    and not has_ready_or_intent
+                    and (start.get('result')=='manual' or not answers[kind]['auto_start']))
             return answers
 
     def open_parent(self,project):

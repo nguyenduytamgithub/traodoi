@@ -95,6 +95,12 @@ def autostart_grant(events,kind,app):
         return None
     revisions=owner.get('auto_start_revisions')
     if revisions is not None:
+        reopened=next((event for event in reversed(events)
+            if event.get('kind')=='audit_reopen' and event.get('from')=='user'
+            and _origin(state,event) and _id(event.get('owner_action_id'))
+            and _sha(event.get('owner_action_hash')) and 'auto_start_revisions' in event),None)
+        if reopened is not None:
+            revisions=reopened['auto_start_revisions']
         if not isinstance(revisions,dict) or not revisions:
             return None
         for key,expected in revisions.items():
@@ -335,6 +341,9 @@ def _finish_confirm(state):
         state['accepted_candidate']=copy.deepcopy(state.get('candidate'))
     if state['level']=='N':state['phase']='complete' if accepted and clean and unchanged else 'preparing'
     else:state['phase']='preparing' if _room(state) else 'complete' if accepted else 'exhausted'
+    if not accepted and not exchange and state['phase']=='preparing':
+        state['candidate']=copy.deepcopy(state.get('accepted_candidate'))
+        state['candidate_digest']=state['accepted_digest']
     if state['phase']=='preparing' and state.get('next_participants'):
         state['participants']=state['next_participants']
         state['absent']=state.get('next_absent',())

@@ -740,6 +740,29 @@ class OwnerActions:
                 stamp['auto_start_pair']=self._primary_pair(req['project'], pin_group)
                 if pin_group and 'antigravity' in pin_group:
                     stamp['auto_start_revisions']=self._primary_revisions(req['project'], pin_group)
+            elif req['action'] == 'audit_reopen' and req.get('thread'):
+                from traodoi_audit import _owner_of, audit_state
+                from traodoi_bridge import RuntimePaths, _read_app
+                reopen_events = self._state(req['project'], req['thread'])['events']
+                reopen_state = audit_state(reopen_events, req['payload']['scope'])
+                reopen_owner = _owner_of(reopen_events, reopen_state['origin']) if reopen_state else None
+                if (reopen_state and not reopen_state['audit_stopped']
+                        and not reopen_state.get('presence_changed')
+                        and reopen_owner and reopen_owner.get('from') == 'user'
+                        and reopen_owner.get('auto_start') is True
+                        and reopen_owner.get('auto_start_revisions') is not None
+                        and not any(
+                            ev.get('kind') == 'audit_autostart' and ev.get('from') == 'user'
+                            and ev.get('on') is False and ev.get('origin') == reopen_state['origin']
+                            for ev in reopen_events
+                        )):
+                    pin_group = reopen_state.get('origin_active') or reopen_state.get('group') or reopen_state['participants']
+                    expected_pair = reopen_owner.get('auto_start_pair')
+                    app_state = _read_app(RuntimePaths(Path(self.core.BUS)), req['project'])
+                    if (isinstance(expected_pair, dict)
+                            and set(expected_pair) == {session_key(agent) for agent in pin_group}
+                            and all(app_state.get(k) == v for k, v in expected_pair.items())):
+                        stamp['auto_start_revisions'] = self._primary_revisions(req['project'], pin_group)
             if 'force_start' in req['payload']:
                 stamp['force_start']=req['payload']['force_start']
             token = _STAMP.set(stamp)

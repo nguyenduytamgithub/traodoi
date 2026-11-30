@@ -495,6 +495,18 @@ class AuditDispatcher(LaunchDispatcher):
         _,_,notified=self._notification(record['project'],record['work_id'],task)
         return dict(software_input=notified['bubble']) if notified else {}
 
+    def _skip_reverify_ready(self,record,agent,item,dispatch):
+        if (record.get('purpose')!='audit' or item.get('status')!='ready'
+                or not item.get('session') or not dispatch.get('native_proof')
+                or dispatch['native_proof'].get('session_id')!=item['session']):
+            return False
+        task=self._first_task(record,agent,item['session'])
+        try:
+            _,_,notified=self._notification(record['project'],record['work_id'],task)
+        except (OSError,ValueError):
+            return False
+        return bool(notified)
+
     def _proof_to_store(self,record,agent,proof):
         frozen=read_mapping(self._round_file(record['request_id']))
         if not frozen:return proof

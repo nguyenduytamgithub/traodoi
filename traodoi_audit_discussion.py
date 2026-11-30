@@ -77,6 +77,13 @@ def submit(core,args):
     expected_role='first' if args.operation=='findings' else 'compare'
     choices={'findings':('clean','issues','needs_user'),'proposal':('proposal',),
         'confirm':('accepted','disputed','needs_user')}
+    if (audit and audit['phase']=='comparing' and args.operation in ('proposal','confirm')
+            and task and task['role']=='compare' and task['task_key']!=args.task_key
+            and args.choice in choices.get(args.operation,())
+            and canonical_project(args.project)==canonical_project(state['project'])):
+        raise SystemExit(
+            f"STALE_EXCHANGE_REVISION: Lượt đối chiếu đã sang revision {audit.get('exchange_revision')} "
+            'hoặc ứng viên đã đổi; không chạy lại lệnh cũ, hãy chạy audit-read / chờ wake cho lượt mới.')
     if (not task or task['role']!=expected_role or task['task_key']!=args.task_key
             or args.choice not in choices.get(args.operation,())
             or canonical_project(args.project)!=canonical_project(state['project'])):

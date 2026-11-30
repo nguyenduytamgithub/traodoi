@@ -213,7 +213,7 @@ class TelegramController:
             if item.get('auto_start'):buttons.append(('Tắt tự Start '+('Thảo luận' if scope=='discussion' else 'CHỐT'),
                 'audit_autostart_off',dict(scope=scope,origin=item['origin'])))
         discussion=progress.get('discussion',{})
-        if discussion.get('count',0)>0 and discussion.get('status') in ('complete','exhausted','stopped','needs_user','artifact_changed'):
+        if discussion.get('audit_round',0)>0 and discussion.get('has_candidate') and discussion.get('status') in ('complete','exhausted','stopped','needs_user','artifact_changed'):
             result=discussion_result(self.core,context['thread'])
             if result:buttons.append(('Xem kết quả rà','audit_result',result['signature']))
         self._emit('Cấu hình · ' + Path(context['project']).name + '\nTự thảo luận dự án: ' + ('ON' if policy['enabled'] else 'OFF') + (' — DỪNG' if policy['blocked'] else ''),buttons)
