@@ -107,7 +107,7 @@ def launch_mode_agents(mode):
 
 
 ACTIONS = frozenset(('chat', 'discussion', 'decision', 'new', 'close', 'reopen', 'allow', 'extend', 'autonomy', 'audit_stop',
-    'audit_reopen', 'audit_autostart', 'member_presence'))
+    'audit_reopen', 'audit_autostart', 'member_presence', 'blind_reveal_early'))
 _STAMP = ContextVar('traodoi_owner_action', default=None)
 
 
@@ -119,7 +119,18 @@ def digest(value):
 def stamp_event(path, record):
     """Stamp the persisted event itself, so lost output cannot replay an action."""
     stamp = _STAMP.get()
-    return {**record, **stamp} if stamp else record
+    if not stamp:
+        return record
+    kind = record.get('kind') if isinstance(record, dict) else None
+    if 'blind_mode' in stamp or 'blind_auto_fresh_cycle' in stamp:
+        is_blind_target = (
+            (kind in MESSAGE_KINDS and record.get('from') == 'user' and record.get('owner_intent') == 'discussion')
+            or (kind in DECISION_KINDS and record.get('from') == 'user')
+        )
+        if not is_blind_target:
+            filtered = {k: v for k, v in stamp.items() if k not in ('blind_mode', 'blind_auto_fresh_cycle')}
+            return {**record, **filtered}
+    return {**record, **stamp}
 
 
 def chat_payload(body, *, discussion=False, setting=None):
@@ -152,12 +163,12 @@ def decision_payload(body, plan, assignee, setting, *, participants=None):
 def control_revision(events):
     # Agent replies/reports must not invalidate an owner's pending chat.
     controls = [e for e in events or []
-                if e.get('kind') in ('meta', 'meta_update', *DECISION_KINDS, 'audit_stop', *PRESENCE_KINDS)]
+                if e.get('kind') in ('meta', 'meta_update', *DECISION_KINDS, 'audit_stop', 'blind_reveal_v1', *PRESENCE_KINDS)]
     latest = next((e for e in reversed(events or [])
                    if e.get('kind') in MESSAGE_KINDS and e.get('from') == 'user'), {})
     intent = latest.get('owner_intent','chat')
-    if latest.get('audit_level',1)!=1:
-        intent=[intent,latest['audit_level'],latest.get('owner_action_id')]
+    if latest.get('audit_level',1)!=1 or latest.get('blind_mode'):
+        intent=[intent,latest.get('audit_level',1),latest.get('blind_mode'),latest.get('owner_action_id')]
     return digest([controls, intent])
 
 
@@ -276,7 +287,8 @@ class OwnerActions:
     def prepare(self, project, thread, action, *, body='', plan=None, assignee=None,
                 on=True, discussion=False, action_id=None, attachments=None, launch_mode='current',
                 launch_source='local',audit_level=1,audit_scope=None,auto_start=None,
-                launch_auto_start=None,force_start=None,participants=None,agent=None):
+                launch_auto_start=None,force_start=None,participants=None,agent=None,
+                blind_mode='off',blind_auto_fresh_cycle=None,blind_scope=None):
         if action not in ACTIONS:
             raise ValueError('Thao tác không được hỗ trợ.')
         if launch_mode not in LAUNCH_MODE_AGENTS:
@@ -358,6 +370,21 @@ class OwnerActions:
             resolved_reviewers = derive_reviewers(resolved_assignees, selected_participants)
         if audit_level!=1 and (kind is None or (kind=='decision' and not resolved_assignees)):
             raise ValueError('Mức rà sâu chỉ dành cho Thảo luận hoặc CHỐT giao agent.')
+        from traodoi_blind import normalize_auto_fresh_cycle, normalize_blind_mode
+        blind_mode_norm = 'off'
+        blind_fresh_norm = None
+        if blind_mode not in (None, '', 'off'):
+            if kind == 'discussion':
+                blind_mode_norm = normalize_blind_mode(blind_mode, scope='discussion')
+            elif kind == 'decision':
+                if not resolved_assignees:
+                    raise ValueError('Rà mù CHỐT chỉ dành cho CHỐT giao agent thực hiện.')
+                blind_mode_norm = normalize_blind_mode(blind_mode, scope='review')
+                blind_fresh_norm = normalize_auto_fresh_cycle(blind_auto_fresh_cycle)
+            else:
+                raise ValueError('Chế độ rà mù chỉ áp dụng cho Thảo luận hoặc CHỐT giao agent.')
+        elif blind_auto_fresh_cycle is not None:
+            normalize_auto_fresh_cycle(blind_auto_fresh_cycle)
         setting = load_setting(self.core.BUS, kind, self.core.DISCUSSION_REQUIREMENTS) if kind else None
         if kind:
             req['suffix'] = {'kind': kind, 'revision': digest(setting)}
@@ -432,6 +459,25 @@ class OwnerActions:
             found=AuditDispatcher(RuntimePaths(Path(self.core.BUS)),core=self.core).reopen_scope(project,thread,audit_scope)
             req['payload']={'scope':audit_scope,**found}
             req['requires_confirmation']=True
+        elif action == 'blind_reveal_early':
+            from traodoi_blind import active_blind
+            if blind_scope is not None and blind_scope not in ('discussion', 'review'):
+                raise ValueError('Phạm vi mở sớm rà mù không hợp lệ.')
+            active = active_blind(state['events'], scope=blind_scope)
+            if not active:
+                raise ValueError('Không có đợt rà mù nào đang khóa kín để mở sớm.')
+            req['payload'] = {
+                'blind_id': active['blind_id'],
+                'scope': active['scope'],
+                'origin': dict(active['origin']),
+                'committed_agents': list(active['committed_agents']),
+                'waiting_agents': list(active['waiting_agents']),
+            }
+            req['requires_confirmation'] = True
+        if blind_mode_norm != 'off':
+            req['payload']['blind_mode'] = blind_mode_norm
+            if kind == 'decision':
+                req['payload']['blind_auto_fresh_cycle'] = blind_fresh_norm
         if audit_level!=1:
             req['payload']['audit_level']=audit_level
             has_agy = uses_antigravity(selected_participants)
@@ -638,6 +684,8 @@ class OwnerActions:
                 or (action == 'member_presence' and kind == 'member_presence_v2' and event.get('from')=='user'
                     and event.get('agent')==req['payload']['agent']
                     and event.get('active') is req['payload']['active'])
+                or (action == 'blind_reveal_early' and kind == 'blind_reveal_v1'
+                    and event.get('blind_id') == req['payload']['blind_id'])
                 or (kind == 'meta_update' and (
                     (action == 'close' and event.get('status') == 'closed')
                     or (action == 'reopen' and event.get('status') == 'open')
@@ -722,6 +770,10 @@ class OwnerActions:
                 stamp['participants'] = list(req_participants)
             if req['payload'].get('audit_level',1)!=1:
                 stamp['audit_level']=req['payload']['audit_level']
+            if req['payload'].get('blind_mode') and req['payload']['blind_mode'] != 'off':
+                stamp['blind_mode'] = req['payload']['blind_mode']
+                if 'blind_auto_fresh_cycle' in req['payload']:
+                    stamp['blind_auto_fresh_cycle'] = req['payload']['blind_auto_fresh_cycle']
             if req['payload'].get('discussion_policy'):
                 stamp['discussion_policy']=req['payload']['discussion_policy']
             if req['payload'].get('audit_review_policy'):
@@ -800,12 +852,22 @@ class OwnerActions:
         if action in ('chat', 'discussion'):
             args.text, args.agree, args.discussion = p['text'], False, p['discussion']
             args.participants = p.get('participants')
+            if p.get('blind_mode') and p['blind_mode'] != 'off':
+                args.blind_mode = p['blind_mode']
             c.cmd_post(args)
         elif action == 'decision':
             args.text, args.assignee, args.review_until_done = p['text'], p['assignee'], True
             args.review_contract = 'evidence_v1'
             args.participants = p.get('participants')
+            if p.get('blind_mode') and p['blind_mode'] != 'off':
+                args.blind_mode = p['blind_mode']
+                if 'blind_auto_fresh_cycle' in p:
+                    args.blind_auto_fresh_cycle = p['blind_auto_fresh_cycle']
             c.cmd_decide(args)
+        elif action == 'blind_reveal_early':
+            args.scope = p.get('scope')
+            args.blind_id = p.get('blind_id')
+            c.cmd_blind_reveal_early(args)
         elif action == 'audit_stop':
             args.scope,args.origin=p['scope'],p['origin']
             c.cmd_audit_stop(args)
@@ -824,6 +886,8 @@ class OwnerActions:
             args.debate, args.project, args.from_gui = False, req['project'], True
             args.discussion = p['discussion']
             args.participants = p.get('participants')
+            if p.get('blind_mode') and p['blind_mode'] != 'off':
+                args.blind_mode = p['blind_mode']
             if launch:
                 args._launch = dict(request_id=req['action_id'], owner_action_hash=req['fingerprint'])
             c.cmd_new(args, replacing=req['replacing'])

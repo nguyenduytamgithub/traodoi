@@ -167,13 +167,138 @@ def _require_evidence(attachments):
         raise ReviewContractError('Review PASS requires validated attachment evidence') from exc
 
 
+_RUBBER_STAMP_RE = re.compile(
+    r"^\s*(?:ok|lgtm|pass|đạt|dat|ổn|on|đồng ý|dong y|nhất trí|nhat tri|"
+    r"nhìn ổn|nhin on|thấy đúng|thay dung|đã xem báo cáo|da xem bao cao|"
+    r"xác nhận đạt|xac nhan dat|không có lỗi|khong co loi)[\s.!?:,-]*$",
+    re.IGNORECASE,
+)
+_CONCRETE_EVIDENCE_RE = re.compile(
+    r"(?:"
+    r"\b(?:python3?|pytest|unittest|git|sha256|exit(?:\s+code)?\s*=?\s*\d+|rc\s*=\s*\d+|"
+    r"ran\s+\d+\s+tests?|\d+/\d+\s+(?:pass|ok|đạt)|diff|curl|npm|node|go\s+test|cargo\s+test)\b"
+    r"|[0-9a-f]{12,64}"
+    r"|[\w./\\-]+\.(?:py|js|ts|json|md|txt|yml|yaml|sh|ps1|c|cpp|go|rs):\d+"
+    r"|`[^`\n]{4,}`"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _extract_body_section(body: str, heading_name: str) -> str:
+    if not isinstance(body, str) or not body.strip():
+        return ""
+    lines = body.splitlines()
+    collecting = False
+    out = []
+    target_re = re.compile(rf"^(?:#{{1,6}}\s+)?{re.escape(heading_name)}\s*(?::\s*(.*))?$")
+    any_heading_re = re.compile(
+        r"^(?:#{1,6}\s+)?(?:KẾT QUẢ|BẰNG CHỨNG|CÒN VƯỚNG|TỰ KIỂM|PHẢN VÍ DỤ|CHƯA CHỨNG MINH)\s*(?::.*)?$"
+    )
+    for line in lines:
+        stripped = line.strip()
+        m = target_re.match(stripped)
+        if m:
+            collecting = True
+            if m.group(1) and m.group(1).strip():
+                out.append(m.group(1).strip())
+            continue
+        if collecting and any_heading_re.match(stripped):
+            break
+        if collecting and stripped:
+            out.append(stripped)
+    return "\n".join(out).strip()
+
+
+def _has_independent_verification(submission: dict, body: str) -> bool:
+    """Verify concrete independent verification evidence for blind PASS (Invariant I3)."""
+    iv = submission.get('independent_verification')
+    if iv is not None:
+        if isinstance(iv, dict):
+            cmds = iv.get('commands') or iv.get('command')
+            observed = iv.get('observed') or iv.get('result') or iv.get('output')
+            hashes = iv.get('hashes') or iv.get('files_checked')
+            has_cmd = (
+                (isinstance(cmds, str) and len(cmds.strip()) >= 4 and not _RUBBER_STAMP_RE.fullmatch(cmds.strip()))
+                or (isinstance(cmds, list) and any(isinstance(c, str) and len(c.strip()) >= 4 for c in cmds))
+            )
+            has_obs = isinstance(observed, str) and len(observed.strip()) >= 4 and not _RUBBER_STAMP_RE.fullmatch(observed.strip())
+            has_hash = (
+                (isinstance(hashes, dict) and bool(hashes))
+                or (isinstance(hashes, list) and any(isinstance(h, str) and len(h.strip()) >= 8 for h in hashes))
+            )
+            if (has_cmd and has_obs) or has_hash:
+                return True
+        elif isinstance(iv, list):
+            joined = " ".join(str(x).strip() for x in iv if isinstance(x, str) and x.strip())
+            if len(joined) >= 12 and not _RUBBER_STAMP_RE.fullmatch(joined) and _CONCRETE_EVIDENCE_RE.search(joined):
+                return True
+        elif isinstance(iv, str):
+            text = iv.strip()
+            if len(text) >= 12 and not _RUBBER_STAMP_RE.fullmatch(text) and _CONCRETE_EVIDENCE_RE.search(text):
+                return True
+        return False
+
+    # Fallback: inspect TỰ KIỂM section of the review body when supplied.
+    tu_kiem = _extract_body_section(body, 'TỰ KIỂM')
+    if not tu_kiem or len(tu_kiem) < 20 or _RUBBER_STAMP_RE.fullmatch(tu_kiem):
+        return False
+    return bool(_CONCRETE_EVIDENCE_RE.search(tu_kiem))
+
+
+def _check_no_copied_executor_prose(body: str, hidden_executor_texts) -> None:
+    """Reject strict-blind reviews that copy substantial hidden Executor prose verbatim."""
+    if not body or not hidden_executor_texts:
+        return
+    body_norm = re.sub(r"\s+", " ", body).strip().lower()
+    if len(body_norm) < 80:
+        return
+    for raw in hidden_executor_texts:
+        if not isinstance(raw, str):
+            continue
+        for para in raw.splitlines():
+            clean = re.sub(r"\s+", " ", para).strip().lower()
+            if len(clean) >= 80 and clean in body_norm:
+                raise ReviewContractError(
+                    'Strict blind review cannot copy hidden Executor prose verbatim; '
+                    'write independent verification findings from source/artifacts'
+                )
+
+
+def _check_not_in_workspace(file_path, project_root) -> None:
+    if not file_path or not project_root:
+        return
+    try:
+        fp = Path(file_path).resolve(strict=False)
+        root = Path(project_root).resolve(strict=False)
+        fp_s = str(fp).replace('\\', '/')
+        root_s = str(root).replace('\\', '/').rstrip('/')
+        if os.name == 'nt':
+            fp_s, root_s = fp_s.casefold(), root_s.casefold()
+        if fp_s == root_s or fp_s.startswith(root_s + '/'):
+            raise ReviewContractError(
+                'Blind review draft/submission must be stored outside the project workspace '
+                '(use TRAODOI_HOME/sealed_drafts)'
+            )
+    except ReviewContractError:
+        raise
+    except (OSError, RuntimeError, ValueError):
+        return
+
+
 def validate_submission(submission, *, agent, role, status, verdict=None,
-                        executions=None, attachments=()):
+                        executions=None, attachments=(),
+                        blind_mode='off', body='', hidden_executor_texts=(),
+                        project_root=None, report_file_path=None, submission_file_path=None):
     """Return event fields after validating this report's artifact contract.
 
     The caller owns cycle/decision authority and attachment byte validation.
     Failure/blocked reviews identify the same expected map but may report that
     its files/checkout are no longer available; only PASS revalidates bytes.
+    In blind modes (``peer_blind`` / ``strict_blind``), PASS additionally
+    requires concrete independent verification evidence (anti-rubber-stamp),
+    draft/submission files must stay outside ``project_root``, and
+    ``strict_blind`` forbids copying hidden Executor prose verbatim.
     """
     if not isinstance(submission, dict):
         raise ReviewContractError('Report submission must be an object')
@@ -196,13 +321,27 @@ def validate_submission(submission, *, agent, role, status, verdict=None,
         artifacts = _artifacts(submission.get('artifacts'))
         if artifacts != expected_artifacts(executions):
             raise ReviewContractError('Review must identify the complete current-cycle artifact map')
+        if blind_mode in ('peer_blind', 'strict_blind'):
+            _check_not_in_workspace(report_file_path, project_root)
+            _check_not_in_workspace(submission_file_path, project_root)
+            if blind_mode == 'strict_blind':
+                _check_no_copied_executor_prose(body, hidden_executor_texts)
         if verdict == 'pass':
             _require_evidence(attachments)
+            if blind_mode in ('peer_blind', 'strict_blind'):
+                if not _has_independent_verification(submission, body):
+                    raise ReviewContractError(
+                        'Blind review PASS requires concrete independent_verification '
+                        '(real command + observed output or verified file/hash check; rubber-stamp PASS rejected)'
+                    )
             artifacts = {key: verify_artifact(value) for key, value in artifacts.items()}
     level = submission.get('verification_level', 'nguon' if role == 'execution' or verdict != 'pass' else None)
     level_label(level)
-    return {'artifacts': artifacts, 'artifact_digest': artifact_digest(artifacts),
-            'verification_level': level}
+    result = {'artifacts': artifacts, 'artifact_digest': artifact_digest(artifacts),
+              'verification_level': level}
+    if role == 'review' and blind_mode in ('peer_blind', 'strict_blind') and 'independent_verification' in submission:
+        result['independent_verification'] = submission['independent_verification']
+    return result
 
 
 def level_label(level):

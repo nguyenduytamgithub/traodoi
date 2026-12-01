@@ -241,6 +241,15 @@ def iterative_pending(events, agent):
     if phase == 'execution' and agent in state['assignees'] and agent not in state['executions']:
         return {**state, 'role': 'execution'}
     if phase == 'review' and agent in state['reviewers'] and agent not in state['reviews']:
+        # If this review cycle is in blind collecting mode and this reviewer already
+        # submitted a sealed commit, do not offer a duplicate review turn before reveal.
+        from traodoi_blind import active_blind
+        blind = active_blind(events, scope='review')
+        if (blind is not None
+                and blind.get('decision_index') == state['decision_index']
+                and blind.get('cycle') == state['cycle']
+                and agent in (blind.get('commits') or {})):
+            return None
         return {**state, 'role': 'review'}
     return None
 

@@ -3063,7 +3063,7 @@ class AntigravityPluginInstallRollbackTests(unittest.TestCase):
         self.assertTrue((pdir / "rules" / "AGENTS.md").is_file())
 
         hooks = json.loads((pdir / "hooks.json").read_text(encoding="utf-8"))["traodoi"]
-        self.assertEqual({"SessionStart", "PreInvocation"}, set(hooks))
+        self.assertEqual({"SessionStart", "PreInvocation", "PreToolUse"}, set(hooks))
         self.assertNotIn("Stop", hooks)
 
         sidecar = json.loads((pdir / "sidecars" / "traodoi-bridge" / "sidecar.json").read_text(encoding="utf-8"))

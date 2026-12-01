@@ -756,6 +756,18 @@ def _append(path, record):
         os.fsync(handle.fileno())
 
 
+def _append_batch(path, records):
+    """Ghi nguyen tu nhieu dong JSON vao cung mot lan ghi + fsync (dung cho blind_reveal_v1)."""
+    from traodoi_owner import stamp_event
+    if not records:
+        return
+    blob = "".join(json.dumps(stamp_event(path, rec), ensure_ascii=False) + "\n" for rec in records)
+    with open(path, "a", encoding="utf-8", newline="\n") as handle:
+        handle.write(blob)
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
 _EVENTS_CACHE = {}
 _THREAD_META_CACHE = {}
 
@@ -914,7 +926,7 @@ def fold(events):
         elif kind in ALL_REPORT_KINDS:
             state["reports"].append(ev)
             state["timeline"].append(ev)
-        elif kind in ('audit_candidate','audit_confirm', *PRESENCE_KINDS):
+        elif kind in ('audit_candidate','audit_confirm', 'blind_commit_v1', 'blind_reveal_v1', *PRESENCE_KINDS):
             state['timeline'].append(ev)
         elif kind == "reply_ack" and ev.get("from") in AI_AGENTS:
             through = ev.get("reply_through")
@@ -924,6 +936,8 @@ def fold(events):
                 state["reply_acks"][sender] = max(
                     state["reply_acks"][sender], through,
                 )
+    from traodoi_blind import blind_state
+    state["blind"] = blind_state(events)
     return state
 
 
@@ -996,6 +1010,15 @@ def reply_status(state, agent):
             user_reply_due = user_index > _reply_through(state, agent, include_ack=False)
         else:
             user_reply_due = user_index > last_self_index
+    blind_disc = (state.get("blind") or {}).get("discussion")
+    if (agent in AI_AGENTS and isinstance(blind_disc, dict)
+            and blind_disc.get("phase") == "collecting"):
+        if agent in (blind_disc.get("commits") or {}):
+            return {
+                "user_reply_due": False,
+                "debate_reply_allowed": False,
+                "reply_through_required": None,
+            }
 
     debate_pending = False
     if not user_reply_due and last_other:
@@ -1788,6 +1811,16 @@ def cmd_new(args, *, replacing=()):
         **participants_field,
     }
     attachment_fields = _attachment_fields(args)
+    blind_fields = {}
+    raw_blind = getattr(args, "blind_mode", None)
+    if raw_blind and raw_blind != "off":
+        if not getattr(args, "discussion", False) or args.sender != "user":
+            raise SystemExit("Chế độ rà mù trên việc mới chỉ áp dụng cho Thảo luận của chủ dự án.")
+        from traodoi_blind import BlindError, normalize_blind_mode
+        try:
+            blind_fields["blind_mode"] = normalize_blind_mode(raw_blind, scope="discussion")
+        except BlindError as exc:
+            raise SystemExit(str(exc)) from exc
     with _replace_active_work(project, thread_id, replacing, new=True,
                               check=getattr(args, '_owner_guard', None),
                               launch=getattr(args, '_launch', None)):
@@ -1803,6 +1836,7 @@ def cmd_new(args, *, replacing=()):
                 "owner_intent": "discussion" if getattr(args, "discussion", False) else "chat",
                 **participants_field,
                 **attachment_fields,
+                **blind_fields,
             })
         except BaseException:
             if has_agy:
@@ -1926,6 +1960,13 @@ def cmd_post(args):
                 "không thể gửi đồng thuận trên snapshot cũ. Hãy chạy join để đọc tin mới "
                 "trước khi đồng thuận hoặc phản biện."
             )
+        blind_disc_guard = (state.get("blind") or {}).get("discussion")
+        if (isinstance(blind_disc_guard, dict) and blind_disc_guard.get("phase") == "collecting"
+                and args.sender in (blind_disc_guard.get("expected_agents") or ())):
+            raise SystemExit(
+                "Đang trong pha nộp kín Rà Mù; hãy gửi phân tích độc lập bằng TRAODOI_POST_COMMAND, "
+                "không dùng --agree trước khi mở niêm phong."
+            )
         missing_peers = consensus_missing_peers(state, args.sender)
         if missing_peers:
             names = ", ".join(AGENT_DISPLAY.get(a, a) for a in missing_peers)
@@ -1976,6 +2017,64 @@ def cmd_post(args):
         record["owner_intent"] = "discussion" if getattr(args, "discussion", False) else "chat"
         if post_participants is not None:
             record["participants"] = list(post_participants)
+        raw_blind = getattr(args, "blind_mode", None)
+        if raw_blind and raw_blind != "off":
+            if not getattr(args, "discussion", False):
+                raise SystemExit("Chế độ rà mù trên post chỉ áp dụng cho Thảo luận của chủ dự án.")
+            from traodoi_blind import BlindError, normalize_blind_mode
+            try:
+                record["blind_mode"] = normalize_blind_mode(raw_blind, scope="discussion")
+            except BlindError as exc:
+                raise SystemExit(str(exc)) from exc
+    blind_disc = (state.get("blind") or {}).get("discussion")
+    if (not is_operator and not composing and isinstance(blind_disc, dict)
+            and blind_disc.get("phase") == "collecting"
+            and args.sender in (blind_disc.get("expected_agents") or ())):
+        if args.agree:
+            raise SystemExit(
+                "Đang trong pha nộp kín Rà Mù; hãy gửi phân tích độc lập bằng TRAODOI_POST_COMMAND, "
+                "không dùng --agree trước khi mở niêm phong."
+            )
+        from traodoi_blind import BlindError, blind_state as _blind_state, reveal_batch, seal_submission
+        try:
+            commit_ev, all_committed_now = seal_submission(
+                BUS, _thread_path(args.thread), events, blind_disc, args.sender, record,
+                append_fn=_append, at=at,
+            )
+        except BlindError as exc:
+            raise SystemExit(str(exc)) from exc
+        set_presence(args.sender, "idle", project=state["project"])
+        committed_n = len(blind_disc.get("commits", {})) + 1
+        total_n = len(blind_disc.get("expected_agents", ()))
+        _log_event(
+            f"BLIND_COMMIT {args.thread} <- {args.sender} blind_id={blind_disc['blind_id']} "
+            f"({committed_n}/{total_n})"
+        )
+        print(
+            f"TRAODOI_BLIND_COMMITTED thread={args.thread} blind_id={blind_disc['blind_id']} "
+            f"from={args.sender} payload_sha256={commit_ev['payload_sha256']} "
+            f"committed={committed_n}/{total_n}"
+        )
+        print(f"TRAODOI_POST_SAVED thread={args.thread} from={args.sender} at={at} "
+              f"through={reply_through} blind_id={blind_disc['blind_id']} sealed=true")
+        if all_committed_now:
+            refreshed_events = _read_events(args.thread) or []
+            refreshed_blind = (_blind_state(refreshed_events) or {}).get("discussion")
+            try:
+                reveal_ev, _ = reveal_batch(
+                    BUS, _thread_path(args.thread), refreshed_events, refreshed_blind,
+                    trigger="all_committed", append_batch_fn=_append_batch, at=at,
+                )
+            except BlindError as exc:
+                raise SystemExit(str(exc)) from exc
+            _log_event(
+                f"BLIND_REVEAL {args.thread} blind_id={reveal_ev['blind_id']} trigger=all_committed"
+            )
+            print(
+                f"TRAODOI_BLIND_REVEALED thread={args.thread} blind_id={reveal_ev['blind_id']} "
+                f"trigger=all_committed agents={','.join(reveal_ev.get('revealed_agents') or ())}"
+            )
+        return 0
     _append(_thread_path(args.thread), record)
     if not (compose_grant and compose_grant.get("diagnostic")):
         set_presence(args.sender, "idle", project=state['project'])
@@ -2180,6 +2279,14 @@ def cmd_report(args):
     evidence_fields = {}
     attachment_fields = {}
     imported_evidence = []
+    blind_review = None
+    if is_review and not audit_fields and iterative:
+        _br = (state.get("blind") or {}).get("review")
+        if (isinstance(_br, dict) and _br.get("phase") == "collecting"
+                and _br.get("decision_index") == decision_index
+                and _br.get("cycle") == cycle
+                and args.sender in (_br.get("expected_agents") or ())):
+            blind_review = _br
     if decision.get("review_contract") == "evidence_v1":
         from traodoi_review_contract import ReviewContractError, validate_submission, expected_artifacts, artifact_digest
         try:
@@ -2191,7 +2298,8 @@ def cmd_report(args):
             if not isinstance(submission, dict):
                 raise ReviewContractError("Report submission must be an object")
             # The file supplies data only; authority fields stay frozen in the launcher.
-            if set(submission) - {"artifacts", "verification_level", "attach"}:
+            allowed_submission_keys = {"artifacts", "verification_level", "attach", "independent_verification"}
+            if set(submission) - allowed_submission_keys:
                 raise ReviewContractError("Unknown submission fields; decision/cycle/status/verdict are frozen")
             if is_review:
                 expected = expected_artifacts(task["executions"])
@@ -2210,8 +2318,21 @@ def cmd_report(args):
             from traodoi_attachments import validate_attachments
             records = (attachment_fields.get('attachments', []) if check_only else
                        validate_attachments(BUS, attachment_fields.get("attachments", [])))
-            evidence_fields = validate_submission(submission, agent=args.sender, role=report_type,
-                status=args.status, verdict=verdict, executions=task.get("executions"), attachments=records)
+            hidden_exec_texts = (
+                tuple(str(rep.get("text") or "") for rep in (task.get("executions") or {}).values())
+                if blind_review and blind_review.get("blind_mode") == "strict_blind"
+                else ()
+            )
+            evidence_fields = validate_submission(
+                submission, agent=args.sender, role=report_type,
+                status=args.status, verdict=verdict, executions=task.get("executions"), attachments=records,
+                blind_mode=(blind_review.get("blind_mode", "off") if blind_review else "off"),
+                body=body,
+                hidden_executor_texts=hidden_exec_texts,
+                project_root=state.get("project"),
+                report_file_path=getattr(args, "file", None),
+                submission_file_path=submission_path,
+            )
         except (ReviewContractError, OSError, ValueError) as exc:
             from traodoi_attachments import resolve_attachment
             for record in imported_evidence:
@@ -2230,7 +2351,7 @@ def cmd_report(args):
         return 0
     at = _now()
     report_group = decision_group(decision) or thread_participants(events)
-    _append(_thread_path(args.thread), {
+    report_record = {
         "kind": report_kind_for(report_group, audit=bool(audit_fields)), "from": args.sender, "at": at,
         "report_type": "review" if is_review else "execution",
         "decision_index": decision_index, "status": args.status,
@@ -2239,7 +2360,57 @@ def cmd_report(args):
         **evidence_fields,
         **audit_fields,
         **({"cycle": cycle, **({"verdict": verdict} if is_review else {})} if iterative else {}),
-    })
+    }
+    if blind_review is not None:
+        from traodoi_blind import BlindError, blind_state as _blind_state, reveal_batch, seal_submission
+        try:
+            commit_ev, all_committed_now = seal_submission(
+                BUS, _thread_path(args.thread), events, blind_review, args.sender, report_record,
+                append_fn=_append, at=at,
+            )
+        except BlindError as exc:
+            from traodoi_attachments import resolve_attachment
+            for record in imported_evidence:
+                resolve_attachment(BUS, record).unlink(missing_ok=True)
+            _report_not_saved(args, "blind_commit")
+            raise SystemExit(str(exc)) from exc
+        set_presence(args.sender, "idle", project=state["project"])
+        committed_n = len(blind_review.get("commits", {})) + 1
+        total_n = len(blind_review.get("expected_agents", ()))
+        _log_event(
+            f"BLIND_REVIEW_COMMIT {args.thread} <- {args.sender} decision={decision_index} "
+            f"cycle={cycle} blind_id={blind_review['blind_id']} ({committed_n}/{total_n})"
+        )
+        print(
+            f"TRAODOI_BLIND_COMMITTED thread={args.thread} blind_id={blind_review['blind_id']} "
+            f"from={args.sender} payload_sha256={commit_ev['payload_sha256']} "
+            f"committed={committed_n}/{total_n}"
+        )
+        print(
+            f"TRAODOI_REPORT_SAVED thread={args.thread} from={args.sender} "
+            f"decision={decision_index} status={args.status} at={at} "
+            f"report_type=review cycle={cycle} verdict={verdict} "
+            f"blind_id={blind_review['blind_id']} sealed=true"
+        )
+        if all_committed_now:
+            refreshed_events = _read_events(args.thread) or []
+            refreshed_blind = (_blind_state(refreshed_events) or {}).get("review")
+            try:
+                reveal_ev, _ = reveal_batch(
+                    BUS, _thread_path(args.thread), refreshed_events, refreshed_blind,
+                    trigger="all_committed", append_batch_fn=_append_batch, at=at,
+                )
+            except BlindError as exc:
+                raise SystemExit(str(exc)) from exc
+            _log_event(
+                f"BLIND_REVIEW_REVEAL {args.thread} blind_id={reveal_ev['blind_id']} trigger=all_committed"
+            )
+            print(
+                f"TRAODOI_BLIND_REVEALED thread={args.thread} blind_id={reveal_ev['blind_id']} "
+                f"trigger=all_committed agents={','.join(reveal_ev.get('revealed_agents') or ())}"
+            )
+        return 0
+    _append(_thread_path(args.thread), report_record)
     if not audit_fields:
         set_presence(args.sender, "idle", project=state['project'])
     _log_event(
@@ -2319,10 +2490,24 @@ def cmd_decide(args):
             extra_roles["assignees"] = list(resolved_assignees)
             extra_roles["reviewers"] = list(resolved_reviewers)
     review_policy = ("iterative_v2" if has_agy else "iterative_v1") if iterative and resolved_assignees else None
+    blind_fields = {}
+    raw_blind = getattr(args, "blind_mode", None)
+    if raw_blind and raw_blind != "off":
+        if args.by != "user" or not iterative or not resolved_assignees:
+            raise SystemExit("Chế độ rà mù CHỐT chỉ dành cho CHỐT của chủ có giao agent thực hiện và review.")
+        from traodoi_blind import BlindError, normalize_auto_fresh_cycle, normalize_blind_mode
+        try:
+            blind_fields["blind_mode"] = normalize_blind_mode(raw_blind, scope="review")
+            blind_fields["blind_auto_fresh_cycle"] = normalize_auto_fresh_cycle(
+                getattr(args, "blind_auto_fresh_cycle", None)
+            )
+        except BlindError as exc:
+            raise SystemExit(str(exc)) from exc
     _append(path, {"kind": decision_kind_for(selected_group), "from": args.by, "at": at,
                    "text": body, "assignee": persisted_assignee,
                    **extra_roles,
                    **attachment_fields,
+                   **blind_fields,
                    **({"review_policy": review_policy} if review_policy else {}),
                    **({"review_contract": contract} if contract and resolved_assignees else {})})
     if not iterative and state["status"] == "awaiting_decision":
@@ -2382,6 +2567,38 @@ def cmd_audit_stop(args):
     _append(_thread_path(args.thread),dict(kind='audit_stop',**{'from':'user'},at=_now(),
         origin=audit['origin']))
     print('Đã dừng mở đợt rà mới; CHỐT và công việc đã giao vẫn giữ nguyên, chưa nghiệm thu.')
+    return 0
+
+
+@_locked_thread_command
+def cmd_blind_reveal_early(args):
+    """Owner escape hatch: reveal a collecting blind round early."""
+    _require_operator(args)
+    from traodoi_blind import BlindError, active_blind, reveal_batch
+    events = _read_events(args.thread)
+    if events is None:
+        raise SystemExit(f"Không tìm thấy thread: {args.thread}")
+    scope = getattr(args, "scope", None)
+    active = active_blind(events, scope=scope)
+    if not active:
+        raise SystemExit("Không có đợt rà mù nào đang khóa kín để mở sớm.")
+    expected_id = getattr(args, "blind_id", None)
+    if expected_id and active["blind_id"] != expected_id:
+        raise SystemExit("Đợt rà mù đã đổi hoặc đã mở niêm phong trước đó.")
+    try:
+        reveal_ev, _ = reveal_batch(
+            BUS, _thread_path(args.thread), events, active,
+            trigger="owner_early_reveal", append_batch_fn=_append_batch, at=_now(),
+        )
+    except BlindError as exc:
+        raise SystemExit(str(exc)) from exc
+    _log_event(
+        f"BLIND_EARLY_REVEAL {args.thread} <- user blind_id={reveal_ev['blind_id']}"
+    )
+    print(
+        f"TRAODOI_BLIND_REVEALED thread={args.thread} blind_id={reveal_ev['blind_id']} "
+        f"trigger=owner_early_reveal agents={','.join(reveal_ev.get('revealed_agents') or ())}"
+    )
     return 0
 
 
@@ -2454,6 +2671,24 @@ def cmd_member_presence(args):
             "active": active,
             "text": note,
         })
+        # Invariant I4: if marking a member absent satisfies all remaining active
+        # participants in a collecting blind round, auto-reveal cleanly inside this lock.
+        if not active:
+            from traodoi_blind import BlindError, reconcile_blind_reveal
+            try:
+                revealed = reconcile_blind_reveal(
+                    BUS, _thread_path(args.thread),
+                    read_events_fn=lambda: _read_events(args.thread),
+                    append_batch_fn=_append_batch,
+                    at=_now(),
+                )
+                for rev in revealed:
+                    _log_event(
+                        f"BLIND_AUTO_REVEAL {args.thread} blind_id={rev['blind_id']} "
+                        f"trigger={rev.get('trigger')}"
+                    )
+            except BlindError as exc:
+                _log_event(f"BLIND_AUTO_REVEAL_ERROR {args.thread}: {exc}")
         # Cancel any stale preparing audit record for this work so the new active group
         # prepares cleanly without hitting the old 3-agent LaunchManager record.
         manager = LaunchManager(paths)
@@ -2982,14 +3217,14 @@ def _report_file(thread_id, agent, decision_index, status, *, review=False, cycl
     return _body_file(thread_id, agent, purpose, decision_index, status, session=session, project=project)
 
 
-def _assigned_report_command(args, thread_id, decision_index, status, *, review=False, cycle=None, verdict=None, evidence=False, artifact_snapshot=None, check_only=False, audit=None, powershell=False, project=None):
+def _assigned_report_command(args, thread_id, decision_index, status, *, review=False, cycle=None, verdict=None, evidence=False, artifact_snapshot=None, check_only=False, audit=None, powershell=False, project=None, body_override=None):
     if audit is not None and (audit.get('agent')!=args.agent
             or audit.get('session_id')!=getattr(args,'session',None)):
         return None
     if powershell and (audit is None or args.agent == "antigravity"):
         return None
     proj = project or getattr(args, "project", None)
-    body = _report_file(thread_id, args.agent, decision_index, status,
+    body = body_override or _report_file(thread_id, args.agent, decision_index, status,
                         review=review, cycle=cycle, verdict=verdict,
                         session=getattr(args, 'session', None), audit=audit, project=proj)
     argv = [
@@ -3164,13 +3399,34 @@ def _iterative_task_output(args, thread_id, state, task, cursor, printed_message
     print(f"VÒNG THỰC HIỆN/REVIEW {cycle}: {role}; báo xong chưa phải nghiệm thu.")
     if index not in printed_messages:
         _print_message(task["decision"])
-    for report in (*task["executions"].values(), *task["feedback"]):
-        _print_report(report)
+    blind_review = None
+    if role == "review":
+        _br = (state.get("blind") or {}).get("review")
+        if (isinstance(_br, dict) and _br.get("phase") == "collecting"
+                and _br.get("decision_index") == index and _br.get("cycle") == cycle):
+            blind_review = _br
+    if blind_review and blind_review.get("blind_mode") == "strict_blind":
+        from traodoi_blind import render_strict_blind_package
+        print(render_strict_blind_package(task["decision"], task["executions"]))
+        for report in task["feedback"]:
+            _print_report(report)
+    else:
+        for report in (*task["executions"].values(), *task["feedback"]):
+            _print_report(report)
     if (args.peek or getattr(args, "advisory", False)
             or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", thread_id)):
         return
     print(f"TRAODOI_TASK={thread_id}:{index}:{cycle}:{role}")
     print(f"TRAODOI_CYCLE={cycle}")
+    if blind_review is not None:
+        print(f"TRAODOI_BLIND_MODE={blind_review['blind_mode']}")
+        print(f"TRAODOI_BLIND_ID={blind_review['blind_id']}")
+        if blind_review.get("fresh_context_recommended"):
+            print(
+                f"TRAODOI_BLIND_AUTO_FRESH_RECOMMENDED=YES "
+                f"(vòng {cycle} >= ngưỡng {blind_review['blind_auto_fresh_cycle']}; "
+                "khuyến nghị phiên mù sạch ngữ cảnh để cắt định kiến vòng trước)"
+            )
     if role == "execution" and cycle > 1:
         key = f"rework:{thread_id}:{index}"
         report_seen = int(cursor.get(report_cursor_key(thread_id), 0))
@@ -3200,23 +3456,31 @@ def _iterative_task_output(args, thread_id, state, task, cursor, printed_message
             snapshot = artifact_digest(expected_artifacts(task["executions"]))
             print(prefix + "_ARTIFACT_DIGEST=" + snapshot)
             print(prefix + "_ARTIFACTS=" + json.dumps(expected_artifacts(task["executions"]), ensure_ascii=False))
+        body_override = None
+        if blind_review is not None and review:
+            from traodoi_blind import sealed_draft_file
+            body_override = str(sealed_draft_file(
+                BUS, blind_review["blind_id"], args.agent,
+                f"review:{index}:{cycle}:{status}:{verdict or ''}",
+                session=getattr(args, "session", None),
+            ))
         command = _assigned_report_command(args, thread_id, index, status, **options,
                                            evidence=evidence, artifact_snapshot=snapshot,
-                                           project=state["project"])
+                                           project=state["project"], body_override=body_override)
         if command:
-            if args.agent == "antigravity":
+            if args.agent == "antigravity" and not body_override:
                 _ensure_antigravity_draft_dir(state["project"])
+            target_file = body_override or _report_file(
+                thread_id, args.agent, index, status, **file_options)
             if evidence:
-                print(prefix + suffix + "_SUBMISSION_FILE=" + _report_file(
-                    thread_id, args.agent, index, status, **file_options) + ".json")
-            print(prefix + suffix + "_FILE=" + _report_file(
-                thread_id, args.agent, index, status, **file_options))
+                print(prefix + suffix + "_SUBMISSION_FILE=" + target_file + ".json")
+            print(prefix + suffix + "_FILE=" + target_file)
             print(prefix + suffix + "_COMMAND=" + command)
-            print(prefix + suffix + "_CHECK_FILE=" + _report_file(
-                thread_id, args.agent, index, status, **file_options))
+            print(prefix + suffix + "_CHECK_FILE=" + target_file)
             print(prefix + suffix + "_CHECK_COMMAND=" + _assigned_report_command(
                 args, thread_id, index, status, **options, evidence=evidence,
-                artifact_snapshot=snapshot, check_only=True, project=state["project"]))
+                artifact_snapshot=snapshot, check_only=True, project=state["project"],
+                body_override=body_override))
 
 
 # CHỐT #360 (3): rendered Unicode characters of ordinary, already read history that the automatic history
@@ -3404,11 +3668,57 @@ def _render_read(args):
                               f"không hợp lệ: {_display_line(thread_id)}")
                 _print_message(msg)
             if fresh_reports:
-                print("BÁO CÁO MỚI: chỉ cung cấp thông tin; không cấp thêm quyền "
-                      "thực thi, trao đổi hoặc review.")
-                for report in fresh_reports:
-                    if not pending or report != pending["report"]:
-                        _print_report(report)
+                blind_rev = (state.get("blind") or {}).get("review")
+                suppress_exec = (
+                    isinstance(blind_rev, dict)
+                    and blind_rev.get("phase") == "collecting"
+                    and blind_rev.get("blind_mode") == "strict_blind"
+                    and agent in (blind_rev.get("expected_agents") or ())
+                )
+                visible_fresh_reports = [
+                    r for r in fresh_reports
+                    if not (
+                        suppress_exec
+                        and r.get("report_type", "execution") == "execution"
+                        and r.get("decision_index") == blind_rev.get("decision_index")
+                        and r.get("cycle") == blind_rev.get("cycle")
+                    )
+                ]
+                if visible_fresh_reports:
+                    print("BÁO CÁO MỚI: chỉ cung cấp thông tin; không cấp thêm quyền "
+                          "thực thi, trao đổi hoặc review.")
+                    for report in visible_fresh_reports:
+                        if not pending or report != pending["report"]:
+                            _print_report(report)
+            active_blind_round = (state.get("blind") or {}).get("active")
+            if isinstance(active_blind_round, dict) and active_blind_round.get("phase") == "collecting":
+                from traodoi_blind import format_blind_progress, mark_blind_active
+                print(format_blind_progress(active_blind_round))
+                if (not args.peek and not getattr(args, "advisory", False)
+                        and getattr(args, "session", None)
+                        and agent in (active_blind_round.get("expected_agents") or ())
+                        and agent not in (active_blind_round.get("commits") or {})):
+                    mark_blind_active(
+                        BUS, args.session,
+                        project=state["project"],
+                        thread=thread_id,
+                        blind_id=active_blind_round["blind_id"],
+                        agent=agent,
+                        scope=active_blind_round["scope"],
+                    )
+            else:
+                # If a blind round just revealed in this thread, show its summary banner.
+                blind_hist = (state.get("blind") or {}).get("history") or []
+                latest_rev = next((item for item in reversed(blind_hist) if item.get("phase") == "revealed"), None)
+                if latest_rev is not None and (fresh or fresh_reports):
+                    rev_ev = next(
+                        (e for e in reversed(state["events"])
+                         if e.get("kind") == "blind_reveal_v1" and e.get("blind_id") == latest_rev["blind_id"]),
+                        None,
+                    )
+                    if rev_ev is not None:
+                        from traodoi_blind import format_blind_reveal_block
+                        print(format_blind_reveal_block(rev_ev))
             if pending:
                 print("REVIEW MỘT LƯỢT: chỉ đọc/đánh giá và ghi một report review; "
                       "không cấp quyền sửa code, không POST hoặc ACK thay kết quả review.")
@@ -3448,32 +3758,49 @@ def _render_read(args):
                         "Không dùng ACK im lặng thay cho xác nhận đồng thuận hoặc phản biện."
                     )
                 snapshot = len(state["messages"])
-                body_file = _body_file(thread_id, agent, "post", snapshot, session=args.session, project=state["project"])
+                blind_disc_active = (
+                    isinstance(active_blind_round, dict)
+                    and active_blind_round.get("phase") == "collecting"
+                    and active_blind_round.get("scope") == "discussion"
+                    and agent in (active_blind_round.get("expected_agents") or ())
+                )
+                if blind_disc_active:
+                    from traodoi_blind import sealed_draft_file
+                    body_file = str(sealed_draft_file(
+                        BUS, active_blind_round["blind_id"], agent,
+                        f"post:{snapshot}", session=args.session,
+                    ))
+                else:
+                    body_file = _body_file(thread_id, agent, "post", snapshot, session=args.session, project=state["project"])
                 post_parts = [*_agent_command_prefix(args, agent), "--home", BUS,
                               "post", thread_id, "--from", agent,
                               "--reply-through", str(snapshot), "--file", body_file, "--session", args.session]
                 command = _agent_command(post_parts, agent)
                 if command:
-                    if agent == "antigravity":
+                    if agent == "antigravity" and not blind_disc_active:
                         _ensure_antigravity_draft_dir(state["project"])
+                    if blind_disc_active:
+                        print(f"TRAODOI_BLIND_MODE={active_blind_round['blind_mode']}")
+                        print(f"TRAODOI_BLIND_ID={active_blind_round['blind_id']}")
                     print(f"TRAODOI_REPLY_FILE={body_file}")
                     print(f"TRAODOI_POST_COMMAND={command}")
-                    if consensus_eligible(state, agent):
-                        print("TRAODOI_CONSENSUS_COMMAND=" + _agent_command(
-                            [*post_parts, "--agree"], agent))
-                    elif discussion_active(state) or state.get("debate_allowed"):
-                        missing_peers = consensus_missing_peers(state, agent)
-                        if missing_peers:
-                            names = ", ".join(AGENT_DISPLAY.get(a, a) for a in missing_peers)
-                            print(
-                                f"CHƯA MỞ LỆNH ĐỒNG THUẬN: còn chờ {names} lên tiếng ít nhất 1 lượt "
-                                "trong phiên hiện tại; dùng TRAODOI_POST_COMMAND để gửi phân tích/phản biện."
-                            )
+                    if not blind_disc_active:
+                        if consensus_eligible(state, agent):
+                            print("TRAODOI_CONSENSUS_COMMAND=" + _agent_command(
+                                [*post_parts, "--agree"], agent))
+                        elif discussion_active(state) or state.get("debate_allowed"):
+                            missing_peers = consensus_missing_peers(state, agent)
+                            if missing_peers:
+                                names = ", ".join(AGENT_DISPLAY.get(a, a) for a in missing_peers)
+                                print(
+                                    f"CHƯA MỞ LỆNH ĐỒNG THUẬN: còn chờ {names} lên tiếng ít nhất 1 lượt "
+                                    "trong phiên hiện tại; dùng TRAODOI_POST_COMMAND để gửi phân tích/phản biện."
+                                )
                 ack_command = _agent_command([
                     *_agent_command_prefix(args, agent), "--home", BUS, "ack", thread_id,
                     "--from", agent, "--reply-through", str(snapshot), "--session", args.session,
                 ], agent)
-                if ack_command and not reply["user_reply_due"]:
+                if ack_command and not reply["user_reply_due"] and not blind_disc_active:
                     print(f"TRAODOI_ACK_COMMAND={ack_command}")
             print()
             if not args.peek:
@@ -3885,6 +4212,23 @@ def cmd_join(args):
     if not thread_id:
         writer(connection + _launch_due_tail(args, project, due))
         return 0
+    # Crash recovery: if a blind round already received all commits before a crash,
+    # complete its atomic reveal before rendering unread output.
+    _pre_events = _read_events(thread_id)
+    if _pre_events:
+        from traodoi_blind import BlindError, blind_state as _blind_state, reconcile_blind_reveal
+        _pre_active = (_blind_state(_pre_events) or {}).get("active")
+        if isinstance(_pre_active, dict) and _pre_active.get("ready_to_reveal"):
+            try:
+                with _thread_write_transaction(thread_id):
+                    reconcile_blind_reveal(
+                        BUS, _thread_path(thread_id),
+                        read_events_fn=lambda: _read_events(thread_id),
+                        append_batch_fn=_append_batch,
+                        at=_now(),
+                    )
+            except (BlindError, OSError):
+                pass
     read_args = argparse.Namespace(
         agent=args.agent, project=project, peek=False, quiet=True,
         thread=thread_id, full=binding_changed, history_budget=HISTORY_BUDGET,
@@ -4265,6 +4609,22 @@ def cmd_hook(args):
                 arm(paths, payload, resolved, session, _reply_command_prefix(args),
                     timeout=args.timeout, trace=trace)
             return finish("session_start_sync")
+        if event == "PreToolUse":
+            from traodoi_blind import is_blind_read_blocked
+            blocked, reason = is_blind_read_blocked(
+                BUS, session,
+                tool_name=str(payload.get("tool_name") or ""),
+                tool_input=payload.get("tool_input"),
+                cwd=project,
+            )
+            if blocked:
+                trace("blind_isolation_deny", tool_name=str(payload.get("tool_name") or ""))
+                print(json.dumps({"hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": reason,
+                }}, ensure_ascii=False))
+                return finish("blind_isolation_deny")
         if payload.get('agent_id'):
             return finish('subagent')
         from traodoi_prompt import prompt_handover
@@ -5298,6 +5658,10 @@ def cmd_view(args):
         chat_msg_var.set("Đã sao chép vào clipboard.")
 
     def event_kind_label(event):
+        if event.get("kind") == "blind_commit_v1":
+            return "🔒 NỘP KÍN (RÀ MÙ)"
+        if event.get("kind") == "blind_reveal_v1":
+            return "🔓 MỞ NIÊM PHONG ĐỒNG LOẠT"
         if event.get("kind") in PRESENCE_KINDS:
             return "QUAY LẠI" if event.get("active") else "TẠM VẮNG"
         discussion_label=audit_discussion_label(event)
@@ -5477,6 +5841,19 @@ def cmd_view(args):
     audit_workflow=AuditWorkflow(sys.modules[__name__])
     discussion_audit=AuditLevelChoice(chat_tools,'discussion')
     discussion_audit.frame.pack(side='left',before=discussion_suffix.frame)
+    from traodoi_blind import BLIND_LABELS as _BLIND_LABELS
+    _DISC_BLIND_CHOICES = [('Tắt', 'off'), ('Ẩn nhau', 'peer_blind')]
+    _REV_BLIND_CHOICES = [('Tắt', 'off'), ('Ẩn nhau', 'peer_blind'), ('Mù toàn phần', 'strict_blind')]
+    discussion_blind_frame = tk.Frame(chat_tools)
+    tk.Label(discussion_blind_frame, text='Rà mù:').pack(side='left', padx=(6, 2))
+    discussion_blind_var = tk.StringVar(value='Tắt')
+    discussion_blind_box = ttk.Combobox(
+        discussion_blind_frame, textvariable=discussion_blind_var, state='readonly',
+        values=[lbl for lbl, _ in _DISC_BLIND_CHOICES], width=10,
+    )
+    discussion_blind_box.pack(side='left')
+    discussion_blind_frame.pack(side='left', before=discussion_suffix.frame)
+    state_ref['can_decide'] = False
     state_ref['desktop_request']=None
     state_ref['agy_auto_enable_busy']=False
     state_ref['agy_auto_enable_cancel']=None
@@ -5506,7 +5883,7 @@ def cmd_view(args):
             decide_btn.configure(state='disabled')
             entry.configure(state='disabled')
         else:
-            entry.configure(state='normal')
+            entry.configure(state='normal' if state_ref.get('can_decide') else 'disabled')
         agents=(answer or {}).get('agents',{})
         for agent,button in desktop_retry.items():
             button.configure(state='normal' if req_busy and agents.get(agent)=='failed' else 'disabled')
@@ -5541,16 +5918,24 @@ def cmd_view(args):
         from traodoi_owner import OwnerActions
         owner=OwnerActions(sys.modules[__name__])
         mode=dict(DESKTOP_LAUNCH_MODES)[desktop_mode.get()]
+        try:
+            disc_blind = dict(_DISC_BLIND_CHOICES).get(discussion_blind_var.get(), 'off') if discussion else 'off'
+        except NameError:
+            disc_blind = 'off'
         req=owner.prepare(state_ref['project'],None,'new',body=body,
             discussion=discussion,attachments=chat_attachments.records(),launch_mode=mode,
             audit_level=discussion_audit.level() if discussion else 1,
             auto_start=discussion_audit.auto_start() if discussion else None,
             force_start=discussion_audit.force_start() if discussion else None,
             launch_auto_start=launch_auto.value() if 'claude' in launch_mode_agents(mode) else None,
-            participants=state_ref.get('participants'))
+            participants=state_ref.get('participants'),
+            blind_mode=disc_blind)
         warning=('Nhóm: '+format_group_label(req['payload']['participants'])+'\nPhiên: '+desktop_mode.get()
             +launch_auto_start_line(req)+'\n\n'+req['payload']['text'][:400])
         if req['payload'].get('audit_level',1)!=1:warning+='\nMức rà Thảo luận: '+str(req['payload']['audit_level'])
+        if req['payload'].get('blind_mode'):
+            from traodoi_blind import BLIND_LABELS as _bl
+            warning+='\nRà mù Thảo luận: '+_bl.get(req['payload']['blind_mode'], req['payload']['blind_mode'])
         if 'auto_start' in req['payload']:warning+=auto_start_line(req)+force_start_line(req)
         if req['replacing']:
             warning+='\n\n'+replacement_warning([fold(_read_events(item)) for item in req['replacing']])
@@ -5720,21 +6105,31 @@ def cmd_view(args):
         payload = chat_payload(body_text, discussion=discussion,
                                setting=({'text': discussion_suffix.text, 'enabled': discussion_suffix.enabled.get()}
                                         if discussion else None))
+        try:
+            disc_blind = dict(_DISC_BLIND_CHOICES).get(discussion_blind_var.get(), 'off') if discussion else 'off'
+        except NameError:
+            disc_blind = 'off'
         if discussion and discussion_audit.level()!=1:
             try:
                 from traodoi_owner import OwnerActions
+                from traodoi_blind import BLIND_LABELS as _bl
                 owner=OwnerActions(sys.modules[__name__])
                 req=owner.prepare(state_ref['project'],state_ref['current'],'discussion',body=body_text,
                     attachments=chat_attachments.records(),audit_level=discussion_audit.level(),
                     auto_start=discussion_audit.auto_start(),force_start=discussion_audit.force_start(),
-                    participants=state_ref.get('participants'))
+                    participants=state_ref.get('participants'),blind_mode=disc_blind)
                 if not _askyesno_safe('Gửi Thảo luận độc lập?',
                         'Nhóm: '+format_group_label(req['payload']['participants'])+'\nMức rà: '+str(req['payload']['audit_level'])+auto_start_line(req)+force_start_line(req)+
+                        ('\nRà mù: '+_bl.get(disc_blind, disc_blind) if disc_blind != 'off' else '')+
                         '\n\nGửi Thảo luận với nội dung và tệp đã chọn?\nToàn văn nằm trong ô soạn.',parent=root,default='no'):
                     return 'break'
                 answer=owner.execute(req,confirmation=req['confirmation'])
                 if answer['status']!='saved':raise ValueError(answer['message'])
                 say.delete('1.0','end');chat_attachments.clear();discussion_audit.reset()
+                try:
+                    discussion_blind_var.set('Tắt')
+                except NameError:
+                    pass
                 chat_msg_var.set('Đã lưu Thảo luận độc lập; xem tiến độ rà bên dưới.')
                 state_ref['sig']=None
             except (InvalidStateError,ValueError,OSError,SystemExit) as error:
@@ -5772,7 +6167,12 @@ def cmd_view(args):
                 thread=thread_id, sender="user", agree=False,
                 text=payload, file=None, discussion=discussion,
                 participants=state_ref.get('participants') if discussion else None,
+                blind_mode=disc_blind,
                 attachments=chat_attachments.records()))
+            try:
+                discussion_blind_var.set('Tắt')
+            except NameError:
+                pass
             chat_msg.configure(fg=colors["user"])
             cur_group = active_work_participants((fold(_read_events(thread_id)) or {}).get("events", ()))
             chat_msg_var.set(
@@ -5892,15 +6292,64 @@ def cmd_view(args):
                     wrap="word", undo=True, **input_border)
     preserve_unicode_wm_char(entry)
     entry.pack(side="left", fill="both", expand=True)
+    _DECIDE_DISABLED_HINT = (
+        "Chưa có Việc nào đang mở — hãy bấm GỬI ở tab Thảo luận để tạo Việc mới trước khi CHỐT"
+    )
     decision_tools = tk.Frame(composer)
     review_audit=AuditLevelChoice(decision_tools,'review')
     review_audit.frame.pack(side='left')
+    decision_blind_frame = tk.Frame(decision_tools)
+    tk.Label(decision_blind_frame, text='Rà mù:').pack(side='left', padx=(6, 2))
+    decision_blind_var = tk.StringVar(value='Tắt')
+    decision_blind_box = ttk.Combobox(
+        decision_blind_frame, textvariable=decision_blind_var, state='readonly',
+        values=[lbl for lbl, _ in _REV_BLIND_CHOICES], width=13,
+    )
+    decision_blind_box.pack(side='left')
+    decision_blind_frame.pack(side='left')
     decision_suffix = SuffixControls(decision_tools, BUS, 'decision', DISCUSSION_REQUIREMENTS)
     decision_suffix.frame.pack(side="left", fill="y", padx=(0, 8), pady=0)
     msg_var = tk.StringVar(value="")
     decision_attachments = AttachmentControls(decision_tools, entry, BUS,
-        on_error=lambda error: msg_var.set(f'LỖI: {error}'))
+        on_error=lambda error: msg_var.set(f'LỖI: {error}'),
+        disabled_paste_message=_DECIDE_DISABLED_HINT)
     decision_attachments.frame.pack(side="left", fill="x", expand=True)
+    blind_panel = tk.Frame(composer_holder)
+    blind_status_label = tk.Label(blind_panel, text='', anchor='w', justify='left', fg=colors['user'], font=('Segoe UI', 9, 'bold'))
+    blind_status_label.pack(side='left', fill='x', expand=True)
+    blind_status_label.bind('<Configure>', lambda event: event.widget.configure(wraplength=max(150, event.width - 4)), add='+')
+
+    def early_reveal_blind(scope=None, blind_id=None):
+        thread_id = state_ref.get('current')
+        if not thread_id:
+            return
+        try:
+            from traodoi_owner import OwnerActions
+            owner = OwnerActions(sys.modules[__name__])
+            req = owner.prepare(state_ref['project'], thread_id, 'blind_reveal_early', blind_scope=scope)
+            if blind_id and req['payload'].get('blind_id') != blind_id:
+                raise ValueError('Đợt rà mù đã đổi hoặc đã mở niêm phong trước đó.')
+            committed = ', '.join(a.upper() for a in req['payload'].get('committed_agents') or ()) or 'chưa có'
+            waiting = ', '.join(a.upper() for a in req['payload'].get('waiting_agents') or ()) or 'không còn'
+            note = (
+                f"Mở niêm phong sớm đợt rà mù ({req['payload']['scope']})?\n"
+                f"Đã nộp kín: {committed}\nĐang chờ: {waiting}\n\n"
+                "Các bài đã nộp kín sẽ được mở công khai ngay; người chưa nộp sẽ không còn bị khóa kín."
+            )
+            if not _askyesno_safe('Mở niêm phong sớm?', note, parent=root, default='no'):
+                return
+            answer = owner.execute(req, confirmation=req['confirmation'])
+            if answer['status'] != 'saved':
+                raise ValueError(answer['message'])
+            chat_msg.configure(fg=colors['user'])
+            chat_msg_var.set('Đã mở niêm phong sớm đợt rà mù.')
+            state_ref['sig'] = None
+        except (ValueError, OSError, SystemExit) as error:
+            chat_msg.configure(fg=colors['warn'])
+            chat_msg_var.set('LỖI: ' + str(error))
+
+    blind_early_btn = tk.Button(blind_panel, text='Mở sớm', command=early_reveal_blind)
+    blind_early_btn.pack(side='right', padx=(6, 0))
     audit_panel=tk.Frame(composer_holder)
     audit_rows={}
     reopen_buttons={}
@@ -6073,22 +6522,32 @@ def cmd_view(args):
             full = decision_payload(body_text, plan.get(), doer.get(),
                                     {'text': decision_suffix.text, 'enabled': decision_suffix.enabled.get()},
                                     participants=active_group)
+            try:
+                rev_blind = dict(_REV_BLIND_CHOICES).get(decision_blind_var.get(), 'off')
+            except NameError:
+                rev_blind = 'off'
             if review_audit.level()!=1:
                 from traodoi_owner import OwnerActions
+                from traodoi_blind import BLIND_LABELS as _bl
                 owner=OwnerActions(sys.modules[__name__])
                 req=owner.prepare(state_ref['project'],thread_id,'decision',body=body_text,plan=plan.get(),
                     assignee=doer.get(),attachments=decision_attachments.records(),audit_level=review_audit.level(),
                     auto_start=review_audit.auto_start(),force_start=review_audit.force_start(),
-                    participants=state_ref.get('participants'))
+                    participants=state_ref.get('participants'),blind_mode=rev_blind)
                 if not _askyesno_safe('Xác nhận CHỐT và mức rà?',
                         'Nhóm: '+format_group_label(req['payload']['participants'])+
                         '\nMức rà CHỐT: '+str(req['payload']['audit_level'])+auto_start_line(req)+force_start_line(req)+
+                        ('\nRà mù CHỐT: '+_bl.get(rev_blind, rev_blind) if rev_blind != 'off' else '')+
                         '\nPhương án: '+req['payload']['plan']+'\nGiao cho: '+req['payload']['doer']+
                         '\n\nLưu CHỐT với nội dung và tệp đã chọn?\nToàn văn nằm trong ô soạn.',parent=root,default='no'):
                     return
                 answer=owner.execute(req,confirmation=req['confirmation'])
                 if answer['status']!='saved':raise ValueError(answer['message'])
                 entry.delete('1.0','end');decision_attachments.clear();review_audit.reset()
+                try:
+                    decision_blind_var.set('Tắt')
+                except NameError:
+                    pass
                 state_ref.update(ids=[],sig=None)
                 msg_var.set('Đã lưu CHỐT và mức rà độc lập; chờ thực hiện đúng phạm vi.')
                 return
@@ -6097,9 +6556,15 @@ def cmd_view(args):
                 thread=thread_id, by="user", text=full, file=None, review_until_done=True, review_contract="evidence_v1",
                 attachments=decision_attachments.records(),
                 participants=state_ref.get('participants'),
+                blind_mode=rev_blind,
+                blind_auto_fresh_cycle=2 if rev_blind != 'off' else None,
                 assignee=OWNER_ASSIGNEES.get(doer.get())))
             entry.delete("1.0", "end")
             decision_attachments.clear()
+            try:
+                decision_blind_var.set('Tắt')
+            except NameError:
+                pass
             state_ref["current"] = thread_id   # giu lai de xem quyet dinh
             state_ref["ids"] = []              # buoc dung lai danh sach
             state_ref["sig"] = None            # buoc ve lai noi dung
@@ -6242,9 +6707,16 @@ def cmd_view(args):
         decision = mode == "decision"
         composer.configure(text="CHỐT: chọn phương án và giao việc" if decision
                            else composer_say_label(state_ref.get("participants")))
-        mode_hint.configure(text=mode_hints[mode])
-        if mode=='discussion':discussion_audit.frame.pack(side='left',before=discussion_suffix.frame)
-        else:discussion_audit.frame.pack_forget()
+        if decision and not state_ref.get("can_decide"):
+            mode_hint.configure(text=_DECIDE_DISABLED_HINT, fg=colors["warn"])
+        else:
+            mode_hint.configure(text=mode_hints[mode], fg=colors["fg"])
+        if mode=='discussion':
+            discussion_audit.frame.pack(side='left',before=discussion_suffix.frame)
+            discussion_blind_frame.pack(side='left',before=discussion_suffix.frame)
+        else:
+            discussion_audit.frame.pack_forget()
+            discussion_blind_frame.pack_forget()
         if decision:
             pick.pack(fill="x", padx=6, pady=(2, 0), before=input_row)
         else:
@@ -6680,14 +7152,21 @@ def cmd_view(args):
             state, pending_new=bool(state_ref.get("pending_new")),
         )
         auto_busy = bool(state_ref.get("agy_auto_enable_busy"))
+        state_ref["can_decide"] = bool(controls["decide"])
         say.configure(state="normal" if (controls["chat"] and not auto_busy) else "disabled")
         chat_attachments.set_enabled(controls["chat"] and not auto_busy)
-        decision_attachments.set_enabled(controls["decide"])
+        entry.configure(state="normal" if (controls["decide"] and not auto_busy) else "disabled")
+        decision_attachments.set_enabled(controls["decide"] and not auto_busy)
         send_btn.configure(state="normal" if (controls["chat"] and not auto_busy) else "disabled")
         discussion_btn.configure(
             state="normal" if (controls["discussion"] and not auto_busy) else "disabled",
         )
-        decide_btn.configure(state="normal" if controls["decide"] else "disabled")
+        decide_btn.configure(state="normal" if (controls["decide"] and not auto_busy) else "disabled")
+        if mode_var.get() == "decision":
+            if not controls["decide"]:
+                mode_hint.configure(text=_DECIDE_DISABLED_HINT, fg=colors["warn"])
+            else:
+                mode_hint.configure(text=mode_hints["decision"], fg=colors["fg"])
         close_btn.configure(
             state="normal" if controls["close"] else "disabled",
         )
@@ -6855,6 +7334,8 @@ def cmd_view(args):
         )
         apply_item_controls(selected_state)
         if not state_ref["ids"]:
+            if blind_panel.winfo_ismapped():
+                blind_panel.pack_forget()
             text.configure(state="normal")
             text.delete("1.0", "end")
             empty = legacy_notice() or ("Chưa có việc nào cho dự án này. Việc của "
@@ -6948,13 +7429,31 @@ def cmd_view(args):
             + agy_status)
         if thread_id:
             st = fold(_read_events(thread_id))
+            _active_blind = (st.get("blind") or {}).get("active")
+            if isinstance(_active_blind, dict) and _active_blind.get("phase") == "collecting":
+                from traodoi_blind import format_blind_progress
+                blind_status_label.configure(text=format_blind_progress(_active_blind))
+                blind_early_btn.configure(
+                    state='normal',
+                    command=lambda s=_active_blind['scope'], b=_active_blind['blind_id']: early_reveal_blind(s, b),
+                )
+                if not blind_panel.winfo_ismapped():
+                    blind_panel.pack(side='bottom', fill='x', before=composer)
+                    root.after_idle(fit_composer)
+            else:
+                if blind_panel.winfo_ismapped():
+                    blind_panel.pack_forget()
             # Chu ky noi dung: chi ve lai khi that su co gi doi. Truoc day ve
             # lai moi 2 giay roi text.see("end") -> dang doc o tren bi keo
             # xuong day lien tuc.
+            _blind_sig = (
+                (_active_blind.get("blind_id"), tuple(_active_blind.get("committed_agents", ())))
+                if isinstance(_active_blind, dict) else None
+            )
             sig = (
-                thread_id, len(st["messages"]), len(st["reports"]), st["status"],
+                thread_id, len(st["messages"]), len(st["reports"]), len(st["timeline"]), st["status"],
                 st.get("debate_allowed"), discussion_request(st), bool(state_ref.get("pending_new")),
-                absent_participants(st["events"]),
+                absent_participants(st["events"]), _blind_sig,
                 tuple(get_presence(a, state_ref['project']).get("state") for a in AI_AGENTS),
             )
             if sig == state_ref.get("sig"):
@@ -7553,6 +8052,8 @@ def build_parser():
                    help="Cho phep hai agent phan bien nhau ngay tu dau")
     n.add_argument("--discussion", action="store_true", help="Nhiệm vụ điều tra chỉ đọc của chủ dự án")
     n.add_argument("--participants", help="Nhóm tham gia (claude+codex, claude+antigravity, codex+antigravity, all)")
+    n.add_argument("--blind-mode", choices=("off", "peer_blind"), default="off",
+                   help="Chế độ rà mù cho Thảo luận (off, peer_blind)")
     add_body(n)
     n.set_defaults(func=cmd_new)
 
@@ -7569,6 +8070,8 @@ def build_parser():
     o.add_argument("--compose-token", help=argparse.SUPPRESS)
     o.add_argument("--discussion", action="store_true", help="Nhiệm vụ điều tra chỉ đọc của chủ dự án")
     o.add_argument("--participants", help="Nhóm tham gia (claude+codex, claude+antigravity, codex+antigravity, all)")
+    o.add_argument("--blind-mode", choices=("off", "peer_blind"), default="off",
+                   help="Chế độ rà mù cho Thảo luận (off, peer_blind)")
     add_body(o)
     o.set_defaults(func=cmd_post)
 
@@ -7633,8 +8136,19 @@ def build_parser():
     d.add_argument("--participants", help="Nhóm tham gia (claude+codex, claude+antigravity, codex+antigravity, all)")
     d.add_argument("--review-contract", choices=("evidence_v1",))
     d.add_argument("--review-until-done", action="store_true", help="Giao thực hiện và review đến khi đạt")
+    d.add_argument("--blind-mode", choices=("off", "peer_blind", "strict_blind"), default="off",
+                   help="Chế độ rà mù cho Review CHỐT (off, peer_blind, strict_blind)")
+    d.add_argument("--blind-auto-fresh-cycle", type=int, default=None,
+                   help="Ngưỡng vòng sửa khuyến nghị phiên mù sạch ngữ cảnh (mặc định 2)")
     add_body(d)
     d.set_defaults(func=cmd_decide)
+
+    br = sub.add_parser("blind-reveal-early", help="Chủ dự án mở niêm phong sớm đợt rà mù đang khóa")
+    br.add_argument("thread")
+    br.add_argument("--by", required=True, choices=AGENTS)
+    br.add_argument("--scope", choices=("discussion", "review"))
+    br.add_argument("--blind-id")
+    br.set_defaults(func=cmd_blind_reveal_early)
 
     cl = sub.add_parser("close", help="Đóng việc và khóa chat")
     cl.add_argument("thread")

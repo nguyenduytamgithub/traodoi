@@ -23,7 +23,7 @@ RUNTIME_FILES = ("traodoi.py", "traodoi_agents.py", "traodoi_antigravity.py", "t
                  "traodoi_owner.py", "traodoi_telegram.py", "traodoi_telegram_api.py",
                  "traodoi_telegram_state.py", "traodoi_telegram_ui.py",
                  "traodoi_attachments.py", "traodoi_clipboard.py", "traodoi_attachment_ui.py",
-                 "traodoi_review_contract.py", "traodoi_autonomy.py", "traodoi_launch.py",
+                 "traodoi_review_contract.py", "traodoi_blind.py", "traodoi_autonomy.py", "traodoi_launch.py",
                  "traodoi_launch_native.py", "traodoi_launch_dispatch.py", "traodoi_autostart.py", "traodoi_resume.py", "traodoi_mac_autostart.py",
                  "traodoi_keychain.py", "install_mac.py", "traodoi_install_session.py",
                  "traodoi_mac_bundle.py", "traodoi_mac_install_session.py", "install_mac_app.py",
@@ -1140,6 +1140,7 @@ def antigravity_plugin_files(command, *, project=None, include_sidecar=True,
         _ANTIGRAVITY_PLUGIN_NAME: {
             "SessionStart": [{"type": "command", "command": hook_cmd, "timeout": 15}],
             "PreInvocation": [{"type": "command", "command": hook_cmd, "timeout": 15}],
+            "PreToolUse": [{"type": "command", "command": hook_cmd, "matcher": "read_file|run_command", "timeout": 5}],
         }
     }
     rules_md = (

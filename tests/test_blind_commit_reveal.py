@@ -1,0 +1,1312 @@
+"""Gates 1, 2, and 3 verification suite for TraoDoi v4.2 Blind Commit-Reveal.
+
+- Gate 1: Pure state machine, sealed storage, anti-duplicate, SHA-256 tamper
+  detection, crash recovery, owner early reveal, member_presence_v2 auto-reveal,
+  2-agent & 3-agent groups, Cycle 2 auto-fresh, disagreement matrix, Option A
+  backwards compatibility, anti-rubber-stamp contract, CHỐT UX fix.
+- Gate 2: Zero-Leak byte-by-byte audit across threads/<id>.jsonl, real Tk GUI
+  ConversationView rendering, strict_blind Reviewer join stdout, and Telegram
+  FakeAPI mirror & blind callbacks.
+- Gate 3: Hard-Isolation PreToolUse hook tests via real CLI subprocesses for
+  both Claude (`traodoi.py hook`) and Antigravity (`traodoi.py agy-hook`),
+  verifying 100% deny during blind_active and 100% allow after blind_reveal_v1.
+"""
+from __future__ import annotations
+
+import argparse
+from contextlib import redirect_stdout
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import install as installer
+import traodoi as core
+import traodoi_antigravity as agy
+import traodoi_blind as blind
+from traodoi_bridge import RuntimePaths, bind_session, touch_app
+from traodoi_owner import OwnerActions
+from traodoi_review import iterative_pending, iterative_state
+from traodoi_review_contract import ReviewContractError, validate_submission
+from traodoi_telegram import TelegramController
+from traodoi_telegram_state import TelegramStore
+
+
+def _patch_home(home: Path):
+    return patch.multiple(
+        core,
+        BUS=str(home),
+        THREADS=str(home / "threads"),
+        CURSORS=str(home / "cursors"),
+        PRESENCE=str(home / "presence"),
+        EVENTS=str(home / "events.log"),
+    )
+
+
+def _git(repo: Path, *args: str) -> str:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_CONFIG_")}
+    proc = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        capture_output=True, text=True, encoding="utf-8", check=True, env=env,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    return proc.stdout.strip()
+
+
+def _make_clean_git_repo(path: Path, filename: str = "app.py", content: str = "def f(x):\n    return x + 1\n") -> str:
+    path.mkdir(parents=True, exist_ok=True)
+    _git(path, "init", "-b", "main")
+    _git(path, "config", "user.name", "TraoDoi Test")
+    _git(path, "config", "user.email", "test@example.invalid")
+    (path / filename).write_text(content, encoding="utf-8")
+    _git(path, "add", filename)
+    _git(path, "commit", "-m", "initial commit")
+    return _git(path, "rev-parse", "HEAD")
+
+
+def _write_events(path: Path, events: list[dict]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8", newline="\n") as handle:
+        for ev in events:
+            handle.write(json.dumps(ev, ensure_ascii=False) + "\n")
+
+
+def _read_jsonl(path: Path) -> list[dict]:
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def _append_jsonl(path: Path, record: dict) -> None:
+    with Path(path).open("a", encoding="utf-8", newline="\n") as handle:
+        handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+def _append_batch_jsonl(path: Path, records: list[dict]) -> None:
+    with Path(path).open("a", encoding="utf-8", newline="\n") as handle:
+        for rec in records:
+            handle.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+
+class FakeTelegramAPI:
+    def __init__(self):
+        self.sent: list[dict] = []
+
+    def request(self, method: str, parameters: dict | None = None):
+        self.sent.append({"method": method, "parameters": dict(parameters or {})})
+        return {"message_id": len(self.sent)}
+
+
+class Gate1BlindCoreTests(unittest.TestCase):
+    """Gate 1: >= 30 pure unit & integration tests covering I1-I4 and Option A."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.home = self.root / "home"
+        self.home.mkdir()
+        (self.home / "threads").mkdir()
+        self.project = self.root / "proj"
+        self.project.mkdir()
+
+    # 1
+    def test_01_normalize_blind_mode_discussion_and_review(self):
+        self.assertEqual("off", blind.normalize_blind_mode(None, scope="discussion"))
+        self.assertEqual("off", blind.normalize_blind_mode("off", scope="discussion"))
+        self.assertEqual("peer_blind", blind.normalize_blind_mode("peer_blind", scope="discussion"))
+        with self.assertRaises(blind.BlindError):
+            blind.normalize_blind_mode("strict_blind", scope="discussion")
+        self.assertEqual("strict_blind", blind.normalize_blind_mode("strict_blind", scope="review"))
+        with self.assertRaises(blind.BlindError):
+            blind.normalize_blind_mode("invalid_mode", scope="review")
+
+    # 2
+    def test_02_normalize_auto_fresh_cycle_validation(self):
+        self.assertEqual(2, blind.normalize_auto_fresh_cycle(None))
+        self.assertEqual(1, blind.normalize_auto_fresh_cycle(1))
+        self.assertEqual(3, blind.normalize_auto_fresh_cycle(3))
+        for bad in (0, -1, True, False, "2", 1.5):
+            with self.assertRaises(blind.BlindError):
+                blind.normalize_auto_fresh_cycle(bad)
+
+    # 3
+    def test_03_option_a_backwards_compat_legacy_411_thread(self):
+        legacy_events = [
+            {"kind": "meta", "id": "t-legacy", "title": "Old 4.1.1", "project": str(self.project), "debate_allowed": False},
+            {"kind": "message", "from": "user", "at": "2026-11-29T10:00:00+07:00", "round": 1, "text": "Hello", "owner_intent": "discussion"},
+            {"kind": "message", "from": "claude", "at": "2026-11-29T10:01:00+07:00", "round": 0, "text": "Reply"},
+            {"kind": "decision", "from": "user", "at": "2026-11-29T10:02:00+07:00", "text": "Do X", "assignee": "codex", "review_policy": "iterative_v1"},
+        ]
+        st = blind.blind_state(legacy_events)
+        self.assertIsNone(st["discussion"])
+        self.assertIsNone(st["review"])
+        self.assertIsNone(st["active"])
+        self.assertEqual([], st["history"])
+        folded = core.fold(legacy_events)
+        self.assertEqual(st, folded["blind"])
+        self.assertEqual(3, len(folded["messages"]))
+
+    # 4
+    def test_04_discussion_peer_blind_two_agent_commit_then_reveal(self):
+        tpath = self.home / "threads" / "t1.jsonl"
+        events = [
+            {"kind": "meta", "id": "t1", "title": "Blind Disc", "project": str(self.project)},
+            {"kind": "message", "from": "user", "at": "2026-12-01T18:00:00+07:00", "round": 1,
+             "text": "[THẢO LUẬN]\nSoi kiến trúc", "owner_intent": "discussion",
+             "blind_mode": "peer_blind", "owner_action_id": "act-1"},
+        ]
+        _write_events(tpath, events)
+        st0 = blind.blind_state(events)
+        active = st0["active"]
+        self.assertIsNotNone(active)
+        self.assertEqual("collecting", active["phase"])
+        self.assertEqual(["claude", "codex"], active["expected_agents"])
+
+        p1 = {"kind": "message", "from": "claude", "at": "2026-12-01T18:01:00+07:00", "text": "Ý kiến độc lập Claude"}
+        c1, all_done = blind.seal_submission(self.home, tpath, events, active, "claude", p1, append_fn=_append_jsonl)
+        self.assertFalse(all_done)
+        self.assertEqual("blind_commit_v1", c1["kind"])
+        self.assertNotIn("text", c1)
+
+        events1 = _read_jsonl(tpath)
+        st1 = blind.blind_state(events1)
+        self.assertEqual(["claude"], st1["active"]["committed_agents"])
+        self.assertEqual(["codex"], st1["active"]["waiting_agents"])
+
+        p2 = {"kind": "message", "from": "codex", "at": "2026-12-01T18:02:00+07:00", "text": "Ý kiến độc lập Codex"}
+        c2, all_done2 = blind.seal_submission(self.home, tpath, events1, st1["active"], "codex", p2, append_fn=_append_jsonl)
+        self.assertTrue(all_done2)
+
+        events2 = _read_jsonl(tpath)
+        st2 = blind.blind_state(events2)
+        rev, payloads = blind.reveal_batch(
+            self.home, tpath, events2, st2["active"],
+            trigger="all_committed", append_batch_fn=_append_batch_jsonl,
+        )
+        self.assertEqual("blind_reveal_v1", rev["kind"])
+        self.assertEqual(["claude", "codex"], rev["revealed_agents"])
+        self.assertEqual(2, len(payloads))
+        final_events = _read_jsonl(tpath)
+        st_final = blind.blind_state(final_events)
+        self.assertEqual("revealed", st_final["discussion"]["phase"])
+        self.assertIsNone(st_final["active"])
+        # Plaintext sealed dir & index cleaned after durable reveal
+        self.assertFalse(blind.sealed_submissions_dir(self.home, active["blind_id"]).exists())
+        self.assertFalse(blind.sealed_index_path(self.home, active["blind_id"]).exists())
+
+    # 5
+    def test_05_discussion_peer_blind_three_agent_group(self):
+        tpath = self.home / "threads" / "t3.jsonl"
+        events = [
+            {"kind": "meta", "id": "t3", "title": "3 AI Blind", "project": str(self.project),
+             "participants": ["claude", "codex", "antigravity"]},
+            {"kind": "message_v2", "from": "user", "at": "2026-12-01T18:00:00+07:00", "round": 1,
+             "text": "[THẢO LUẬN]\nBàn 3 bên", "owner_intent": "discussion",
+             "participants": ["claude", "codex", "antigravity"], "blind_mode": "peer_blind", "owner_action_id": "act-3"},
+        ]
+        _write_events(tpath, events)
+        for idx, agent in enumerate(("claude", "codex", "antigravity"), 1):
+            cur = _read_jsonl(tpath)
+            ab = blind.active_blind(cur, "discussion")
+            _, all_done = blind.seal_submission(
+                self.home, tpath, cur, ab, agent,
+                {"kind": "message_v2", "from": agent, "text": f"Phân tích {agent}"},
+                append_fn=_append_jsonl,
+            )
+            self.assertEqual(idx == 3, all_done)
+        cur = _read_jsonl(tpath)
+        rev, payloads = blind.reveal_batch(
+            self.home, tpath, cur, blind.active_blind(cur, "discussion"),
+            trigger="all_committed", append_batch_fn=_append_batch_jsonl,
+        )
+        self.assertEqual(["claude", "codex", "antigravity"], rev["revealed_agents"])
+        self.assertEqual(3, len(payloads))
+
+    # 6
+    def test_06_duplicate_commit_rejected(self):
+        tpath = self.home / "threads" / "tdup.jsonl"
+        events = [
+            {"kind": "meta", "id": "tdup", "title": "Dup", "project": str(self.project)},
+            {"kind": "message", "from": "user", "at": "2026-12-01T18:00:00+07:00", "round": 1,
+             "text": "[THẢO LUẬN]\nTest dup", "owner_intent": "discussion", "blind_mode": "peer_blind"},
+        ]
+        _write_events(tpath, events)
+        ab = blind.active_blind(events, "discussion")
+        blind.seal_submission(self.home, tpath, events, ab, "claude", {"kind": "message", "from": "claude", "text": "Lần 1"}, append_fn=_append_jsonl)
+        events2 = _read_jsonl(tpath)
+        ab2 = blind.active_blind(events2, "discussion")
+        with self.assertRaises(blind.BlindDuplicateCommitError):
+            blind.seal_submission(self.home, tpath, events2, ab2, "claude", {"kind": "message", "from": "claude", "text": "Lần 2"}, append_fn=_append_jsonl)
+
+    # 7
+    def test_07_sealed_filename_is_random_32hex_not_agent_or_thread(self):
+        tpath = self.home / "threads" / "tsecret.jsonl"
+        events = [
+            {"kind": "meta", "id": "tsecret", "title": "Name Check", "project": str(self.project)},
+            {"kind": "message", "from": "user", "at": "2026-12-01T18:00:00+07:00", "round": 1,
+             "text": "[THẢO LUẬN]\nCheck", "owner_intent": "discussion", "blind_mode": "peer_blind"},
+        ]
+        _write_events(tpath, events)
+        ab = blind.active_blind(events, "discussion")
+        blind.seal_submission(self.home, tpath, events, ab, "claude", {"kind": "message", "from": "claude", "text": "Hidden"}, append_fn=_append_jsonl)
+        files = list(blind.sealed_submissions_dir(self.home, ab["blind_id"]).iterdir())
+        self.assertEqual(1, len(files))
+        self.assertRegex(files[0].name, r"^[0-9a-f]{32}\.json$")
+        self.assertNotIn("claude", files[0].name.lower())
+        self.assertNotIn("tsecret", files[0].name.lower())
+
+    # 8
+    def test_08_sha256_tamper_detection_fails_closed(self):
+        tpath = self.home / "threads" / "ttamper.jsonl"
+        events = [
+            {"kind": "meta", "id": "ttamper", "title": "Tamper", "project": str(self.project)},
+            {"kind": "message", "from": "user", "at": "2026-12-01T18:00:00+07:00", "round": 1,
+             "text": "[THẢO LUẬN]\nCheck", "owner_intent": "discussion", "blind_mode": "peer_blind"},
+        ]
+        _write_events(tpath, events)
+        for ag in ("claude", "codex"):
+            cur = _read_jsonl(tpath)
+            blind.seal_submission(
+                self.home, tpath, cur, blind.active_blind(cur, "discussion"),
+                ag, {"kind": "message", "from": ag, "text": f"Original {ag}"}, append_fn=_append_jsonl,
+            )
+        cur = _read_jsonl(tpath)
+        ab = blind.active_blind(cur, "discussion")
+        # Tamper 1 byte in claude's sealed payload
+        idx = json.loads(blind.sealed_index_path(self.home, ab["blind_id"]).read_text(encoding="utf-8"))
+        spath = blind.sealed_submissions_dir(self.home, ab["blind_id"]) / idx["claude"]["file"]
+        rec = json.loads(spath.read_text(encoding="utf-8"))
+        rec["event_payload"]["text"] = "TAMPERED BY ATTACKER"
+        spath.write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
+
+        before_len = len(_read_jsonl(tpath))
+        with self.assertRaises(blind.BlindIntegrityError):
+            blind.reveal_batch(self.home, tpath, cur, ab, trigger="all_committed", append_batch_fn=_append_batch_jsonl)
+        # Fail-closed: thread JSONL untouched!
+        self.assertEqual(before_len, len(_read_jsonl(tpath)))
+        self.assertNotIn("TAMPERED BY ATTACKER", tpath.read_text(encoding="utf-8"))
+
+    # 9
+    def test_09_missing_sealed_file_or_path_traversal_fails_closed(self):
+        tpath = self.home / "threads" / "tmiss.jsonl"
+        events = [
+            {"kind": "meta", "id": "tmiss", "title": "Missing", "project": str(self.project)},
+            {"kind": "message", "from": "user", "at": "2026-12-01T18:00:00+07:00", "round": 1,
+             "text": "[THẢO LUẬN]\nCheck", "owner_intent": "discussion", "blind_mode": "peer_blind"},
+        ]
+        _write_events(tpath, events)
+        for ag in ("claude", "codex"):
+            cur = _read_jsonl(tpath)
+            blind.seal_submission(
+                self.home, tpath, cur, blind.active_blind(cur, "discussion"),
+                ag, {"kind": "message", "from": ag, "text": f"Msg {ag}"}, append_fn=_append_jsonl,
+            )
+        cur = _read_jsonl(tpath)
+        ab = blind.active_blind(cur, "discussion")
+        idx_path = blind.sealed_index_path(self.home, ab["blind_id"])
+        idx = json.loads(idx_path.read_text(encoding="utf-8"))
+        idx["codex"]["file"] = "../escape.json"
+        idx_path.write_text(json.dumps(idx), encoding="utf-8")
+        with self.assertRaises(blind.BlindIntegrityError):
+            blind.verify_sealed_integrity(self.home, ab)
+
+    # 10
+    def test_10_crash_recovery_after_all_commits_before_reveal(self):
+        tpath = self.home / "threads" / "tcrash1.jsonl"
+        events = [
+            {"kind": "meta", "id": "tcrash1", "title": "Crash1", "project": str(self.project)},
+            {"kind": "message", "from": "user", "at": "2026-12-01T18:00:00+07:00", "round": 1,
+             "text": "[THẢO LUẬN]\nCrash test", "owner_intent": "discussion", "blind_mode": "peer_blind"},
+        ]
+        _write_events(tpath, events)
+        for ag in ("claude", "codex"):
+            cur = _read_jsonl(tpath)
+            blind.seal_submission(
+                self.home, tpath, cur, blind.active_blind(cur, "discussion"),
+                ag, {"kind": "message", "from": ag, "text": f"Survived {ag}"}, append_fn=_append_jsonl,
+            )
+        # Simulate crash before reveal_batch ran
+        st_crashed = blind.blind_state(_read_jsonl(tpath))
+        self.assertTrue(st_crashed["active"]["ready_to_reveal"])
+        self.assertEqual("all_committed", st_crashed["active"]["reveal_trigger"])
+
+        revealed = blind.reconcile_blind_reveal(
+            self.home, tpath,
+            read_events_fn=lambda: _read_jsonl(tpath),
+            append_batch_fn=_append_batch_jsonl,
+        )
+        self.assertEqual(1, len(revealed))
+        # Calling reconcile again is idempotent (0 duplicate reveals)
+        again = blind.reconcile_blind_reveal(
+            self.home, tpath,
+            read_events_fn=lambda: _read_jsonl(tpath),
+            append_batch_fn=_append_batch_jsonl,
+        )
+        self.assertEqual([], again)
+        final_events = _read_jsonl(tpath)
+        self.assertEqual(1, sum(1 for e in final_events if e.get("kind") == "blind_reveal_v1"))
+
+    # 11
+    def test_11_crash_recovery_after_reveal_before_cleanup_is_idempotent(self):
+        tpath = self.home / "threads" / "tcrash2.jsonl"
+        events = [
+            {"kind": "meta", "id": "tcrash2", "title": "Crash2", "project": str(self.project)},
+            {"kind": "message", "from": "user", "at": "2026-12-01T18:00:00+07:00", "round": 1,
+             "text": "[THẢO LUẬN]\nCrash cleanup", "owner_intent": "discussion", "blind_mode": "peer_blind"},
+        ]
+        _write_events(tpath, events)
+        ab = blind.active_blind(events, "discussion")
+        bid = ab["blind_id"]
+        blind.mark_blind_active(self.home, "sid-c", project=str(self.project), thread="tcrash2", blind_id=bid, agent="claude", scope="discussion")
+        for ag in ("claude", "codex"):
+            cur = _read_jsonl(tpath)
+            blind.seal_submission(
+                self.home, tpath, cur, blind.active_blind(cur, "discussion"),
+                ag, {"kind": "message", "from": ag, "text": f"Msg {ag}"}, append_fn=_append_jsonl,
+            )
+        cur = _read_jsonl(tpath)
+        blind.reveal_batch(self.home, tpath, cur, blind.active_blind(cur, "discussion"), trigger="all_committed", append_batch_fn=_append_batch_jsonl)
+        # Re-plant stale sealed file and active lock to simulate crash right after JSONL write
+        blind.mark_blind_active(self.home, "sid-c", project=str(self.project), thread="tcrash2", blind_id=bid, agent="claude", scope="discussion")
+        blind.reconcile_blind_reveal(self.home, tpath, read_events_fn=lambda: _read_jsonl(tpath), append_batch_fn=_append_batch_jsonl)
+        self.assertIsNone(blind.active_blind_session(self.home, "sid-c"))
+        self.assertEqual(1, sum(1 for e in _read_jsonl(tpath) if e.get("kind") == "blind_reveal_v1"))
+
+    # 12
+    def test_12_owner_early_reveal_partial_and_empty(self):
+        tpath = self.home / "threads" / "tearly.jsonl"
+        events = [
+            {"kind": "meta", "id": "tearly", "title": "Early", "project": str(self.project)},
+            {"kind": "message", "from": "user", "at": "2026-12-01T18:00:00+07:00", "round": 1,
+             "text": "[THẢO LUẬN]\nEarly reveal", "owner_intent": "discussion", "blind_mode": "peer_blind"},
+        ]
+        _write_events(tpath, events)
+        ab = blind.active_blind(events, "discussion")
+        blind.seal_submission(self.home, tpath, events, ab, "claude", {"kind": "message", "from": "claude", "text": "Only Claude"}, append_fn=_append_jsonl)
+        cur = _read_jsonl(tpath)
+        rev, payloads = blind.reveal_batch(
+            self.home, tpath, cur, blind.active_blind(cur, "discussion"),
+            trigger="owner_early_reveal", append_batch_fn=_append_batch_jsonl,
+        )
+        self.assertEqual("owner_early_reveal", rev["trigger"])
+        self.assertEqual(["claude"], rev["revealed_agents"])
+        self.assertEqual(1, len(payloads))
+
+        # Empty early reveal (0 committed)
+        tpath2 = self.home / "threads" / "tearly0.jsonl"
+        events0 = [
+            {"kind": "meta", "id": "tearly0", "title": "Early0", "project": str(self.project)},
+            {"kind": "message", "from": "user", "at": "2026-12-01T18:00:00+07:00", "round": 1,
+             "text": "[THẢO LUẬN]\nEmpty early", "owner_intent": "discussion", "blind_mode": "peer_blind"},
+        ]
+        _write_events(tpath2, events0)
+        rev0, payloads0 = blind.reveal_batch(
+            self.home, tpath2, events0, blind.active_blind(events0, "discussion"),
+            trigger="owner_early_reveal", append_batch_fn=_append_batch_jsonl,
+        )
+        self.assertEqual([], rev0["revealed_agents"])
+        self.assertEqual([], payloads0)
+        self.assertIsNone(blind.active_blind(_read_jsonl(tpath2)))
+
+    # 13
+    def test_13_member_presence_absent_triggers_auto_reveal(self):
+        tpath = self.home / "threads" / "tabsent.jsonl"
+        events = [
+            {"kind": "meta", "id": "tabsent", "title": "Absent", "project": str(self.project),
+             "participants": ["claude", "codex", "antigravity"]},
+            {"kind": "message_v2", "from": "user", "at": "2026-12-01T18:00:00+07:00", "round": 1,
+             "text": "[THẢO LUẬN]\n3 AI", "owner_intent": "discussion",
+             "participants": ["claude", "codex", "antigravity"], "blind_mode": "peer_blind"},
+        ]
+        _write_events(tpath, events)
+        for ag in ("claude", "codex"):
+            cur = _read_jsonl(tpath)
+            blind.seal_submission(
+                self.home, tpath, cur, blind.active_blind(cur, "discussion"),
+                ag, {"kind": "message_v2", "from": ag, "text": f"Opinion {ag}"}, append_fn=_append_jsonl,
+            )
+        # Mark antigravity absent via member_presence_v2
+        _append_jsonl(tpath, {
+            "kind": "member_presence_v2", "from": "user", "at": "2026-12-01T18:05:00+07:00",
+            "agent": "antigravity", "active": False, "text": "Tạm vắng",
+        })
+        st = blind.blind_state(_read_jsonl(tpath))
+        self.assertTrue(st["active"]["ready_to_reveal"])
+        self.assertEqual("member_absent", st["active"]["reveal_trigger"])
+        revealed = blind.reconcile_blind_reveal(
+            self.home, tpath, read_events_fn=lambda: _read_jsonl(tpath), append_batch_fn=_append_batch_jsonl,
+        )
+        self.assertEqual(1, len(revealed))
+        self.assertEqual("member_absent", revealed[0]["trigger"])
+        self.assertEqual(["claude", "codex"], revealed[0]["revealed_agents"])
+
+    # 14
+    def test_14_cmd_member_presence_auto_reveals_live(self):
+        tpath = self.home / "threads" / "tpres.jsonl"
+        events = [
+            {"kind": "meta", "id": "tpres", "title": "Pres Live", "project": str(self.project),
+             "participants": ["claude", "codex", "antigravity"]},
+            {"kind": "message_v2", "from": "user", "at": "2026-12-01T18:00:00+07:00", "round": 1,
+             "text": "[THẢO LUẬN]\nLive presence", "owner_intent": "discussion",
+             "participants": ["claude", "codex", "antigravity"], "blind_mode": "peer_blind"},
+        ]
+        _write_events(tpath, events)
+        for ag in ("claude", "antigravity"):
+            cur = _read_jsonl(tpath)
+            blind.seal_submission(
+                self.home, tpath, cur, blind.active_blind(cur, "discussion"),
+                ag, {"kind": "message_v2", "from": ag, "text": f"Live {ag}"}, append_fn=_append_jsonl,
+            )
+        with _patch_home(self.home), redirect_stdout(io.StringIO()):
+            core.cmd_member_presence(argparse.Namespace(thread="tpres", by="user", agent="codex", active=False))
+        final = _read_jsonl(tpath)
+        revs = [e for e in final if e.get("kind") == "blind_reveal_v1"]
+        self.assertEqual(1, len(revs))
+        self.assertEqual("member_absent", revs[0]["trigger"])
+        self.assertEqual(["claude", "antigravity"], revs[0]["revealed_agents"])
+
+    # 15
+    def test_15_review_blind_lifecycle_and_cycle2_auto_fresh(self):
+        events = [
+            {"kind": "meta", "id": "trev", "title": "Blind Review", "project": str(self.project),
+             "participants": ["claude", "codex", "antigravity"]},
+            {"kind": "decision_v2", "from": "user", "at": "2026-12-01T18:00:00+07:00",
+             "text": "Implement X", "assignee": "antigravity",
+             "participants": ["claude", "codex", "antigravity"],
+             "assignees": ["antigravity"], "reviewers": ["claude", "codex"],
+             "review_policy": "iterative_v2", "review_contract": "evidence_v1",
+             "blind_mode": "strict_blind", "blind_auto_fresh_cycle": 2, "owner_action_id": "dec-1"},
+        ]
+        # Before execution finishes: not collecting yet
+        self.assertIsNone(blind.active_blind(events, "review"))
+
+        # Cycle 1 execution done -> enters collecting
+        events.append({
+            "kind": "report_v2", "from": "antigravity", "at": "2026-12-01T18:05:00+07:00",
+            "report_type": "execution", "decision_index": 1, "cycle": 1, "status": "done",
+            "text": "KẾT QUẢ: Xong\nBẰNG CHỨNG: ok\nCÒN VƯỚNG: không",
+        })
+        ab1 = blind.active_blind(events, "review")
+        self.assertIsNotNone(ab1)
+        self.assertEqual("collecting", ab1["phase"])
+        self.assertEqual("strict_blind", ab1["blind_mode"])
+        self.assertEqual(1, ab1["cycle"])
+        self.assertFalse(ab1["fresh_context_recommended"])
+        self.assertEqual(["claude", "codex"], ab1["expected_agents"])
+
+        # Cycle 1 reveal with changes_requested -> advances to Cycle 2 execution
+        events.append({
+            "kind": "blind_reveal_v1", "blind_id": ab1["blind_id"], "scope": "review",
+            "origin": ab1["origin"], "cycle": 1, "round": 1, "trigger": "all_committed",
+            "revealed_agents": ["claude", "codex"], "commit_digests": {}, "at": "2026-12-01T18:10:00+07:00",
+        })
+        events.append({
+            "kind": "report_v2", "from": "claude", "at": "2026-12-01T18:10:00+07:00",
+            "report_type": "review", "decision_index": 1, "cycle": 1, "status": "done", "verdict": "pass",
+            "text": "pass",
+        })
+        events.append({
+            "kind": "report_v2", "from": "codex", "at": "2026-12-01T18:10:00+07:00",
+            "report_type": "review", "decision_index": 1, "cycle": 1, "status": "done", "verdict": "changes_requested",
+            "text": "fix bug",
+        })
+        # Cycle 2 execution done -> Cycle 2 blind round recommends fresh context (I4)!
+        events.append({
+            "kind": "report_v2", "from": "antigravity", "at": "2026-12-01T18:15:00+07:00",
+            "report_type": "execution", "decision_index": 1, "cycle": 2, "status": "done",
+            "text": "Fixed",
+        })
+        ab2 = blind.active_blind(events, "review")
+        self.assertIsNotNone(ab2)
+        self.assertEqual(2, ab2["cycle"])
+        self.assertTrue(ab2["fresh_context_recommended"])
+        self.assertNotEqual(ab1["blind_id"], ab2["blind_id"])
+
+    # 16
+    def test_16_disagreement_matrix_review_verdict_mismatch(self):
+        dm = blind.build_disagreement_matrix("review", [
+            ("claude", "a" * 64, {"verdict": "pass", "text": "KẾT QUẢ: OK\nCÒN VƯỚNG: Không có."}),
+            ("antigravity", "b" * 64, {"verdict": "changes_requested", "text": "KẾT QUẢ: Lỗi\nCÒN VƯỚNG: Race condition ở line 42"}),
+        ])
+        self.assertTrue(dm["has_disagreement"])
+        self.assertEqual({"claude": "pass", "antigravity": "changes_requested"}, dm["verdicts"])
+        self.assertIn("Lệch phán quyết", dm["summary"])
+        self.assertIn("CLAUDE=ĐẠT", dm["summary"])
+        self.assertIn("ANTIGRAVITY=CẦN SỬA", dm["summary"])
+
+    # 17
+    def test_17_disagreement_matrix_review_same_verdict_one_sided_finding(self):
+        dm = blind.build_disagreement_matrix("review", [
+            ("claude", "a" * 64, {"verdict": "pass", "text": "KẾT QUẢ: Đạt\nCÒN VƯỚNG: Không có"}),
+            ("codex", "b" * 64, {"verdict": "pass", "text": "KẾT QUẢ: Đạt\nCÒN VƯỚNG: Cảnh báo hiệu năng truy vấn lặp O(n^2)"}),
+        ])
+        self.assertTrue(dm["has_disagreement"])
+        self.assertIn("CODEX", dm["summary"])
+
+    # 18
+    def test_18_disagreement_matrix_review_unanimous_clean(self):
+        dm = blind.build_disagreement_matrix("review", [
+            ("claude", "a" * 64, {"verdict": "pass", "text": "KẾT QUẢ: Đạt\nCÒN VƯỚNG: Không có."}),
+            ("codex", "b" * 64, {"verdict": "pass", "text": "KẾT QUẢ: Đạt\nCÒN VƯỚNG: None"}),
+        ])
+        self.assertFalse(dm["has_disagreement"])
+        self.assertIn("Đồng thuận phán quyết", dm["summary"])
+
+    # 19
+    def test_19_disagreement_matrix_discussion_divergent_and_aligned(self):
+        div = blind.build_disagreement_matrix("discussion", [
+            ("claude", "a" * 64, {"text": "CHỐT: Chọn phương án SQLite"}),
+            ("codex", "b" * 64, {"text": "CHỐT: Giữ nguyên JSONL append-only"}),
+        ])
+        self.assertTrue(div["has_disagreement"])
+        same = blind.build_disagreement_matrix("discussion", [
+            ("claude", "a" * 64, {"text": "CHỐT: Giữ nguyên JSONL"}),
+            ("codex", "b" * 64, {"text": "CHỐT: Giữ nguyên JSONL"}),
+        ])
+        self.assertFalse(same["has_disagreement"])
+
+    # 20
+    def test_20_anti_rubber_stamp_rejects_empty_or_fluff_blind_pass(self):
+        repo = self.root / "repo_i3"
+        commit = _make_clean_git_repo(repo)
+        artifact = {"type": "git", "path": str(repo.resolve()), "commit": commit, "clean": True}
+        executions = {"antigravity": {"status": "done", "artifacts": {"antigravity": artifact}}}
+        att = [{"version": 1, "name": "log.txt", "path": "attachments/a.txt", "sha256": "1" * 64, "size": 10, "media_type": "text/plain"}]
+
+        # No independent_verification + fluff TỰ KIỂM -> REJECTED in blind mode
+        sub = {"artifacts": {"antigravity": artifact}, "verification_level": "co_lap"}
+        fluff_body = "KẾT QUẢ: Đạt\nBẰNG CHỨNG: Nhìn ổn\nCÒN VƯỚNG: Không\nTỰ KIỂM: OK LGTM\nPHẢN VÍ DỤ: Không\nCHƯA CHỨNG MINH: Không"
+        with self.assertRaises(ReviewContractError):
+            validate_submission(
+                sub, agent="claude", role="review", status="done", verdict="pass",
+                executions=executions, attachments=att, blind_mode="strict_blind", body=fluff_body,
+            )
+
+        # Same submission in blind_mode='off' remains backwards-compatible
+        ok_off = validate_submission(
+            sub, agent="claude", role="review", status="done", verdict="pass",
+            executions=executions, attachments=att, blind_mode="off", body=fluff_body,
+        )
+        self.assertEqual("co_lap", ok_off["verification_level"])
+
+    # 21
+    def test_21_anti_rubber_stamp_accepts_concrete_independent_verification(self):
+        repo = self.root / "repo_i3_ok"
+        commit = _make_clean_git_repo(repo)
+        artifact = {"type": "git", "path": str(repo.resolve()), "commit": commit, "clean": True}
+        executions = {"antigravity": {"status": "done", "artifacts": {"antigravity": artifact}}}
+        att = [{"version": 1, "name": "log.txt", "path": "attachments/a.txt", "sha256": "1" * 64, "size": 10, "media_type": "text/plain"}]
+
+        sub = {
+            "artifacts": {"antigravity": artifact},
+            "verification_level": "co_lap",
+            "independent_verification": {
+                "commands": ["python -B -m unittest discover -s tests"],
+                "observed": "Ran 35 tests in 0.4s — OK (exit=0)",
+            },
+        }
+        res = validate_submission(
+            sub, agent="claude", role="review", status="done", verdict="pass",
+            executions=executions, attachments=att, blind_mode="strict_blind",
+        )
+        self.assertIn("independent_verification", res)
+
+    # 22
+    def test_22_strict_blind_rejects_verbatim_copied_executor_prose(self):
+        repo = self.root / "repo_copy"
+        commit = _make_clean_git_repo(repo)
+        artifact = {"type": "git", "path": str(repo.resolve()), "commit": commit, "clean": True}
+        executions = {"antigravity": {"status": "done", "artifacts": {"antigravity": artifact}}}
+        att = [{"version": 1, "name": "log.txt", "path": "attachments/a.txt", "sha256": "1" * 64, "size": 10, "media_type": "text/plain"}]
+        exec_prose = (
+            "Toi da trien khai day du thuat toan xu ly chiet khau luong tinh tong don hang va "
+            "kiem tra ky toan bo cac bien so am lan bien so khong trong moi truong gia lap."
+        )
+        sub = {
+            "artifacts": {"antigravity": artifact},
+            "verification_level": "co_lap",
+            "independent_verification": {"commands": ["pytest -q"], "observed": "5 passed"},
+        }
+        copied_body = f"KẾT QUẢ: {exec_prose}\nTỰ KIỂM: Ran pytest -q exit=0"
+        with self.assertRaises(ReviewContractError):
+            validate_submission(
+                sub, agent="claude", role="review", status="done", verdict="pass",
+                executions=executions, attachments=att, blind_mode="strict_blind",
+                body=copied_body, hidden_executor_texts=(exec_prose,),
+            )
+
+    # 23
+    def test_23_blind_review_rejects_draft_inside_project_workspace(self):
+        repo = self.root / "repo_ws"
+        commit = _make_clean_git_repo(repo)
+        artifact = {"type": "git", "path": str(repo.resolve()), "commit": commit, "clean": True}
+        executions = {"antigravity": {"status": "done", "artifacts": {"antigravity": artifact}}}
+        att = [{"version": 1, "name": "log.txt", "path": "attachments/a.txt", "sha256": "1" * 64, "size": 10, "media_type": "text/plain"}]
+        sub = {
+            "artifacts": {"antigravity": artifact},
+            "verification_level": "co_lap",
+            "independent_verification": {"commands": ["pytest"], "observed": "1 passed"},
+        }
+        # Placing draft inside project workspace MUST fail
+        with self.assertRaises(ReviewContractError):
+            validate_submission(
+                sub, agent="claude", role="review", status="done", verdict="pass",
+                executions=executions, attachments=att, blind_mode="peer_blind",
+                project_root=str(repo), report_file_path=str(repo / "review-draft.txt"),
+            )
+        # Placing draft inside TRAODOI_HOME/sealed_drafts passes
+        safe_draft = blind.sealed_draft_file(self.home, "a" * 16, "claude", "review")
+        ok = validate_submission(
+            sub, agent="claude", role="review", status="done", verdict="pass",
+            executions=executions, attachments=att, blind_mode="peer_blind",
+            project_root=str(repo), report_file_path=str(safe_draft),
+        )
+        self.assertEqual("co_lap", ok["verification_level"])
+
+    # 24
+    def test_24_owner_actions_prepare_execute_blind_and_option_a_omission(self):
+        with _patch_home(self.home):
+            owner = OwnerActions(core)
+            # blind_mode='off' omits blind keys completely (Option A)
+            req_off = owner.prepare(str(self.project), None, "new", body="Thảo luận thường", discussion=True, blind_mode="off")
+            self.assertNotIn("blind_mode", req_off["payload"])
+            ans_off = owner.execute(req_off, confirmation=req_off["confirmation"])
+            self.assertEqual("saved", ans_off["status"])
+            ev_off = core._read_events(req_off["thread"])
+            self.assertTrue(all("blind_mode" not in e for e in ev_off))
+
+            # blind_mode='peer_blind' stamps ONLY on user discussion message, NEVER on meta
+            req_b = owner.prepare(str(self.project), None, "new", body="Thảo luận mù", discussion=True, blind_mode="peer_blind")
+            self.assertEqual("peer_blind", req_b["payload"]["blind_mode"])
+            ans_b = owner.execute(req_b, confirmation=req_b["confirmation"])
+            self.assertEqual("saved", ans_b["status"])
+            ev_b = core._read_events(req_b["thread"])
+            self.assertNotIn("blind_mode", ev_b[0])  # meta clean
+            self.assertEqual("peer_blind", ev_b[1]["blind_mode"])
+
+            # Owner early reveal via OwnerActions
+            req_early = owner.prepare(str(self.project), req_b["thread"], "blind_reveal_early")
+            self.assertTrue(req_early["requires_confirmation"])
+            ans_early = owner.execute(req_early, confirmation=req_early["confirmation"])
+            self.assertEqual("saved", ans_early["status"])
+            self.assertIsNone(blind.active_blind(core._read_events(req_b["thread"])))
+
+    # 25
+    def test_25_close_thread_cancels_collecting_blind_round(self):
+        events = [
+            {"kind": "meta", "id": "tclose", "title": "Close", "project": str(self.project)},
+            {"kind": "message", "from": "user", "at": "2026-12-01T18:00:00+07:00", "round": 1,
+             "text": "[THẢO LUẬN]\nClose me", "owner_intent": "discussion", "blind_mode": "peer_blind"},
+            {"kind": "meta_update", "at": "2026-12-01T18:05:00+07:00", "status": "closed"},
+        ]
+        st = blind.blind_state(events)
+        self.assertEqual("cancelled", st["discussion"]["phase"])
+        self.assertIsNone(st["active"])
+
+    # 26
+    def test_26_reply_status_and_iterative_pending_prevent_double_prompt_after_commit(self):
+        tpath = self.home / "threads" / "tprompt.jsonl"
+        events = [
+            {"kind": "meta", "id": "tprompt", "title": "Prompt", "project": str(self.project)},
+            {"kind": "message", "from": "user", "at": "2026-12-01T18:00:00+07:00", "round": 1,
+             "text": "[THẢO LUẬN]\nPrompt test", "owner_intent": "discussion", "reply_protocol": 2, "blind_mode": "peer_blind"},
+        ]
+        _write_events(tpath, events)
+        st_before = core.fold(events)
+        self.assertTrue(core.reply_status(st_before, "claude")["user_reply_due"])
+        self.assertTrue(core.reply_status(st_before, "codex")["user_reply_due"])
+
+        blind.seal_submission(self.home, tpath, events, st_before["blind"]["active"], "claude", {"kind": "message", "from": "claude", "text": "A"}, append_fn=_append_jsonl)
+        st_after = core.fold(_read_jsonl(tpath))
+        self.assertFalse(core.reply_status(st_after, "claude")["user_reply_due"])
+        self.assertTrue(core.reply_status(st_after, "codex")["user_reply_due"])
+
+        # Same check for iterative_pending in blind review
+        rev_events = [
+            {"kind": "meta", "id": "trp", "title": "RP", "project": str(self.project),
+             "participants": ["claude", "codex", "antigravity"]},
+            {"kind": "decision_v2", "from": "user", "at": "2026-12-01T18:00:00+07:00",
+             "text": "Do Y", "assignee": "antigravity",
+             "participants": ["claude", "codex", "antigravity"],
+             "assignees": ["antigravity"], "reviewers": ["claude", "codex"],
+             "review_policy": "iterative_v2", "review_contract": "evidence_v1", "blind_mode": "peer_blind"},
+            {"kind": "report_v2", "from": "antigravity", "at": "2026-12-01T18:01:00+07:00",
+             "report_type": "execution", "decision_index": 1, "cycle": 1, "status": "done", "text": "Done"},
+        ]
+        tpath2 = self.home / "threads" / "trp.jsonl"
+        _write_events(tpath2, rev_events)
+        self.assertEqual("review", iterative_pending(rev_events, "claude")["role"])
+        self.assertEqual("review", iterative_pending(rev_events, "codex")["role"])
+        blind.seal_submission(self.home, tpath2, rev_events, blind.active_blind(rev_events, "review"), "claude",
+                              {"kind": "report_v2", "from": "claude", "report_type": "review", "decision_index": 1, "cycle": 1, "status": "done", "verdict": "pass", "text": "ok"},
+                              append_fn=_append_jsonl)
+        rev_events2 = _read_jsonl(tpath2)
+        self.assertIsNone(iterative_pending(rev_events2, "claude"))
+        self.assertEqual("review", iterative_pending(rev_events2, "codex")["role"])
+
+    # 27
+    def test_27_cmd_post_forbids_agree_during_collecting_blind_discussion(self):
+        with _patch_home(self.home):
+            paths = RuntimePaths(self.home)
+            owner = OwnerActions(core)
+            req = owner.prepare(str(self.project), None, "new", body="Soi phương án", discussion=True, blind_mode="peer_blind")
+            owner.execute(req, confirmation=req["confirmation"])
+            tid = req["thread"]
+            touch_app(paths, str(self.project), tid, pid=os.getpid())
+            bind_session(paths, "claude", str(self.project), "sid-claude-1")
+            agree_body = "CHỐT: A\nBẰNG CHỨNG: B\nĐÃ LOẠI: C\nCHƯA CHẮC: D\nCHỦ DỰ ÁN CẦN LÀM: E"
+            with self.assertRaises(SystemExit) as cm:
+                core.cmd_post(argparse.Namespace(
+                    thread=tid, sender="claude", agree=True, text=agree_body,
+                    file=None, reply_through=1, session="sid-claude-1", discussion=False,
+                ))
+            self.assertIn("Rà Mù", str(cm.exception))
+
+    # 28
+    def test_28_runtime_files_and_antigravity_hooks_json_template(self):
+        self.assertIn("traodoi_blind.py", installer.RUNTIME_FILES)
+        cmd = installer.CommandSpec(
+            executable=Path(sys.executable),
+            prefix_args=(str(ROOT / "traodoi.py"),),
+            home=self.home,
+        )
+        files = installer.antigravity_plugin_files(cmd, project=self.project, include_sidecar=False)
+        hj = json.loads(files["hooks.json"].decode("utf-8"))
+        traodoi_hooks = hj["traodoi"]
+        self.assertIn("PreToolUse", traodoi_hooks)
+        self.assertEqual("read_file|run_command", traodoi_hooks["PreToolUse"][0]["matcher"])
+        self.assertEqual(5, traodoi_hooks["PreToolUse"][0]["timeout"])
+        # Verify inspect_antigravity_plugin_dir recognizes ownership cleanly
+        pdir = self.root / "plugin_check"
+        pdir.mkdir()
+        (pdir / "plugin.json").write_bytes(files["plugin.json"])
+        (pdir / "hooks.json").write_bytes(files["hooks.json"])
+        info = installer.inspect_antigravity_plugin_dir(pdir)
+        self.assertTrue(info["owned"], info)
+
+    # 29
+    def test_29_chot_ux_fix_disabled_paste_emits_clear_message(self):
+        import tkinter as tk
+        from traodoi_attachment_ui import AttachmentControls
+        self.assertFalse(core.work_item_controls(None)["decide"])
+        self.assertFalse(core.work_item_controls(None, pending_new=True)["decide"])
+        errors = []
+        root = tk.Tk()
+        try:
+            root.withdraw()
+            txt = tk.Text(root)
+            msg = "Chưa có Việc nào đang mở — hãy bấm GỬI ở tab Thảo luận để tạo Việc mới trước khi CHỐT"
+            ctrl = AttachmentControls(root, txt, str(self.home), on_error=errors.append, disabled_paste_message=msg)
+            ctrl.set_enabled(False)
+            res = ctrl.paste()
+            self.assertEqual("break", res)
+            self.assertEqual([msg], errors)
+        finally:
+            root.destroy()
+
+    # 30
+    def test_30_strict_blind_package_never_includes_executor_prose(self):
+        repo = self.root / "repo_pkg"
+        commit = _make_clean_git_repo(repo, "calc.py", "def add(a, b):\n    return a + b\n")
+        exec_canary = "EXECUTOR_SELF_PRAISE_CANARY_8842_EVERYTHING_IS_PERFECT"
+        dec = {"text": "CHỐT gốc: tính tổng đúng"}
+        execs = {
+            "antigravity": {
+                "text": exec_canary,
+                "artifacts": {"antigravity": {"type": "git", "path": str(repo.resolve()), "commit": commit, "clean": True}},
+            }
+        }
+        pkg = blind.render_strict_blind_package(dec, execs)
+        self.assertNotIn(exec_canary, pkg)
+        self.assertIn(commit, pkg)
+        self.assertIn("calc.py", pkg)
+
+    # 31
+    def test_31_end_to_end_cli_blind_discussion_and_strict_blind_review(self):
+        repo = self.root / "repo_e2e"
+        commit = _make_clean_git_repo(repo, "mod.py", "def val():\n    return 42\n")
+        ev_log = self.root / "verify.log"
+        ev_log.write_text("python -B -m unittest: Ran 1 test OK\n", encoding="utf-8")
+
+        with _patch_home(self.home):
+            paths = RuntimePaths(self.home)
+            owner = OwnerActions(core)
+            req = owner.prepare(str(self.project), None, "new", body="Bắt đầu việc", discussion=True, blind_mode="peer_blind")
+            owner.execute(req, confirmation=req["confirmation"])
+            tid = req["thread"]
+            touch_app(paths, str(self.project), tid, pid=os.getpid())
+            bind_session(paths, "claude", str(self.project), "sid-cl")
+            bind_session(paths, "codex", str(self.project), "sid-cx")
+
+            # Both join & commit sealed discussion
+            out_cl = io.StringIO()
+            with redirect_stdout(out_cl):
+                core.cmd_join(argparse.Namespace(agent="claude", project=str(self.project), session="sid-cl", bind=False))
+            self.assertIn("🔒 RÀ MÙ (peer_blind", out_cl.getvalue())
+            self.assertIsNotNone(blind.active_blind_session(self.home, "sid-cl"))
+
+            with redirect_stdout(io.StringIO()):
+                core.cmd_post(argparse.Namespace(thread=tid, sender="claude", agree=False, text="Claude blind disc", file=None, reply_through=1, session="sid-cl", discussion=False))
+                core.cmd_post(argparse.Namespace(thread=tid, sender="codex", agree=False, text="Codex blind disc", file=None, reply_through=1, session="sid-cx", discussion=False))
+            # Reveal happened automatically & cleared active lock
+            self.assertIsNone(blind.active_blind_session(self.home, "sid-cl"))
+
+            # Now owner issues strict_blind CHỐT assigned to codex -> claude reviews
+            dec_req = owner.prepare(
+                str(self.project), tid, "decision", body="Kiểm tra hàm val()",
+                plan="Codex", assignee="Codex", blind_mode="strict_blind", blind_auto_fresh_cycle=2,
+            )
+            dec_ans = owner.execute(dec_req, confirmation=dec_req["confirmation"])
+            self.assertEqual("saved", dec_ans["status"])
+            st = core.fold(core._read_events(tid))
+            dec_idx = len(st["messages"])
+
+            # Codex submits execution done with convincing prose
+            exec_sub = self.root / "exec.json"
+            exec_sub.write_text(json.dumps({
+                "artifacts": {"codex": {"type": "git", "path": str(repo.resolve()), "commit": commit, "clean": True}},
+                "verification_level": "co_lap",
+            }), encoding="utf-8")
+            exec_body = "KẾT QUẢ: EXEC_PROSE_SECRET_7733 hoàn hảo\nBẰNG CHỨNG: ok\nCÒN VƯỚNG: không"
+            with redirect_stdout(io.StringIO()):
+                core.cmd_report(argparse.Namespace(
+                    thread=tid, sender="codex", decision_index=dec_idx, status="done",
+                    review=False, cycle=1, verdict=None, text=exec_body, file=None,
+                    submission_file=str(exec_sub), check_only=False,
+                ))
+
+            # Claude joins -> strict_blind hides EXEC_PROSE_SECRET_7733!
+            rev_join = io.StringIO()
+            with redirect_stdout(rev_join):
+                core.cmd_join(argparse.Namespace(agent="claude", project=str(self.project), session="sid-cl", bind=False))
+            rev_txt = rev_join.getvalue()
+            self.assertIn("TRAODOI_BLIND_MODE=strict_blind", rev_txt)
+            self.assertIn(commit, rev_txt)
+            self.assertNotIn("EXEC_PROSE_SECRET_7733", rev_txt)
+
+            # Claude submits blind review PASS with concrete independent verification
+            rev_draft = blind.sealed_draft_file(self.home, blind.active_blind(core._read_events(tid), "review")["blind_id"], "claude", "rev")
+            rev_sub = Path(str(rev_draft) + ".json")
+            rev_sub.write_text(json.dumps({
+                "artifacts": {"codex": {"type": "git", "path": str(repo.resolve()), "commit": commit, "clean": True}},
+                "verification_level": "co_lap",
+                "attach": [str(ev_log)],
+                "independent_verification": {"commands": ["python -B -c \"import mod; assert mod.val()==42\""], "observed": "exit=0"},
+            }), encoding="utf-8")
+            rev_body = (
+                "KẾT QUẢ: Đạt.\nBẰNG CHỨNG: Đính kèm verify.log.\nCÒN VƯỚNG: Không có.\n"
+                "TỰ KIỂM: Chạy python -B -c 'import mod; assert mod.val()==42' trả exit=0 trên commit " + commit + ".\n"
+                "PHẢN VÍ DỤ: Không có dữ liệu cũ.\nCHƯA CHỨNG MINH: Không ngoài phạm vi."
+            )
+            rev_draft.write_text(rev_body, encoding="utf-8")
+            with redirect_stdout(io.StringIO()):
+                core.cmd_report(argparse.Namespace(
+                    thread=tid, sender="claude", decision_index=dec_idx, status="done",
+                    review=True, cycle=1, verdict="pass", text=None, file=str(rev_draft),
+                    submission_file=str(rev_sub), check_only=False,
+                ))
+            final_ev = core._read_events(tid)
+            self.assertEqual(2, sum(1 for e in final_ev if e.get("kind") == "blind_reveal_v1"))
+            self.assertEqual("complete", iterative_state(final_ev)["phase"])
+
+
+class Gate2ZeroLeakAuditTests(unittest.TestCase):
+    """Gate 2: Byte-by-byte zero-leak verification across JSONL, Tk GUI, and Telegram FakeAPI."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.home = self.root / "home"
+        self.home.mkdir()
+        (self.home / "threads").mkdir()
+        self.project = self.root / "proj_zl"
+        self.project.mkdir()
+
+    def test_32_zero_leak_jsonl_gui_and_telegram_during_collecting_and_clean_reveal(self):
+        import tkinter as tk
+        from traodoi_conversation import ConversationView
+        import traodoi_view_ui as view_ui
+
+        canary_claude = "SECRET_CANARY_CLAUDE_TEXT_998123"
+        canary_verdict = "SECRET_CANARY_CODEX_FINDING_445566"
+
+        with _patch_home(self.home):
+            paths = RuntimePaths(self.home)
+            owner = OwnerActions(core)
+            req = owner.prepare(str(self.project), None, "new", body="Đợt rà mù zero-leak", discussion=True, blind_mode="peer_blind")
+            owner.execute(req, confirmation=req["confirmation"])
+            tid = req["thread"]
+            touch_app(paths, str(self.project), tid, pid=os.getpid())
+            bind_session(paths, "claude", str(self.project), "sid-zl-cl")
+            bind_session(paths, "codex", str(self.project), "sid-zl-cx")
+
+            # Setup Telegram controller + FakeAPI mirroring this project
+            from traodoi_bridge import canonical_project
+            from traodoi_telegram import project_key
+            store = TelegramStore(self.home)
+            store.write("settings", {
+                "enabled": True, "bot_id": 1001, "owner_user_id": 777, "chat_id": 777,
+                "projects": [str(self.project)],
+            })
+            store.write("view-" + project_key(str(self.project)), {
+                "project": canonical_project(self.project), "thread": tid, "instance_id": "gui-1",
+                "selection": "sel-1", "at": 10**12,
+            })
+            api = FakeTelegramAPI()
+            tg = TelegramController(core, store, api)
+            clock = [10**12]
+
+            def drain():
+                tg.now = clock[0]
+                while tg.flush_outbox(now=clock[0]):
+                    clock[0] += 2
+                    tg.now = clock[0]
+
+            tg.now = clock[0]
+            # Prime mirror checkpoint at thread start
+            tg._mirror()
+            drain()
+            api.sent.clear()
+
+            # Claude commits sealed (collecting phase: 1/2 committed, codex still pending)
+            with redirect_stdout(io.StringIO()):
+                core.cmd_post(argparse.Namespace(
+                    thread=tid, sender="claude", agree=False, text=canary_claude,
+                    file=None, reply_through=1, session="sid-zl-cl", discussion=False,
+                ))
+
+            # 1) Byte-by-byte JSONL check: ZERO occurrences of canary_claude!
+            raw_jsonl = (self.home / "threads" / f"{tid}.jsonl").read_text(encoding="utf-8")
+            self.assertEqual(0, raw_jsonl.count(canary_claude))
+            self.assertIn('"blind_commit_v1"', raw_jsonl)
+
+            # 2) Real Tk GUI ConversationView render check: ZERO occurrences of canary_claude!
+            tk_root = tk.Tk()
+            try:
+                tk_root.withdraw()
+                txt = tk.Text(tk_root)
+                fonts = {
+                    "read": ("Segoe UI", 11), "read_bold": ("Segoe UI", 11, "bold"),
+                    "head": ("Segoe UI", 12, "bold"), "meta": ("Segoe UI", 9),
+                    "mono": ("Consolas", 10),
+                }
+                conv = ConversationView(txt, fonts, view_ui._PALETTES["light"], copy=lambda _v: None)
+                st_collecting = core.fold(core._read_events(tid))
+                conv.render(tid, ["Header"], st_collecting["timeline"], [])
+                gui_rendered = txt.get("1.0", "end")
+                self.assertEqual(0, gui_rendered.count(canary_claude))
+                self.assertIn("đã nộp kín", gui_rendered)
+            finally:
+                tk_root.destroy()
+
+            # 3) Telegram FakeAPI mirror check: ZERO occurrences of canary_claude!
+            tg._mirrored_signature = None
+            tg._mirror()
+            drain()
+            tg_texts_collecting = "\n".join(m["parameters"].get("text", "") for m in api.sent)
+            self.assertEqual(0, tg_texts_collecting.count(canary_claude))
+            self.assertIn("🔒 Claude đã nộp kín (1/2)", tg_texts_collecting)
+
+            # Now Codex submits -> simultaneous reveal!
+            api.sent.clear()
+            with redirect_stdout(io.StringIO()):
+                core.cmd_post(argparse.Namespace(
+                    thread=tid, sender="codex", agree=False, text=canary_verdict,
+                    file=None, reply_through=1, session="sid-zl-cx", discussion=False,
+                ))
+            raw_after = (self.home / "threads" / f"{tid}.jsonl").read_text(encoding="utf-8")
+            self.assertIn('"blind_reveal_v1"', raw_after)
+            self.assertIn(canary_claude, raw_after)
+            self.assertIn(canary_verdict, raw_after)
+
+            tg._mirrored_signature = None
+            tg._mirror()
+            drain()
+            tg_texts_after = "\n".join(m["parameters"].get("text", "") for m in api.sent)
+            self.assertIn("🔓 ĐÃ MỞ NIÊM PHONG ĐỒNG LOẠT", tg_texts_after)
+            self.assertIn(canary_claude, tg_texts_after)
+            self.assertIn(canary_verdict, tg_texts_after)
+
+    def test_33_telegram_blind_mode_and_early_reveal_callbacks(self):
+        with _patch_home(self.home):
+            owner = OwnerActions(core)
+            req = owner.prepare(str(self.project), None, "new", body="TG blind cb", discussion=True, blind_mode="peer_blind")
+            owner.execute(req, confirmation=req["confirmation"])
+            tid = req["thread"]
+
+            from traodoi_bridge import canonical_project
+            from traodoi_telegram import project_key
+            store = TelegramStore(self.home)
+            store.write("settings", {
+                "enabled": True, "bot_id": 1002, "owner_user_id": 888, "chat_id": 888,
+                "projects": [str(self.project)],
+            })
+            view_key = "view-" + project_key(str(self.project))
+            ctx = {"project": canonical_project(self.project), "thread": tid, "instance_id": "gui-2", "selection": "sel-2"}
+            store.write(view_key, {**ctx, "at": 10**12})
+
+            api = FakeTelegramAPI()
+            tg = TelegramController(core, store, api)
+            clock = [10**12]
+            upd_seq = [100]
+
+            def drain():
+                tg.now = clock[0]
+                while tg.flush_outbox(now=clock[0]):
+                    clock[0] += 2
+                    tg.now = clock[0]
+                    store.write(view_key, {**ctx, "at": clock[0]})
+
+            def buttons_by_label(sent_list):
+                found = {}
+                for m in sent_list:
+                    for row in (m["parameters"].get("reply_markup", {}).get("inline_keyboard") or []):
+                        for btn in row:
+                            found[btn["text"]] = btn.get("callback_data")
+                return found
+
+            def click(cb_data):
+                upd_seq[0] += 1
+                store.write(view_key, {**ctx, "at": clock[0]})
+                tg.handle_update({
+                    "update_id": upd_seq[0],
+                    "callback_query": {
+                        "id": f"cb-{upd_seq[0]}",
+                        "from": {"id": 888, "is_bot": False},
+                        "message": {"chat": {"id": 888, "type": "private"}},
+                        "data": cb_data,
+                    },
+                }, now=clock[0])
+                drain()
+
+            tg.now = clock[0]
+            store.write("session", {"context": ctx, "intent_revision": 1, "draft": {"kind": "discussion", "context": ctx, "parts": ["Bàn kín"], "attachments": []}})
+
+            # Draft preview includes Rà mù + Đổi rà mù button
+            tg._draft_preview()
+            drain()
+            all_sent = "\n".join(m["parameters"].get("text", "") for m in api.sent)
+            self.assertIn("Rà mù: Tắt", all_sent)
+            btns = buttons_by_label(api.sent)
+            self.assertIn("Đổi rà mù", btns)
+
+            # Click "Đổi rà mù" -> pick "Ẩn nhau" -> preview updates!
+            api.sent.clear()
+            click(btns["Đổi rà mù"])
+            mode_btns = buttons_by_label(api.sent)
+            self.assertIn("Ẩn nhau", mode_btns)
+            api.sent.clear()
+            click(mode_btns["Ẩn nhau"])
+            updated_text = "\n".join(m["parameters"].get("text", "") for m in api.sent)
+            self.assertIn("Rà mù: Ẩn nhau", updated_text)
+            self.assertEqual("peer_blind", store.read("session")["draft"]["blind_mode"])
+
+            # Config menu includes Mở niêm phong sớm while collecting -> click -> confirm -> owner job executes!
+            api.sent.clear()
+            tg._config()
+            drain()
+            cfg_btns = buttons_by_label(api.sent)
+            self.assertIn("Mở niêm phong sớm", cfg_btns)
+            api.sent.clear()
+            click(cfg_btns["Mở niêm phong sớm"])
+            confirm_btns = buttons_by_label(api.sent)
+            self.assertIn("Xác nhận mở sớm", confirm_btns)
+            api.sent.clear()
+            click(confirm_btns["Xác nhận mở sớm"])
+            # Execute the queued owner job as desktop worker does
+            jobs = [p for p in store.directory.glob("job-*.json")]
+            self.assertTrue(jobs)
+            job = json.loads(jobs[0].read_text(encoding="utf-8"))
+            self.assertEqual("owner", job["op"])
+            ans = owner.execute(job["payload"]["request"], confirmation=job["payload"]["confirmation"])
+            self.assertEqual("saved", ans["status"])
+            self.assertIsNone(blind.active_blind(core._read_events(tid)))
+
+
+class Gate3HardIsolationPreToolUseTests(unittest.TestCase):
+    """Gate 3: Real CLI PreToolUse hook isolation for Claude & Antigravity."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.home = self.root / "home"
+        self.home.mkdir()
+        (self.home / "threads").mkdir()
+        (self.home / "sealed_submissions" / ("a" * 16)).mkdir(parents=True)
+        (self.home / "sealed_index").mkdir()
+        (self.home / "audit_replies").mkdir()
+        (self.home / "antigravity_drafts").mkdir()
+        self.project = self.root / "proj_iso"
+        self.project.mkdir()
+        (self.project / "main.py").write_text("print('ok')\n", encoding="utf-8")
+
+        self.tid = "t-iso-1"
+        self.bid = "a" * 16
+        self.tpath = self.home / "threads" / f"{self.tid}.jsonl"
+        _write_events(self.tpath, [
+            {"kind": "meta", "id": self.tid, "title": "Iso", "project": str(self.project)},
+            {"kind": "message", "from": "user", "at": "2026-12-01T18:00:00+07:00", "round": 1,
+             "text": "[THẢO LUẬN]\nIso", "owner_intent": "discussion", "blind_mode": "peer_blind"},
+        ])
+        (self.home / "sealed_submissions" / self.bid / ("b" * 32 + ".json")).write_text("{}", encoding="utf-8")
+        (self.home / "sealed_index" / f"{self.bid}.json").write_text("{}", encoding="utf-8")
+        (self.home / "audit_replies" / "peer.txt").write_text("secret", encoding="utf-8")
+        (self.home / "antigravity_drafts" / "peer-reply.txt").write_text("secret", encoding="utf-8")
+
+    def _run_hook(self, subcmd: str, payload: dict) -> dict:
+        proc = subprocess.run(
+            [sys.executable, "-B", str(ROOT / "traodoi.py"), "--home", str(self.home), subcmd],
+            input=json.dumps(payload, ensure_ascii=False),
+            capture_output=True, text=True, encoding="utf-8", timeout=20,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        self.assertEqual(0, proc.returncode, f"stderr={proc.stderr!r} stdout={proc.stdout!r}")
+        return json.loads(proc.stdout) if proc.stdout.strip() else {}
+
+    def test_34_claude_pretooluse_denies_all_protected_paths_then_allows_after_reveal(self):
+        sid = "claude-sid-iso-1"
+        blind.mark_blind_active(
+            self.home, sid, project=str(self.project), thread=self.tid,
+            blind_id=self.bid, agent="claude", scope="discussion",
+        )
+        blocked_cases = [
+            ("Read", {"file_path": str(self.tpath)}),
+            ("Read", {"file_path": str(self.home / "sealed_submissions" / self.bid / ("b" * 32 + ".json"))}),
+            ("Read", {"file_path": str(self.home / "sealed_index" / f"{self.bid}.json")}),
+            ("Read", {"file_path": str(self.home / "audit_replies" / "peer.txt")}),
+            ("Read", {"file_path": str(self.home / "antigravity_drafts" / "peer-reply.txt")}),
+            ("Bash", {"command": f'cat "{self.tpath}"'}),
+            ("Bash", {"command": f'python -c "open(r\'{self.home}\\sealed_submissions\\{self.bid}\\x\')"'}),
+            ("Bash", {"command": f'python traodoi.py --home "{self.home}" show {self.tid}'}),
+            ("Grep", {"path": str(self.home / "threads"), "pattern": "secret"}),
+        ]
+        for tool_name, tool_input in blocked_cases:
+            with self.subTest(tool=tool_name, tool_input=tool_input):
+                out = self._run_hook("hook", {
+                    "hook_event_name": "PreToolUse",
+                    "cwd": str(self.project),
+                    "session_id": sid,
+                    "tool_name": tool_name,
+                    "tool_input": tool_input,
+                })
+                hso = out.get("hookSpecificOutput") or {}
+                self.assertEqual("deny", hso.get("permissionDecision"), out)
+                self.assertIn("TRAODOI_BLIND_ISOLATION", hso.get("permissionDecisionReason", ""))
+
+        # Subagent sharing session_id MUST ALSO be denied!
+        sub_out = self._run_hook("hook", {
+            "hook_event_name": "PreToolUse",
+            "cwd": str(self.project),
+            "session_id": sid,
+            "agent_id": "subagent-99",
+            "tool_name": "Read",
+            "tool_input": {"file_path": str(self.tpath)},
+        })
+        self.assertEqual("deny", (sub_out.get("hookSpecificOutput") or {}).get("permissionDecision"))
+
+        # Normal workspace file read MUST be allowed during blind_active!
+        ok_ws = self._run_hook("hook", {
+            "hook_event_name": "PreToolUse",
+            "cwd": str(self.project),
+            "session_id": sid,
+            "tool_name": "Read",
+            "tool_input": {"file_path": str(self.project / "main.py")},
+        })
+        self.assertNotEqual("deny", (ok_ws.get("hookSpecificOutput") or {}).get("permissionDecision"))
+
+        # Immediately after blind_reveal_v1 is recorded -> 100% ALLOWED!
+        _append_jsonl(self.tpath, {
+            "kind": "blind_reveal_v1", "blind_id": self.bid, "scope": "discussion",
+            "origin": {"kind": "discussion", "owner_index": 1, "owner_action_id": ""},
+            "cycle": 1, "round": 1, "trigger": "all_committed",
+            "revealed_agents": ["claude", "codex"], "commit_digests": {}, "at": "2026-12-01T18:10:00+07:00",
+        })
+        for tool_name, tool_input in blocked_cases[:5]:
+            after = self._run_hook("hook", {
+                "hook_event_name": "PreToolUse",
+                "cwd": str(self.project),
+                "session_id": sid,
+                "tool_name": tool_name,
+                "tool_input": tool_input,
+            })
+            self.assertNotEqual("deny", (after.get("hookSpecificOutput") or {}).get("permissionDecision"), after)
+
+    def test_35_antigravity_pretooluse_denies_all_protected_paths_then_allows_after_reveal(self):
+        sid = "agy-conv-iso-1"
+        blind.mark_blind_active(
+            self.home, sid, project=str(self.project), thread=self.tid,
+            blind_id=self.bid, agent="antigravity", scope="review",
+        )
+        blocked_cases = [
+            ("read_file", {"Path": str(self.tpath)}),
+            ("read_file", {"Path": str(self.home / "sealed_submissions" / self.bid / ("b" * 32 + ".json"))}),
+            ("read_file", {"Path": str(self.home / "sealed_index" / f"{self.bid}.json")}),
+            ("read_file", {"Path": str(self.home / "audit_replies" / "peer.txt")}),
+            ("run_command", {"CommandLine": f'Get-Content "{self.tpath}"'}),
+            ("run_command", {"CommandLine": f'dir "{self.home}\\sealed_submissions"'}),
+        ]
+        for tool_name, tool_input in blocked_cases:
+            with self.subTest(tool=tool_name, tool_input=tool_input):
+                out = self._run_hook("agy-hook", {
+                    "hookEventName": "PreToolUse",
+                    "conversationId": sid,
+                    "cwd": str(self.project),
+                    "toolName": tool_name,
+                    "toolInput": tool_input,
+                })
+                self.assertEqual("deny", out.get("decision"), out)
+                self.assertIn("TRAODOI_BLIND_ISOLATION", out.get("reason", ""))
+
+        # Child subagent inherits parent's blind isolation
+        child_out = self._run_hook("agy-hook", {
+            "hookEventName": "PreToolUse",
+            "conversationId": "agy-child-99",
+            "parentConversationId": sid,
+            "cwd": str(self.project),
+            "toolName": "read_file",
+            "toolInput": {"Path": str(self.tpath)},
+        })
+        self.assertEqual("deny", child_out.get("decision"), child_out)
+
+        # Normal workspace file read allowed
+        ws_out = self._run_hook("agy-hook", {
+            "hookEventName": "PreToolUse",
+            "conversationId": sid,
+            "cwd": str(self.project),
+            "toolName": "read_file",
+            "toolInput": {"Path": str(self.project / "main.py")},
+        })
+        self.assertEqual({}, ws_out)
+
+        # After blind_reveal_v1 -> 100% ALLOWED!
+        _append_jsonl(self.tpath, {
+            "kind": "blind_reveal_v1", "blind_id": self.bid, "scope": "review",
+            "origin": {"kind": "review", "owner_index": 1, "owner_action_id": ""},
+            "cycle": 1, "round": 1, "trigger": "all_committed",
+            "revealed_agents": ["antigravity"], "commit_digests": {}, "at": "2026-12-01T18:10:00+07:00",
+        })
+        for tool_name, tool_input in blocked_cases:
+            after = self._run_hook("agy-hook", {
+                "hookEventName": "PreToolUse",
+                "conversationId": sid,
+                "cwd": str(self.project),
+                "toolName": tool_name,
+                "toolInput": tool_input,
+            })
+            self.assertEqual({}, after, after)
+
+
+if __name__ == "__main__":
+    unittest.main()
