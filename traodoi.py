@@ -5388,7 +5388,7 @@ def cmd_view(args):
             f"Đặt {AGENT_DISPLAY[agent]} tạm vắng: TraoDoi sẽ không chờ phản hồi, review, rà hay đánh thức {AGENT_DISPLAY[agent]}."
         )
         details = ("\n\n" + "\n".join(f"• {line}" for line in impact)) if impact else ""
-        if not messagebox.askyesno(
+        if not _askyesno_safe(
             title,
             intro + details + "\n\nXác nhận thay đổi trạng thái thành viên?",
             parent=root,
@@ -5728,7 +5728,7 @@ def cmd_view(args):
                     attachments=chat_attachments.records(),audit_level=discussion_audit.level(),
                     auto_start=discussion_audit.auto_start(),force_start=discussion_audit.force_start(),
                     participants=state_ref.get('participants'))
-                if not messagebox.askyesno('Gửi Thảo luận độc lập?',
+                if not _askyesno_safe('Gửi Thảo luận độc lập?',
                         'Nhóm: '+format_group_label(req['payload']['participants'])+'\nMức rà: '+str(req['payload']['audit_level'])+auto_start_line(req)+force_start_line(req)+
                         '\n\nGửi Thảo luận với nội dung và tệp đã chọn?\nToàn văn nằm trong ô soạn.',parent=root,default='no'):
                     return 'break'
@@ -6080,7 +6080,7 @@ def cmd_view(args):
                     assignee=doer.get(),attachments=decision_attachments.records(),audit_level=review_audit.level(),
                     auto_start=review_audit.auto_start(),force_start=review_audit.force_start(),
                     participants=state_ref.get('participants'))
-                if not messagebox.askyesno('Xác nhận CHỐT và mức rà?',
+                if not _askyesno_safe('Xác nhận CHỐT và mức rà?',
                         'Nhóm: '+format_group_label(req['payload']['participants'])+
                         '\nMức rà CHỐT: '+str(req['payload']['audit_level'])+auto_start_line(req)+force_start_line(req)+
                         '\nPhương án: '+req['payload']['plan']+'\nGiao cho: '+req['payload']['doer']+
@@ -6189,7 +6189,7 @@ def cmd_view(args):
             conflict_states = [
                 fold(_read_events(item_id)) for item_id in conflict_ids
             ]
-            if conflict_ids and not messagebox.askyesno(
+            if conflict_ids and not _askyesno_safe(
                     "Đóng việc đang hoạt động?",
                     replacement_warning(conflict_states), parent=root,
                     default="no"):
@@ -6479,7 +6479,12 @@ def cmd_view(args):
         win = tk.Toplevel(root)
         agy_dialog_ref[0] = win
         win.title('Antigravity — Cấu hình dự án')
-        win.geometry('620x360')
+        _aw, _ah, _ax, _ay = _compute_dialog_geometry(
+            root.winfo_screenwidth(), root.winfo_screenheight(), max_w=660, max_h=380,
+        )
+        win.geometry(f'{_aw}x{_ah}+{_ax}+{_ay}')
+        win.minsize(min(480, _aw), min(280, _ah))
+        win.resizable(True, True)
         win.transient(root)
         status_text = tk.StringVar(value='Đang kiểm tra trạng thái Antigravity...')
         auto_var = tk.BooleanVar(value=bool(installer.read_antigravity_auto_enable(BUS).get('enabled')))
@@ -6519,7 +6524,15 @@ def cmd_view(args):
             except installer.InstallError as exc:
                 status_text.set(f'LỖI: {exc}')
                 return
-            if not messagebox.askyesno('Bật Antigravity cho dự án này (toàn quyền)?', summary, parent=win, default='no'):
+            if not _askyesno_safe(
+                'Bật Antigravity cho dự án này (toàn quyền)?',
+                summary,
+                parent=win,
+                default='no',
+                ok_label='Đồng ý bật',
+                cancel_label='Hủy',
+                force_scrollable=True,
+            ):
                 return
             busy[0] = True
             cancel_ev.clear()
@@ -6634,7 +6647,18 @@ def cmd_view(args):
         cancel_btn = tk.Button(btn_row, text='Hủy chờ', command=cancel_ev.set, state='disabled')
         cancel_btn.pack(side='left', padx=(0, 6))
         disable_btn = tk.Button(btn_row, text='Gỡ khỏi dự án', command=_do_disable)
-        disable_btn.pack(side='left')
+        disable_btn.pack(side='left', padx=(0, 6))
+        def _close_win(_event=None):
+            if busy[0]:
+                cancel_ev.set()
+                return
+            try:
+                if win.winfo_exists():
+                    win.destroy()
+            except tk.TclError:
+                pass
+        tk.Button(btn_row, text='Đóng', command=_close_win).pack(side='left')
+        win.bind('<Escape>', _close_win)
 
         tk.Checkbutton(
             win,
@@ -7163,6 +7187,155 @@ def _antigravity_command_spec(args):
     if script is None and executable.name.casefold() == "traodoi-gui.exe":
         executable = executable.with_name("TraoDoi.exe")
     return installer.command_spec(executable, Path(BUS), script)
+
+
+def _compute_dialog_geometry(
+    screen_w,
+    screen_h,
+    *,
+    max_w=680,
+    max_h=460,
+    min_w=420,
+    min_h=260,
+    top_margin=48,
+):
+    sw = max(640, int(screen_w or 1280))
+    sh = max(480, int(screen_h or 800))
+    avail_w = max(320, sw - 80)
+    avail_h = max(240, sh - 160)
+    w = max(min(min_w, avail_w), min(max_w, avail_w))
+    h = max(min(min_h, avail_h), min(max_h, avail_h))
+    x = max(20, (sw - w) // 2)
+    y = max(top_margin, (sh - h) // 2)
+    return w, h, x, y
+
+
+def _confirm_scrollable_dialog(
+    parent,
+    title,
+    body,
+    *,
+    ok_label="Đồng ý",
+    cancel_label="Hủy",
+    default_ok=False,
+):
+    """Bounded, scrollable modal confirmation dialog safe for macOS small screens.
+
+    Replaces native NSAlert (messagebox.askyesno) for long multi-line prompts whose
+    content otherwise overflows the MacBook screen and hides Yes/No buttons off-screen.
+    """
+    import tkinter as tk
+
+    dlg = tk.Toplevel(parent)
+    dlg.title(title)
+    w, h, x, y = _compute_dialog_geometry(
+        parent.winfo_screenwidth(),
+        parent.winfo_screenheight(),
+        max_w=680,
+        max_h=460,
+    )
+    dlg.geometry(f"{w}x{h}+{x}+{y}")
+    dlg.minsize(min(420, w), min(260, h))
+    dlg.resizable(True, True)
+
+    result = [False]
+
+    def _finish(val):
+        result[0] = bool(val)
+        try:
+            if dlg.winfo_exists():
+                dlg.grab_release()
+                dlg.destroy()
+        except tk.TclError:
+            pass
+
+    def _ok(_event=None):
+        _finish(True)
+
+    def _cancel(_event=None):
+        _finish(False)
+
+    # Pack bottom button bar FIRST so action buttons are always pinned and visible.
+    btn_bar = tk.Frame(dlg)
+    btn_bar.pack(side="bottom", fill="x", padx=12, pady=(6, 12))
+    cancel_btn = tk.Button(
+        btn_bar,
+        text=cancel_label,
+        command=_cancel,
+        width=12,
+        default="normal" if default_ok else "active",
+    )
+    cancel_btn.pack(side="right", padx=(6, 0))
+    ok_btn = tk.Button(
+        btn_bar,
+        text=ok_label,
+        command=_ok,
+        width=14,
+        default="active" if default_ok else "normal",
+    )
+    ok_btn.pack(side="right")
+
+    body_frame = tk.Frame(dlg)
+    body_frame.pack(side="top", fill="both", expand=True, padx=12, pady=(12, 6))
+    sb = tk.Scrollbar(body_frame, orient="vertical")
+    sb.pack(side="right", fill="y")
+    txt = tk.Text(body_frame, wrap="word", yscrollcommand=sb.set, relief="sunken", borderwidth=1)
+    txt.pack(side="left", fill="both", expand=True)
+    sb.configure(command=txt.yview)
+    txt.insert("1.0", str(body or ""))
+    txt.configure(state="disabled")
+
+    dlg.protocol("WM_DELETE_WINDOW", _cancel)
+    dlg.bind("<Escape>", _cancel)
+    dlg.bind("<Return>", _ok if default_ok else _cancel)
+    dlg.transient(parent)
+    dlg.lift()
+    try:
+        dlg.grab_set()
+    except tk.TclError:
+        pass
+    try:
+        dlg.focus_force()
+    except tk.TclError:
+        pass
+    try:
+        parent.wait_window(dlg)
+    finally:
+        try:
+            if dlg.winfo_exists():
+                dlg.grab_release()
+        except tk.TclError:
+            pass
+    return bool(result[0])
+
+
+def _askyesno_safe(
+    title,
+    message,
+    *,
+    parent=None,
+    default="no",
+    ok_label="Đồng ý",
+    cancel_label="Hủy",
+    force_scrollable=False,
+):
+    from tkinter import messagebox
+
+    text = str(message or "")
+    use_scrollable = parent is not None and (
+        force_scrollable
+        or (sys.platform == "darwin" and (len(text) > 360 or text.count("\n") > 8))
+    )
+    if use_scrollable:
+        return _confirm_scrollable_dialog(
+            parent,
+            title,
+            text,
+            ok_label=ok_label,
+            cancel_label=cancel_label,
+            default_ok=(default == "yes"),
+        )
+    return bool(messagebox.askyesno(title, text, parent=parent, default=default))
 
 
 def _antigravity_enable_summary(command, project, *, full_access=True):
