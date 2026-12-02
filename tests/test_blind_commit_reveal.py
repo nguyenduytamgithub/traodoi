@@ -2047,6 +2047,106 @@ class Gate3HardIsolationPreToolUseTests(unittest.TestCase):
         })
         self.assertEqual("allow", out_ok.get("decision"), out_ok)
 
+    def test_53_blind_active_denies_owner_cli_without_home_and_cross_agent_join(self):
+        sid_cl = "t53-claude"
+        blind.mark_blind_active(
+            self.home, sid_cl, project=str(self.project), thread=self.tid,
+            blind_id=self.bid, agent="claude", scope="review",
+        )
+        script = str(Path(blind.__file__).resolve().parent / "traodoi.py")
+        blocked_cmds = (
+            f'"{sys.executable}" "{script}" blind-reveal-early {self.tid} --by user',
+            f'"{sys.executable}" "{script}" member-presence {self.tid} --agent codex --status absent --by user',
+            f'"{sys.executable}" "{script}" --home "{self.home}" join --as codex --project "{self.project}"',
+            f'"{sys.executable}" "{script}" join --as antigravity --project "{self.project}"',
+        )
+        for cmd in blocked_cmds:
+            out_cl = self._run_hook("hook", {
+                "hook_event_name": "PreToolUse",
+                "cwd": str(self.project),
+                "session_id": sid_cl,
+                "tool_name": "Bash",
+                "tool_input": {"command": cmd},
+            })
+            self.assertEqual("deny", (out_cl.get("hookSpecificOutput") or {}).get("permissionDecision"), (cmd, out_cl))
+
+        own_join = f'"{sys.executable}" "{script}" --home "{self.home}" join --as claude --project "{self.project}" --session {sid_cl}'
+        out_ok = self._run_hook("hook", {
+            "hook_event_name": "PreToolUse",
+            "cwd": str(self.project),
+            "session_id": sid_cl,
+            "tool_name": "Bash",
+            "tool_input": {"command": own_join},
+        })
+        self.assertEqual("allow", (out_ok.get("hookSpecificOutput") or {}).get("permissionDecision") or "allow", out_ok)
+
+    def test_54_reveal_readback_catches_corrupt_sha_field_and_duplicate_marker(self):
+        import traodoi as core
+        with _patch_home(self.home):
+            # Case A: corrupted blind_commit_sha256 field on a duplicate row must NOT be skipped
+            tid_a = "t54-corrupt-sha"
+            tpath_a = self.home / "threads" / f"{tid_a}.jsonl"
+            core._append(tpath_a, {"kind": "meta", "id": tid_a, "title": "T54A", "project": str(self.home)})
+            core._append(tpath_a, {"kind": "message", "from": "user", "owner_intent": "discussion",
+                                   "text": "Fixture", "blind_mode": "peer_blind", "owner_action_id": tid_a})
+            for ag in ("claude", "codex"):
+                evs = core._read_events(tid_a)
+                blind.seal_submission(
+                    self.home, tpath_a, evs, blind.active_blind(evs), ag,
+                    {"kind": "message", "from": ag, "text": "Meeting at 14:00."},
+                    append_fn=core._append,
+                )
+            bid_a = blind.active_blind(core._read_events(tid_a))["blind_id"]
+
+            def corrupt_extra_row(p, recs):
+                rows = [dict(r) for r in recs]
+                extra = dict(rows[1])
+                extra["blind_commit_sha256"] = "not-a-valid-sha"
+                rows.append(extra)
+                core._append_batch(p, rows)
+
+            with self.assertRaises(blind.BlindIntegrityError):
+                blind.reconcile_blind_reveal(
+                    self.home, tpath_a,
+                    read_events_fn=lambda: core._read_events(tid_a),
+                    append_batch_fn=corrupt_extra_row,
+                )
+            self.assertTrue(blind.sealed_index_path(self.home, bid_a).is_file())
+            st_a = blind.blind_state(core._read_events(tid_a))["discussion"]
+            self.assertEqual("revealing", st_a["phase"])
+            self.assertFalse(st_a["reveal_complete"])
+
+            # Case B: duplicate blind_reveal_v1 markers fail closed in both fold and reconcile
+            tid_b = "t54-dup-marker"
+            tpath_b = self.home / "threads" / f"{tid_b}.jsonl"
+            core._append(tpath_b, {"kind": "meta", "id": tid_b, "title": "T54B", "project": str(self.home)})
+            core._append(tpath_b, {"kind": "message", "from": "user", "owner_intent": "discussion",
+                                   "text": "Fixture", "blind_mode": "peer_blind", "owner_action_id": tid_b})
+            for ag in ("claude", "codex"):
+                evs = core._read_events(tid_b)
+                blind.seal_submission(
+                    self.home, tpath_b, evs, blind.active_blind(evs), ag,
+                    {"kind": "message", "from": ag, "text": "Meeting at 14:00."},
+                    append_fn=core._append,
+                )
+            bid_b = blind.active_blind(core._read_events(tid_b))["blind_id"]
+
+            def dup_marker_append(p, recs):
+                rows = [dict(r) for r in recs]
+                rows.insert(1, dict(rows[0]))
+                core._append_batch(p, rows)
+
+            with self.assertRaises(blind.BlindIntegrityError):
+                blind.reconcile_blind_reveal(
+                    self.home, tpath_b,
+                    read_events_fn=lambda: core._read_events(tid_b),
+                    append_batch_fn=dup_marker_append,
+                )
+            self.assertTrue(blind.sealed_index_path(self.home, bid_b).is_file())
+            st_b = blind.blind_state(core._read_events(tid_b))["discussion"]
+            self.assertEqual("revealing", st_b["phase"])
+            self.assertFalse(st_b["reveal_complete"])
+
 
 def _is_valid_jsonl_bytes(raw_line: bytes) -> bool:
     try:

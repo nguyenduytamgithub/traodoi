@@ -140,6 +140,20 @@ _SAFE_TRAODOI_SUBCOMMANDS = frozenset({
     "audit-discussion",
     "compose",
 })
+_BLOCKED_TRAODOI_SUBCOMMANDS = frozenset({
+    "show",
+    "blind-reveal-early",
+    "member-presence",
+    "close",
+    "reopen",
+    "decide",
+    "allow",
+    "new",
+    "watch",
+    "next",
+    "list",
+})
+_AGENT_IDENTITY_FLAGS = frozenset({"--as", "--from", "--agent"})
 _SHELL_CHAIN_RE = re.compile(r"(?:&&|\|\||[;|`]|\$\(|[\r\n])")
 _PYTHON_BIN_RE = re.compile(r"^(?:pythonw?|python3(?:\.\d+)?|py)(?:\.exe)?\Z", re.IGNORECASE)
 _TRAODOI_BIN_NAMES = frozenset({"traodoi", "traodoi.exe", "traodoi.py"})
@@ -530,21 +544,9 @@ def blind_state(events) -> dict:
             continue
 
         if kind in MESSAGE_KINDS and ev.get("from") != "user":
-            bid = ev.get("blind_id")
-            csha = ev.get("blind_commit_sha256")
-            if isinstance(bid, str) and bid in by_id and isinstance(csha, str) and _SHA256_RE.fullmatch(csha):
-                agent = ev.get("from")
-                if isinstance(agent, str) and agent:
-                    by_id[bid].setdefault("revealed_payload_agents", {})[agent] = csha
             continue
 
         if kind in REPORT_KINDS:
-            bid = ev.get("blind_id")
-            csha = ev.get("blind_commit_sha256")
-            if isinstance(bid, str) and bid in by_id and isinstance(csha, str) and _SHA256_RE.fullmatch(csha):
-                agent = ev.get("from")
-                if isinstance(agent, str) and agent:
-                    by_id[bid].setdefault("revealed_payload_agents", {})[agent] = csha
             if review_tracker is None:
                 continue
             if (
@@ -634,7 +636,10 @@ def blind_state(events) -> dict:
         if kind == "blind_reveal_v1":
             bid = ev.get("blind_id")
             target = by_id.get(bid)
-            if target is None or target.get("reveal_marker_seen"):
+            if target is None:
+                continue
+            target["reveal_marker_count"] = target.get("reveal_marker_count", 0) + 1
+            if target.get("reveal_marker_seen"):
                 continue
             target["reveal_marker_seen"] = True
             target["reveal_event"] = ev
@@ -647,36 +652,51 @@ def blind_state(events) -> dict:
             _refresh_round_lists(target)
             continue
 
-    # Post-pass: verify that every blind_reveal_v1 with committed digests actually has
-    # EXACTLY one canonical-SHA256-verified payload record per revealed agent (no missing,
-    # tampered, duplicate, or unexpected payload rows). Hold phase="revealing" otherwise
-    # so reader, fold, and reconcile stay 100% synchronized.
+    # Post-pass: verify that every blind_reveal_v1 actually has EXACTLY one reveal marker
+    # and EXACTLY one canonical-SHA256-verified payload record per revealed agent (matching
+    # both the stamped digest and original blind_commit_v1 receipt, with no missing, tampered,
+    # duplicate, or unexpected payload rows). Hold phase="revealing" otherwise so reader,
+    # fold, and reconcile stay 100% synchronized.
     for item in history:
         if item.get("reveal_marker_seen"):
             bid = item["blind_id"]
             expected_revealed = list(item.get("revealed_agents") or [])
             commit_digests = item.get("commit_digests") or {}
             commits = item.get("commits") or {}
-            if commit_digests or commits:
-                insp = _inspect_revealed_payloads(events, bid, commit_digests=commit_digests)
-                missing = [
-                    a for a in expected_revealed
-                    if insp["valid_counts"].get(a, 0) == 0
-                ]
-                invalid = list(insp["invalid_agents"])
-                duplicates = list(insp["duplicate_agents"])
-                unexpected = [
-                    a for a in insp["total_counts"]
-                    if a not in expected_revealed
-                ]
-                count_mismatch = insp["total_rows"] != len(expected_revealed)
-                has_problem = bool(missing or invalid or duplicates or unexpected or count_mismatch)
-            else:
-                missing = []
-                invalid = []
-                duplicates = []
-                unexpected = []
-                has_problem = False
+            marker_count = item.get("reveal_marker_count", 1)
+            effective_digests = dict(commit_digests)
+            digest_header_mismatch: list[str] = []
+            for a in expected_revealed:
+                c_sha = (commits.get(a) or {}).get("payload_sha256")
+                r_sha = commit_digests.get(a)
+                if isinstance(c_sha, str) and _SHA256_RE.fullmatch(c_sha):
+                    if isinstance(r_sha, str) and r_sha != c_sha:
+                        digest_header_mismatch.append(a)
+                    effective_digests[a] = c_sha
+            insp = _inspect_revealed_payloads(events, bid, commit_digests=effective_digests)
+            missing = [
+                a for a in expected_revealed
+                if insp["valid_counts"].get(a, 0) == 0
+            ]
+            invalid = list(insp["invalid_agents"])
+            for a in digest_header_mismatch:
+                if a not in invalid:
+                    invalid.append(a)
+            duplicates = list(insp["duplicate_agents"])
+            unexpected = [
+                a for a in insp["total_counts"]
+                if a not in expected_revealed
+            ]
+            count_mismatch = insp["total_rows"] != len(expected_revealed)
+            marker_bad = marker_count != 1
+            has_problem = bool(
+                missing or invalid or duplicates or unexpected or count_mismatch or marker_bad
+            )
+            item["revealed_payload_agents"] = {
+                a: sha
+                for a, sha in insp["valid_digests"].items()
+                if insp["valid_counts"].get(a, 0) == 1 and insp["total_counts"].get(a, 0) == 1
+            }
             item["missing_payload_agents"] = missing
             item["invalid_payload_agents"] = invalid
             item["duplicate_payload_agents"] = duplicates
@@ -690,6 +710,7 @@ def blind_state(events) -> dict:
                 item["ready_to_reveal"] = False
                 item["reveal_complete"] = True
         else:
+            item.setdefault("revealed_payload_agents", {})
             item.setdefault("missing_payload_agents", [])
             item.setdefault("invalid_payload_agents", [])
             item.setdefault("duplicate_payload_agents", [])
@@ -883,23 +904,27 @@ def _thread_reveal_status(home, thread_id: str | None, blind_id: str | None) -> 
                         return "collecting"
                 # Fallback for synthetic fixtures that append blind_reveal_v1 directly
                 # without an opening discussion/decision event.
-                for ev in events:
-                    if isinstance(ev, dict) and ev.get("kind") == "blind_reveal_v1" and ev.get("blind_id") == blind_id:
-                        commit_digests = ev.get("commit_digests") or {}
-                        if not has_sealed_on_disk or not commit_digests:
-                            return "revealed"
-                        expected = list(ev.get("revealed_agents") or [])
-                        if not expected:
-                            return "revealed"
-                        insp = _inspect_revealed_payloads(events, blind_id, commit_digests=commit_digests)
-                        if (
-                            not insp["invalid_agents"]
-                            and not insp["duplicate_agents"]
-                            and insp["total_rows"] == len(expected)
-                            and all(insp["valid_counts"].get(a, 0) == 1 for a in expected)
-                        ):
-                            return "revealed"
+                markers = [
+                    ev for ev in events
+                    if isinstance(ev, dict) and ev.get("kind") == "blind_reveal_v1" and ev.get("blind_id") == blind_id
+                ]
+                if markers:
+                    if len(markers) != 1:
                         return "collecting"
+                    ev = markers[0]
+                    commit_digests = ev.get("commit_digests") or {}
+                    if not has_sealed_on_disk or not commit_digests:
+                        return "revealed"
+                    expected = list(ev.get("revealed_agents") or [])
+                    insp = _inspect_revealed_payloads(events, blind_id, commit_digests=commit_digests)
+                    if (
+                        not insp["invalid_agents"]
+                        and not insp["duplicate_agents"]
+                        and insp["total_rows"] == len(expected)
+                        and all(insp["valid_counts"].get(a, 0) == 1 for a in expected)
+                    ):
+                        return "revealed"
+                    return "collecting"
             except OSError:
                 return "collecting"
     return "collecting" if has_sealed_on_disk else "unknown"
@@ -1103,13 +1128,17 @@ def _is_clean_traodoi_cli_command(
     command: str,
     home: Path,
     own_sealed_dir: Path | None = None,
+    *,
+    session_agent: str | None = None,
 ) -> bool:
-    """Return True ONLY for a single unchained TraoDoi CLI invocation using a safe subcommand.
+    """Return True ONLY for a single unchained TraoDoi CLI invocation using a safe agent subcommand.
 
-    Permits TraoDoi's own generated ``join``/``post``/``report``/``ack``/``compose`` commands
-    (Windows or POSIX, ``TraoDoi.exe`` / ``TraoDoi`` / ``python ... traodoi.py``) with
-    ``--home <TRAODOI_HOME>`` while still rejecting ``show``, shell chaining, redirection,
-    or any argument referencing protected subdirectories or peer sealed drafts.
+    Permits TraoDoi's own generated ``join``/``post``/``report``/``ack``/``compose``/``audit-*``
+    commands (Windows or POSIX, ``TraoDoi.exe`` / ``TraoDoi`` / ``python ... traodoi.py``) with
+    ``--home <TRAODOI_HOME>`` while rejecting owner-only subcommands (``blind-reveal-early``,
+    ``member-presence``, ``show``, etc.), any ``--by`` flag, ``--from user``, cross-agent identity
+    flags (``--as``/``--from``/``--agent`` for another agent), shell chaining, redirection, or any
+    argument referencing protected subdirectories or peer sealed drafts.
     """
     if not isinstance(command, str):
         return False
@@ -1161,21 +1190,47 @@ def _is_clean_traodoi_cli_command(
     # Walk rest to locate the subcommand (allowing leading `--home <dir>`).
     subcmd = None
     arg_pairs: list[tuple[str | None, str]] = []
+    expected_agent_cf = (session_agent or "").strip().casefold()
     i = 0
     while i < len(rest):
         tok = rest[i]
-        if tok == "--home":
+        tok_cf = tok.casefold()
+        if tok_cf == "--by" or tok_cf.startswith("--by="):
+            return False
+        if tok_cf in _AGENT_IDENTITY_FLAGS:
+            if i + 1 >= len(rest):
+                return False
+            ident = rest[i + 1]
+            ident_cf = ident.strip().casefold()
+            if ident_cf == "user":
+                return False
+            if expected_agent_cf and ident_cf != expected_agent_cf:
+                return False
+            arg_pairs.append((tok_cf, ident))
+            i += 2
+            continue
+        if any(tok_cf.startswith(f + "=") for f in _AGENT_IDENTITY_FLAGS):
+            flag_part, ident = tok.split("=", 1)
+            ident_cf = ident.strip().casefold()
+            if ident_cf == "user":
+                return False
+            if expected_agent_cf and ident_cf != expected_agent_cf:
+                return False
+            arg_pairs.append((flag_part.casefold(), ident))
+            i += 1
+            continue
+        if tok_cf == "--home":
             if i + 1 >= len(rest):
                 return False
             arg_pairs.append(("--home", rest[i + 1]))
             i += 2
             continue
-        if tok.startswith("--home="):
+        if tok_cf.startswith("--home="):
             arg_pairs.append(("--home", tok.split("=", 1)[1]))
             i += 1
             continue
         if subcmd is None and not tok.startswith("-"):
-            subcmd = tok.casefold()
+            subcmd = tok_cf
             i += 1
             continue
         arg_pairs.append((None, tok))
@@ -1183,16 +1238,6 @@ def _is_clean_traodoi_cli_command(
 
     if subcmd not in _SAFE_TRAODOI_SUBCOMMANDS:
         return False
-
-    # Never allow owner-only impersonation flags (`--by ...` or `--from user`) during blind isolation.
-    for idx_arg, (_flag, val) in enumerate(arg_pairs):
-        low = val.casefold()
-        if low == "--by" or low.startswith("--by="):
-            return False
-        if low == "--from=user":
-            return False
-        if low == "--from" and idx_arg + 1 < len(arg_pairs) and arg_pairs[idx_arg + 1][1].casefold() == "user":
-            return False
 
     protected_roots = [(sub, home / sub) for sub in _PROTECTED_SUBDIRS]
     active_sessions_file = blind_active_sessions_path(home)
@@ -1270,9 +1315,12 @@ def _command_references_protected(
     cwd: str | None = None,
     *,
     own_sealed_dir: Path | None = None,
+    session_agent: str | None = None,
 ) -> str | None:
     """Inspect a shell command for any attempt to read protected TraoDoi directories or home root."""
-    if _is_clean_traodoi_cli_command(command, home, own_sealed_dir=own_sealed_dir):
+    if _is_clean_traodoi_cli_command(
+        command, home, own_sealed_dir=own_sealed_dir, session_agent=session_agent
+    ):
         return None
 
     cmd_norm = _norm_case(command)
@@ -1280,13 +1328,26 @@ def _command_references_protected(
     home_abs = _norm_case(os.path.abspath(str(home))).rstrip("/")
     home_names = {h for h in (home_norm, home_abs) if h}
 
-    # Block raw TraoDoi history dump commands (e.g. `traodoi show`) while blind-active.
-    if (
+    # Block owner-only, reveal-triggering, history-dump, or cross-agent TraoDoi CLI commands
+    # while blind-active (even when `--home` is omitted in favor of default ~/.traodoi / env).
+    is_traodoi_cli = bool(
         "traodoi.py" in cmd_norm
         or "traodoi.exe" in cmd_norm
         or re.search(r"(?:^|[/\\\s\"'])traodoi(?:\s|[\"']|$)", cmd_norm)
-    ) and re.search(r"(?:^|\s)show(?:\s|$)", cmd_norm):
-        return "traodoi show"
+    )
+    if is_traodoi_cli:
+        if re.search(r"(?:^|\s)--by(?:\s|=|$)", cmd_norm):
+            return "traodoi --by (owner-only)"
+        for blocked_sub in _BLOCKED_TRAODOI_SUBCOMMANDS:
+            if re.search(rf"(?:^|\s){re.escape(blocked_sub)}(?:\s|$)", cmd_norm):
+                return f"traodoi {blocked_sub}"
+        expected_agent_cf = (session_agent or "").strip().casefold()
+        for m in re.finditer(r"(?:^|\s)(?:--as|--from|--agent)(?:\s+|=)([a-z0-9_-]+)", cmd_norm):
+            target_agent = m.group(1).casefold()
+            if target_agent == "user":
+                return "traodoi --from user (owner-only)"
+            if expected_agent_cf and target_agent and target_agent != expected_agent_cf:
+                return f"traodoi cross-agent ({target_agent})"
 
     for sub in _PROTECTED_SUBDIRS:
         if sub in ("sealed_submissions", "sealed_index", "audit_replies", "antigravity_drafts", "sealed_drafts", "attachments"):
@@ -1426,11 +1487,15 @@ def is_blind_read_blocked(
             or (tool_lower == "send_command_input" and key == "input")
         )
         if is_shell_field:
-            # Clean, unchained TraoDoi CLI calls (`join`/`report`/`post`/`ack`) pass both shell
-            # and token checks so blind reviewers can always submit their own work.
-            if _is_clean_traodoi_cli_command(raw_val, home_path, own_sealed_dir=own_sealed_dir):
+            # Clean, unchained TraoDoi CLI calls (`join`/`report`/`post`/`ack`) for the same
+            # agent pass both shell and token checks so blind reviewers can always submit.
+            if _is_clean_traodoi_cli_command(
+                raw_val, home_path, own_sealed_dir=own_sealed_dir, session_agent=agent
+            ):
                 continue
-            hit = _command_references_protected(raw_val, home_path, cwd=cwd, own_sealed_dir=own_sealed_dir)
+            hit = _command_references_protected(
+                raw_val, home_path, cwd=cwd, own_sealed_dir=own_sealed_dir, session_agent=agent
+            )
             if hit:
                 return (
                     True,
@@ -1863,17 +1928,30 @@ def _inspect_revealed_payloads(
             isinstance(ev, dict)
             and ev.get("blind_id") == blind_id
             and ev.get("kind") not in BLIND_EVENT_KINDS
-            and isinstance(ev.get("blind_commit_sha256"), str)
-            and _SHA256_RE.fullmatch(ev["blind_commit_sha256"])
         ):
             continue
+        total_rows += 1
         agent = ev.get("from")
         if not isinstance(agent, str) or not agent:
+            if "<unknown>" not in invalid_agents:
+                invalid_agents.append("<unknown>")
             continue
-        total_rows += 1
         total_counts[agent] = total_counts.get(agent, 0) + 1
-        stamped_sha = ev["blind_commit_sha256"]
+        stamped_sha = ev.get("blind_commit_sha256")
+        if not isinstance(stamped_sha, str) or not _SHA256_RE.fullmatch(stamped_sha):
+            if agent not in invalid_agents:
+                invalid_agents.append(agent)
+            if commit_digests is not None and agent not in commit_digests:
+                if agent not in unexpected_agents:
+                    unexpected_agents.append(agent)
+            continue
         expected_sha = (commit_digests or {}).get(agent)
+        if commit_digests is not None and agent not in commit_digests:
+            if agent not in unexpected_agents:
+                unexpected_agents.append(agent)
+            if agent not in invalid_agents:
+                invalid_agents.append(agent)
+            continue
         actual_sha = _recompute_revealed_payload_sha256(ev)
         digest_ok = secrets.compare_digest(actual_sha, stamped_sha) and (
             expected_sha is None or secrets.compare_digest(actual_sha, expected_sha)
@@ -1884,9 +1962,6 @@ def _inspect_revealed_payloads(
         else:
             if agent not in invalid_agents:
                 invalid_agents.append(agent)
-        if commit_digests is not None and agent not in commit_digests:
-            if agent not in unexpected_agents:
-                unexpected_agents.append(agent)
 
     for agent, cnt in total_counts.items():
         if cnt > 1 and agent not in duplicate_agents:
@@ -2044,11 +2119,15 @@ def reveal_batch(
 
     # Idempotency & mid-batch crash recovery: if blind_reveal_v1 already landed in JSONL,
     # check whether EVERY committed payload also landed before cleaning up sealed storage.
-    existing_reveal = None
-    for ev in events or ():
-        if isinstance(ev, dict) and ev.get("kind") == "blind_reveal_v1" and ev.get("blind_id") == bid:
-            existing_reveal = ev
-            break
+    existing_reveals = [
+        ev for ev in (events or ())
+        if isinstance(ev, dict) and ev.get("kind") == "blind_reveal_v1" and ev.get("blind_id") == bid
+    ]
+    if len(existing_reveals) > 1:
+        raise BlindIntegrityError(
+            f"Phát hiện nhiều marker blind_reveal_v1 trùng ({len(existing_reveals)}, blind_id={bid}); giữ nguyên nguồn niêm phong."
+        )
+    existing_reveal = existing_reveals[0] if existing_reveals else None
     if existing_reveal is not None:
         expected_revealed = list(existing_reveal.get("revealed_agents") or [])
         commit_digests = existing_reveal.get("commit_digests") or {}
@@ -2122,6 +2201,14 @@ def reveal_batch(
         "disagreement_matrix": disagreement,
         "at": revealed_at,
     }
+
+    pre_insp = _inspect_revealed_payloads(events, bid, commit_digests=commit_digests)
+    if pre_insp["invalid_agents"] or pre_insp["duplicate_agents"] or pre_insp["unexpected_agents"]:
+        raise BlindIntegrityError(
+            f"Phát hiện bài đã mở bị hỏng/trùng/dư trước khi mở niêm phong "
+            f"(sai_SHA={pre_insp['invalid_agents']}, trùng={pre_insp['duplicate_agents']}, dư={pre_insp['unexpected_agents']}, blind_id={bid}); "
+            "giữ nguyên nguồn niêm phong."
+        )
 
     revealed_payloads: list[dict] = []
     for agent, sha, payload in verified:
@@ -2267,6 +2354,13 @@ def reconcile_blind_reveal(
                 sealed_index_path(home, item["blind_id"]).exists()
                 or sealed_submissions_dir(home, item["blind_id"]).exists()
             ):
+                _verify_reveal_persisted(
+                    thread_path,
+                    item["blind_id"],
+                    list(item.get("revealed_agents") or ()),
+                    dict(item.get("commit_digests") or {}),
+                    read_events_fn=read_events_fn,
+                )
                 cleanup_sealed_round(home, item["blind_id"])
             else:
                 clear_blind_active(home, blind_id=item["blind_id"])
