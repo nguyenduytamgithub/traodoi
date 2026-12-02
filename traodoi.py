@@ -746,14 +746,68 @@ def _thread_path(thread_id):
     return os.path.join(THREADS, f"{thread_id}.jsonl")
 
 
+def _sanitize_jsonl_tail(path):
+    """Neu lan ghi truoc bi cat giua dong hoac giua ky tu UTF-8, don duoi hong truoc khi noi."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return
+    if not stat.S_ISREG(st.st_mode) or st.st_size == 0:
+        return
+    changed = False
+    with open(path, "r+b") as handle:
+        handle.seek(-1, os.SEEK_END)
+        if handle.read(1) == b"\n":
+            return
+        size = st.st_size
+        chunk_size = 65536
+        pos = size
+        last_nl = -1
+        while pos > 0:
+            read_start = max(0, pos - chunk_size)
+            handle.seek(read_start)
+            chunk = handle.read(pos - read_start)
+            idx = chunk.rfind(b"\n")
+            if idx != -1:
+                last_nl = read_start + idx
+                break
+            pos = read_start
+        tail_start = last_nl + 1
+        handle.seek(tail_start)
+        tail = handle.read(size - tail_start)
+        valid = False
+        if tail.strip():
+            try:
+                parsed = json.loads(tail.decode("utf-8"))
+                valid = isinstance(parsed, dict)
+            except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+                valid = False
+        if valid:
+            handle.seek(0, os.SEEK_END)
+            handle.write(b"\n")
+        else:
+            handle.truncate(tail_start)
+        handle.flush()
+        os.fsync(handle.fileno())
+        changed = True
+    if changed:
+        key = _thread_cache_key(path)
+        _EVENTS_CACHE.pop(key, None)
+        _THREAD_META_CACHE.pop(key, None)
+
+
 def _append(path, record):
     """Ghi mot dong JSON. Mo che do 'a' nen kernel noi duoi file, khong dap."""
     from traodoi_owner import stamp_event
+    _sanitize_jsonl_tail(path)
     line = json.dumps(stamp_event(path, record), ensure_ascii=False) + "\n"
     with open(path, "a", encoding="utf-8", newline="\n") as handle:
         handle.write(line)
         handle.flush()
         os.fsync(handle.fileno())
+    key = _thread_cache_key(path)
+    _EVENTS_CACHE.pop(key, None)
+    _THREAD_META_CACHE.pop(key, None)
 
 
 def _append_batch(path, records):
@@ -761,11 +815,15 @@ def _append_batch(path, records):
     from traodoi_owner import stamp_event
     if not records:
         return
+    _sanitize_jsonl_tail(path)
     blob = "".join(json.dumps(stamp_event(path, rec), ensure_ascii=False) + "\n" for rec in records)
     with open(path, "a", encoding="utf-8", newline="\n") as handle:
         handle.write(blob)
         handle.flush()
         os.fsync(handle.fileno())
+    key = _thread_cache_key(path)
+    _EVENTS_CACHE.pop(key, None)
+    _THREAD_META_CACHE.pop(key, None)
 
 
 _EVENTS_CACHE = {}
@@ -800,15 +858,16 @@ def _read_events(thread_id):
     if cached and cached[0] == stamp:
         return cached[1]
     events = []
-    with open(path, "r", encoding="utf-8") as handle:
-        for raw in handle:
-            raw = raw.strip()
-            if not raw:
+    with open(path, "rb") as handle:
+        for raw_bytes in handle:
+            raw_bytes = raw_bytes.strip()
+            if not raw_bytes:
                 continue
             try:
+                raw = raw_bytes.decode("utf-8")
                 events.append(json.loads(raw))
-            except json.JSONDecodeError:
-                # Mot dong hong khong duoc lam chet ca luong.
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                # Mot dong hong hoac cat giua ky tu UTF-8 khong duoc lam chet ca luong.
                 continue
     _EVENTS_CACHE[key] = (stamp, events)
     return events

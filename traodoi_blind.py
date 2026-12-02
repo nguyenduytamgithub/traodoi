@@ -17,6 +17,7 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import time
 
@@ -749,6 +750,75 @@ def _any_sealed_index_present(home) -> bool:
         return True
 
 
+def _read_jsonl_events_tolerant(path) -> list[dict]:
+    """Read valid JSON object lines from a JSONL file, skipping torn JSON or mid-UTF-8 lines."""
+    p = Path(path)
+    events: list[dict] = []
+    with p.open("rb") as handle:
+        for raw_bytes in handle:
+            raw_bytes = raw_bytes.strip()
+            if not raw_bytes:
+                continue
+            try:
+                parsed = json.loads(raw_bytes.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+                continue
+            if isinstance(parsed, dict):
+                events.append(parsed)
+    return events
+
+
+def _sanitize_trailing_partial_jsonl(path) -> bool:
+    """Repair a torn trailing JSONL line (missing LF / mid-JSON / mid-UTF-8) under thread lock.
+
+    Returns True if the file tail was modified, False otherwise.
+    """
+    if not path:
+        return False
+    p = Path(path)
+    try:
+        st = os.stat(p)
+    except OSError:
+        return False
+    if not stat.S_ISREG(st.st_mode) or st.st_size == 0:
+        return False
+    with p.open("r+b") as handle:
+        handle.seek(-1, os.SEEK_END)
+        if handle.read(1) == b"\n":
+            return False
+        size = st.st_size
+        chunk_size = 65536
+        pos = size
+        last_nl = -1
+        while pos > 0:
+            read_start = max(0, pos - chunk_size)
+            handle.seek(read_start)
+            chunk = handle.read(pos - read_start)
+            idx = chunk.rfind(b"\n")
+            if idx != -1:
+                last_nl = read_start + idx
+                break
+            pos = read_start
+        tail_start = last_nl + 1
+        handle.seek(tail_start)
+        tail = handle.read(size - tail_start)
+        valid = False
+        if tail.strip():
+            try:
+                parsed = json.loads(tail.decode("utf-8"))
+                valid = isinstance(parsed, dict)
+            except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+                valid = False
+        if valid:
+            handle.seek(0, os.SEEK_END)
+            handle.write(b"\n")
+        else:
+            handle.truncate(tail_start)
+        handle.flush()
+        os.fsync(handle.fileno())
+    return True
+
+
 def _thread_reveal_status(home, thread_id: str | None, blind_id: str | None) -> str:
     """Return 'revealed', 'collecting', or 'unknown' for ``(thread_id, blind_id)``."""
     if not blind_id:
@@ -765,16 +835,7 @@ def _thread_reveal_status(home, thread_id: str | None, blind_id: str | None) -> 
         tpath = Path(home) / "threads" / f"{thread_id}.jsonl"
         if tpath.is_file():
             try:
-                raw = tpath.read_text(encoding="utf-8", errors="replace")
-                events = []
-                for line in raw.splitlines():
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        events.append(json.loads(line))
-                    except ValueError:
-                        continue
+                events = _read_jsonl_events_tolerant(tpath)
                 st = blind_state(events)
                 for item in st["history"]:
                     if item.get("blind_id") == blind_id:
@@ -1284,6 +1345,7 @@ def seal_submission(
         "payload_sha256": payload_sha,
         "at": committed_at,
     }
+    _sanitize_trailing_partial_jsonl(thread_path)
     append_fn(thread_path, commit_event)
 
     committed_after = set(blind_round.get("commits", ())) | {agent}
@@ -1511,6 +1573,92 @@ def _revealed_payload_agents_in_events(events, blind_id: str) -> dict[str, str]:
     return found
 
 
+def _readback_thread_events(thread_path, read_events_fn=None) -> list[dict] | None:
+    """Read persisted events back from disk (and reader callback if provided) for durability checks."""
+    if thread_path:
+        p = Path(thread_path)
+        if p.is_file():
+            return _read_jsonl_events_tolerant(p)
+    if read_events_fn is not None:
+        return list(read_events_fn() or ())
+    return None
+
+
+def _verify_commit_receipts_persisted(
+    thread_path,
+    blind_id: str,
+    expected_commits: list[dict],
+    *,
+    read_events_fn=None,
+) -> None:
+    """Fail closed if any recovered blind_commit_v1 receipt is not readable after append."""
+    if not expected_commits:
+        return
+    sources: list[list[dict]] = []
+    if thread_path and Path(thread_path).is_file():
+        sources.append(_read_jsonl_events_tolerant(thread_path))
+    if read_events_fn is not None:
+        sources.append(list(read_events_fn() or ()))
+    if not sources:
+        return
+    for evs in sources:
+        present: dict[str, str] = {}
+        for ev in evs:
+            if (
+                isinstance(ev, dict)
+                and ev.get("kind") == "blind_commit_v1"
+                and ev.get("blind_id") == blind_id
+                and isinstance(ev.get("from"), str)
+                and isinstance(ev.get("payload_sha256"), str)
+            ):
+                present[ev["from"]] = ev["payload_sha256"]
+        missing = [
+            rec["from"]
+            for rec in expected_commits
+            if present.get(rec["from"]) != rec["payload_sha256"]
+        ]
+        if missing:
+            raise BlindIntegrityError(
+                f"Biên nhận blind_commit_v1 chưa đọc lại được sau khi hồi phục cho: {', '.join(missing)} (blind_id={blind_id})."
+            )
+
+
+def _verify_reveal_persisted(
+    thread_path,
+    blind_id: str,
+    expected_agents: list[str],
+    commit_digests: dict[str, str],
+    *,
+    read_events_fn=None,
+) -> None:
+    """Fail closed before cleanup unless marker + every revealed payload with matching SHA-256 is readable."""
+    sources: list[list[dict]] = []
+    if thread_path and Path(thread_path).is_file():
+        sources.append(_read_jsonl_events_tolerant(thread_path))
+    if read_events_fn is not None:
+        sources.append(list(read_events_fn() or ()))
+    if not sources:
+        return
+    for evs in sources:
+        has_marker = any(
+            isinstance(ev, dict) and ev.get("kind") == "blind_reveal_v1" and ev.get("blind_id") == blind_id
+            for ev in evs
+        )
+        if not has_marker:
+            raise BlindIntegrityError(
+                f"Không đọc lại được marker blind_reveal_v1 sau khi mở niêm phong (blind_id={blind_id}); giữ nguyên nguồn niêm phong."
+            )
+        present = _revealed_payload_agents_in_events(evs, blind_id)
+        missing = [
+            a for a in expected_agents
+            if a not in present or (a in commit_digests and present.get(a) != commit_digests.get(a))
+        ]
+        if missing or len([a for a in expected_agents if a in present]) != len(expected_agents):
+            raise BlindIntegrityError(
+                f"Không đọc lại đủ payload sau mở niêm phong (thiếu: {', '.join(missing) or 'lệch số lượng'}, blind_id={blind_id}); giữ nguyên nguồn niêm phong."
+            )
+
+
 def reveal_batch(
     home,
     thread_path,
@@ -1519,6 +1667,7 @@ def reveal_batch(
     *,
     trigger: str,
     append_batch_fn,
+    read_events_fn=None,
     at: str | None = None,
 ) -> tuple[dict, list[dict]]:
     """Verify all committed sealed payloads and atomically reveal them into the thread.
@@ -1547,10 +1696,13 @@ def reveal_batch(
             or (a in commit_digests and present_payloads.get(a) != commit_digests.get(a))
         ]
         if not missing_agents:
+            _verify_reveal_persisted(
+                thread_path, bid, expected_revealed, commit_digests, read_events_fn=read_events_fn,
+            )
             cleanup_sealed_round(home, bid)
             return existing_reveal, []
         # Partial reveal crash: marker persisted, one or more payloads missing -> recover missing
-        # payloads ONLY (do NOT duplicate blind_reveal_v1) and clean up ONLY AFTER durable write.
+        # payloads ONLY (do NOT duplicate blind_reveal_v1) and clean up ONLY AFTER verified readback.
         verified_missing = verify_sealed_integrity(home, blind_round, agents=missing_agents)
         recovered_payloads: list[dict] = []
         for agent, sha, payload in verified_missing:
@@ -1558,7 +1710,11 @@ def reveal_batch(
             stamped["blind_id"] = bid
             stamped["blind_commit_sha256"] = sha
             recovered_payloads.append(stamped)
+        _sanitize_trailing_partial_jsonl(thread_path)
         append_batch_fn(thread_path, recovered_payloads)
+        _verify_reveal_persisted(
+            thread_path, bid, expected_revealed, commit_digests, read_events_fn=read_events_fn,
+        )
         cleanup_sealed_round(home, bid)
         return existing_reveal, recovered_payloads
 
@@ -1582,6 +1738,8 @@ def reveal_batch(
     disagreement = build_disagreement_matrix(blind_round["scope"], verified)
     revealed_at = at or _now_iso()
 
+    revealed_agents = [agent for agent, _, _ in verified]
+    commit_digests = {agent: sha for agent, sha, _ in verified}
     reveal_event = {
         "kind": "blind_reveal_v1",
         "blind_id": bid,
@@ -1590,8 +1748,8 @@ def reveal_batch(
         "cycle": blind_round["cycle"],
         "round": blind_round["round"],
         "trigger": trigger,
-        "revealed_agents": [agent for agent, _, _ in verified],
-        "commit_digests": {agent: sha for agent, sha, _ in verified},
+        "revealed_agents": revealed_agents,
+        "commit_digests": commit_digests,
         "disagreement_matrix": disagreement,
         "at": revealed_at,
     }
@@ -1606,9 +1764,13 @@ def reveal_batch(
         revealed_payloads.append(stamped)
 
     # Atomic durable append: blind_reveal_v1 + all verified payloads in one write.
+    _sanitize_trailing_partial_jsonl(thread_path)
     append_batch_fn(thread_path, [reveal_event, *revealed_payloads])
 
-    # Cleanup ONLY AFTER durable JSONL write succeeded.
+    # Cleanup ONLY AFTER readback verifies marker + every payload is readable with matching SHA-256.
+    _verify_reveal_persisted(
+        thread_path, bid, revealed_agents, commit_digests, read_events_fn=read_events_fn,
+    )
     cleanup_sealed_round(home, bid)
     return reveal_event, revealed_payloads
 
@@ -1619,6 +1781,7 @@ def _recover_interrupted_commits(
     item: dict,
     *,
     append_batch_fn,
+    read_events_fn=None,
     at: str | None = None,
 ) -> list[dict]:
     """Recover sealed_index entries whose blind_commit_v1 receipt crashed before JSONL append."""
@@ -1670,7 +1833,11 @@ def _recover_interrupted_commits(
         }
         recovered.append(commit_event)
     if recovered:
+        _sanitize_trailing_partial_jsonl(thread_path)
         append_batch_fn(thread_path, recovered)
+        _verify_commit_receipts_persisted(
+            thread_path, bid, recovered, read_events_fn=read_events_fn,
+        )
     return recovered
 
 
@@ -1695,7 +1862,12 @@ def reconcile_blind_reveal(
     for item in st["history"]:
         if item["phase"] == "collecting":
             commits_rec = _recover_interrupted_commits(
-                home, thread_path, item, append_batch_fn=append_batch_fn, at=at,
+                home,
+                thread_path,
+                item,
+                append_batch_fn=append_batch_fn,
+                read_events_fn=read_events_fn,
+                at=at,
             )
             if commits_rec:
                 recovered_events.extend(commits_rec)
@@ -1716,6 +1888,7 @@ def reconcile_blind_reveal(
                 item,
                 trigger=trigger,
                 append_batch_fn=append_batch_fn,
+                read_events_fn=read_events_fn,
                 at=at,
             )
             recovered_events.append(reveal_ev)
@@ -1739,6 +1912,7 @@ def reconcile_blind_reveal(
                 item,
                 trigger=trigger,
                 append_batch_fn=append_batch_fn,
+                read_events_fn=read_events_fn,
                 at=at,
             )
             recovered_events.append(reveal_ev)

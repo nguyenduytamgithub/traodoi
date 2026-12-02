@@ -1587,6 +1587,214 @@ class Gate3HardIsolationPreToolUseTests(unittest.TestCase):
         strong_body = "TỰ KIỂM:\nChạy độc lập python -B -m unittest tests.test_blind_commit_reveal -> Ran 41 tests OK, exit code 0."
         self.assertTrue(_has_independent_verification({}, strong_body))
 
+    def test_42_torn_commit_receipt_mid_json_and_mid_utf8_recovers_on_first_pass(self):
+        import traodoi as core
+        with _patch_home(self.home):
+            for label, prefix in (
+                ("mid_json", b'{"kind":"blind_commit_v1",'),
+                ("mid_utf8", b'{"kind":"blind_commit_v1","note":"ti\xc3'),
+            ):
+                with self.subTest(case=label):
+                    tid = f"t42-commit-{label}"
+                    tpath = self.home / "threads" / f"{tid}.jsonl"
+                    core._append(tpath, {"kind": "meta", "id": tid, "title": "T42", "project": str(self.home)})
+                    core._append(tpath, {"kind": "message", "from": "user", "owner_intent": "discussion",
+                                         "text": "Fixture", "blind_mode": "peer_blind", "owner_action_id": tid})
+                    bid = blind.active_blind(core._read_events(tid))["blind_id"]
+
+                    def torn_append(p, _rec):
+                        with Path(p).open("ab") as fh:
+                            fh.write(prefix)
+                            fh.flush()
+                            os.fsync(fh.fileno())
+                        raise OSError("simulated torn commit write")
+
+                    with self.assertRaises(OSError):
+                        blind.seal_submission(
+                            self.home, tpath, core._read_events(tid), blind.active_blind(core._read_events(tid)),
+                            "claude", {"kind": "message", "from": "claude", "text": "Bài nộp é"},
+                            append_fn=torn_append,
+                        )
+
+                    rec1 = blind.reconcile_blind_reveal(
+                        self.home, tpath,
+                        read_events_fn=lambda: core._read_events(tid),
+                        append_batch_fn=core._append_batch,
+                    )
+                    self.assertEqual(["blind_commit_v1"], [e["kind"] for e in rec1])
+                    evs1 = core._read_events(tid)
+                    self.assertEqual(1, sum(e.get("kind") == "blind_commit_v1" for e in evs1))
+                    self.assertEqual(0, sum(not _is_valid_jsonl_bytes(ln) for ln in tpath.read_bytes().splitlines()))
+
+                    rec2 = blind.reconcile_blind_reveal(
+                        self.home, tpath,
+                        read_events_fn=lambda: core._read_events(tid),
+                        append_batch_fn=core._append_batch,
+                    )
+                    self.assertEqual([], rec2)
+                    self.assertEqual(1, sum(e.get("kind") == "blind_commit_v1" for e in core._read_events(tid)))
+                    self.assertTrue(blind.sealed_index_path(self.home, bid).exists())
+
+    def test_43_torn_reveal_payload_after_marker_mid_json_and_mid_utf8(self):
+        import traodoi as core
+        with _patch_home(self.home):
+            for label, prefix in (
+                ("mid_json", b'{"kind":"message","from":"claude","text":"Synthetic'),
+                ("mid_utf8", b'{"kind":"message","from":"claude","text":"Ti\xc3'),
+            ):
+                with self.subTest(case=label):
+                    tid = f"t43-reveal-{label}"
+                    tpath = self.home / "threads" / f"{tid}.jsonl"
+                    core._append(tpath, {"kind": "meta", "id": tid, "title": "T43", "project": str(self.home)})
+                    core._append(tpath, {"kind": "message", "from": "user", "owner_intent": "discussion",
+                                         "text": "Fixture", "blind_mode": "peer_blind", "owner_action_id": tid})
+                    for ag in ("claude", "codex"):
+                        evs = core._read_events(tid)
+                        blind.seal_submission(
+                            self.home, tpath, evs, blind.active_blind(evs), ag,
+                            {"kind": "message", "from": ag, "text": f"Bài của {ag} é"},
+                            append_fn=core._append,
+                        )
+                    bid = blind.active_blind(core._read_events(tid))["blind_id"]
+
+                    def torn_after_marker(p, recs):
+                        core._append(p, recs[0])  # blind_reveal_v1 marker landed
+                        with Path(p).open("ab") as fh:
+                            fh.write(prefix)
+                            fh.flush()
+                            os.fsync(fh.fileno())
+                        raise OSError("simulated torn payload after marker")
+
+                    with self.assertRaises(OSError):
+                        blind.reconcile_blind_reveal(
+                            self.home, tpath,
+                            read_events_fn=lambda: core._read_events(tid),
+                            append_batch_fn=torn_after_marker,
+                        )
+                    self.assertTrue(blind.sealed_index_path(self.home, bid).exists())
+
+                    rec = blind.reconcile_blind_reveal(
+                        self.home, tpath,
+                        read_events_fn=lambda: core._read_events(tid),
+                        append_batch_fn=core._append_batch,
+                    )
+                    self.assertEqual(["blind_reveal_v1"], [e["kind"] for e in rec])
+                    evs_after = core._read_events(tid)
+                    st = blind.blind_state(evs_after)["discussion"]
+                    self.assertEqual("revealed", st["phase"])
+                    self.assertEqual([], st.get("missing_payload_agents", []))
+                    self.assertEqual(1, sum(e.get("kind") == "blind_reveal_v1" for e in evs_after))
+                    self.assertEqual(["claude", "codex"], sorted(e["from"] for e in evs_after if e.get("blind_commit_sha256")))
+                    self.assertFalse(blind.sealed_index_path(self.home, bid).exists())
+                    self.assertEqual(0, sum(not _is_valid_jsonl_bytes(ln) for ln in tpath.read_bytes().splitlines()))
+                    self.assertEqual([], blind.reconcile_blind_reveal(
+                        self.home, tpath,
+                        read_events_fn=lambda: core._read_events(tid),
+                        append_batch_fn=core._append_batch,
+                    ))
+
+    def test_44_torn_before_marker_and_torn_second_payload_mid_json_and_utf8(self):
+        import traodoi as core
+        with _patch_home(self.home):
+            for label, mode, prefix in (
+                ("before_marker_json", "before_marker", b'{"kind":"blind_reveal_v1","blind_id":'),
+                ("before_marker_utf8", "before_marker", b'{"kind":"blind_reveal_v1","note":"\xc3'),
+                ("second_payload_json", "after_first_payload", b'{"kind":"message","from":"codex","text":"cut'),
+                ("second_payload_utf8", "after_first_payload", b'{"kind":"message","from":"codex","text":"ti\xc3'),
+            ):
+                with self.subTest(case=label):
+                    tid = f"t44-{label}"
+                    tpath = self.home / "threads" / f"{tid}.jsonl"
+                    core._append(tpath, {"kind": "meta", "id": tid, "title": "T44", "project": str(self.home)})
+                    core._append(tpath, {"kind": "message", "from": "user", "owner_intent": "discussion",
+                                         "text": "Fixture", "blind_mode": "peer_blind", "owner_action_id": tid})
+                    for ag in ("claude", "codex"):
+                        evs = core._read_events(tid)
+                        blind.seal_submission(
+                            self.home, tpath, evs, blind.active_blind(evs), ag,
+                            {"kind": "message", "from": ag, "text": f"Payload {ag} tiếng Việt"},
+                            append_fn=core._append,
+                        )
+                    bid = blind.active_blind(core._read_events(tid))["blind_id"]
+
+                    def torn_batch(p, recs):
+                        if mode == "after_first_payload":
+                            core._append(p, recs[0])
+                            core._append(p, recs[1])
+                        with Path(p).open("ab") as fh:
+                            fh.write(prefix)
+                            fh.flush()
+                            os.fsync(fh.fileno())
+                        raise OSError("simulated torn write")
+
+                    with self.assertRaises(OSError):
+                        blind.reconcile_blind_reveal(
+                            self.home, tpath,
+                            read_events_fn=lambda: core._read_events(tid),
+                            append_batch_fn=torn_batch,
+                        )
+                    self.assertTrue(blind.sealed_index_path(self.home, bid).exists())
+
+                    blind.reconcile_blind_reveal(
+                        self.home, tpath,
+                        read_events_fn=lambda: core._read_events(tid),
+                        append_batch_fn=core._append_batch,
+                    )
+                    evs = core._read_events(tid)
+                    st = blind.blind_state(evs)["discussion"]
+                    self.assertEqual("revealed", st["phase"])
+                    self.assertEqual(1, sum(e.get("kind") == "blind_reveal_v1" for e in evs))
+                    self.assertEqual(["claude", "codex"], sorted(e["from"] for e in evs if e.get("blind_commit_sha256")))
+                    self.assertFalse(blind.sealed_index_path(self.home, bid).exists())
+                    self.assertEqual(0, sum(not _is_valid_jsonl_bytes(ln) for ln in tpath.read_bytes().splitlines()))
+
+    def test_45_reveal_preserves_sealed_source_if_readback_misses_payload(self):
+        import traodoi as core
+        with _patch_home(self.home):
+            tid = "t45-preserve-sealed"
+            tpath = self.home / "threads" / f"{tid}.jsonl"
+            core._append(tpath, {"kind": "meta", "id": tid, "title": "T45", "project": str(self.home)})
+            core._append(tpath, {"kind": "message", "from": "user", "owner_intent": "discussion",
+                                 "text": "Fixture", "blind_mode": "peer_blind", "owner_action_id": tid})
+            for ag in ("claude", "codex"):
+                evs = core._read_events(tid)
+                blind.seal_submission(
+                    self.home, tpath, evs, blind.active_blind(evs), ag,
+                    {"kind": "message", "from": ag, "text": f"Preserve {ag}"},
+                    append_fn=core._append,
+                )
+            bid = blind.active_blind(core._read_events(tid))["blind_id"]
+
+            def silent_partial_append(p, recs):
+                # Silently drops codex payload without raising!
+                core._append(p, recs[0])
+                core._append(p, recs[1])
+
+            with self.assertRaises(blind.BlindIntegrityError):
+                blind.reconcile_blind_reveal(
+                    self.home, tpath,
+                    read_events_fn=lambda: core._read_events(tid),
+                    append_batch_fn=silent_partial_append,
+                )
+            # Sealed source MUST remain intact so a clean reconcile can still recover!
+            self.assertTrue(blind.sealed_index_path(self.home, bid).exists())
+            blind.reconcile_blind_reveal(
+                self.home, tpath,
+                read_events_fn=lambda: core._read_events(tid),
+                append_batch_fn=core._append_batch,
+            )
+            evs = core._read_events(tid)
+            self.assertEqual(["claude", "codex"], sorted(e["from"] for e in evs if e.get("blind_commit_sha256")))
+            self.assertFalse(blind.sealed_index_path(self.home, bid).exists())
+
+
+def _is_valid_jsonl_bytes(raw_line: bytes) -> bool:
+    try:
+        json.loads(raw_line.decode("utf-8"))
+        return True
+    except (UnicodeDecodeError, ValueError):
+        return False
+
 
 if __name__ == "__main__":
     unittest.main()
