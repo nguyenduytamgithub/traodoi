@@ -1600,7 +1600,7 @@ def handle_hook(paths: RuntimePaths, payload: dict, *, core=None, command_prefix
         parent_session = payload.get('parentConversationId') or payload.get('parent_conversation_id') or ''
         candidate_sessions = [s for s in (session, parent_session) if isinstance(s, str) and s]
         if not candidate_sessions:
-            return {}
+            return {'decision': 'allow'}
         from traodoi_blind import is_blind_read_blocked
         tool_call = payload.get('toolCall') if isinstance(payload.get('toolCall'), dict) else {}
         tool_name = (
@@ -1619,13 +1619,17 @@ def handle_hook(paths: RuntimePaths, payload: dict, *, core=None, command_prefix
         command_line = payload.get('command') or payload.get('CommandLine')
         if isinstance(tool_input, dict):
             if target_path is None:
-                for key in ('AbsolutePath', 'Path', 'TargetFile', 'SearchPath', 'DirectoryPath', 'path', 'file_path'):
+                for key in (
+                    'AbsolutePath', 'Path', 'TargetFile', 'SearchPath', 'SearchDirectory',
+                    'DirectoryPath', 'Url', 'url', 'Uri', 'uri', 'path', 'file_path',
+                ):
                     val = tool_input.get(key)
                     if isinstance(val, str) and val:
                         target_path = val
                         break
             if command_line is None:
-                for key in ('CommandLine', 'command', 'cmd'):
+                cmd_keys = ('CommandLine', 'command', 'cmd', 'Input') if str(tool_name).lower() == 'send_command_input' else ('CommandLine', 'command', 'cmd')
+                for key in cmd_keys:
                     val = tool_input.get(key)
                     if isinstance(val, str) and val:
                         command_line = val
@@ -1643,7 +1647,7 @@ def handle_hook(paths: RuntimePaths, payload: dict, *, core=None, command_prefix
             )
             if blocked:
                 return {'decision': 'deny', 'reason': reason}
-        return {}
+        return {'decision': 'allow'}
     if event not in ('SessionStart', 'PreInvocation'):
         return {}
     if payload.get('parentConversationId') or payload.get('parent_conversation_id'):

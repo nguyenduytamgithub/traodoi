@@ -168,29 +168,55 @@ def _require_evidence(attachments):
 
 
 _RUBBER_STAMP_RE = re.compile(
-    r"^\s*(?:ok|lgtm|pass|đạt|dat|ổn|on|đồng ý|dong y|nhất trí|nhat tri|"
-    r"nhìn ổn|nhin on|thấy đúng|thay dung|đã xem báo cáo|da xem bao cao|"
+    r"^\s*(?:ok|lgtm|pass|đạt|dat|ổn|on|thấy ổn|thay on|đồng ý|dong y|nhất trí|nhat tri|"
+    r"nhìn ổn|nhin on|thấy đúng|thay dung|đã xem báo cáo|da xem bao cao|xem code|"
     r"xác nhận đạt|xac nhan dat|không có lỗi|khong co loi)[\s.!?:,-]*$",
     re.IGNORECASE,
 )
-_CONCRETE_CMD_RE = re.compile(
-    r"\b(?:python3?|pytest|unittest|git\s+(?:diff|status|show|log|rev-parse)|"
-    r"sha256sum|shasum|Get-FileHash|curl|npm\s+test|node|go\s+test|cargo\s+test)\b",
+_REAL_CMD_CALL_RE = re.compile(
+    r"(?:"
+    r"\b(?:python3?(?:\.\d+)?|py)\s+(?:-[A-Za-z]|[^\s]+\.py\b)"
+    r"|\b(?:pytest|unittest|npm\s+test|npx\s+\S+|node\s+\S+|go\s+test|cargo\s+test|"
+    r"git\s+(?:diff|status|show|log|rev-parse|archive|ls-tree)|"
+    r"sha256sum|shasum|Get-FileHash|curl|rg|grep|findstr|bash|powershell|pwsh)\b"
+    r"|\b[A-Za-z0-9_.-]+\.(?:py|sh|ps1|exe)\b"
+    r")",
     re.IGNORECASE,
 )
 _CONCRETE_OUTCOME_RE = re.compile(
     r"(?:"
-    r"\b(?:exit(?:\s+code)?\s*=?\s*\d+|rc\s*=\s*\d+|ran\s+\d+\s+tests?|"
-    r"\d+/\d+\s*(?:pass|ok|đạt|tests?)|ok\s*\(\d+|passed\b|failed\b|0\s+errors?)\b"
+    r"\b(?:exit(?:\s+code)?\s*[:=]?\s*\d+|rc\s*[:=]?\s*\d+|ran\s+\d+\s+tests?|"
+    r"\d+/\d+\s*(?:pass|ok|đạt|tests?)|\d+\s+(?:passed|failed|errors?|ok|tests?)\b|"
+    r"ok\s*\(\d+|0\s+errors?|0\s+failures?)\b"
     r"|\bsha-?256\s*[:=]?\s*[0-9a-f]{12,64}\b"
-    r"|\b[0-9a-f]{16,64}\b"
+    r"|(?:==|!=|->|=>)\s*[^\s]{2,}"
     r")",
     re.IGNORECASE,
 )
+_FILE_LINE_RANGE_RE = re.compile(
+    r"\b[A-Za-z0-9_./\\-]+\.(?:py|js|ts|tsx|jsx|json|md|txt|sh|ps1|yaml|yml|toml|cfg|ini|c|h|cpp|go|rs|java|html|css):\d+-\d+\b",
+    re.IGNORECASE,
+)
+_FILE_LINE_CITE_RE = re.compile(
+    r"\b[A-Za-z0-9_./\\-]+\.(?:py|js|ts|tsx|jsx|json|md|txt|sh|ps1|yaml|yml|toml|cfg|ini|c|h|cpp|go|rs|java|html|css):\d+(?:-\d+)?\b",
+    re.IGNORECASE,
+)
+_FLUFF_REVIEW_RE = re.compile(
+    r"(?:khớp mô tả của executor|khop mo ta cua executor|kiểm tra nhanh|kiem tra nhanh)",
+    re.IGNORECASE,
+)
+_REAL_FILE_PATH_RE = re.compile(
+    r"(?:"
+    r"[A-Za-z0-9_.-]+\.(?:py|js|ts|tsx|jsx|json|md|txt|log|sh|ps1|yaml|yml|toml|cfg|ini|c|h|cpp|go|rs|java|html|css)(?::\d+(?:-\d+)?)?\b"
+    r"|[A-Za-z0-9_.-]+[/\\][A-Za-z0-9_.-]+"
+    r")",
+    re.IGNORECASE,
+)
+_HEX_DIGEST_RE = re.compile(r"\b[0-9a-f]{12,64}\b", re.IGNORECASE)
 _CONCRETE_EVIDENCE_RE = re.compile(
     r"(?:"
-    r"\b(?:exit(?:\s+code)?\s*=?\s*\d+|rc\s*=\s*\d+|ran\s+\d+\s+tests?|\d+/\d+\s+(?:pass|ok|đạt))\b"
-    r"|\b[0-9a-f]{16,64}\b"
+    r"\b(?:exit(?:\s+code)?\s*[:=]?\s*\d+|rc\s*[:=]?\s*\d+|ran\s+\d+\s+tests?|\d+/\d+\s+(?:pass|ok|đạt)|\d+\s+(?:passed|failed))\b"
+    r"|\bsha-?256\s*[:=]?\s*[0-9a-f]{12,64}\b"
     r")",
     re.IGNORECASE,
 )
@@ -204,7 +230,7 @@ def _extract_body_section(body: str, heading_name: str) -> str:
     out = []
     target_re = re.compile(rf"^(?:#{{1,6}}\s+)?{re.escape(heading_name)}\s*(?::\s*(.*))?$")
     any_heading_re = re.compile(
-        r"^(?:#{1,6}\s+)?(?:KẾT QUẢ|BẰNG CHỨNG|CÒN VƯỚNG|TỰ KIỂM|PHẢN VÍ DỤ|CHƯA CHỨNG MINH)\s*(?::.*)?$"
+        r"^(?:#{1,6}}\s+)?(?:KẾT QUẢ|BẰNG CHỨNG|CÒN VƯỚNG|TỰ KIỂM|PHẢN VÍ DỤ|CHƯA CHỨNG MINH)\s*(?::.*)?$"
     )
     for line in lines:
         stripped = line.strip()
@@ -221,32 +247,60 @@ def _extract_body_section(body: str, heading_name: str) -> str:
     return "\n".join(out).strip()
 
 
+def _is_valid_cmd_entry(value: str) -> bool:
+    s = value.strip()
+    return len(s) >= 4 and not _RUBBER_STAMP_RE.fullmatch(s) and bool(_REAL_CMD_CALL_RE.search(s))
+
+
+def _is_valid_observed_entry(value: str) -> bool:
+    s = value.strip()
+    return len(s) >= 4 and not _RUBBER_STAMP_RE.fullmatch(s) and bool(_CONCRETE_OUTCOME_RE.search(s))
+
+
+def _is_valid_file_or_hash_entry(value: str) -> bool:
+    s = value.strip()
+    if len(s) < 4 or _RUBBER_STAMP_RE.fullmatch(s):
+        return False
+    return bool(_REAL_FILE_PATH_RE.search(s) or _HEX_DIGEST_RE.search(s))
+
+
 def _has_independent_verification(submission: dict, body: str) -> bool:
     """Verify concrete independent verification evidence for blind PASS (Invariant I3)."""
     iv = submission.get('independent_verification')
     if iv is not None:
         if isinstance(iv, dict):
-            cmds = iv.get('commands') or iv.get('command')
+            cmds = iv.get('commands') if 'commands' in iv else iv.get('command')
             observed = iv.get('observed') or iv.get('result') or iv.get('output')
-            hashes = iv.get('hashes') or iv.get('files_checked')
+            hashes = iv.get('hashes')
+            files_checked = iv.get('files_checked')
             has_cmd = (
-                (isinstance(cmds, str) and len(cmds.strip()) >= 4 and not _RUBBER_STAMP_RE.fullmatch(cmds.strip()))
-                or (isinstance(cmds, list) and any(isinstance(c, str) and len(c.strip()) >= 4 for c in cmds))
+                (isinstance(cmds, str) and _is_valid_cmd_entry(cmds))
+                or (isinstance(cmds, list) and any(isinstance(c, str) and _is_valid_cmd_entry(c) for c in cmds))
             )
-            has_obs = isinstance(observed, str) and len(observed.strip()) >= 4 and not _RUBBER_STAMP_RE.fullmatch(observed.strip())
+            has_obs = isinstance(observed, str) and _is_valid_observed_entry(observed)
             has_hash = (
-                (isinstance(hashes, dict) and bool(hashes))
-                or (isinstance(hashes, list) and any(isinstance(h, str) and len(h.strip()) >= 8 for h in hashes))
+                (isinstance(hashes, dict) and any(isinstance(k, str) and isinstance(v, str) and _HEX_DIGEST_RE.search(v) for k, v in hashes.items()))
+                or (isinstance(hashes, list) and any(isinstance(h, str) and _HEX_DIGEST_RE.search(h) for h in hashes))
             )
-            if (has_cmd and has_obs) or has_hash:
+            has_files = (
+                isinstance(files_checked, list)
+                and any(isinstance(f, str) and _is_valid_file_or_hash_entry(f) for f in files_checked)
+            )
+            if (has_cmd and has_obs) or has_hash or has_files:
                 return True
         elif isinstance(iv, list):
             joined = " ".join(str(x).strip() for x in iv if isinstance(x, str) and x.strip())
-            if len(joined) >= 12 and not _RUBBER_STAMP_RE.fullmatch(joined) and _CONCRETE_EVIDENCE_RE.search(joined):
+            if len(joined) >= 12 and not _RUBBER_STAMP_RE.fullmatch(joined) and (
+                (_REAL_CMD_CALL_RE.search(joined) and _CONCRETE_OUTCOME_RE.search(joined))
+                or _FILE_LINE_CITE_RE.search(joined)
+            ):
                 return True
         elif isinstance(iv, str):
             text = iv.strip()
-            if len(text) >= 12 and not _RUBBER_STAMP_RE.fullmatch(text) and _CONCRETE_EVIDENCE_RE.search(text):
+            if len(text) >= 12 and not _RUBBER_STAMP_RE.fullmatch(text) and (
+                (_REAL_CMD_CALL_RE.search(text) and _CONCRETE_OUTCOME_RE.search(text))
+                or _FILE_LINE_CITE_RE.search(text)
+            ):
                 return True
         return False
 
@@ -254,8 +308,11 @@ def _has_independent_verification(submission: dict, body: str) -> bool:
     tu_kiem = _extract_body_section(body, 'TỰ KIỂM')
     if not tu_kiem or len(tu_kiem) < 20 or _RUBBER_STAMP_RE.fullmatch(tu_kiem):
         return False
-    if _CONCRETE_CMD_RE.search(tu_kiem) and _CONCRETE_OUTCOME_RE.search(tu_kiem):
+    if _REAL_CMD_CALL_RE.search(tu_kiem) and _CONCRETE_OUTCOME_RE.search(tu_kiem):
         return True
+    if not _FLUFF_REVIEW_RE.search(tu_kiem):
+        if _FILE_LINE_RANGE_RE.search(tu_kiem) or len(set(_FILE_LINE_CITE_RE.findall(tu_kiem))) >= 2:
+            return True
     return bool(_CONCRETE_EVIDENCE_RE.search(tu_kiem))
 
 

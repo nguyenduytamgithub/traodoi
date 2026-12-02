@@ -1151,8 +1151,10 @@ def antigravity_plugin_files(command, *, project=None, include_sidecar=True,
     }
     _agy_pretool_matcher = (
         "view_file|view_file_outline|view_code_item|view_content_chunk|"
-        "grep_search|list_directory|find|find_by_name|code_search|read_terminal|"
-        "read_file|run_command|shell_exec"
+        "grep_search|list_directory|find|find_by_name|find_all_references|code_search|"
+        "read_terminal|read_file|read_url_content|read_notebook|read_resource|"
+        "open_browser_url|read_browser_page|command_status|"
+        "run_command|shell_exec|send_command_input|mcp_tool"
     )
     hooks_json = {
         _ANTIGRAVITY_PLUGIN_NAME: {

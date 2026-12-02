@@ -1325,16 +1325,16 @@ class Gate3HardIsolationPreToolUseTests(unittest.TestCase):
         })
         self.assertEqual("deny", child_out.get("decision"), child_out)
 
-        # Normal workspace file read allowed (returns {}, never auto-allow)
+        # Normal workspace file read allowed with explicit required schema field decision='allow'
         ws_out = self._run_hook("agy-hook", {
             "hookEventName": "PreToolUse",
             "conversationId": sid,
             "cwd": str(self.project),
             "toolCall": {"id": "toolu_ws", "name": "view_file", "args": {"AbsolutePath": str(self.project / "main.py")}},
         })
-        self.assertEqual({}, ws_out)
+        self.assertEqual({"decision": "allow"}, ws_out)
 
-        # After blind_reveal_v1 -> 100% ALLOWED!
+        # After blind_reveal_v1 -> 100% ALLOWED with decision='allow'!
         _append_jsonl(self.tpath, {
             "kind": "blind_reveal_v1", "blind_id": self.bid, "scope": "review",
             "origin": {"kind": "review", "owner_index": 1, "owner_action_id": ""},
@@ -1348,7 +1348,7 @@ class Gate3HardIsolationPreToolUseTests(unittest.TestCase):
                 "cwd": str(self.project),
                 "toolCall": {"id": f"toolu_after_{idx}", "name": tool_name, "args": args},
             })
-            self.assertEqual({}, after, after)
+            self.assertEqual({"decision": "allow"}, after, after)
 
     def test_36_claude_pretooluse_blocks_recursive_home_search_extended_paths_attachments_and_allows_diag(self):
         sid = "claude-c04-c14"
@@ -1786,6 +1786,154 @@ class Gate3HardIsolationPreToolUseTests(unittest.TestCase):
             evs = core._read_events(tid)
             self.assertEqual(["claude", "codex"], sorted(e["from"] for e in evs if e.get("blind_commit_sha256")))
             self.assertFalse(blind.sealed_index_path(self.home, bid).exists())
+
+    def test_46_clean_generated_traodoi_cli_commands_allowed_during_blind_while_show_and_chaining_denied(self):
+        import shlex
+        cl_sid = "claude-cli-c3"
+        ag_sid = "agy-cli-c3"
+        blind.mark_blind_active(
+            self.home, cl_sid, project=str(self.project), thread=self.tid,
+            blind_id=self.bid, agent="claude", scope="review",
+        )
+        blind.mark_blind_active(
+            self.home, ag_sid, project=str(self.project), thread=self.tid,
+            blind_id=self.bid, agent="antigravity", scope="review",
+        )
+        exe = r"C:\Users\Admin\AppData\Local\TraoDoi\app\TraoDoi.exe"
+        reply = self.home / "reply-0123456789abcdef0123456789abcdef.txt"
+        report_tail = [
+            "report", self.tid, "--from", "antigravity", "--decision-index", "155", "--cycle", "3",
+            "--review", "--verdict", "pass", "--file", str(reply), "--submission-file", str(reply) + ".json",
+        ]
+        agy_allowed = [
+            core._antigravity_cli_command([exe, "--home", str(self.home), *report_tail], platform_name="nt"),
+            core._antigravity_cli_command([exe, "--home", str(self.home), "join", "--as", "antigravity", "--project", str(self.project)], platform_name="nt"),
+            core._antigravity_cli_command(["/Applications/TraoDoi.app/Contents/MacOS/TraoDoi", "--home", str(self.home), *report_tail], platform_name="posix"),
+        ]
+        for idx, cmd_str in enumerate(agy_allowed, 1):
+            with self.subTest(agy_allowed=idx, cmd=cmd_str):
+                out = self._run_hook("agy-hook", {
+                    "hookEventName": "PreToolUse", "conversationId": ag_sid, "cwd": str(self.project),
+                    "toolCall": {"id": f"c46_a{idx}", "name": "run_command", "args": {"CommandLine": cmd_str, "Cwd": str(self.project)}},
+                })
+                self.assertEqual({"decision": "allow"}, out, out)
+
+        claude_allowed = [
+            shlex.join(["/Applications/TraoDoi.app/Contents/MacOS/TraoDoi", "--home", str(self.home), "join", "--as", "claude", "--project", str(self.project), "--session", cl_sid]),
+            core._shell_command([exe, "--home", str(self.home), "join", "--as", "claude", "--project", str(self.project), "--session", cl_sid]),
+            f'python -B "{ROOT / "traodoi.py"}" --home "{self.home}" join --as claude --project "{self.project}" --session {cl_sid}',
+        ]
+        for idx, cmd_str in enumerate(claude_allowed, 1):
+            with self.subTest(claude_allowed=idx):
+                out = self._run_hook("hook", {
+                    "hook_event_name": "PreToolUse", "cwd": str(self.project), "session_id": cl_sid,
+                    "tool_name": "Bash", "tool_input": {"command": cmd_str},
+                })
+                self.assertNotEqual("deny", (out.get("hookSpecificOutput") or {}).get("permissionDecision"), out)
+
+        # Unsafe TraoDoi CLI calls MUST remain denied!
+        unsafe_cmds = [
+            f'/Applications/TraoDoi.app/Contents/MacOS/TraoDoi --home "{self.home}" show {self.tid}',
+            f'"{exe}" --home "{self.home}" join && cat "{self.tpath}"',
+            f'"{exe}" --home "{self.home}" report {self.tid} --from antigravity --file "{self.tpath}"',
+        ]
+        for cmd_str in unsafe_cmds:
+            with self.subTest(unsafe=cmd_str):
+                out = self._run_hook("agy-hook", {
+                    "hookEventName": "PreToolUse", "conversationId": ag_sid, "cwd": str(self.project),
+                    "toolCall": {"id": "c46_bad", "name": "run_command", "args": {"CommandLine": cmd_str, "Cwd": str(self.project)}},
+                })
+                self.assertEqual("deny", out.get("decision"), out)
+
+    def test_47_recursive_shell_search_from_parent_of_home_denied_while_project_allowed(self):
+        cl_sid = "claude-parent-c3"
+        ag_sid = "agy-parent-c3"
+        blind.mark_blind_active(
+            self.home, cl_sid, project=str(self.project), thread=self.tid,
+            blind_id=self.bid, agent="claude", scope="review",
+        )
+        blind.mark_blind_active(
+            self.home, ag_sid, project=str(self.project), thread=self.tid,
+            blind_id=self.bid, agent="antigravity", scope="review",
+        )
+        parent = self.home.parent
+        for tool, cmd_str in (
+            ("Bash", f'grep -rn CANARY "{parent}"'),
+            ("PowerShell", f"Get-ChildItem -Recurse '{parent}' | Select-String CANARY"),
+            ("Bash", f'findstr /s /i CANARY "{parent}\\*"'),
+            ("Bash", f'rg CANARY "{parent}"'),
+        ):
+            with self.subTest(tool=tool, cmd=cmd_str):
+                out = self._run_hook("hook", {
+                    "hook_event_name": "PreToolUse", "cwd": str(self.project), "session_id": cl_sid,
+                    "tool_name": tool, "tool_input": {"command": cmd_str},
+                })
+                self.assertEqual("deny", (out.get("hookSpecificOutput") or {}).get("permissionDecision"), out)
+
+        ag_parent = self._run_hook("agy-hook", {
+            "hookEventName": "PreToolUse", "conversationId": ag_sid, "cwd": str(self.project),
+            "toolCall": {"id": "p05", "name": "run_command", "args": {
+                "CommandLine": f"Get-ChildItem -Recurse '{parent}' | Select-String CANARY", "Cwd": str(self.project),
+            }},
+        })
+        self.assertEqual("deny", ag_parent.get("decision"), ag_parent)
+
+        # Project-scoped recursive search & git diff remain allowed
+        for cmd_str in (f'git -C "{self.project}" diff --stat', f'grep -rn ok "{self.project}"'):
+            out = self._run_hook("hook", {
+                "hook_event_name": "PreToolUse", "cwd": str(self.project), "session_id": cl_sid,
+                "tool_name": "Bash", "tool_input": {"command": cmd_str},
+            })
+            self.assertNotEqual("deny", (out.get("hookSpecificOutput") or {}).get("permissionDecision"), out)
+
+    def test_48_antigravity_matcher_covers_all_read_shell_mcp_url_tools_and_blocks_file_uris(self):
+        ag_sid = "agy-tools-c3"
+        blind.mark_blind_active(
+            self.home, ag_sid, project=str(self.project), thread=self.tid,
+            blind_id=self.bid, agent="antigravity", scope="review",
+        )
+        cmd_spec = installer.CommandSpec(
+            executable=Path(sys.executable),
+            prefix_args=(str(ROOT / "traodoi.py"),),
+            home=self.home,
+        )
+        plugin_files = installer.antigravity_plugin_files(cmd_spec, project=self.project, include_sidecar=False)
+        matcher = json.loads(plugin_files["hooks.json"].decode("utf-8"))["traodoi"]["PreToolUse"][0]["matcher"]
+        rx = re.compile(matcher)
+        for step_type in (
+            "view_file", "view_file_outline", "view_code_item", "view_content_chunk", "grep_search",
+            "list_directory", "find", "code_search", "read_terminal", "run_command", "shell_exec",
+            "send_command_input", "mcp_tool", "read_url_content", "read_notebook", "read_resource",
+            "open_browser_url", "read_browser_page", "find_all_references", "command_status",
+        ):
+            self.assertIsNotNone(rx.fullmatch(step_type), f"matcher missed fullmatch for {step_type}")
+
+        for name, args in (
+            ("send_command_input", {"CommandId": "cmd-1", "Input": f"Get-Content '{self.tpath}'"}),
+            ("mcp_tool", {"ServerName": "dc", "ToolName": "read_file", "Arguments": {"path": str(self.tpath)}}),
+            ("read_url_content", {"Url": self.tpath.as_uri()}),
+        ):
+            with self.subTest(tool=name):
+                out = self._run_hook("agy-hook", {
+                    "hookEventName": "PreToolUse", "conversationId": ag_sid, "cwd": str(self.project),
+                    "toolCall": {"id": name, "name": name, "args": args},
+                })
+                self.assertEqual("deny", out.get("decision"), out)
+
+    def test_49_i3_tighter_structured_and_fallback_verification_cases(self):
+        from traodoi_review_contract import _has_independent_verification
+        sha = "99c0ad34fc7910745acd9b99ce111c4f03103b18"
+        def mk(tk):
+            return f"KẾT QUẢ: Đạt.\nBẰNG CHỨNG: ok.\nCÒN VƯỚNG: Không.\nTỰ KIỂM: {tk}\nPHẢN VÍ DỤ: không.\nCHƯA CHỨNG MINH: không."
+        self.assertFalse(_has_independent_verification({}, mk(f"Đã xem commit {sha} đúng như artifact.")))
+        self.assertFalse(_has_independent_verification({}, mk("Đã chạy python kiểm tra, passed.")))
+        self.assertFalse(_has_independent_verification({"independent_verification": {"files_checked": ["toàn bộ mã nguồn"]}}, mk("Xem independent_verification.")))
+        self.assertFalse(_has_independent_verification({"independent_verification": {"command": "xem code", "observed": "thấy ổn"}}, mk("Xem independent_verification.")))
+        self.assertTrue(_has_independent_verification({}, mk("Đọc traodoi_blind.py:1077-1151 và install.py:1149-1167, đối chiếu từng nhánh.")))
+        self.assertTrue(_has_independent_verification(
+            {"independent_verification": {"commands": ["python -B -m unittest tests.test_blind_commit_reveal"], "observed": "Ran 49 tests in 30.0s OK"}},
+            mk("Xem independent_verification."),
+        ))
 
 
 def _is_valid_jsonl_bytes(raw_line: bytes) -> bool:

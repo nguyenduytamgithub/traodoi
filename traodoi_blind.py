@@ -16,10 +16,12 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shlex
 import shutil
 import stat
 import subprocess
 import time
+from urllib.parse import unquote, urlparse
 
 from traodoi_agents import (
     AGENT_DISPLAY,
@@ -75,6 +77,7 @@ _SHELL_TOOL_NAMES = frozenset({
     "bash",
     "run_command",
     "shell_exec",
+    "send_command_input",
     "powershell",
     "shell",
     "terminal",
@@ -89,11 +92,17 @@ _READ_TOOL_NAMES = frozenset({
     "view_file_outline",
     "view_code_item",
     "view_content_chunk",
+    "read_url_content",
+    "read_notebook",
+    "read_resource",
+    "open_browser_url",
+    "read_browser_page",
     "grep",
     "grep_search",
     "glob",
     "find",
     "find_by_name",
+    "find_all_references",
     "list_dir",
     "list_directory",
     "code_search",
@@ -107,7 +116,19 @@ _READ_TOOL_NAMES = frozenset({
 _SEARCH_TOOL_TOKENS = ("grep", "glob", "search", "find", "list", "ls")
 _SAFE_HOME_DIAGNOSTIC_FILES = ("hook-diagnostics.jsonl",)
 _RECURSIVE_SHELL_RE = re.compile(
-    r"(?:(?:^|\s)-[a-zA-Z]*[rR][a-zA-Z]*(?:\s|$)|-recurse\b|\bget-childitem\b|\bgci\b|\bselect-string\b|\bgrep\b|\brg\b|\bfind\b|\bdir\s+/s\b)",
+    r"(?:"
+    r"(?:^|\s)-[a-zA-Z]*[rR][a-zA-Z]*(?:\s|$)"
+    r"|--recursive\b"
+    r"|-recurse\b"
+    r"|\bget-childitem\b"
+    r"|\bgci\b"
+    r"|\bselect-string\b"
+    r"|\bfindstr\b[^\r\n]*[/\-]s\b"
+    r"|\bdir\b[^\r\n]*\/s\b"
+    r"|\bgrep\b[^\r\n]*(?:\s-[a-zA-Z]*[rR]|--recursive)"
+    r"|\brg\b|\bripgrep\b|\bfd\b|\bag\b|\bfind\b"
+    r"|\bos\.walk\b|\brglob\b"
+    r")",
     re.IGNORECASE,
 )
 _SAFE_TRAODOI_SUBCOMMANDS = frozenset({
@@ -120,7 +141,9 @@ _SAFE_TRAODOI_SUBCOMMANDS = frozenset({
     "compose",
     "blind-reveal-early",
 })
-_SHELL_CHAIN_RE = re.compile(r"(?:&&|\|\||[;|`]|\$\()")
+_SHELL_CHAIN_RE = re.compile(r"(?:&&|\|\||[;|`]|\$\(|[\r\n])")
+_PYTHON_BIN_RE = re.compile(r"^(?:pythonw?|python3(?:\.\d+)?|py)(?:\.exe)?\Z", re.IGNORECASE)
+_TRAODOI_BIN_NAMES = frozenset({"traodoi", "traodoi.exe", "traodoi.py"})
 _ISSUE_CLEAN_MARKERS = (
     "không có",
     "khong co",
@@ -1025,41 +1048,219 @@ def _extract_strings(value, out: list[tuple[str, str]], key: str = "") -> None:
             _extract_strings(item, out, key)
 
 
-def _command_references_protected(command: str, home: Path, cwd: str | None = None) -> str | None:
+def _extract_file_url_path(value: str) -> str | None:
+    """Convert a ``file://`` URI into a local filesystem path string, or return None."""
+    text = (value or "").strip().strip("\"'")
+    if not text.lower().startswith("file://"):
+        return None
+    try:
+        parsed = urlparse(text)
+    except ValueError:
+        return None
+    if parsed.scheme.lower() != "file":
+        return None
+    raw_path = unquote(parsed.path or "")
+    if parsed.netloc and parsed.netloc.lower() not in ("", "localhost"):
+        # UNC file://server/share/path -> //server/share/path
+        raw_path = f"//{parsed.netloc}{raw_path}"
+    elif re.match(r"^/[A-Za-z]:/", raw_path):
+        # Windows file:///C:/... -> C:/...
+        raw_path = raw_path[1:]
+    return raw_path or None
+
+
+def _split_shell_tokens(command: str) -> list[str]:
+    """Split a shell command into unquoted tokens while preserving Windows backslashes."""
+    try:
+        raw_tokens = shlex.split(command, posix=False)
+    except ValueError:
+        raw_tokens = re.findall(r'"[^"]*"|\'[^\']*\'|\S+', command)
+    out: list[str] = []
+    for tok in raw_tokens:
+        if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in ("'", '"'):
+            out.append(tok[1:-1])
+        else:
+            out.append(tok)
+    return out
+
+
+def _is_clean_traodoi_cli_command(
+    command: str,
+    home: Path,
+    own_sealed_dir: Path | None = None,
+) -> bool:
+    """Return True ONLY for a single unchained TraoDoi CLI invocation using a safe subcommand.
+
+    Permits TraoDoi's own generated ``join``/``post``/``report``/``ack``/``compose`` commands
+    (Windows or POSIX, ``TraoDoi.exe`` / ``TraoDoi`` / ``python ... traodoi.py``) with
+    ``--home <TRAODOI_HOME>`` while still rejecting ``show``, shell chaining, redirection,
+    or any argument referencing protected subdirectories or peer sealed drafts.
+    """
+    if not isinstance(command, str):
+        return False
+    stripped = command.strip()
+    if not stripped or _SHELL_CHAIN_RE.search(stripped):
+        return False
+    tokens = _split_shell_tokens(stripped)
+    if not tokens:
+        return False
+    # Allow PowerShell call operator `&` only as the very first token.
+    if tokens[0] == "&":
+        tokens = tokens[1:]
+    if not tokens:
+        return False
+    # Reject any shell operator or redirection token anywhere in argv.
+    for tok in tokens:
+        if tok in ("&&", "||", ";", "|", "&", ">", ">>", "<", "<<", "2>&1", "1>&2") or (
+            any(ch in tok for ch in (";", "|", "`", "\n", "\r", ">", "<"))
+        ):
+            return False
+
+    exe_name = Path(_strip_win_extended_prefix(tokens[0])).name.casefold()
+    idx = 1
+    if exe_name in _TRAODOI_BIN_NAMES:
+        rest = tokens[1:]
+    elif _PYTHON_BIN_RE.fullmatch(exe_name):
+        # Advance past Python interpreter flags (e.g. -B, -u, -X utf8) to traodoi.py
+        while idx < len(tokens):
+            t = tokens[idx]
+            if t == "-X":
+                idx += 2
+                continue
+            if t.startswith("-") and t != "-":
+                # Reject -c / -m arbitrary Python execution
+                if t in ("-c", "-m") or t.startswith("-c"):
+                    return False
+                idx += 1
+                continue
+            break
+        if idx >= len(tokens):
+            return False
+        script_name = Path(_strip_win_extended_prefix(tokens[idx])).name.casefold()
+        if script_name != "traodoi.py":
+            return False
+        rest = tokens[idx + 1 :]
+    else:
+        return False
+
+    # Walk rest to locate the subcommand (allowing leading `--home <dir>`).
+    subcmd = None
+    arg_pairs: list[tuple[str | None, str]] = []
+    i = 0
+    while i < len(rest):
+        tok = rest[i]
+        if tok == "--home":
+            if i + 1 >= len(rest):
+                return False
+            arg_pairs.append(("--home", rest[i + 1]))
+            i += 2
+            continue
+        if tok.startswith("--home="):
+            arg_pairs.append(("--home", tok.split("=", 1)[1]))
+            i += 1
+            continue
+        if subcmd is None and not tok.startswith("-"):
+            subcmd = tok.casefold()
+            i += 1
+            continue
+        arg_pairs.append((None, tok))
+        i += 1
+
+    if subcmd not in _SAFE_TRAODOI_SUBCOMMANDS:
+        return False
+
+    protected_roots = [(sub, home / sub) for sub in _PROTECTED_SUBDIRS]
+    active_sessions_file = blind_active_sessions_path(home)
+    for flag, val in arg_pairs:
+        norm_val = _norm_case(val)
+        if flag == "--home":
+            # `--home` itself may point to TRAODOI_HOME, never inside a protected subdir.
+            try:
+                hp = Path(_strip_win_extended_prefix(val)).expanduser()
+            except (OSError, ValueError):
+                return False
+            for _sub, root in protected_roots:
+                if _path_is_within(hp, root):
+                    return False
+            continue
+        if ".jsonl" in norm_val or "blind_active_sessions" in norm_val:
+            return False
+        if any(seg in norm_val for seg in ("sealed_submissions", "sealed_index", "audit_replies", "/threads/", "/threads", "attachments")):
+            return False
+        # Inspect path-like args to ensure they do not target protected subdirs (except own_sealed_dir).
+        if "/" in val or "\\" in val or val.lower().startswith("file://"):
+            decoded = _extract_file_url_path(val) or _strip_win_extended_prefix(val)
+            try:
+                p = Path(decoded).expanduser()
+            except (OSError, ValueError):
+                continue
+            if _path_is_within(p, active_sessions_file):
+                return False
+            for sub, root in protected_roots:
+                if _path_is_within(p, root):
+                    if sub == "sealed_drafts" and own_sealed_dir is not None and _path_is_within(p, own_sealed_dir):
+                        continue
+                    return False
+    return True
+
+
+def _resolve_shell_path_token(raw_token: str, cwd: str | None = None) -> Path | None:
+    """Resolve a path-like shell token (including ~ / %USERPROFILE% / file:// / wildcards)."""
+    text = (raw_token or "").strip().strip("\"'")
+    if not text:
+        return None
+    file_url = _extract_file_url_path(text)
+    if file_url is not None:
+        text = file_url
+    else:
+        text = _strip_win_extended_prefix(text)
+    # Expand common user-home shell variables before path resolution
+    user_home = str(Path.home())
+    text = re.sub(
+        r"^(?:\$env:userprofile|%userprofile%|\$home)(?=$|[/\\])",
+        lambda _m: user_home,
+        text,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(r"[*?].*$", "", text).strip().strip("\"'")
+    if not cleaned:
+        return None
+    # Strip trailing separator unless it's a root like "/" or "C:/"
+    if len(cleaned) > 3 and cleaned.endswith(("/", "\\")):
+        cleaned = cleaned.rstrip("/\\")
+    try:
+        p = Path(cleaned).expanduser()
+        if not p.is_absolute():
+            if not cwd:
+                return None
+            p = Path(cwd) / p
+        return p
+    except (OSError, ValueError):
+        return None
+
+
+def _command_references_protected(
+    command: str,
+    home: Path,
+    cwd: str | None = None,
+    *,
+    own_sealed_dir: Path | None = None,
+) -> str | None:
     """Inspect a shell command for any attempt to read protected TraoDoi directories or home root."""
+    if _is_clean_traodoi_cli_command(command, home, own_sealed_dir=own_sealed_dir):
+        return None
+
     cmd_norm = _norm_case(command)
     home_norm = _norm_case(str(home.resolve(strict=False))).rstrip("/")
     home_abs = _norm_case(os.path.abspath(str(home))).rstrip("/")
     home_names = {h for h in (home_norm, home_abs) if h}
 
-    # Check if this is a clean single TraoDoi CLI invocation with no chaining.
-    stripped = command.strip()
-    is_clean_traodoi_cli = False
-    if not _SHELL_CHAIN_RE.search(stripped):
-        lower = cmd_norm.lstrip("& ")
-        if ("traodoi.py" in lower or "traodoi.exe" in lower) and any(
-            re.search(rf"(?:^|\s){re.escape(sub)}(?:\s|$)", lower)
-            for sub in _SAFE_TRAODOI_SUBCOMMANDS
-        ):
-            if not any(
-                seg in lower
-                for seg in (
-                    "sealed_submissions",
-                    "sealed_index",
-                    "audit_replies",
-                    "/threads/",
-                    "/threads ",
-                    ".jsonl",
-                )
-            ):
-                is_clean_traodoi_cli = True
-    if is_clean_traodoi_cli:
-        return None
-
     # Block raw TraoDoi history dump commands (e.g. `traodoi show`) while blind-active.
-    if ("traodoi.py" in cmd_norm or "traodoi.exe" in cmd_norm) and re.search(
-        r"(?:^|\s)show(?:\s|$)", cmd_norm
-    ):
+    if (
+        "traodoi.py" in cmd_norm
+        or "traodoi.exe" in cmd_norm
+        or re.search(r"(?:^|[/\\\s\"'])traodoi(?:\s|[\"']|$)", cmd_norm)
+    ) and re.search(r"(?:^|\s)show(?:\s|$)", cmd_norm):
         return "traodoi show"
 
     for sub in _PROTECTED_SUBDIRS:
@@ -1091,6 +1292,7 @@ def _command_references_protected(command: str, home: Path, cwd: str | None = No
     # like `grep -rn <home>`, `Get-ChildItem -Recurse <home>`, or home path aliases ~/.traodoi,
     # %USERPROFILE%\.traodoi, $env:USERPROFILE\.traodoi), except non-recursive reads of explicitly
     # allowlisted diagnostic files (e.g. hook-diagnostics.jsonl).
+    is_recursive_shell = bool(_RECURSIVE_SHELL_RE.search(command))
     mentions_home = any(hn in cmd_norm for hn in home_names) or bool(
         re.search(
             r"(?:~|\$home|%userprofile%|\$env:userprofile|\$traodoi_home|%traodoi_home%)[/\\]?\.traodoi\b",
@@ -1101,7 +1303,7 @@ def _command_references_protected(command: str, home: Path, cwd: str | None = No
     )
     if mentions_home:
         targets_only_safe_diag = (
-            not _RECURSIVE_SHELL_RE.search(command)
+            not is_recursive_shell
             and any(safe in cmd_norm for safe in _SAFE_HOME_DIAGNOSTIC_FILES)
             and not any(sub in cmd_norm for sub in _PROTECTED_SUBDIRS)
             and "*" not in command
@@ -1109,6 +1311,35 @@ def _command_references_protected(command: str, home: Path, cwd: str | None = No
         )
         if not targets_only_safe_diag:
             return "TRAODOI_HOME/"
+
+    # Block recursive shell searches rooted at TRAODOI_HOME or any ANCESTOR of TRAODOI_HOME
+    # (e.g. `grep -rn CANARY <parent>`, `Get-ChildItem -Recurse <parent>`, `findstr /s <parent>\*`, `rg <parent>`).
+    if is_recursive_shell:
+        tokens = _split_shell_tokens(command)
+        explicit_path_seen = False
+        for tok in tokens[1:]:
+            if not tok or tok.startswith("-") or (len(tok) == 2 and tok.startswith("/")):
+                continue
+            looks_like_path = (
+                "/" in tok
+                or "\\" in tok
+                or tok in (".", "..", "~")
+                or tok.startswith(("~/", "~\\", "$HOME", "$home", "%USERPROFILE%", "$env:USERPROFILE"))
+                or tok.lower().startswith("file://")
+            )
+            if not looks_like_path:
+                continue
+            explicit_path_seen = True
+            p = _resolve_shell_path_token(tok, cwd=cwd)
+            if p is not None and _path_is_within(home, p):
+                return "ancestor_of_TRAODOI_HOME"
+        if not explicit_path_seen and cwd:
+            try:
+                if _path_is_within(home, Path(cwd)):
+                    return "ancestor_of_TRAODOI_HOME"
+            except (OSError, ValueError):
+                pass
+
     return None
 
 
@@ -1147,7 +1378,7 @@ def is_blind_read_blocked(
     tool_lower = (tool_name or "").strip().lower()
     is_write_tool = tool_lower in ("write", "write_file", "edit", "edit_file", "replace_file_content", "multi_replace_file_content")
     is_search_or_dir_tool = (
-        tool_lower in ("grep", "grep_search", "glob", "find", "find_by_name", "list_dir", "list_directory", "code_search", "ls")
+        tool_lower in ("grep", "grep_search", "glob", "find", "find_by_name", "find_all_references", "list_dir", "list_directory", "code_search", "ls")
         or any(tok in tool_lower for tok in _SEARCH_TOOL_TOKENS)
     )
 
@@ -1164,8 +1395,17 @@ def is_blind_read_blocked(
 
     for key, raw_val in fields:
         # 1. Shell command inspection
-        if tool_lower in _SHELL_TOOL_NAMES or key in ("command", "commandline", "cmd", "script"):
-            hit = _command_references_protected(raw_val, home_path, cwd=cwd)
+        is_shell_field = (
+            tool_lower in _SHELL_TOOL_NAMES
+            or key in ("command", "commandline", "cmd", "script")
+            or (tool_lower == "send_command_input" and key == "input")
+        )
+        if is_shell_field:
+            # Clean, unchained TraoDoi CLI calls (`join`/`report`/`post`/`ack`) pass both shell
+            # and token checks so blind reviewers can always submit their own work.
+            if _is_clean_traodoi_cli_command(raw_val, home_path, own_sealed_dir=own_sealed_dir):
+                continue
+            hit = _command_references_protected(raw_val, home_path, cwd=cwd, own_sealed_dir=own_sealed_dir)
             if hit:
                 return (
                     True,
@@ -1173,13 +1413,23 @@ def is_blind_read_blocked(
                     f"cấm lệnh shell chạm vùng niêm phong/kênh ({hit}) trước khi có blind_reveal_v1.",
                 )
 
-        # 2. Path / glob / directory inspection
+        # 2. Path / file:// URL / glob / directory inspection
         candidate_texts = [raw_val]
         for token in re.findall(r"[^\s\"'<>|]+", raw_val):
-            if ("/" in token or "\\" in token or token.endswith(".jsonl") or token.endswith(".json")):
+            if (
+                "/" in token
+                or "\\" in token
+                or token.endswith(".jsonl")
+                or token.endswith(".json")
+                or token.lower().startswith("file://")
+            ):
                 candidate_texts.append(token)
         for text in candidate_texts:
-            unprefixed = _strip_win_extended_prefix(text.strip().strip("\"'"))
+            file_url_decoded = _extract_file_url_path(text)
+            if file_url_decoded is not None:
+                unprefixed = _strip_win_extended_prefix(file_url_decoded)
+            else:
+                unprefixed = _strip_win_extended_prefix(text.strip().strip("\"'"))
             cleaned = re.sub(r"[*?].*$", "", unprefixed).strip().strip("\"'")
             if not cleaned:
                 continue
