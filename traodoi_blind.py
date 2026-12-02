@@ -164,6 +164,46 @@ _READONLY_REPO_TOOLS = frozenset({
     "cat", "head", "tail", "wc", "diff", "nl", "uniq", "cut", "tr", "stat", "file",
     "ls", "dir", "findstr", "findstr.exe", "select-string", "get-content", "gc",
 })
+_READONLY_GIT_SUBCOMMANDS = frozenset({
+    "log",
+    "show",
+    "diff",
+    "status",
+    "rev-parse",
+    "ls-files",
+    "cat-file",
+    "blame",
+    "grep",
+    "branch",
+    "tag",
+    "shortlog",
+    "describe",
+    "ls-tree",
+    "merge-base",
+    "rev-list",
+})
+_DANGEROUS_GIT_LONG_FLAGS = (
+    "--config-env",
+    "--exec-path",
+    "--git-dir",
+    "--open-files-in-pager",
+    "--ext-diff",
+    "--extcmd",
+    "--exec",
+    "--paginate",
+    "--upload-pack",
+    "--receive-pack",
+)
+_SHELL_OR_INTERPRETER_NAMES = frozenset({
+    "sh", "bash", "zsh", "dash", "ash", "ksh", "csh", "tcsh", "fish",
+    "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe",
+    "env", "perl", "ruby", "node", "node.exe", "awk", "gawk", "nawk", "mawk",
+    "xargs", "timeout", "nohup", "nice", "start-process", "eval", "exec",
+})
+_SED_SAFE_PRINT_EXPR_RE = re.compile(
+    r"^\s*(?:\d+(?:,\d+|,\$)?|\$|/(?:\\.|[^/\r\n])+/)\s*[pqd=]"
+    r"(?:\s*;\s*(?:\d+(?:,\d+|,\$)?|\$|/(?:\\.|[^/\r\n])+/)\s*[pqd=])*\s*\Z"
+)
 _TRAODOI_CLI_MENTION_RE = re.compile(
     r"(?:^|[\s\"'/,\\()@:=;&|])(?:traodoi(?:\.py|\.exe)?)(?:$|[\s\"'/,\\()@:=;&|])"
     r"|(?:-m\s+[\"']?traodoi\b)",
@@ -769,6 +809,60 @@ def sealed_drafts_dir(home, token: str) -> Path:
     return Path(home) / "sealed_drafts" / safe
 
 
+def _sealed_draft_registry_path(home, blind_id: str) -> Path:
+    if not isinstance(blind_id, str) or not _BLIND_ID_RE.fullmatch(blind_id):
+        raise BlindError(f"blind_id không hợp lệ: {blind_id!r}")
+    return Path(home) / "sealed_drafts" / f".round-{blind_id}.json"
+
+
+def _read_sealed_draft_registry(home, blind_id: str) -> tuple[set[str], bool]:
+    """Return ``(tracked_dir_names, readable_ok)`` for ``blind_id``; fail closed on read/parse error."""
+    try:
+        reg_path = _sealed_draft_registry_path(home, blind_id)
+    except BlindError:
+        return set(), True
+    try:
+        if not reg_path.exists():
+            return set(), True
+        data = json.loads(reg_path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or not isinstance(data.get("dirs"), list):
+            return set(), False
+        dirs = {
+            str(item)
+            for item in data["dirs"]
+            if isinstance(item, str) and item and "/" not in item and "\\" not in item and item not in (".", "..")
+        }
+        return dirs, True
+    except (OSError, ValueError):
+        return set(), False
+
+
+def _record_sealed_draft_dirs(home, blind_id: str, dir_names) -> bool:
+    """Persist ``dir_names`` into the round draft registry so cleanup survives crash/restart."""
+    names = {
+        str(n)
+        for n in (dir_names or ())
+        if isinstance(n, str) and n and "/" not in n and "\\" not in n and n not in (".", "..")
+    }
+    if not names:
+        return True
+    try:
+        reg_path = _sealed_draft_registry_path(home, blind_id)
+    except BlindError:
+        return False
+    existing, ok = _read_sealed_draft_registry(home, blind_id)
+    if not ok:
+        return False
+    merged = existing | names
+    if merged == existing and reg_path.is_file():
+        return True
+    try:
+        _write_json_private_atomic(reg_path, {"blind_id": blind_id, "dirs": sorted(merged)})
+        return True
+    except OSError:
+        return False
+
+
 def sealed_draft_file(home, blind_id: str, agent: str, purpose: str, *, session: str | None = None) -> Path:
     """Return an opaque draft file path under ``~/.traodoi/sealed_drafts/<token>/``."""
     token_seed = json.dumps([blind_id, agent, session or ""], ensure_ascii=True)
@@ -784,6 +878,7 @@ def sealed_draft_file(home, blind_id: str, agent: str, purpose: str, *, session:
             _chmod_private(marker)
     except OSError:
         pass
+    _record_sealed_draft_dirs(home, blind_id, (folder.name,))
     key = hashlib.sha256(name_seed.encode("utf-8")).hexdigest()[:24]
     return folder / f"draft-{key}.txt"
 
@@ -890,9 +985,9 @@ def _sanitize_trailing_partial_jsonl(path) -> bool:
 
 
 def _has_sealed_artifacts_on_disk(home, blind_id: str, *, include_index: bool = True) -> bool:
-    """Return True if any sealed payload, draft, or (optionally) index for ``blind_id`` remains on disk.
+    """Return True if any sealed payload, draft, or (optionally) index/registry for ``blind_id`` remains on disk.
 
-    Fails closed (returns True) on ``OSError`` so unknown cleanup state never drops isolation.
+    Fails closed (returns True) on ``OSError`` or unreadable registry so unknown cleanup state never drops isolation.
     """
     try:
         if sealed_submissions_dir(home, blind_id).exists():
@@ -910,6 +1005,21 @@ def _has_sealed_artifacts_on_disk(home, blind_id: str, *, include_index: bool = 
         except OSError:
             return True
     drafts_root = Path(home) / "sealed_drafts"
+    tracked_dirs, reg_ok = _read_sealed_draft_registry(home, blind_id)
+    if not reg_ok:
+        return True
+    try:
+        for dname in tracked_dirs:
+            if (drafts_root / dname).exists():
+                return True
+        if include_index:
+            try:
+                if _sealed_draft_registry_path(home, blind_id).exists():
+                    return True
+            except BlindError:
+                pass
+    except OSError:
+        return True
     try:
         if drafts_root.exists():
             for child in drafts_root.iterdir():
@@ -1203,10 +1313,17 @@ def _split_shell_tokens(command: str) -> list[str]:
 
 
 def _normalize_flag_token(tok: str) -> str:
-    """Unescape POSIX backslash escapes inside ``--...`` flag tokens (e.g. ``--b\\y`` -> ``--by``)."""
-    if isinstance(tok, str) and tok.startswith("--") and "\\" in tok:
-        return re.sub(r"\\([A-Za-z0-9_-])", r"\1", tok)
-    return tok
+    """Normalize shell quote concatenation & backslash escapes in tokens (e.g. ``--''by``, ``--"by"``, ``--b\\y`` -> ``--by``)."""
+    if not isinstance(tok, str) or not tok:
+        return ""
+    cleaned = tok.replace("'", "").replace('"', "")
+    if "\\" not in cleaned:
+        return cleaned
+    if re.match(r"^[A-Za-z]:[/\\]", cleaned) or cleaned.startswith("\\\\"):
+        return cleaned
+    if re.search(r"[/\\]traodoi\.(?:py|exe)\Z", cleaned, re.IGNORECASE):
+        return cleaned
+    return re.sub(r"\\([A-Za-z0-9_=-])", r"\1", cleaned)
 
 
 def _abbreviated_sensitive_flag(flag_cf: str) -> str | None:
@@ -1218,6 +1335,45 @@ def _abbreviated_sensitive_flag(flag_cf: str) -> str | None:
         if canon.startswith(flag_cf) and flag_cf != canon:
             return canon
     return None
+
+
+def _shell_scan_words(command: str) -> list[str]:
+    """Extract normalized words via both contiguous shell-unquoting (catches ``--''by``) and quote-splitting (catches ``-O"python``)."""
+    if not isinstance(command, str) or not command:
+        return []
+    out: list[str] = []
+    # Pass 1: contiguous shell words (do NOT split on quotes inside a word so `--''by` / `-""-by` stay one token).
+    for raw in re.findall(r"[^\s,()\[\]{};|&<>`\r\n]+", command):
+        norm = _normalize_flag_token(raw)
+        if norm:
+            out.append(norm)
+    # Pass 2: quote-delimited words (catches tokens glued after a quote like `-O"python` or `--ope="python`).
+    for raw in re.findall(r"[^\s\"',()\[\]{}@`;&|<>=]+", command):
+        norm = _normalize_flag_token(raw)
+        if norm:
+            out.append(norm)
+    return out
+
+
+def _contains_interpreter_or_shell_token(command: str) -> bool:
+    """Return True if any token anywhere in ``command`` names a Python interpreter or shell/launcher."""
+    for word in _shell_scan_words(command):
+        base = Path(_strip_win_extended_prefix(word)).name.casefold()
+        if not base:
+            continue
+        if _PYTHON_BIN_RE.fullmatch(base) or base in _SHELL_OR_INTERPRETER_NAMES:
+            return True
+    return False
+
+
+def _git_long_flag_is_dangerous(flag_cf: str) -> bool:
+    """Return True if ``flag_cf`` equals or abbreviates any exec/config/pager git long flag (e.g. ``--ope`` -> ``--open-files-in-pager``)."""
+    if not flag_cf.startswith("--"):
+        return False
+    fp = flag_cf.split("=", 1)[0]
+    if len(fp) < 3:
+        return False
+    return any(danger.startswith(fp) for danger in _DANGEROUS_GIT_LONG_FLAGS)
 
 
 def _extract_traodoi_cli_rest(tokens: list[str]) -> list[str] | None:
@@ -1266,35 +1422,45 @@ def _extract_traodoi_cli_rest(tokens: list[str]) -> list[str] | None:
 
 def _has_embedded_traodoi_invocation(command: str) -> bool:
     """Return True if ``command`` contains a TraoDoi CLI invocation with a blocked subcommand or sensitive flag."""
-    words = re.findall(r"[^\s\"',()@`;&|<>]+", command or "")
-    for idx, w in enumerate(words):
-        w_cf = w.casefold()
-        base = Path(_strip_win_extended_prefix(w)).name.casefold()
-        is_cli = base in _TRAODOI_BIN_NAMES or (
-            idx > 0 and words[idx - 1].casefold() == "-m" and w_cf == "traodoi"
-        )
-        if not is_cli:
-            continue
-        # Inspect tokens following the TraoDoi binary/module mention.
-        j = idx + 1
-        seen_subcmd = False
-        while j < len(words):
-            nxt = _normalize_flag_token(words[j])
-            nxt_cf = nxt.casefold()
-            flag_part = nxt_cf.split("=", 1)[0] if nxt_cf.startswith("--") else nxt_cf
-            if flag_part in ("--by", "--from", "--as", "--agent") or _abbreviated_sensitive_flag(flag_part) is not None:
-                return True
-            if nxt_cf == "--home":
-                j += 2
+    words = [
+        _normalize_flag_token(w)
+        for w in re.findall(r"[^\s,()\[\]{};|&<>`\r\n]+", command or "")
+        if _normalize_flag_token(w)
+    ]
+    quote_words = [
+        _normalize_flag_token(w)
+        for w in re.findall(r"[^\s\"',()\[\]{}@`;&|<>]+", command or "")
+        if _normalize_flag_token(w)
+    ]
+    for wlist in (words, quote_words):
+        for idx, w in enumerate(wlist):
+            w_cf = w.casefold()
+            base = Path(_strip_win_extended_prefix(w)).name.casefold()
+            is_cli = base in _TRAODOI_BIN_NAMES or (
+                idx > 0 and wlist[idx - 1].casefold() == "-m" and w_cf == "traodoi"
+            )
+            if not is_cli:
                 continue
-            if nxt_cf.startswith("--home="):
-                j += 1
-                continue
-            if not seen_subcmd and not nxt.startswith("-"):
-                seen_subcmd = True
-                if nxt_cf in _BLOCKED_TRAODOI_SUBCOMMANDS:
+            # Inspect tokens following the TraoDoi binary/module mention.
+            j = idx + 1
+            seen_subcmd = False
+            while j < len(wlist):
+                nxt = wlist[j]
+                nxt_cf = nxt.casefold()
+                flag_part = nxt_cf.split("=", 1)[0] if nxt_cf.startswith("--") else nxt_cf
+                if flag_part in ("--by", "--from", "--as", "--agent") or _abbreviated_sensitive_flag(flag_part) is not None:
                     return True
-            j += 1
+                if nxt_cf == "--home":
+                    j += 2
+                    continue
+                if nxt_cf.startswith("--home="):
+                    j += 1
+                    continue
+                if not seen_subcmd and not nxt.startswith("-"):
+                    seen_subcmd = True
+                    if nxt_cf in _BLOCKED_TRAODOI_SUBCOMMANDS:
+                        return True
+                j += 1
     return False
 
 
@@ -1302,8 +1468,11 @@ def _is_readonly_repo_command(command: str) -> bool:
     """Return True iff every shell segment is an allowlisted read-only repo tool with no exec/sensitive flags."""
     if not isinstance(command, str) or not command.strip():
         return False
-    # Never exempt command substitution, subshells, or embedded TraoDoi CLI invocations.
-    if re.search(r"\$\(|`|^\s*\(", command):
+    # Never exempt command substitution, subshells, stdin redirection (`< traodoi.py`),
+    # any interpreter/shell word anywhere in the command, or embedded TraoDoi CLI invocations.
+    if re.search(r"\$\(|`|^\s*\(|<", command):
+        return False
+    if _contains_interpreter_or_shell_token(command):
         return False
     if _has_embedded_traodoi_invocation(command):
         return False
@@ -1318,41 +1487,77 @@ def _is_readonly_repo_command(command: str) -> bool:
         if first_name not in _READONLY_REPO_TOOLS:
             return False
         if first_name in ("git", "git.exe"):
-            # Disallow git flags/subcommands capable of executing arbitrary external commands
-            # (exact-case `-c` so `-C <repo>` remains allowed).
-            for t in toks[1:]:
+            # Require allowlisted read-only git subcommand and reject exec/config/pager flags
+            # (exact-case `-c` so `-C <repo>` remains allowed; catch abbreviated long options like `--ope=`).
+            git_subcmd = None
+            idx = 1
+            while idx < len(toks):
+                t = toks[idx]
                 t_cf = t.casefold()
                 if (
-                    t == "-c"
-                    or t == "-O"
-                    or t.startswith("-O")
-                    or t == "-x"
-                    or t_cf in (
-                        "--config-env", "--exec-path", "--git-dir", "--open-files-in-pager",
-                        "--extcmd", "--ext-diff", "difftool", "mergetool", "filter-branch",
-                        "submodule", "bisect", "rebase",
-                    )
-                    or t_cf.startswith((
-                        "--config-env=", "--exec-path=", "--git-dir=", "--open-files-in-pager=",
-                        "--extcmd=",
-                    ))
+                    t == "-c" or (t.startswith("-c") and not t.startswith("--"))
+                    or t == "-O" or (t.startswith("-O") and not t.startswith("--"))
+                    or t == "-x" or (t.startswith("-x") and not t.startswith("--"))
+                    or (git_subcmd is None and t == "-p")
+                    or _git_long_flag_is_dangerous(t_cf)
                 ):
                     return False
+                if git_subcmd is None:
+                    if t == "-C":
+                        idx += 2
+                        continue
+                    if not t.startswith("-"):
+                        git_subcmd = t_cf
+                elif git_subcmd == "grep" and t_cf.startswith("--o"):
+                    return False
+                idx += 1
+            if git_subcmd not in _READONLY_GIT_SUBCOMMANDS:
+                return False
         elif first_name in ("sed", "sed.exe"):
-            # Disallow GNU sed `e` (execute shell), `w` (write file), and in-place `-i`.
-            for t in toks[1:]:
+            # Strict allowlist: exempt ONLY pure line-printing sed scripts (e.g. `-n 1,40p`, `/re/p`),
+            # rejecting `-f`/`-i` and any exec/write/regex-address-e scripts (`1e`, `/^/e`, `s///e`, `w`).
+            saw_explicit_e = False
+            exprs: list[str] = []
+            idx = 1
+            while idx < len(toks):
+                t = toks[idx]
                 t_cf = t.casefold()
-                if t == "-i" or t.startswith("-i") or t_cf == "--in-place" or t_cf.startswith("--in-place="):
-                    return False
                 if (
-                    re.search(r"(?:^|[;\s\d$,!{}])e(?:\s|$|;)", t)
-                    or re.search(r"s(.)[^\1]*\1[^\1]*\1[a-zA-Z0-9]*e", t)
-                    or re.search(r"(?:^|[;\s\d$,!{}])w\s+\S", t)
+                    t in ("-f", "-i")
+                    or (t.startswith("-") and not t.startswith("--") and any(ch in t[1:] for ch in ("f", "i")))
+                    or t_cf in ("--file", "--in-place")
+                    or t_cf.startswith(("--file=", "--in-place="))
                 ):
                     return False
-    # Never exempt commands containing sensitive TraoDoi identity/owner flags (exact, abbreviated, or backslash-escaped).
-    for raw_tok in re.findall(r"[^\s\"',()@`;&|<>]+", command):
-        norm_tok = _normalize_flag_token(raw_tok)
+                if t == "-e" or t_cf == "--expression":
+                    saw_explicit_e = True
+                    if idx + 1 >= len(toks):
+                        return False
+                    exprs.append(toks[idx + 1])
+                    idx += 2
+                    continue
+                if t.startswith("-e") and not t.startswith("--"):
+                    saw_explicit_e = True
+                    exprs.append(t[2:])
+                    idx += 1
+                    continue
+                if t_cf.startswith("--expression="):
+                    saw_explicit_e = True
+                    exprs.append(t.split("=", 1)[1])
+                    idx += 1
+                    continue
+                if not saw_explicit_e and not t.startswith("-") and not exprs:
+                    exprs.append(t)
+                idx += 1
+            if not exprs or not all(_SED_SAFE_PRINT_EXPR_RE.fullmatch(expr) for expr in exprs):
+                return False
+        elif first_name in ("rg", "rg.exe"):
+            for t in toks[1:]:
+                t_cf = t.casefold()
+                if t_cf in ("--pre", "--pre-glob") or t_cf.startswith(("--pre=", "--pre-glob=")):
+                    return False
+    # Never exempt commands containing sensitive TraoDoi identity/owner flags (exact, abbreviated, escaped, or quote-split).
+    for norm_tok in _shell_scan_words(command):
         tok_cf = norm_tok.casefold()
         flag_part = tok_cf.split("=", 1)[0] if tok_cf.startswith("--") else tok_cf
         if flag_part in ("--by", "--from", "--as", "--agent") or _abbreviated_sensitive_flag(flag_part) is not None:
@@ -1365,44 +1570,49 @@ def _inspect_wrapped_traodoi_command(
     *,
     session_agent: str | None = None,
 ) -> str | None:
-    """Fail-closed fallback for wrapped/indirect TraoDoi CLI calls (cmd /c, powershell, bash -c, Start-Process, etc.)."""
+    """Fail-closed fallback for wrapped/indirect TraoDoi CLI calls (cmd /c, powershell, bash -c, sed/git, Start-Process, etc.)."""
     if not isinstance(command, str) or not _TRAODOI_CLI_MENTION_RE.search(command):
         return None
     if _is_readonly_repo_command(command):
         return None
     expected_agent_cf = (session_agent or "").strip().casefold()
-    words = re.findall(r"[^\s\"',()@`;&|<>]+", command)
-    i = 0
-    while i < len(words):
-        tok = _normalize_flag_token(words[i])
-        tok_cf = tok.casefold()
-        flag_part = tok_cf.split("=", 1)[0] if tok_cf.startswith("--") else tok_cf
-        if flag_part == "--by":
-            return "traodoi --by (owner-only)"
-        abbrev = _abbreviated_sensitive_flag(flag_part)
-        if abbrev is not None:
-            return f"traodoi abbreviated flag ({flag_part} -> {abbrev})"
-        if tok_cf in _AGENT_IDENTITY_FLAGS:
-            if i + 1 >= len(words):
-                return f"traodoi incomplete {tok_cf}"
-            ident_cf = words[i + 1].strip().casefold()
-            if ident_cf == "user":
-                return "traodoi --from user (owner-only)"
-            if expected_agent_cf and ident_cf != expected_agent_cf:
-                return f"traodoi cross-agent ({ident_cf})"
-            i += 2
-            continue
-        if any(tok_cf.startswith(f + "=") for f in _AGENT_IDENTITY_FLAGS):
-            ident_cf = tok.split("=", 1)[1].strip().casefold()
-            if ident_cf == "user":
-                return "traodoi --from user (owner-only)"
-            if expected_agent_cf and ident_cf != expected_agent_cf:
-                return f"traodoi cross-agent ({ident_cf})"
+    # Scan both contiguous shell-unquoted words (catches `--''by`, `-"by"`) and quote-split words (catches `-O"python`).
+    word_lists = (
+        [_normalize_flag_token(w) for w in re.findall(r"[^\s,()\[\]{};|&<>`\r\n]+", command) if _normalize_flag_token(w)],
+        [_normalize_flag_token(w) for w in re.findall(r"[^\s\"',()\[\]{}@`;&|<>]+", command) if _normalize_flag_token(w)],
+    )
+    for words in word_lists:
+        i = 0
+        while i < len(words):
+            tok = words[i]
+            tok_cf = tok.casefold()
+            flag_part = tok_cf.split("=", 1)[0] if tok_cf.startswith("--") else tok_cf
+            if flag_part == "--by":
+                return "traodoi --by (owner-only)"
+            abbrev = _abbreviated_sensitive_flag(flag_part)
+            if abbrev is not None:
+                return f"traodoi abbreviated flag ({flag_part} -> {abbrev})"
+            if tok_cf in _AGENT_IDENTITY_FLAGS:
+                if i + 1 >= len(words):
+                    return f"traodoi incomplete {tok_cf}"
+                ident_cf = words[i + 1].strip().casefold()
+                if ident_cf == "user":
+                    return "traodoi --from user (owner-only)"
+                if expected_agent_cf and ident_cf != expected_agent_cf:
+                    return f"traodoi cross-agent ({ident_cf})"
+                i += 2
+                continue
+            if any(tok_cf.startswith(f + "=") for f in _AGENT_IDENTITY_FLAGS):
+                ident_cf = tok.split("=", 1)[1].strip().casefold()
+                if ident_cf == "user":
+                    return "traodoi --from user (owner-only)"
+                if expected_agent_cf and ident_cf != expected_agent_cf:
+                    return f"traodoi cross-agent ({ident_cf})"
+                i += 1
+                continue
+            if tok_cf in _BLOCKED_TRAODOI_SUBCOMMANDS:
+                return f"traodoi {tok_cf}"
             i += 1
-            continue
-        if tok_cf in _BLOCKED_TRAODOI_SUBCOMMANDS:
-            return f"traodoi {tok_cf}"
-        i += 1
     return None
 
 
@@ -1416,7 +1626,7 @@ def _inspect_traodoi_cli_segment(
     subcmd = None
     i = 0
     while i < len(rest):
-        tok = rest[i]
+        tok = _normalize_flag_token(rest[i])
         tok_cf = tok.casefold()
         flag_part = tok_cf.split("=", 1)[0] if tok_cf.startswith("--") else tok_cf
         if flag_part == "--by":
@@ -1427,7 +1637,7 @@ def _inspect_traodoi_cli_segment(
         if tok_cf in _AGENT_IDENTITY_FLAGS:
             if i + 1 >= len(rest):
                 return f"traodoi incomplete {tok_cf}"
-            ident_cf = rest[i + 1].strip().casefold()
+            ident_cf = _normalize_flag_token(rest[i + 1]).strip().casefold()
             if ident_cf == "user":
                 return "traodoi --from user (owner-only)"
             if expected_agent_cf and ident_cf != expected_agent_cf:
@@ -2245,26 +2455,42 @@ def _remove_draft_dir_keep_marker_until_empty(draft_dir: Path, blind_id: str) ->
 
 
 def cleanup_sealed_round(home, blind_id: str) -> bool:
-    """Delete sealed payloads/drafts first, then unlink index & clear blind lock ONLY after readback confirms clean.
+    """Delete sealed payloads/drafts first, then unlink registry/index & clear blind lock ONLY after readback confirms clean.
 
-    Returns True iff all sealed submissions, matching drafts, and sealed index were removed and
-    the blind session lock was cleared. If any sealed file or draft directory remains locked
-    (e.g. open Windows handle or directory ``PermissionError``) or disk state cannot be confirmed,
-    keeps ``sealed_index`` and ``blind_active_sessions`` intact and returns False.
+    Returns True iff all sealed submissions, tracked draft directories, draft registry, and sealed index
+    were removed and the blind session lock was cleared. If any sealed file or draft directory remains
+    locked (e.g. open Windows handle, directory ``PermissionError``, or interrupted cleanup across restart)
+    or disk state cannot be confirmed, keeps durable draft tracking, ``sealed_index``, and
+    ``blind_active_sessions`` intact and returns False.
     """
     cleanup_unknown = False
     all_clean = True
     try:
         sub_dir = sealed_submissions_dir(home, blind_id)
+        idx = sealed_index_path(home, blind_id)
+        reg_path = _sealed_draft_registry_path(home, blind_id)
+    except BlindError:
+        return False
+
+    try:
         if sub_dir.exists():
             if not _remove_tree_best_effort(sub_dir):
                 all_clean = False
-    except BlindError:
-        return False
     except OSError:
         cleanup_unknown = True
 
     drafts_root = Path(home) / "sealed_drafts"
+    tracked_names, reg_ok = _read_sealed_draft_registry(home, blind_id)
+    if not reg_ok:
+        cleanup_unknown = True
+    matched_dirs: dict[str, Path] = {}
+    for dname in tracked_names:
+        cand = drafts_root / dname
+        try:
+            if cand.exists():
+                matched_dirs[dname] = cand
+        except OSError:
+            cleanup_unknown = True
     try:
         if drafts_root.is_dir():
             for child in list(drafts_root.iterdir()):
@@ -2273,23 +2499,40 @@ def cleanup_sealed_round(home, blind_id: str) -> bool:
                         continue
                     marker = child / ".blind_id"
                     if marker.is_file() and marker.read_text(encoding="utf-8").strip() == blind_id:
-                        if not _remove_draft_dir_keep_marker_until_empty(child, blind_id):
-                            all_clean = False
+                        matched_dirs[child.name] = child
                 except OSError:
                     cleanup_unknown = True
     except OSError:
         cleanup_unknown = True
 
-    # Readback gate: NEVER remove sealed_index or active session lock while any sealed payload/draft remains.
+    # Ensure every known draft dir is persisted durably BEFORE unlinking any .blind_id marker
+    # so even an abrupt crash (os._exit/SIGKILL) between unlink and rmdir is recovered on restart.
+    if matched_dirs:
+        if not _record_sealed_draft_dirs(home, blind_id, matched_dirs.keys()):
+            cleanup_unknown = True
+        for child in matched_dirs.values():
+            if not _remove_draft_dir_keep_marker_until_empty(child, blind_id):
+                all_clean = False
+
+    # Readback gate: NEVER remove registry, sealed_index, or active session lock while any payload/draft remains.
     if not all_clean or cleanup_unknown or _has_sealed_artifacts_on_disk(home, blind_id, include_index=False):
         return False
 
     try:
-        idx = sealed_index_path(home, blind_id)
+        reg_path.unlink(missing_ok=True)
+        if reg_path.exists():
+            return False
+    except OSError:
+        return False
+
+    try:
         idx.unlink(missing_ok=True)
         if idx.exists():
             return False
-    except (BlindError, OSError):
+    except OSError:
+        return False
+
+    if _has_sealed_artifacts_on_disk(home, blind_id, include_index=True):
         return False
 
     clear_blind_active(home, blind_id=blind_id)

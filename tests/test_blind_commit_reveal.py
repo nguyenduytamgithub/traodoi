@@ -2680,6 +2680,148 @@ class Gate3HardIsolationPreToolUseTests(unittest.TestCase):
             self.assertFalse(blind.sealed_index_path(self.home, bid_h).exists())
             self.assertIsNone(blind.active_blind_session(self.home, sid_h))
 
+    def test_63_abrupt_process_exit_during_draft_rmdir_recovers_on_restart(self):
+        bid = "0123456789abcdef"
+        sid = "sid-t63-restart"
+        sub_home = self.home / "t63_restart_home"
+        sub_home.mkdir(parents=True, exist_ok=True)
+        draft = blind.sealed_draft_file(sub_home, bid, "codex", "review", session=sid)
+        folder = draft.parent
+        reg_path = blind._sealed_draft_registry_path(sub_home, bid)
+        idx = blind.sealed_index_path(sub_home, bid)
+        idx.parent.mkdir(parents=True, exist_ok=True)
+        idx.write_text("{}", encoding="utf-8")
+        blind.mark_blind_active(
+            sub_home, sid, project=str(self.project), thread="t63-restart",
+            blind_id=bid, agent="codex", scope="review",
+        )
+        self.assertTrue(reg_path.is_file())
+
+        # Child process 1: abruptly terminate (os._exit(73)) right at draft folder rmdir after .blind_id unlink.
+        crash_script = (
+            "import os, sys; from pathlib import Path; from unittest.mock import patch\n"
+            f"sys.path.insert(0, {str(ROOT)!r})\n"
+            "import traodoi_blind as blind\n"
+            "home = Path(sys.argv[1]); folder = Path(sys.argv[2]); bid = sys.argv[3]\n"
+            "orig_rmdir = Path.rmdir\n"
+            "def crash_rmdir(p):\n"
+            "    if p == folder:\n"
+            "        os._exit(73)\n"
+            "    return orig_rmdir(p)\n"
+            "with patch.object(Path, 'rmdir', crash_rmdir):\n"
+            "    blind.cleanup_sealed_round(home, bid)\n"
+        )
+        p1 = subprocess.run(
+            [sys.executable, "-B", "-X", "utf8", "-c", crash_script, str(sub_home), str(folder), bid],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(73, p1.returncode, p1.stderr)
+        # Folder still exists without .blind_id, yet durable registry keeps index & session intact.
+        self.assertTrue(folder.is_dir())
+        self.assertFalse((folder / ".blind_id").exists())
+        self.assertTrue(reg_path.is_file())
+        self.assertTrue(idx.is_file())
+        self.assertIsNotNone(blind.active_blind_session(sub_home, sid))
+        self.assertTrue(blind._has_sealed_artifacts_on_disk(sub_home, bid, include_index=False))
+
+        # Child process 2 (still blocked by PermissionError on rmdir): must fail closed & restore .blind_id.
+        fail_script = (
+            "import json, sys; from pathlib import Path; from unittest.mock import patch\n"
+            f"sys.path.insert(0, {str(ROOT)!r})\n"
+            "import traodoi_blind as blind\n"
+            "home = Path(sys.argv[1]); folder = Path(sys.argv[2]); bid = sys.argv[3]\n"
+            "orig_rmdir = Path.rmdir\n"
+            "def deny_rmdir(p):\n"
+            "    if p == folder:\n"
+            "        raise PermissionError('still locked after restart')\n"
+            "    return orig_rmdir(p)\n"
+            "with patch.object(Path, 'rmdir', deny_rmdir):\n"
+            "    print(json.dumps(blind.cleanup_sealed_round(home, bid)))\n"
+        )
+        p2 = subprocess.run(
+            [sys.executable, "-B", "-X", "utf8", "-c", fail_script, str(sub_home), str(folder), bid],
+            capture_output=True, text=True, check=True,
+        )
+        self.assertEqual("false", p2.stdout.strip())
+        self.assertTrue(folder.is_dir())
+        self.assertTrue((folder / ".blind_id").is_file())
+        self.assertTrue(idx.is_file())
+        self.assertIsNotNone(blind.active_blind_session(sub_home, sid))
+
+        # Child process 3 (normal restart cleanup): deletes folder, registry, index, and lifts lock cleanly.
+        clean_script = (
+            "import json, sys; from pathlib import Path\n"
+            f"sys.path.insert(0, {str(ROOT)!r})\n"
+            "import traodoi_blind as blind\n"
+            "print(json.dumps(blind.cleanup_sealed_round(Path(sys.argv[1]), sys.argv[2])))\n"
+        )
+        p3 = subprocess.run(
+            [sys.executable, "-B", "-X", "utf8", "-c", clean_script, str(sub_home), bid],
+            capture_output=True, text=True, check=True,
+        )
+        self.assertEqual("true", p3.stdout.strip())
+        self.assertFalse(folder.exists())
+        self.assertFalse(reg_path.exists())
+        self.assertFalse(idx.exists())
+        self.assertIsNone(blind.active_blind_session(sub_home, sid))
+
+    def test_64_readonly_exemption_blocks_post_subcommand_cli_regex_sed_git_abbrev_and_quote_split_flags(self):
+        sid_cl = "t64-claude"
+        sid_ag = "t64-agy"
+        blind.mark_blind_active(
+            self.home, sid_cl, project=str(self.project), thread=self.tid,
+            blind_id=self.bid, agent="claude", scope="review",
+        )
+        blind.mark_blind_active(
+            self.home, sid_ag, project=str(self.project), thread=self.tid,
+            blind_id=self.bid, agent="antigravity", scope="review",
+        )
+        deny_cmds = [
+            f'sed -e "/^/e python - show {self.tid} < traodoi.py" -e 1q traodoi.py',
+            f'git grep --ope="python - show {self.tid} < traodoi.py #" -e "def cmd_show" -- traodoi.py',
+            f'git grep --o="python - show {self.tid} < traodoi.py #" -e "def cmd_show" -- traodoi.py',
+            f'sed -e "/^/e python - blind-reveal-early {self.tid} --\'\'by user < traodoi.py" -e 1q traodoi.py',
+            f'sed -e \'/^/e python - blind-reveal-early {self.tid} --"by" user < traodoi.py\' -e 1q traodoi.py',
+            f'sed -e \'/^/e python - blind-reveal-early {self.tid} -""-by user < traodoi.py\' -e 1q traodoi.py',
+            f'python traodoi.py blind-reveal-early {self.tid} --\'\'by user',
+            f'python traodoi.py post {self.tid} --fr\'\'om user --text x',
+            f'rg --pre="python traodoi.py show {self.tid}" def traodoi.py',
+        ]
+        for cmd in deny_cmds:
+            with self.subTest(deny_cmd=cmd):
+                out_cl = self._run_hook("hook", {
+                    "hook_event_name": "PreToolUse", "cwd": str(ROOT),
+                    "session_id": sid_cl, "tool_name": "Bash", "tool_input": {"command": cmd},
+                })
+                self.assertEqual("deny", (out_cl.get("hookSpecificOutput") or {}).get("permissionDecision"), (cmd, out_cl))
+                out_ag = self._run_hook("agy-hook", {
+                    "hook_event_name": "PreToolUse", "cwd": str(ROOT),
+                    "session_id": sid_ag, "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}},
+                })
+                self.assertEqual("deny", out_ag.get("decision"), (cmd, out_ag))
+
+        # O1-O7 stay allowed (including git -C ... log --oneline and sed -n 1,40p).
+        self.assertTrue(blind._is_readonly_repo_command(f'git -C "{ROOT}" log --oneline -n 5'))
+        self.assertTrue(blind._is_readonly_repo_command('sed -n 1,40p traodoi_blind.py | grep new'))
+        self.assertFalse(blind._is_readonly_repo_command('git grep --ope="cat" -e def -- traodoi.py'))
+        self.assertFalse(blind._is_readonly_repo_command('sed -e "/^/e id" traodoi.py'))
+        allow_cmds = [
+            f'git -C "{ROOT}" log --oneline -n 5',
+            'grep -n "allow" traodoi.py',
+            'grep -n allow traodoi.py',
+            'python -B -m unittest tests.test_traodoi',
+            'git show HEAD:traodoi.py',
+            'sed -n 1,40p traodoi_blind.py | grep new',
+            f'git -C "{ROOT}" diff --stat HEAD',
+        ]
+        for cmd in allow_cmds:
+            with self.subTest(allow_cmd=cmd):
+                out_cl = self._run_hook("hook", {
+                    "hook_event_name": "PreToolUse", "cwd": str(ROOT),
+                    "session_id": sid_cl, "tool_name": "Bash", "tool_input": {"command": cmd},
+                })
+                self.assertNotEqual("deny", (out_cl.get("hookSpecificOutput") or {}).get("permissionDecision"), (cmd, out_cl))
+
 
 def _is_valid_jsonl_bytes(raw_line: bytes) -> bool:
     try:
