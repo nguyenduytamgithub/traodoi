@@ -161,7 +161,7 @@ _READONLY_REPO_TOOLS = frozenset({
     "git", "git.exe",
     "grep", "grep.exe", "egrep", "fgrep", "rg", "rg.exe",
     "sed", "sed.exe",
-    "cat", "head", "tail", "wc", "diff", "less", "more", "nl", "sort", "uniq", "cut", "tr", "stat", "file",
+    "cat", "head", "tail", "wc", "diff", "nl", "uniq", "cut", "tr", "stat", "file",
     "ls", "dir", "findstr", "findstr.exe", "select-string", "get-content", "gc",
 })
 _TRAODOI_CLI_MENTION_RE = re.compile(
@@ -1050,6 +1050,41 @@ def clear_blind_active(
     return removed
 
 
+def _is_cancelled_round_in_thread(home, thread_id: str | None, blind_id: str | None) -> bool:
+    """Return True iff ``thread_id`` JSONL records ``blind_id`` with ``phase == 'cancelled'``."""
+    if not thread_id or not blind_id:
+        return False
+    tpath = Path(home) / "threads" / f"{thread_id}.jsonl"
+    if not tpath.is_file():
+        return False
+    try:
+        events = _read_jsonl_events_tolerant(tpath)
+        st = blind_state(events)
+        for item in st["history"]:
+            if item.get("blind_id") == blind_id:
+                return item.get("phase") == "cancelled"
+    except OSError:
+        return False
+    return False
+
+
+def reconcile_cancelled_session_round(home, session_id: str) -> bool:
+    """Retry cleanup for a session whose recorded blind round is already ``cancelled`` in its thread."""
+    if not isinstance(session_id, str) or not session_id:
+        return False
+    table, corrupt = _load_active_sessions_strict(home)
+    if corrupt:
+        return False
+    entry = table.get(session_id)
+    if not isinstance(entry, dict):
+        return False
+    tid = entry.get("thread")
+    bid = entry.get("blind_id")
+    if tid and bid and _is_cancelled_round_in_thread(home, tid, bid):
+        return cleanup_sealed_round(home, bid)
+    return False
+
+
 def active_blind_session(home, session_id: str, *, now: float | None = None) -> dict | None:
     """Return active blind entry for ``session_id``, failing closed while a round is collecting."""
     if not isinstance(session_id, str) or not session_id:
@@ -1167,8 +1202,16 @@ def _split_shell_tokens(command: str) -> list[str]:
     return out
 
 
+def _normalize_flag_token(tok: str) -> str:
+    """Unescape POSIX backslash escapes inside ``--...`` flag tokens (e.g. ``--b\\y`` -> ``--by``)."""
+    if isinstance(tok, str) and tok.startswith("--") and "\\" in tok:
+        return re.sub(r"\\([A-Za-z0-9_-])", r"\1", tok)
+    return tok
+
+
 def _abbreviated_sensitive_flag(flag_cf: str) -> str | None:
     """Return canonical flag name if ``flag_cf`` abbreviates --by/--from/--as/--agent."""
+    flag_cf = _normalize_flag_token(flag_cf).casefold()
     if not flag_cf.startswith("--") or len(flag_cf) < 3:
         return None
     for canon in ("--by", "--from", "--as", "--agent"):
@@ -1221,12 +1264,48 @@ def _extract_traodoi_cli_rest(tokens: list[str]) -> list[str] | None:
     return None
 
 
+def _has_embedded_traodoi_invocation(command: str) -> bool:
+    """Return True if ``command`` contains a TraoDoi CLI invocation with a blocked subcommand or sensitive flag."""
+    words = re.findall(r"[^\s\"',()@`;&|<>]+", command or "")
+    for idx, w in enumerate(words):
+        w_cf = w.casefold()
+        base = Path(_strip_win_extended_prefix(w)).name.casefold()
+        is_cli = base in _TRAODOI_BIN_NAMES or (
+            idx > 0 and words[idx - 1].casefold() == "-m" and w_cf == "traodoi"
+        )
+        if not is_cli:
+            continue
+        # Inspect tokens following the TraoDoi binary/module mention.
+        j = idx + 1
+        seen_subcmd = False
+        while j < len(words):
+            nxt = _normalize_flag_token(words[j])
+            nxt_cf = nxt.casefold()
+            flag_part = nxt_cf.split("=", 1)[0] if nxt_cf.startswith("--") else nxt_cf
+            if flag_part in ("--by", "--from", "--as", "--agent") or _abbreviated_sensitive_flag(flag_part) is not None:
+                return True
+            if nxt_cf == "--home":
+                j += 2
+                continue
+            if nxt_cf.startswith("--home="):
+                j += 1
+                continue
+            if not seen_subcmd and not nxt.startswith("-"):
+                seen_subcmd = True
+                if nxt_cf in _BLOCKED_TRAODOI_SUBCOMMANDS:
+                    return True
+            j += 1
+    return False
+
+
 def _is_readonly_repo_command(command: str) -> bool:
     """Return True iff every shell segment is an allowlisted read-only repo tool with no exec/sensitive flags."""
     if not isinstance(command, str) or not command.strip():
         return False
-    # Never exempt command substitution or subshells.
+    # Never exempt command substitution, subshells, or embedded TraoDoi CLI invocations.
     if re.search(r"\$\(|`|^\s*\(", command):
+        return False
+    if _has_embedded_traodoi_invocation(command):
         return False
     segments = [seg.strip() for seg in re.split(r"(?:&&|\|\||[;|&|\r\n])", command) if seg.strip()]
     if not segments:
@@ -1239,14 +1318,42 @@ def _is_readonly_repo_command(command: str) -> bool:
         if first_name not in _READONLY_REPO_TOOLS:
             return False
         if first_name in ("git", "git.exe"):
-            # Disallow git -c / --exec-path / --paginate tricks that can spawn arbitrary commands.
+            # Disallow git flags/subcommands capable of executing arbitrary external commands
+            # (exact-case `-c` so `-C <repo>` remains allowed).
             for t in toks[1:]:
                 t_cf = t.casefold()
-                if t_cf in ("-c", "--exec-path") or t_cf.startswith(("--exec-path=", "--git-dir=")):
+                if (
+                    t == "-c"
+                    or t == "-O"
+                    or t.startswith("-O")
+                    or t == "-x"
+                    or t_cf in (
+                        "--config-env", "--exec-path", "--git-dir", "--open-files-in-pager",
+                        "--extcmd", "--ext-diff", "difftool", "mergetool", "filter-branch",
+                        "submodule", "bisect", "rebase",
+                    )
+                    or t_cf.startswith((
+                        "--config-env=", "--exec-path=", "--git-dir=", "--open-files-in-pager=",
+                        "--extcmd=",
+                    ))
+                ):
                     return False
-    # Never exempt commands containing sensitive TraoDoi identity/owner flags (exact or abbreviated).
+        elif first_name in ("sed", "sed.exe"):
+            # Disallow GNU sed `e` (execute shell), `w` (write file), and in-place `-i`.
+            for t in toks[1:]:
+                t_cf = t.casefold()
+                if t == "-i" or t.startswith("-i") or t_cf == "--in-place" or t_cf.startswith("--in-place="):
+                    return False
+                if (
+                    re.search(r"(?:^|[;\s\d$,!{}])e(?:\s|$|;)", t)
+                    or re.search(r"s(.)[^\1]*\1[^\1]*\1[a-zA-Z0-9]*e", t)
+                    or re.search(r"(?:^|[;\s\d$,!{}])w\s+\S", t)
+                ):
+                    return False
+    # Never exempt commands containing sensitive TraoDoi identity/owner flags (exact, abbreviated, or backslash-escaped).
     for raw_tok in re.findall(r"[^\s\"',()@`;&|<>]+", command):
-        tok_cf = raw_tok.casefold()
+        norm_tok = _normalize_flag_token(raw_tok)
+        tok_cf = norm_tok.casefold()
         flag_part = tok_cf.split("=", 1)[0] if tok_cf.startswith("--") else tok_cf
         if flag_part in ("--by", "--from", "--as", "--agent") or _abbreviated_sensitive_flag(flag_part) is not None:
             return False
@@ -1267,7 +1374,7 @@ def _inspect_wrapped_traodoi_command(
     words = re.findall(r"[^\s\"',()@`;&|<>]+", command)
     i = 0
     while i < len(words):
-        tok = words[i]
+        tok = _normalize_flag_token(words[i])
         tok_cf = tok.casefold()
         flag_part = tok_cf.split("=", 1)[0] if tok_cf.startswith("--") else tok_cf
         if flag_part == "--by":
@@ -2092,8 +2199,8 @@ def _remove_tree_best_effort(root: Path) -> bool:
         return False
 
 
-def _remove_draft_dir_keep_marker_until_empty(draft_dir: Path) -> bool:
-    """Remove a blind draft dir, deleting ``.blind_id`` last so retries still track locked leftovers."""
+def _remove_draft_dir_keep_marker_until_empty(draft_dir: Path, blind_id: str) -> bool:
+    """Remove a blind draft dir, restoring ``.blind_id`` if ``rmdir`` fails so retries/restarts keep tracking it."""
     try:
         entries = list(draft_dir.iterdir())
     except OSError:
@@ -2108,13 +2215,31 @@ def _remove_draft_dir_keep_marker_until_empty(draft_dir: Path) -> bool:
         return False
     if any(name != ".blind_id" for name in remaining):
         return False
+    marker = draft_dir / ".blind_id"
     try:
-        (draft_dir / ".blind_id").unlink(missing_ok=True)
-        draft_dir.rmdir()
+        marker.unlink(missing_ok=True)
     except OSError:
         return False
     try:
-        return not draft_dir.exists()
+        draft_dir.rmdir()
+    except OSError:
+        try:
+            if draft_dir.is_dir() and not marker.exists():
+                marker.write_text(str(blind_id), encoding="utf-8")
+                _chmod_private(marker)
+        except OSError:
+            pass
+        return False
+    try:
+        if draft_dir.exists():
+            try:
+                if draft_dir.is_dir() and not marker.exists():
+                    marker.write_text(str(blind_id), encoding="utf-8")
+                    _chmod_private(marker)
+            except OSError:
+                pass
+            return False
+        return True
     except OSError:
         return False
 
@@ -2123,15 +2248,17 @@ def cleanup_sealed_round(home, blind_id: str) -> bool:
     """Delete sealed payloads/drafts first, then unlink index & clear blind lock ONLY after readback confirms clean.
 
     Returns True iff all sealed submissions, matching drafts, and sealed index were removed and
-    the blind session lock was cleared. If any sealed file remains locked (e.g. open Windows handle)
-    or disk state cannot be confirmed, keeps ``sealed_index`` and ``blind_active_sessions`` intact
-    and returns False.
+    the blind session lock was cleared. If any sealed file or draft directory remains locked
+    (e.g. open Windows handle or directory ``PermissionError``) or disk state cannot be confirmed,
+    keeps ``sealed_index`` and ``blind_active_sessions`` intact and returns False.
     """
     cleanup_unknown = False
+    all_clean = True
     try:
         sub_dir = sealed_submissions_dir(home, blind_id)
         if sub_dir.exists():
-            _remove_tree_best_effort(sub_dir)
+            if not _remove_tree_best_effort(sub_dir):
+                all_clean = False
     except BlindError:
         return False
     except OSError:
@@ -2146,14 +2273,15 @@ def cleanup_sealed_round(home, blind_id: str) -> bool:
                         continue
                     marker = child / ".blind_id"
                     if marker.is_file() and marker.read_text(encoding="utf-8").strip() == blind_id:
-                        _remove_draft_dir_keep_marker_until_empty(child)
+                        if not _remove_draft_dir_keep_marker_until_empty(child, blind_id):
+                            all_clean = False
                 except OSError:
                     cleanup_unknown = True
     except OSError:
         cleanup_unknown = True
 
     # Readback gate: NEVER remove sealed_index or active session lock while any sealed payload/draft remains.
-    if cleanup_unknown or _has_sealed_artifacts_on_disk(home, blind_id, include_index=False):
+    if not all_clean or cleanup_unknown or _has_sealed_artifacts_on_disk(home, blind_id, include_index=False):
         return False
 
     try:

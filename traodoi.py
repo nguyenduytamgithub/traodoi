@@ -4258,6 +4258,14 @@ def cmd_join(args):
               "Kiểm tra quyền truy cập thư mục home hoặc file trạng thái nêu trên. "
               "Không tự sửa binding, reset cursor hay gửi lại bài.", file=sys.stderr)
         return 2
+    # Retry cleanup on any previously locked cancelled blind round for this session
+    # (works even if the thread was closed or the session is currently unbound).
+    if getattr(args, "session", None):
+        try:
+            from traodoi_blind import reconcile_cancelled_session_round as _reconcile_cancelled_session_round
+            _reconcile_cancelled_session_round(BUS, args.session)
+        except Exception:
+            pass
     if thread_id is None:
         # The app can close after preflight. Only ordinary absence is quiet;
         # state/I/O errors above and unexpected bind failures remain visible.
@@ -4286,11 +4294,13 @@ def cmd_join(args):
         writer(connection + _launch_due_tail(args, project, due))
         return 0
     # Crash recovery: if a blind round already received all commits before a crash,
-    # complete its atomic reveal before rendering unread output.
+    # or a cancelled round still has leftover sealed artifacts after handle release,
+    # reconcile cleanly before rendering unread output.
     _pre_events = _read_events(thread_id)
     if _pre_events:
         from traodoi_blind import (
             BlindError,
+            _has_sealed_artifacts_on_disk as _has_sealed_on_disk,
             blind_state as _blind_state,
             reconcile_blind_reveal,
             sealed_index_path as _sealed_index_path,
@@ -4298,11 +4308,19 @@ def cmd_join(args):
         _pre_st = _blind_state(_pre_events) or {}
         _pre_active = _pre_st.get("active")
         _needs_reconcile = (
-            isinstance(_pre_active, dict)
-            and (
-                _pre_active.get("ready_to_reveal")
-                or _pre_active.get("phase") == "revealing"
-                or _sealed_index_path(BUS, _pre_active["blind_id"]).is_file()
+            (
+                isinstance(_pre_active, dict)
+                and (
+                    _pre_active.get("ready_to_reveal")
+                    or _pre_active.get("phase") == "revealing"
+                    or _sealed_index_path(BUS, _pre_active["blind_id"]).is_file()
+                )
+            )
+            or any(
+                isinstance(it, dict)
+                and it.get("phase") == "cancelled"
+                and _has_sealed_on_disk(BUS, it["blind_id"], include_index=True)
+                for it in (_pre_st.get("history") or ())
             )
         )
         if _needs_reconcile:

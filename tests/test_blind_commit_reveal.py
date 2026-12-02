@@ -2538,6 +2538,148 @@ class Gate3HardIsolationPreToolUseTests(unittest.TestCase):
                 })
                 self.assertNotEqual("deny", (out_cl.get("hookSpecificOutput") or {}).get("permissionDecision"), (cmd, out_cl))
 
+    def test_61_draft_rmdir_failure_restores_marker_keeps_lock_and_cleans_on_retry(self):
+        from unittest import mock
+
+        bid = "0123456789abcdef"
+        sid = "t61-rmdir-session"
+        draft = blind.sealed_draft_file(self.home, bid, "codex", "review", session=sid)
+        marker = draft.parent / ".blind_id"
+        idx = blind.sealed_index_path(self.home, bid)
+        idx.parent.mkdir(parents=True, exist_ok=True)
+        idx.write_text("{}", encoding="utf-8")
+        blind.mark_blind_active(
+            self.home, sid, project=str(self.project), thread="t61-thread",
+            blind_id=bid, agent="codex", scope="review",
+        )
+        orig_rmdir = Path.rmdir
+        denials = []
+
+        def deny_draft_rmdir(path):
+            if path == draft.parent:
+                denials.append(True)
+                raise PermissionError("simulated draft directory rmdir failure")
+            return orig_rmdir(path)
+
+        with mock.patch.object(Path, "rmdir", deny_draft_rmdir):
+            ok_blocked = blind.cleanup_sealed_round(self.home, bid)
+        self.assertFalse(ok_blocked)
+        self.assertEqual(1, len(denials))
+        self.assertTrue(draft.parent.is_dir(), "Draft dir remains after failed rmdir")
+        self.assertTrue(marker.is_file(), ".blind_id must be restored so retries/restarts still track dir")
+        self.assertEqual(bid, marker.read_text(encoding="utf-8").strip())
+        self.assertTrue(idx.is_file(), "sealed_index must remain while draft dir could not be removed")
+        sessions_after_fail = json.loads(blind.blind_active_sessions_path(self.home).read_text(encoding="utf-8"))
+        self.assertIn(sid, sessions_after_fail, "Session lock must remain after failed draft rmdir")
+
+        # Retry after fault clears removes dir, marker, index, and session lock cleanly.
+        ok_retry = blind.cleanup_sealed_round(self.home, bid)
+        self.assertTrue(ok_retry)
+        self.assertFalse(draft.parent.exists())
+        self.assertFalse(marker.exists())
+        self.assertFalse(idx.exists())
+        sessions_after_retry = json.loads(blind.blind_active_sessions_path(self.home).read_text(encoding="utf-8"))
+        self.assertNotIn(sid, sessions_after_retry)
+
+    def test_62_sed_e_git_grep_O_escaped_flag_denied_and_cancelled_handle_auto_reconciles_on_join(self):
+        import traodoi as core
+        from unittest import mock
+
+        sid_cl = "t62-claude"
+        sid_ag = "t62-agy"
+        blind.mark_blind_active(
+            self.home, sid_cl, project=str(self.project), thread=self.tid,
+            blind_id=self.bid, agent="claude", scope="review",
+        )
+        blind.mark_blind_active(
+            self.home, sid_ag, project=str(self.project), thread=self.tid,
+            blind_id=self.bid, agent="antigravity", scope="review",
+        )
+        td = str(ROOT / "traodoi.py")
+        bypass_cmds = [
+            f'sed -e "1e python \'{td}\' show {self.tid}" -e 1q "{td}"',
+            f'git grep -O"python traodoi.py show {self.tid} #" -e "def cmd_show" -- traodoi.py',
+            f'git -C "{ROOT}" grep -O"python traodoi.py show {self.tid} #" -e "def cmd_show" -- traodoi.py',
+            f'sed -e "1e python \'{td}\' blind-reveal-early {self.tid} --b\\y user" -e 1q "{td}"',
+        ]
+        for cmd in bypass_cmds:
+            with self.subTest(bypass_cmd=cmd):
+                out_cl = self._run_hook("hook", {
+                    "hook_event_name": "PreToolUse", "cwd": str(self.project),
+                    "session_id": sid_cl, "tool_name": "Bash", "tool_input": {"command": cmd},
+                })
+                self.assertEqual("deny", (out_cl.get("hookSpecificOutput") or {}).get("permissionDecision"), (cmd, out_cl))
+                out_ag = self._run_hook("agy-hook", {
+                    "hook_event_name": "PreToolUse", "cwd": str(self.project),
+                    "session_id": sid_ag, "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}},
+                })
+                self.assertEqual("deny", out_ag.get("decision"), (cmd, out_ag))
+
+        # Exact-case `-C` on read-only git commands still allowed
+        for ok_cmd in (
+            f'git -C "{ROOT}" log --oneline -n 5',
+            f'git -C "{ROOT}" diff --stat HEAD',
+            'sed -n 1,40p traodoi_blind.py | grep new',
+            'grep -n allow traodoi.py',
+            'git show HEAD:traodoi.py',
+        ):
+            with self.subTest(ok_cmd=ok_cmd):
+                out_cl = self._run_hook("hook", {
+                    "hook_event_name": "PreToolUse", "cwd": str(self.project),
+                    "session_id": sid_cl, "tool_name": "Bash", "tool_input": {"command": ok_cmd},
+                })
+                self.assertNotEqual("deny", (out_cl.get("hookSpecificOutput") or {}).get("permissionDecision"), (ok_cmd, out_cl))
+
+        # Ca H: closed thread with open handle keeps lock while open, then auto-cleans & unlocks on cmd_join once closed
+        with _patch_home(self.home):
+            tid_h = "t62-closed-handle"
+            tpath_h = self.home / "threads" / f"{tid_h}.jsonl"
+            core._append(tpath_h, {"kind": "meta", "id": tid_h, "title": "ClosedHandle", "status": "open", "project": str(self.project)})
+            core._append(tpath_h, {"kind": "message", "from": "user", "owner_intent": "discussion",
+                                   "text": "Blind", "blind_mode": "peer_blind", "owner_action_id": "oa-62h"})
+            evs_h = core._read_events(tid_h)
+            bid_h = blind.active_blind(evs_h)["blind_id"]
+            blind.seal_submission(
+                self.home, tpath_h, evs_h, blind.active_blind(evs_h), "codex",
+                {"kind": "message", "from": "codex", "text": "CANARY_H_62"},
+                append_fn=core._append,
+            )
+            sid_h = "sid-t62-h"
+            blind.mark_blind_active(
+                self.home, sid_h, project=str(self.project), thread=tid_h,
+                blind_id=bid_h, agent="claude", scope="discussion",
+            )
+            payload_h = next(blind.sealed_submissions_dir(self.home, bid_h).glob("*.json"))
+            if os.name == "nt":
+                with open(payload_h, "rb"):
+                    with redirect_stdout(io.StringIO()):
+                        core.cmd_close(argparse.Namespace(thread=tid_h, by="user"))
+                    self.assertTrue(payload_h.is_file())
+                    self.assertIsNotNone(blind.active_blind_session(self.home, sid_h))
+            else:
+                orig_unlink = Path.unlink
+
+                def block_payload(p, *a, **kw):
+                    if p == payload_h:
+                        raise PermissionError("simulated open handle")
+                    return orig_unlink(p, *a, **kw)
+
+                with mock.patch.object(Path, "unlink", block_payload):
+                    with redirect_stdout(io.StringIO()):
+                        core.cmd_close(argparse.Namespace(thread=tid_h, by="user"))
+                    self.assertTrue(payload_h.is_file())
+                    self.assertIsNotNone(blind.active_blind_session(self.home, sid_h))
+            # Handle now closed; cmd_join on closed project auto-cleans cancelled leftover & unlocks session
+            with redirect_stdout(io.StringIO()):
+                core.cmd_join(argparse.Namespace(
+                    agent="claude", project=str(self.project), session=sid_h,
+                    bind=False, auto_bind=False, peek=False, quiet=False, thread=None, full=False,
+                    command_prefix=None,
+                ))
+            self.assertFalse(payload_h.exists())
+            self.assertFalse(blind.sealed_index_path(self.home, bid_h).exists())
+            self.assertIsNone(blind.active_blind_session(self.home, sid_h))
+
 
 def _is_valid_jsonl_bytes(raw_line: bytes) -> bool:
     try:
