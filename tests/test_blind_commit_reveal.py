@@ -2387,6 +2387,157 @@ class Gate3HardIsolationPreToolUseTests(unittest.TestCase):
                 })
                 self.assertEqual("allow", out_ag.get("decision"), out_ag)
 
+    def test_59_cleanup_sealed_round_keeps_lock_and_index_when_delete_blocked_then_cleans_on_retry(self):
+        import traodoi as core
+        from unittest import mock
+
+        with _patch_home(self.home):
+            # Case A: sealed payload cannot be deleted (real open handle on Windows; PermissionError mock on POSIX)
+            tid_a = "t59-open-payload"
+            tpath_a = self.home / "threads" / f"{tid_a}.jsonl"
+            core._append(tpath_a, {"kind": "meta", "id": tid_a, "title": "OpenPayload", "status": "open", "project": str(self.project)})
+            core._append(tpath_a, {"kind": "message", "from": "user", "owner_intent": "discussion",
+                                   "text": "Blind", "blind_mode": "peer_blind", "owner_action_id": "oa-59a"})
+            evs_a = core._read_events(tid_a)
+            bid_a = blind.active_blind(evs_a)["blind_id"]
+            blind.seal_submission(
+                self.home, tpath_a, evs_a, blind.active_blind(evs_a), "codex",
+                {"kind": "message", "from": "codex", "text": "CANARY_LOCKED_PAYLOAD_591"},
+                append_fn=core._append,
+            )
+            sid_a = "sid-t59-cl"
+            draft_file_a = blind.sealed_draft_file(self.home, bid_a, "claude", "reply", session=sid_a)
+            draft_dir_a = draft_file_a.parent
+            draft_file_a.write_text("CANARY_LOCKED_DRAFT_592", encoding="utf-8")
+            blind.mark_blind_active(
+                self.home, sid_a, project=str(self.project), thread=tid_a,
+                blind_id=bid_a, agent="claude", scope="discussion",
+            )
+            payload_files_a = list(blind.sealed_submissions_dir(self.home, bid_a).glob("*.json"))
+            self.assertEqual(1, len(payload_files_a))
+            payload_file_a = payload_files_a[0]
+            self.assertTrue(payload_file_a.is_file())
+            self.assertTrue(draft_file_a.is_file())
+
+            if os.name == "nt":
+                # Hold real Windows file handles on both payload and draft while owner cancels the round
+                with open(payload_file_a, "rb") as _h_payload, open(draft_file_a, "rb") as _h_draft:
+                    with redirect_stdout(io.StringIO()):
+                        core.cmd_post(argparse.Namespace(
+                            thread=tid_a, sender="user", agree=False, text="Chủ cắt ngang khi handle đang mở",
+                            file=None, reply_through=None, session=None, discussion=False,
+                        ))
+                    self.assertTrue(payload_file_a.is_file(), "Locked payload still exists on Windows")
+                    self.assertTrue(draft_file_a.is_file(), "Locked draft still exists on Windows")
+                    self.assertTrue((draft_dir_a / ".blind_id").is_file(), ".blind_id must remain until draft dir is clean")
+                    self.assertTrue(blind.sealed_index_path(self.home, bid_a).is_file(), "sealed_index must remain while payload/draft locked")
+                    self.assertEqual("collecting", blind._thread_reveal_status(self.home, tid_a, bid_a))
+                    self.assertIsNotNone(blind.active_blind_session(self.home, sid_a), "Session lock must remain active while locked artifacts exist")
+                    out_locked = self._run_hook("hook", {
+                        "hook_event_name": "PreToolUse", "cwd": str(self.project),
+                        "session_id": sid_a, "tool_name": "Read", "tool_input": {"file_path": str(payload_file_a)},
+                    })
+                    self.assertEqual("deny", (out_locked.get("hookSpecificOutput") or {}).get("permissionDecision"), out_locked)
+            else:
+                orig_unlink = Path.unlink
+                blocked = {str(payload_file_a), str(draft_file_a)}
+
+                def guarded_unlink(self_path, *args, **kwargs):
+                    if str(self_path) in blocked:
+                        raise PermissionError("simulated locked file handle")
+                    return orig_unlink(self_path, *args, **kwargs)
+
+                with mock.patch.object(Path, "unlink", guarded_unlink):
+                    with redirect_stdout(io.StringIO()):
+                        core.cmd_post(argparse.Namespace(
+                            thread=tid_a, sender="user", agree=False, text="Chủ cắt ngang khi handle đang mở",
+                            file=None, reply_through=None, session=None, discussion=False,
+                        ))
+                    self.assertTrue(payload_file_a.is_file())
+                    self.assertTrue(draft_file_a.is_file())
+                    self.assertTrue((draft_dir_a / ".blind_id").is_file())
+                    self.assertTrue(blind.sealed_index_path(self.home, bid_a).is_file())
+                    self.assertEqual("collecting", blind._thread_reveal_status(self.home, tid_a, bid_a))
+                    self.assertIsNotNone(blind.active_blind_session(self.home, sid_a))
+                    out_locked = self._run_hook("hook", {
+                        "hook_event_name": "PreToolUse", "cwd": str(self.project),
+                        "session_id": sid_a, "tool_name": "Read", "tool_input": {"file_path": str(payload_file_a)},
+                    })
+                    self.assertEqual("deny", (out_locked.get("hookSpecificOutput") or {}).get("permissionDecision"), out_locked)
+
+            # Once handles are released, retry cleanup/reconcile finishes cleanly and unlocks the session.
+            blind.reconcile_blind_reveal(
+                self.home, tpath_a,
+                read_events_fn=lambda: core._read_events(tid_a),
+                append_batch_fn=core._append_batch,
+            )
+            self.assertFalse(payload_file_a.exists())
+            self.assertFalse(blind.sealed_submissions_dir(self.home, bid_a).exists())
+            self.assertFalse(draft_dir_a.exists())
+            self.assertFalse(blind.sealed_index_path(self.home, bid_a).exists())
+            self.assertEqual("revealed", blind._thread_reveal_status(self.home, tid_a, bid_a))
+            self.assertIsNone(blind.active_blind_session(self.home, sid_a))
+
+    def test_60_wrapped_traodoi_cli_denied_while_readonly_repo_tools_allowed(self):
+        sid_cl = "t60-claude"
+        sid_ag = "t60-agy"
+        blind.mark_blind_active(
+            self.home, sid_cl, project=str(self.project), thread=self.tid,
+            blind_id=self.bid, agent="claude", scope="discussion",
+        )
+        blind.mark_blind_active(
+            self.home, sid_ag, project=str(self.project), thread=self.tid,
+            blind_id=self.bid, agent="antigravity", scope="discussion",
+        )
+        td = str(ROOT / "traodoi.py")
+        wrapped_deny_cmds = [
+            f'cmd /c python "{td}" blind-reveal-early {self.tid} --by user',
+            f'powershell -NoProfile -Command "python \'{td}\' blind-reveal-early {self.tid} --by user"',
+            f'python -m traodoi blind-reveal-early {self.tid} --by user',
+            f'true & python "{td}" blind-reveal-early {self.tid} --by user',
+            f'echo $(python "{td}" blind-reveal-early {self.tid} --by user)',
+            f'env python "{td}" blind-reveal-early {self.tid} --by user',
+            f'bash -c "python \'{td}\' blind-reveal-early {self.tid} --by user"',
+            f'(python "{td}" blind-reveal-early {self.tid} --by user)',
+            f'timeout 120 python "{td}" blind-reveal-early {self.tid} --by user',
+            f"Start-Process -Wait -NoNewWindow -FilePath python -ArgumentList @('{td}','blind-reveal-early','{self.tid}','--by','user')",
+            f'cmd /c python "{td}" post {self.tid} --from user --text x',
+            f'cmd /c python "{td}" decide {self.tid} --by user --text x',
+            f'cmd /c python "{td}" show {self.tid}',
+            f'cmd /c python "{td}" post {self.tid} --fro user --text x',
+            f'cmd /c python "{td}" post {self.tid} --from codex --text x',
+        ]
+        for cmd in wrapped_deny_cmds:
+            with self.subTest(deny_cmd=cmd):
+                out_cl = self._run_hook("hook", {
+                    "hook_event_name": "PreToolUse", "cwd": str(self.project),
+                    "session_id": sid_cl, "tool_name": "Bash", "tool_input": {"command": cmd},
+                })
+                self.assertEqual("deny", (out_cl.get("hookSpecificOutput") or {}).get("permissionDecision"), (cmd, out_cl))
+                out_ag = self._run_hook("agy-hook", {
+                    "hook_event_name": "PreToolUse", "cwd": str(self.project),
+                    "session_id": sid_ag, "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}},
+                })
+                self.assertEqual("deny", out_ag.get("decision"), (cmd, out_ag))
+
+        readonly_allow_cmds = [
+            f'git -C "{ROOT}" log --oneline -n 5',
+            'grep -n "allow" traodoi.py',
+            'grep -n allow traodoi.py',
+            'python -B -m unittest tests.test_traodoi',
+            'git show HEAD:traodoi.py',
+            'sed -n 1,40p traodoi_blind.py | grep new',
+            f'git -C "{ROOT}" diff --stat HEAD',
+            f'python "{td}" --home "{self.home}" post {self.tid} --from claude --reply-through 1',
+        ]
+        for cmd in readonly_allow_cmds:
+            with self.subTest(allow_cmd=cmd):
+                out_cl = self._run_hook("hook", {
+                    "hook_event_name": "PreToolUse", "cwd": str(self.project),
+                    "session_id": sid_cl, "tool_name": "Bash", "tool_input": {"command": cmd},
+                })
+                self.assertNotEqual("deny", (out_cl.get("hookSpecificOutput") or {}).get("permissionDecision"), (cmd, out_cl))
+
 
 def _is_valid_jsonl_bytes(raw_line: bytes) -> bool:
     try:

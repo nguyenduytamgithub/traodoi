@@ -157,6 +157,18 @@ _AGENT_IDENTITY_FLAGS = frozenset({"--as", "--from", "--agent"})
 _SHELL_CHAIN_RE = re.compile(r"(?:&&|\|\||[;|`]|\$\(|[\r\n])")
 _PYTHON_BIN_RE = re.compile(r"^(?:pythonw?|python3(?:\.\d+)?|py)(?:\.exe)?\Z", re.IGNORECASE)
 _TRAODOI_BIN_NAMES = frozenset({"traodoi", "traodoi.exe", "traodoi.py"})
+_READONLY_REPO_TOOLS = frozenset({
+    "git", "git.exe",
+    "grep", "grep.exe", "egrep", "fgrep", "rg", "rg.exe",
+    "sed", "sed.exe",
+    "cat", "head", "tail", "wc", "diff", "less", "more", "nl", "sort", "uniq", "cut", "tr", "stat", "file",
+    "ls", "dir", "findstr", "findstr.exe", "select-string", "get-content", "gc",
+})
+_TRAODOI_CLI_MENTION_RE = re.compile(
+    r"(?:^|[\s\"'/,\\()@:=;&|])(?:traodoi(?:\.py|\.exe)?)(?:$|[\s\"'/,\\()@:=;&|])"
+    r"|(?:-m\s+[\"']?traodoi\b)",
+    re.IGNORECASE,
+)
 _ISSUE_CLEAN_MARKERS = (
     "không có",
     "khong co",
@@ -877,18 +889,48 @@ def _sanitize_trailing_partial_jsonl(path) -> bool:
     return True
 
 
+def _has_sealed_artifacts_on_disk(home, blind_id: str, *, include_index: bool = True) -> bool:
+    """Return True if any sealed payload, draft, or (optionally) index for ``blind_id`` remains on disk.
+
+    Fails closed (returns True) on ``OSError`` so unknown cleanup state never drops isolation.
+    """
+    try:
+        if sealed_submissions_dir(home, blind_id).exists():
+            return True
+    except BlindError:
+        return False
+    except OSError:
+        return True
+    if include_index:
+        try:
+            if sealed_index_path(home, blind_id).exists():
+                return True
+        except BlindError:
+            return False
+        except OSError:
+            return True
+    drafts_root = Path(home) / "sealed_drafts"
+    try:
+        if drafts_root.exists():
+            for child in drafts_root.iterdir():
+                try:
+                    if not child.is_dir():
+                        continue
+                    marker = child / ".blind_id"
+                    if marker.is_file() and marker.read_text(encoding="utf-8").strip() == blind_id:
+                        return True
+                except OSError:
+                    return True
+    except OSError:
+        return True
+    return False
+
+
 def _thread_reveal_status(home, thread_id: str | None, blind_id: str | None) -> str:
     """Return 'revealed', 'collecting', or 'unknown' for ``(thread_id, blind_id)``."""
     if not blind_id:
         return "unknown"
-    has_sealed_on_disk = False
-    try:
-        has_sealed_on_disk = (
-            sealed_index_path(home, blind_id).is_file()
-            or sealed_submissions_dir(home, blind_id).is_dir()
-        )
-    except BlindError:
-        has_sealed_on_disk = False
+    has_sealed_on_disk = _has_sealed_artifacts_on_disk(home, blind_id, include_index=True)
     if thread_id:
         tpath = Path(home) / "threads" / f"{thread_id}.jsonl"
         if tpath.is_file():
@@ -1159,9 +1201,13 @@ def _extract_traodoi_cli_rest(tokens: list[str]) -> list[str] | None:
         idx = 1
         while idx < len(toks):
             t = toks[idx]
-            if t in ("-X", "-W", "-m", "-c"):
-                if t in ("-m", "-c"):
-                    return None
+            if t == "-m":
+                if idx + 1 < len(toks) and toks[idx + 1].casefold() == "traodoi":
+                    return toks[idx + 2 :]
+                return None
+            if t == "-c":
+                return None
+            if t in ("-X", "-W"):
                 idx += 2
                 continue
             if t.startswith("-"):
@@ -1172,6 +1218,84 @@ def _extract_traodoi_cli_rest(tokens: list[str]) -> list[str] | None:
             script_name = Path(_strip_win_extended_prefix(toks[idx])).name.casefold()
             if script_name == "traodoi.py":
                 return toks[idx + 1 :]
+    return None
+
+
+def _is_readonly_repo_command(command: str) -> bool:
+    """Return True iff every shell segment is an allowlisted read-only repo tool with no exec/sensitive flags."""
+    if not isinstance(command, str) or not command.strip():
+        return False
+    # Never exempt command substitution or subshells.
+    if re.search(r"\$\(|`|^\s*\(", command):
+        return False
+    segments = [seg.strip() for seg in re.split(r"(?:&&|\|\||[;|&|\r\n])", command) if seg.strip()]
+    if not segments:
+        return False
+    for seg in segments:
+        toks = _split_shell_tokens(seg)
+        if not toks:
+            return False
+        first_name = Path(_strip_win_extended_prefix(toks[0])).name.casefold()
+        if first_name not in _READONLY_REPO_TOOLS:
+            return False
+        if first_name in ("git", "git.exe"):
+            # Disallow git -c / --exec-path / --paginate tricks that can spawn arbitrary commands.
+            for t in toks[1:]:
+                t_cf = t.casefold()
+                if t_cf in ("-c", "--exec-path") or t_cf.startswith(("--exec-path=", "--git-dir=")):
+                    return False
+    # Never exempt commands containing sensitive TraoDoi identity/owner flags (exact or abbreviated).
+    for raw_tok in re.findall(r"[^\s\"',()@`;&|<>]+", command):
+        tok_cf = raw_tok.casefold()
+        flag_part = tok_cf.split("=", 1)[0] if tok_cf.startswith("--") else tok_cf
+        if flag_part in ("--by", "--from", "--as", "--agent") or _abbreviated_sensitive_flag(flag_part) is not None:
+            return False
+    return True
+
+
+def _inspect_wrapped_traodoi_command(
+    command: str,
+    *,
+    session_agent: str | None = None,
+) -> str | None:
+    """Fail-closed fallback for wrapped/indirect TraoDoi CLI calls (cmd /c, powershell, bash -c, Start-Process, etc.)."""
+    if not isinstance(command, str) or not _TRAODOI_CLI_MENTION_RE.search(command):
+        return None
+    if _is_readonly_repo_command(command):
+        return None
+    expected_agent_cf = (session_agent or "").strip().casefold()
+    words = re.findall(r"[^\s\"',()@`;&|<>]+", command)
+    i = 0
+    while i < len(words):
+        tok = words[i]
+        tok_cf = tok.casefold()
+        flag_part = tok_cf.split("=", 1)[0] if tok_cf.startswith("--") else tok_cf
+        if flag_part == "--by":
+            return "traodoi --by (owner-only)"
+        abbrev = _abbreviated_sensitive_flag(flag_part)
+        if abbrev is not None:
+            return f"traodoi abbreviated flag ({flag_part} -> {abbrev})"
+        if tok_cf in _AGENT_IDENTITY_FLAGS:
+            if i + 1 >= len(words):
+                return f"traodoi incomplete {tok_cf}"
+            ident_cf = words[i + 1].strip().casefold()
+            if ident_cf == "user":
+                return "traodoi --from user (owner-only)"
+            if expected_agent_cf and ident_cf != expected_agent_cf:
+                return f"traodoi cross-agent ({ident_cf})"
+            i += 2
+            continue
+        if any(tok_cf.startswith(f + "=") for f in _AGENT_IDENTITY_FLAGS):
+            ident_cf = tok.split("=", 1)[1].strip().casefold()
+            if ident_cf == "user":
+                return "traodoi --from user (owner-only)"
+            if expected_agent_cf and ident_cf != expected_agent_cf:
+                return f"traodoi cross-agent ({ident_cf})"
+            i += 1
+            continue
+        if tok_cf in _BLOCKED_TRAODOI_SUBCOMMANDS:
+            return f"traodoi {tok_cf}"
+        i += 1
     return None
 
 
@@ -1398,15 +1522,20 @@ def _command_references_protected(
     home_names = {h for h in (home_norm, home_abs) if h}
 
     # Block owner-only, reveal-triggering, history-dump, abbreviated-flag, or cross-agent
-    # TraoDoi CLI invocations while blind-active (tokenized per shell segment so read-only
-    # repo tools like `grep -n allow traodoi.py` or `git show HEAD:traodoi.py` are not false-positived).
-    for seg in re.split(r"(?:&&|\|\||[;|\r\n])", command or ""):
+    # TraoDoi CLI invocations while blind-active (direct segments + wrapped/indirect fallback
+    # so cmd /c, powershell -Command, bash -c, env, timeout, $(...), Start-Process, and
+    # `python -m traodoi` cannot bypass isolation, while read-only repo tools like
+    # `grep -n allow traodoi.py` or `git show HEAD:traodoi.py` remain allowed).
+    for seg in re.split(r"(?:&&|\|\||[;|&|\r\n])", command or ""):
         seg_tokens = _split_shell_tokens(seg.strip())
         rest = _extract_traodoi_cli_rest(seg_tokens)
         if rest is not None:
             cli_hit = _inspect_traodoi_cli_segment(rest, session_agent=session_agent)
             if cli_hit:
                 return cli_hit
+    wrapped_hit = _inspect_wrapped_traodoi_command(command or "", session_agent=session_agent)
+    if wrapped_hit:
+        return wrapped_hit
 
     for sub in _PROTECTED_SUBDIRS:
         if sub in ("sealed_submissions", "sealed_index", "audit_replies", "antigravity_drafts", "sealed_drafts", "attachments"):
@@ -1925,35 +2054,118 @@ def build_disagreement_matrix(
     }
 
 
-def cleanup_sealed_round(home, blind_id: str) -> None:
-    """Remove plaintext sealed files, sealed index, round drafts, and active session locks for ``blind_id``."""
-    clear_blind_active(home, blind_id=blind_id)
+def _remove_tree_best_effort(root: Path) -> bool:
+    """Best-effort recursive deletion continuing past locked files; returns True iff ``root`` is gone."""
+    try:
+        if not root.exists():
+            return True
+    except OSError:
+        return False
+    if root.is_file() or root.is_symlink():
+        try:
+            root.unlink(missing_ok=True)
+        except OSError:
+            return False
+        try:
+            return not root.exists()
+        except OSError:
+            return False
+    for dirpath, dirnames, filenames in os.walk(root, topdown=False):
+        dp = Path(dirpath)
+        for fname in filenames:
+            try:
+                (dp / fname).unlink(missing_ok=True)
+            except OSError:
+                pass
+        for dname in dirnames:
+            try:
+                (dp / dname).rmdir()
+            except OSError:
+                pass
+    try:
+        root.rmdir()
+    except OSError:
+        pass
+    try:
+        return not root.exists()
+    except OSError:
+        return False
+
+
+def _remove_draft_dir_keep_marker_until_empty(draft_dir: Path) -> bool:
+    """Remove a blind draft dir, deleting ``.blind_id`` last so retries still track locked leftovers."""
+    try:
+        entries = list(draft_dir.iterdir())
+    except OSError:
+        return False
+    for entry in entries:
+        if entry.name == ".blind_id":
+            continue
+        _remove_tree_best_effort(entry)
+    try:
+        remaining = [e.name for e in draft_dir.iterdir()]
+    except OSError:
+        return False
+    if any(name != ".blind_id" for name in remaining):
+        return False
+    try:
+        (draft_dir / ".blind_id").unlink(missing_ok=True)
+        draft_dir.rmdir()
+    except OSError:
+        return False
+    try:
+        return not draft_dir.exists()
+    except OSError:
+        return False
+
+
+def cleanup_sealed_round(home, blind_id: str) -> bool:
+    """Delete sealed payloads/drafts first, then unlink index & clear blind lock ONLY after readback confirms clean.
+
+    Returns True iff all sealed submissions, matching drafts, and sealed index were removed and
+    the blind session lock was cleared. If any sealed file remains locked (e.g. open Windows handle)
+    or disk state cannot be confirmed, keeps ``sealed_index`` and ``blind_active_sessions`` intact
+    and returns False.
+    """
+    cleanup_unknown = False
     try:
         sub_dir = sealed_submissions_dir(home, blind_id)
         if sub_dir.exists():
-            shutil.rmtree(sub_dir, ignore_errors=True)
+            _remove_tree_best_effort(sub_dir)
     except BlindError:
-        pass
+        return False
+    except OSError:
+        cleanup_unknown = True
+
+    drafts_root = Path(home) / "sealed_drafts"
+    try:
+        if drafts_root.is_dir():
+            for child in list(drafts_root.iterdir()):
+                try:
+                    if not child.is_dir():
+                        continue
+                    marker = child / ".blind_id"
+                    if marker.is_file() and marker.read_text(encoding="utf-8").strip() == blind_id:
+                        _remove_draft_dir_keep_marker_until_empty(child)
+                except OSError:
+                    cleanup_unknown = True
+    except OSError:
+        cleanup_unknown = True
+
+    # Readback gate: NEVER remove sealed_index or active session lock while any sealed payload/draft remains.
+    if cleanup_unknown or _has_sealed_artifacts_on_disk(home, blind_id, include_index=False):
+        return False
+
     try:
         idx = sealed_index_path(home, blind_id)
         idx.unlink(missing_ok=True)
+        if idx.exists():
+            return False
     except (BlindError, OSError):
-        pass
-    drafts_root = Path(home) / "sealed_drafts"
-    if drafts_root.is_dir():
-        try:
-            for child in drafts_root.iterdir():
-                if not child.is_dir():
-                    continue
-                marker = child / ".blind_id"
-                if marker.is_file():
-                    try:
-                        if marker.read_text(encoding="utf-8").strip() == blind_id:
-                            shutil.rmtree(child, ignore_errors=True)
-                    except OSError:
-                        pass
-        except OSError:
-            pass
+        return False
+
+    clear_blind_active(home, blind_id=blind_id)
+    return True
 
 
 def _recompute_revealed_payload_sha256(ev: dict) -> str:
@@ -2409,10 +2621,7 @@ def reconcile_blind_reveal(
             recovered_events.append(reveal_ev)
             events = read_events_fn() or []
         elif item["phase"] == "revealed" and item.get("reveal_complete", True):
-            if (
-                sealed_index_path(home, item["blind_id"]).exists()
-                or sealed_submissions_dir(home, item["blind_id"]).exists()
-            ):
+            if _has_sealed_artifacts_on_disk(home, item["blind_id"], include_index=True):
                 _verify_reveal_persisted(
                     thread_path,
                     item["blind_id"],
