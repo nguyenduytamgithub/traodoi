@@ -900,7 +900,8 @@ def _thread_reveal_status(home, thread_id: str | None, blind_id: str | None) -> 
                         if item.get("phase") == "revealed" and item.get("reveal_complete", True):
                             return "revealed"
                         if item.get("phase") == "cancelled":
-                            return "revealed"
+                            # Fail closed if cancelled round still has plaintext sealed files on disk.
+                            return "collecting" if has_sealed_on_disk else "revealed"
                         return "collecting"
                 # Fallback for synthetic fixtures that append blind_reveal_v1 directly
                 # without an opening discussion/decision event.
@@ -1124,67 +1125,134 @@ def _split_shell_tokens(command: str) -> list[str]:
     return out
 
 
+def _abbreviated_sensitive_flag(flag_cf: str) -> str | None:
+    """Return canonical flag name if ``flag_cf`` abbreviates --by/--from/--as/--agent."""
+    if not flag_cf.startswith("--") or len(flag_cf) < 3:
+        return None
+    for canon in ("--by", "--from", "--as", "--agent"):
+        if canon.startswith(flag_cf) and flag_cf != canon:
+            return canon
+    return None
+
+
+def _extract_traodoi_cli_rest(tokens: list[str]) -> list[str] | None:
+    """If ``tokens`` invokes TraoDoi CLI directly or via Python, return remaining args; else None."""
+    if not tokens:
+        return None
+    start = 0
+    while start < len(tokens) and (
+        tokens[start] == "&"
+        or (
+            "=" in tokens[start]
+            and not tokens[start].startswith("-")
+            and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", tokens[start])
+        )
+    ):
+        start += 1
+    if start >= len(tokens):
+        return None
+    toks = tokens[start:]
+    first_name = Path(_strip_win_extended_prefix(toks[0])).name.casefold()
+    if first_name in _TRAODOI_BIN_NAMES:
+        return toks[1:]
+    if _PYTHON_BIN_RE.fullmatch(first_name):
+        idx = 1
+        while idx < len(toks):
+            t = toks[idx]
+            if t in ("-X", "-W", "-m", "-c"):
+                if t in ("-m", "-c"):
+                    return None
+                idx += 2
+                continue
+            if t.startswith("-"):
+                idx += 1
+                continue
+            break
+        if idx < len(toks):
+            script_name = Path(_strip_win_extended_prefix(toks[idx])).name.casefold()
+            if script_name == "traodoi.py":
+                return toks[idx + 1 :]
+    return None
+
+
+def _inspect_traodoi_cli_segment(
+    rest: list[str],
+    *,
+    session_agent: str | None = None,
+) -> str | None:
+    """Return deny reason if a TraoDoi CLI arg vector uses blocked subcommand, owner flag, abbrev, or cross-agent."""
+    expected_agent_cf = (session_agent or "").strip().casefold()
+    subcmd = None
+    i = 0
+    while i < len(rest):
+        tok = rest[i]
+        tok_cf = tok.casefold()
+        flag_part = tok_cf.split("=", 1)[0] if tok_cf.startswith("--") else tok_cf
+        if flag_part == "--by":
+            return "traodoi --by (owner-only)"
+        abbrev = _abbreviated_sensitive_flag(flag_part)
+        if abbrev is not None:
+            return f"traodoi abbreviated flag ({flag_part} -> {abbrev})"
+        if tok_cf in _AGENT_IDENTITY_FLAGS:
+            if i + 1 >= len(rest):
+                return f"traodoi incomplete {tok_cf}"
+            ident_cf = rest[i + 1].strip().casefold()
+            if ident_cf == "user":
+                return "traodoi --from user (owner-only)"
+            if expected_agent_cf and ident_cf != expected_agent_cf:
+                return f"traodoi cross-agent ({ident_cf})"
+            i += 2
+            continue
+        if any(tok_cf.startswith(f + "=") for f in _AGENT_IDENTITY_FLAGS):
+            ident_cf = tok.split("=", 1)[1].strip().casefold()
+            if ident_cf == "user":
+                return "traodoi --from user (owner-only)"
+            if expected_agent_cf and ident_cf != expected_agent_cf:
+                return f"traodoi cross-agent ({ident_cf})"
+            i += 1
+            continue
+        if tok_cf == "--home":
+            i += 2
+            continue
+        if tok_cf.startswith("--home="):
+            i += 1
+            continue
+        if subcmd is None and not tok.startswith("-"):
+            subcmd = tok_cf
+            i += 1
+            continue
+        i += 1
+    if subcmd in _BLOCKED_TRAODOI_SUBCOMMANDS:
+        return f"traodoi {subcmd}"
+    return None
+
+
 def _is_clean_traodoi_cli_command(
     command: str,
     home: Path,
-    own_sealed_dir: Path | None = None,
     *,
+    own_sealed_dir: Path | None = None,
     session_agent: str | None = None,
 ) -> bool:
-    """Return True ONLY for a single unchained TraoDoi CLI invocation using a safe agent subcommand.
-
-    Permits TraoDoi's own generated ``join``/``post``/``report``/``ack``/``compose``/``audit-*``
-    commands (Windows or POSIX, ``TraoDoi.exe`` / ``TraoDoi`` / ``python ... traodoi.py``) with
-    ``--home <TRAODOI_HOME>`` while rejecting owner-only subcommands (``blind-reveal-early``,
-    ``member-presence``, ``show``, etc.), any ``--by`` flag, ``--from user``, cross-agent identity
-    flags (``--as``/``--from``/``--agent`` for another agent), shell chaining, redirection, or any
-    argument referencing protected subdirectories or peer sealed drafts.
-    """
+    """Return True iff ``command`` is a single clean TraoDoi CLI call (no chaining/pipes/protected targets)."""
     if not isinstance(command, str):
         return False
-    stripped = command.strip()
-    if not stripped or _SHELL_CHAIN_RE.search(stripped):
+    raw = command.strip()
+    if not raw or _SHELL_CHAIN_RE.search(raw):
         return False
-    tokens = _split_shell_tokens(stripped)
+    tokens = _split_shell_tokens(raw)
     if not tokens:
         return False
-    # Allow PowerShell call operator `&` only as the very first token.
-    if tokens[0] == "&":
-        tokens = tokens[1:]
-    if not tokens:
-        return False
-    # Reject any shell operator or redirection token anywhere in argv.
-    for tok in tokens:
+    check_toks = tokens[1:] if tokens[0] == "&" else tokens
+    for tok in check_toks:
         if tok in ("&&", "||", ";", "|", "&", ">", ">>", "<", "<<", "2>&1", "1>&2") or (
             any(ch in tok for ch in (";", "|", "`", "\n", "\r", ">", "<"))
         ):
             return False
-
-    exe_name = Path(_strip_win_extended_prefix(tokens[0])).name.casefold()
-    idx = 1
-    if exe_name in _TRAODOI_BIN_NAMES:
-        rest = tokens[1:]
-    elif _PYTHON_BIN_RE.fullmatch(exe_name):
-        # Advance past Python interpreter flags (e.g. -B, -u, -X utf8) to traodoi.py
-        while idx < len(tokens):
-            t = tokens[idx]
-            if t == "-X":
-                idx += 2
-                continue
-            if t.startswith("-") and t != "-":
-                # Reject -c / -m arbitrary Python execution
-                if t in ("-c", "-m") or t.startswith("-c"):
-                    return False
-                idx += 1
-                continue
-            break
-        if idx >= len(tokens):
-            return False
-        script_name = Path(_strip_win_extended_prefix(tokens[idx])).name.casefold()
-        if script_name != "traodoi.py":
-            return False
-        rest = tokens[idx + 1 :]
-    else:
+    rest = _extract_traodoi_cli_rest(tokens)
+    if rest is None:
+        return False
+    if _inspect_traodoi_cli_segment(rest, session_agent=session_agent) is not None:
         return False
 
     # Walk rest to locate the subcommand (allowing leading `--home <dir>`).
@@ -1195,7 +1263,8 @@ def _is_clean_traodoi_cli_command(
     while i < len(rest):
         tok = rest[i]
         tok_cf = tok.casefold()
-        if tok_cf == "--by" or tok_cf.startswith("--by="):
+        flag_part = tok_cf.split("=", 1)[0] if tok_cf.startswith("--") else tok_cf
+        if flag_part == "--by" or _abbreviated_sensitive_flag(flag_part) is not None:
             return False
         if tok_cf in _AGENT_IDENTITY_FLAGS:
             if i + 1 >= len(rest):
@@ -1328,26 +1397,16 @@ def _command_references_protected(
     home_abs = _norm_case(os.path.abspath(str(home))).rstrip("/")
     home_names = {h for h in (home_norm, home_abs) if h}
 
-    # Block owner-only, reveal-triggering, history-dump, or cross-agent TraoDoi CLI commands
-    # while blind-active (even when `--home` is omitted in favor of default ~/.traodoi / env).
-    is_traodoi_cli = bool(
-        "traodoi.py" in cmd_norm
-        or "traodoi.exe" in cmd_norm
-        or re.search(r"(?:^|[/\\\s\"'])traodoi(?:\s|[\"']|$)", cmd_norm)
-    )
-    if is_traodoi_cli:
-        if re.search(r"(?:^|\s)--by(?:\s|=|$)", cmd_norm):
-            return "traodoi --by (owner-only)"
-        for blocked_sub in _BLOCKED_TRAODOI_SUBCOMMANDS:
-            if re.search(rf"(?:^|\s){re.escape(blocked_sub)}(?:\s|$)", cmd_norm):
-                return f"traodoi {blocked_sub}"
-        expected_agent_cf = (session_agent or "").strip().casefold()
-        for m in re.finditer(r"(?:^|\s)(?:--as|--from|--agent)(?:\s+|=)([a-z0-9_-]+)", cmd_norm):
-            target_agent = m.group(1).casefold()
-            if target_agent == "user":
-                return "traodoi --from user (owner-only)"
-            if expected_agent_cf and target_agent and target_agent != expected_agent_cf:
-                return f"traodoi cross-agent ({target_agent})"
+    # Block owner-only, reveal-triggering, history-dump, abbreviated-flag, or cross-agent
+    # TraoDoi CLI invocations while blind-active (tokenized per shell segment so read-only
+    # repo tools like `grep -n allow traodoi.py` or `git show HEAD:traodoi.py` are not false-positived).
+    for seg in re.split(r"(?:&&|\|\||[;|\r\n])", command or ""):
+        seg_tokens = _split_shell_tokens(seg.strip())
+        rest = _extract_traodoi_cli_rest(seg_tokens)
+        if rest is not None:
+            cli_hit = _inspect_traodoi_cli_segment(rest, session_agent=session_agent)
+            if cli_hit:
+                return cli_hit
 
     for sub in _PROTECTED_SUBDIRS:
         if sub in ("sealed_submissions", "sealed_index", "audit_replies", "antigravity_drafts", "sealed_drafts", "attachments"):
@@ -2365,7 +2424,7 @@ def reconcile_blind_reveal(
             else:
                 clear_blind_active(home, blind_id=item["blind_id"])
         elif item["phase"] == "cancelled":
-            clear_blind_active(home, blind_id=item["blind_id"])
+            cleanup_sealed_round(home, item["blind_id"])
         elif item["phase"] == "collecting" and item.get("ready_to_reveal"):
             trigger = item.get("reveal_trigger") or "all_committed"
             reveal_ev, _ = reveal_batch(

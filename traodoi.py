@@ -2135,6 +2135,8 @@ def cmd_post(args):
             )
         return 0
     _append(_thread_path(args.thread), record)
+    if is_operator:
+        _cleanup_cancelled_blind_rounds(args.thread)
     if not (compose_grant and compose_grant.get("diagnostic")):
         set_presence(args.sender, "idle", project=state['project'])
     if args.agree:
@@ -2569,6 +2571,7 @@ def cmd_decide(args):
                    **blind_fields,
                    **({"review_policy": review_policy} if review_policy else {}),
                    **({"review_contract": contract} if contract and resolved_assignees else {})})
+    _cleanup_cancelled_blind_rounds(args.thread)
     if not iterative and state["status"] == "awaiting_decision":
         _append(path, {"kind": "meta_update", "at": at, "status": "open",
                        "reason": f"đã chốt bởi {args.by}, tiếp tục trao đổi"})
@@ -2766,6 +2769,15 @@ def cmd_member_presence(args):
     return 0
 
 
+def _cleanup_cancelled_blind_rounds(thread_id):
+    """Delete sealed plaintext files and active locks immediately when a blind round is cancelled."""
+    from traodoi_blind import blind_state as _blind_state, cleanup_sealed_round
+    evs = _read_events(thread_id) or []
+    for item in (_blind_state(evs).get("history") or ()):
+        if isinstance(item, dict) and item.get("phase") == "cancelled" and item.get("blind_id"):
+            cleanup_sealed_round(BUS, item["blind_id"])
+
+
 @_locked_thread_command
 def cmd_close(args):
     return _close_work(args)
@@ -2779,6 +2791,7 @@ def _close_work(args, *, resume=True):
         raise SystemExit(f"Không tìm thấy thread: {args.thread}")
     state = fold(events)
     if state["status"] == "closed":
+        _cleanup_cancelled_blind_rounds(args.thread)
         if resume and uses_antigravity(work_participants(events)):
             from traodoi_autonomy import _active_work_uses_antigravity, sync_policy_for_work
             if not _active_work_uses_antigravity(BUS, state["project"]):
@@ -2789,6 +2802,7 @@ def _close_work(args, *, resume=True):
         "kind": "meta_update", "at": _now(), "status": "closed",
         "reason": "đóng bởi chủ dự án",
     })
+    _cleanup_cancelled_blind_rounds(args.thread)
     if resume:
         from traodoi_autonomy import resume_policy
         resume_policy(BUS, state["project"])
@@ -8100,8 +8114,15 @@ def cmd_agy_listen(args):
 # ---------------------------------------------------------------- main
 
 
+class _StrictArgumentParser(argparse.ArgumentParser):
+    """Disallow abbreviated CLI flags (e.g. --fro, --a) across root and all subparsers."""
+    def __init__(self, *args, **kwargs):
+        kwargs.setdefault("allow_abbrev", False)
+        super().__init__(*args, **kwargs)
+
+
 def build_parser():
-    p = argparse.ArgumentParser(
+    p = _StrictArgumentParser(
         prog="traodoi",
         description="Kenh trao doi giua Claude, Codex, Antigravity va nguoi van hanh.",
     )

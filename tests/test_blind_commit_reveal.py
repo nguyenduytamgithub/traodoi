@@ -2147,6 +2147,246 @@ class Gate3HardIsolationPreToolUseTests(unittest.TestCase):
             self.assertEqual("revealing", st_b["phase"])
             self.assertFalse(st_b["reveal_complete"])
 
+    def test_55_corrupt_reveal_blocks_workflow_complete_rework_and_join_grant(self):
+        import traodoi as core
+        from traodoi_review import iterative_pending, iterative_state
+        with _patch_home(self.home):
+            for case_name, verdicts, corrupt in (
+                ("corrupt_both_pass", {"claude": "pass", "codex": "pass"}, True),
+                ("corrupt_changes_requested", {"claude": "changes_requested", "codex": "pass"}, True),
+                ("intact_both_pass", {"claude": "pass", "codex": "pass"}, False),
+                ("intact_changes_requested", {"claude": "changes_requested", "codex": "pass"}, False),
+            ):
+                with self.subTest(case=case_name):
+                    tid = f"t55-{case_name}"
+                    tpath = self.home / "threads" / f"{tid}.jsonl"
+                    proj = self.root / f"proj_{case_name}"
+                    proj.mkdir(exist_ok=True)
+                    core._append(tpath, {
+                        "kind": "meta", "id": tid, "title": case_name, "status": "open",
+                        "project": str(proj), "participants": ["claude", "codex", "antigravity"],
+                    })
+                    core._append(tpath, {
+                        "kind": "decision_v2", "from": "user", "text": "Scope",
+                        "assignee": "antigravity", "assignees": ["antigravity"],
+                        "reviewers": ["claude", "codex"], "participants": ["claude", "codex", "antigravity"],
+                        "review_policy": "iterative_v2", "review_contract": "evidence_v1",
+                        "blind_mode": "strict_blind", "owner_action_id": f"oa-{tid}",
+                    })
+                    core._append(tpath, {
+                        "kind": "report_v2", "from": "antigravity", "report_type": "execution",
+                        "decision_index": 1, "cycle": 1, "status": "done", "text": "Done",
+                    })
+                    for ag in ("claude", "codex"):
+                        evs = core._read_events(tid)
+                        blind.seal_submission(
+                            self.home, tpath, evs, blind.active_blind(evs), ag,
+                            {"kind": "report_v2", "from": ag, "report_type": "review",
+                             "decision_index": 1, "cycle": 1, "status": "done",
+                             "verdict": verdicts[ag], "text": f"Review by {ag} v1"},
+                            append_fn=core._append,
+                        )
+                    bid = blind.active_blind(core._read_events(tid))["blind_id"]
+                    if corrupt:
+                        def flip_append(p, recs):
+                            rows = [dict(r) for r in recs]
+                            rows[1]["text"] = rows[1]["text"].replace("v1", "v2")
+                            core._append_batch(p, rows)
+                        with self.assertRaises(blind.BlindIntegrityError):
+                            blind.reconcile_blind_reveal(
+                                self.home, tpath,
+                                read_events_fn=lambda: core._read_events(tid),
+                                append_batch_fn=flip_append,
+                            )
+                        evs = core._read_events(tid)
+                        wf = iterative_state(evs)
+                        self.assertEqual("review", wf["phase"])
+                        self.assertEqual(1, wf["cycle"])
+                        self.assertEqual({}, wf["reviews"])
+                        self.assertIsNone(iterative_pending(evs, "antigravity"))
+                        self.assertIsNone(iterative_pending(evs, "claude"))
+                        self.assertIsNone(iterative_pending(evs, "codex"))
+                        self.assertTrue(blind.sealed_index_path(self.home, bid).is_file())
+                        # Verify real cmd_join does NOT emit TRAODOI_REWORK or execution grant
+                        paths = RuntimePaths(self.home)
+                        touch_app(paths, str(proj), tid, pid=os.getpid())
+                        bind_session(paths, "antigravity", str(proj), f"sid-ag-{case_name}")
+                        buf = io.StringIO()
+                        with redirect_stdout(buf):
+                            core.cmd_join(argparse.Namespace(
+                                agent="antigravity", project=str(proj), session=f"sid-ag-{case_name}", bind=False,
+                            ))
+                        self.assertNotIn("TRAODOI_REWORK=", buf.getvalue())
+                        self.assertNotIn(":2:execution", buf.getvalue())
+                    else:
+                        blind.reconcile_blind_reveal(
+                            self.home, tpath,
+                            read_events_fn=lambda: core._read_events(tid),
+                            append_batch_fn=core._append_batch,
+                        )
+                        evs = core._read_events(tid)
+                        wf = iterative_state(evs)
+                        if verdicts["claude"] == "changes_requested":
+                            self.assertEqual("execution", wf["phase"])
+                            self.assertEqual(2, wf["cycle"])
+                            self.assertIsNotNone(iterative_pending(evs, "antigravity"))
+                        else:
+                            self.assertEqual("complete", wf["phase"])
+                        self.assertFalse(blind.sealed_index_path(self.home, bid).is_file())
+
+    def test_56_abbreviated_cli_flags_denied_by_hooks_and_rejected_by_argparse(self):
+        import traodoi as core
+        sid_cl = "t56-claude"
+        sid_ag = "t56-agy"
+        blind.mark_blind_active(
+            self.home, sid_cl, project=str(self.project), thread=self.tid,
+            blind_id=self.bid, agent="claude", scope="review",
+        )
+        blind.mark_blind_active(
+            self.home, sid_ag, project=str(self.project), thread=self.tid,
+            blind_id=self.bid, agent="antigravity", scope="review",
+        )
+        script = str(Path(blind.__file__).resolve().parent / "traodoi.py")
+        abbrevs = [
+            f'"{sys.executable}" "{script}" --home "{self.home}" ack {self.tid} --fro codex --through 1',
+            f'"{sys.executable}" "{script}" --home "{self.home}" post {self.tid} --fro user --text fake',
+            f'"{sys.executable}" "{script}" --home "{self.home}" post {self.tid} --fr=user --text fake',
+            f'"{sys.executable}" "{script}" --home "{self.home}" compose --a codex --project "{self.project}" --session s1',
+            f'"{sys.executable}" "{script}" --home "{self.home}" audit-read {self.tid} --a codex',
+            f'"{sys.executable}" "{script}" --home "{self.home}" report {self.tid} --fro codex --decision-index 1 --status done --check',
+            f'"{sys.executable}" "{script}" --home "{self.home}" blind-reveal-early {self.tid} --b user',
+        ]
+        for cmd in abbrevs:
+            with self.subTest(cmd=cmd):
+                out_cl = self._run_hook("hook", {
+                    "hook_event_name": "PreToolUse", "cwd": str(self.project),
+                    "session_id": sid_cl, "tool_name": "Bash", "tool_input": {"command": cmd},
+                })
+                self.assertEqual("deny", (out_cl.get("hookSpecificOutput") or {}).get("permissionDecision"), out_cl)
+                out_ag = self._run_hook("agy-hook", {
+                    "hook_event_name": "PreToolUse", "cwd": str(self.project),
+                    "session_id": sid_ag, "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}},
+                })
+                self.assertEqual("deny", out_ag.get("decision"), out_ag)
+
+        # argparse allow_abbrev=False must also reject abbreviated flags at CLI parser layer
+        from contextlib import redirect_stderr
+        parser = core.build_parser()
+        for argv in (
+            ["post", "t1", "--fro", "user", "--text", "hi"],
+            ["ack", "t1", "--fro", "codex", "--through", "1"],
+            ["compose", "--a", "codex", "--project", ".", "--session", "s1"],
+            ["blind-reveal-early", "t1", "--b", "user"],
+        ):
+            with self.assertRaises(SystemExit):
+                with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                    parser.parse_args(argv)
+
+    def test_57_cancelled_blind_discussion_and_review_cleanup_sealed_plaintext_immediately(self):
+        import traodoi as core
+        with _patch_home(self.home):
+            # Case A: owner chat message during peer_blind discussion cancels & deletes sealed plaintext
+            tid_d = "t57-cancel-disc"
+            tpath_d = self.home / "threads" / f"{tid_d}.jsonl"
+            core._append(tpath_d, {"kind": "meta", "id": tid_d, "title": "CancelDisc", "status": "open", "project": str(self.project)})
+            core._append(tpath_d, {"kind": "message", "from": "user", "owner_intent": "discussion",
+                                   "text": "Blind disc", "blind_mode": "peer_blind", "owner_action_id": "oa-d"})
+            evs = core._read_events(tid_d)
+            bid_d = blind.active_blind(evs)["blind_id"]
+            blind.seal_submission(
+                self.home, tpath_d, evs, blind.active_blind(evs), "codex",
+                {"kind": "message", "from": "codex", "text": "CANARY_CANCEL_DISC_991"},
+                append_fn=core._append,
+            )
+            blind.mark_blind_active(
+                self.home, "sid-t57-cl", project=str(self.project), thread=tid_d,
+                blind_id=bid_d, agent="claude", scope="discussion",
+            )
+            self.assertTrue(blind.sealed_submissions_dir(self.home, bid_d).exists())
+            with redirect_stdout(io.StringIO()):
+                core.cmd_post(argparse.Namespace(
+                    thread=tid_d, sender="user", agree=False, text="Chủ nhắc: nhớ ghi nguồn",
+                    file=None, reply_through=None, session=None, discussion=False,
+                ))
+            self.assertFalse(blind.sealed_submissions_dir(self.home, bid_d).exists())
+            self.assertFalse(blind.sealed_index_path(self.home, bid_d).exists())
+            self.assertIsNone(blind.active_blind_session(self.home, "sid-t57-cl"))
+
+            # Case B: closing thread during blind review cancels & deletes sealed plaintext
+            tid_r = "t57-cancel-rev"
+            tpath_r = self.home / "threads" / f"{tid_r}.jsonl"
+            core._append(tpath_r, {"kind": "meta", "id": tid_r, "title": "CancelRev", "status": "open",
+                                   "project": str(self.project), "participants": ["claude", "codex", "antigravity"]})
+            core._append(tpath_r, {
+                "kind": "decision_v2", "from": "user", "text": "CHOT 1",
+                "assignee": "antigravity", "assignees": ["antigravity"], "reviewers": ["claude", "codex"],
+                "participants": ["claude", "codex", "antigravity"], "review_policy": "iterative_v2",
+                "review_contract": "evidence_v1", "blind_mode": "peer_blind", "owner_action_id": "oa-r1",
+            })
+            core._append(tpath_r, {"kind": "report_v2", "from": "antigravity", "report_type": "execution",
+                                   "decision_index": 1, "cycle": 1, "status": "done", "text": "Done"})
+            evr = core._read_events(tid_r)
+            bid_r = blind.active_blind(evr)["blind_id"]
+            blind.seal_submission(
+                self.home, tpath_r, evr, blind.active_blind(evr), "codex",
+                {"kind": "report_v2", "from": "codex", "report_type": "review",
+                 "decision_index": 1, "cycle": 1, "status": "done", "verdict": "pass",
+                 "text": "CANARY_CANCEL_REV_992"},
+                append_fn=core._append,
+            )
+            self.assertTrue(blind.sealed_submissions_dir(self.home, bid_r).exists())
+            with redirect_stdout(io.StringIO()):
+                core.cmd_close(argparse.Namespace(thread=tid_r, by="user"))
+            self.assertFalse(blind.sealed_submissions_dir(self.home, bid_r).exists())
+            self.assertFalse(blind.sealed_index_path(self.home, bid_r).exists())
+
+            # Case C: defense-in-depth — if raw JSONL cancel left plaintext on disk, _thread_reveal_status stays 'collecting'
+            tid_raw = "t57-raw-cancel"
+            tpath_raw = self.home / "threads" / f"{tid_raw}.jsonl"
+            core._append(tpath_raw, {"kind": "meta", "id": tid_raw, "title": "RawCancel", "status": "open", "project": str(self.project)})
+            core._append(tpath_raw, {"kind": "message", "from": "user", "owner_intent": "discussion",
+                                     "text": "Blind", "blind_mode": "peer_blind", "owner_action_id": "oa-raw"})
+            ev_raw = core._read_events(tid_raw)
+            bid_raw = blind.active_blind(ev_raw)["blind_id"]
+            blind.seal_submission(
+                self.home, tpath_raw, ev_raw, blind.active_blind(ev_raw), "codex",
+                {"kind": "message", "from": "codex", "text": "CANARY_RAW_993"},
+                append_fn=core._append,
+            )
+            core._append(tpath_raw, {"kind": "message", "from": "user", "owner_intent": "chat", "text": "Interrupt"})
+            self.assertEqual("collecting", blind._thread_reveal_status(self.home, tid_raw, bid_raw))
+            blind.reconcile_blind_reveal(
+                self.home, tpath_raw,
+                read_events_fn=lambda: core._read_events(tid_raw),
+                append_batch_fn=core._append_batch,
+            )
+            self.assertFalse(blind.sealed_submissions_dir(self.home, bid_raw).exists())
+            self.assertEqual("revealed", blind._thread_reveal_status(self.home, tid_raw, bid_raw))
+
+    def test_58_readonly_repo_grep_allow_and_git_show_traodoi_py_not_false_positived(self):
+        sid_cl = "t58-claude"
+        sid_ag = "t58-agy"
+        blind.mark_blind_active(
+            self.home, sid_cl, project=str(self.project), thread=self.tid,
+            blind_id=self.bid, agent="claude", scope="review",
+        )
+        blind.mark_blind_active(
+            self.home, sid_ag, project=str(self.project), thread=self.tid,
+            blind_id=self.bid, agent="antigravity", scope="review",
+        )
+        for cmd in ("grep -n allow traodoi.py", "git show HEAD:traodoi.py"):
+            with self.subTest(cmd=cmd):
+                out_cl = self._run_hook("hook", {
+                    "hook_event_name": "PreToolUse", "cwd": str(self.project),
+                    "session_id": sid_cl, "tool_name": "Bash", "tool_input": {"command": cmd},
+                })
+                self.assertNotEqual("deny", (out_cl.get("hookSpecificOutput") or {}).get("permissionDecision"), out_cl)
+                out_ag = self._run_hook("agy-hook", {
+                    "hook_event_name": "PreToolUse", "cwd": str(self.project),
+                    "session_id": sid_ag, "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}},
+                })
+                self.assertEqual("allow", out_ag.get("decision"), out_ag)
+
 
 def _is_valid_jsonl_bytes(raw_line: bytes) -> bool:
     try:

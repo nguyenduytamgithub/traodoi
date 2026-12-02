@@ -67,6 +67,18 @@ def iterative_state(events):
     """Fold the latest owner's iterative decision and its valid reports."""
     events=list(events or ())
     from traodoi_audit import audit_state
+    from traodoi_blind import blind_state as _blind_state
+    _blind_info = _blind_state(events)
+    _blind_by_id = {
+        item['blind_id']: item
+        for item in (_blind_info.get('history') or ())
+        if isinstance(item, dict) and item.get('blind_id')
+    }
+    _blind_review_by_key = {
+        (item.get('decision_index'), item.get('cycle')): item
+        for item in (_blind_info.get('history') or ())
+        if isinstance(item, dict) and item.get('scope') == 'review'
+    }
     messages=[event for event in events if isinstance(event,dict) and event.get('kind') in CONVERSATION_KINDS]
     latest=next(((index,event) for index,event in reversed(list(enumerate(messages,1)))
         if event.get('kind') in DECISION_KINDS and event.get('from')=='user'),None)
@@ -216,6 +228,16 @@ def iterative_state(events):
         if (report_type != 'review' or agent not in state['reviewers']
                 or agent in state['reviews']):
             continue
+        ev_bid = event.get('blind_id')
+        if ev_bid:
+            bround = _blind_by_id.get(ev_bid)
+            if (bround is None or bround.get('phase') != 'revealed'
+                    or not bround.get('reveal_complete')):
+                continue
+        else:
+            bround = _blind_review_by_key.get((state['decision_index'], state['cycle']))
+            if bround is not None and bround.get('phase') in ('collecting', 'revealing'):
+                continue
         if (event.get('status') == 'done' and event.get('verdict') in ('pass', 'changes_requested')):
             pass
         elif event.get('status') == 'needs_user' and event.get('verdict') == 'needs_user':
@@ -255,15 +277,18 @@ def iterative_pending(events, agent):
     if phase == 'execution' and agent in state['assignees'] and agent not in state['executions']:
         return {**state, 'role': 'execution'}
     if phase == 'review' and agent in state['reviewers'] and agent not in state['reviews']:
-        # If this review cycle is in blind collecting mode and this reviewer already
-        # submitted a sealed commit, do not offer a duplicate review turn before reveal.
-        from traodoi_blind import active_blind
-        blind = active_blind(events, scope='review')
-        if (blind is not None
-                and blind.get('decision_index') == state['decision_index']
-                and blind.get('cycle') == state['cycle']
-                and agent in (blind.get('commits') or {})):
-            return None
+        # If this review cycle is in blind collecting/revealing mode, never offer a
+        # duplicate review turn after sealed commit or during a failed/incomplete reveal.
+        from traodoi_blind import blind_state as _blind_state
+        binfo = _blind_state(events)
+        bround = binfo.get('review')
+        if (isinstance(bround, dict)
+                and bround.get('decision_index') == state['decision_index']
+                and bround.get('cycle') == state['cycle']):
+            if bround.get('phase') == 'revealing':
+                return None
+            if bround.get('phase') == 'collecting' and agent in (bround.get('commits') or {}):
+                return None
         return {**state, 'role': 'review'}
     return None
 
