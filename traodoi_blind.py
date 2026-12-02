@@ -53,6 +53,7 @@ DEFAULT_SESSION_TTL_SECONDS = 7200
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}\Z")
 _SEALED_FILENAME_RE = re.compile(r"^[0-9a-f]{32}\.json\Z")
+_DRAFT_DIR_NAME_RE = re.compile(r"^[0-9a-f]{32}\Z")
 _BLIND_ID_RE = re.compile(r"^[0-9a-f]{16}\Z")
 _VERDICT_LABELS = {
     "pass": "ĐẠT",
@@ -155,7 +156,10 @@ _BLOCKED_TRAODOI_SUBCOMMANDS = frozenset({
 })
 _AGENT_IDENTITY_FLAGS = frozenset({"--as", "--from", "--agent"})
 _SHELL_CHAIN_RE = re.compile(r"(?:&&|\|\||[;|`]|\$\(|[\r\n])")
-_PYTHON_BIN_RE = re.compile(r"^(?:pythonw?|python3(?:\.\d+)?|py)(?:\.exe)?\Z", re.IGNORECASE)
+_PYTHON_BIN_RE = re.compile(
+    r"^(?:pythonw?|python3(?:\.\d+)?|pyw?)(?:\.(?:exe|com|bat|cmd))?\Z",
+    re.IGNORECASE,
+)
 _TRAODOI_BIN_NAMES = frozenset({"traodoi", "traodoi.exe", "traodoi.py"})
 _READONLY_REPO_TOOLS = frozenset({
     "git", "git.exe",
@@ -182,24 +186,60 @@ _READONLY_GIT_SUBCOMMANDS = frozenset({
     "merge-base",
     "rev-list",
 })
-_DANGEROUS_GIT_LONG_FLAGS = (
-    "--config-env",
-    "--exec-path",
-    "--git-dir",
-    "--open-files-in-pager",
-    "--ext-diff",
-    "--extcmd",
-    "--exec",
-    "--paginate",
-    "--upload-pack",
-    "--receive-pack",
-)
-_SHELL_OR_INTERPRETER_NAMES = frozenset({
-    "sh", "bash", "zsh", "dash", "ash", "ksh", "csh", "tcsh", "fish",
-    "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe",
-    "env", "perl", "ruby", "node", "node.exe", "awk", "gawk", "nawk", "mawk",
-    "xargs", "timeout", "nohup", "nice", "start-process", "eval", "exec",
+_GIT_ALLOWED_GLOBAL_FLAGS = frozenset({
+    "-C",
+    "--no-pager",
+    "--no-optional-locks",
 })
+_GIT_ALLOWED_SHORT_FLAGS = frozenset({
+    "-n", "-e", "-i", "-w", "-l", "-H", "-h", "-I", "-F", "-E", "-G", "-P",
+    "-v", "-q", "-s", "-u", "-p", "-a", "-r", "-t", "-z", "-S", "-M", "-L",
+    "-A", "-B", "-C", "-U", "-W", "-b",
+})
+_GIT_VALUE_SHORT_FLAGS = frozenset({"-e", "-A", "-B", "-C", "-U", "-S", "-G", "-L"})
+_GIT_SAFE_SHORT_BUNDLE_RE = re.compile(r"^-[nlihwIFEGvqsuabrtz]+\Z")
+_GIT_SAFE_COUNT_FLAG_RE = re.compile(r"^-(?:[nUABC]?\d+)\Z")
+_GIT_ALLOWED_LONG_FLAGS = frozenset({
+    "--oneline", "--stat", "--numstat", "--shortstat", "--name-only", "--name-status",
+    "--short", "--porcelain", "--cached", "--staged", "--no-patch", "--no-color", "--color",
+    "--no-ext-diff", "--no-textconv", "--line-number", "--ignore-case", "--fixed-strings",
+    "--extended-regexp", "--basic-regexp", "--perl-regexp", "--word-regexp", "--invert-match",
+    "--count", "--files-with-matches", "--files-without-match", "--full-name", "--no-index",
+    "--untracked", "--all", "--graph", "--decorate", "--abbrev-commit", "--no-merges",
+    "--first-parent", "--reverse", "--follow", "--patch", "--unified", "--context",
+    "--before-context", "--after-context", "--max-count", "--format", "--pretty", "--since",
+    "--until", "--author", "--grep", "--abbrev-ref", "--show-toplevel", "--git-common-dir",
+    "--verify", "--quiet", "--verbose", "--raw", "--summary", "--check", "--word-diff",
+    "--ignore-all-space", "--ignore-space-change", "--no-prefix", "--src-prefix", "--dst-prefix",
+})
+_SED_ALLOWED_FLAGS = frozenset({
+    "-n", "-E", "-r", "-s", "-u", "-z", "-e", "--quiet", "--silent", "--expression",
+})
+_GREP_ALLOWED_SHORT_FLAGS = frozenset({
+    "-e", "-A", "-B", "-C", "-m", "-g", "-t", "-T", "-d", "-U",
+})
+_GREP_VALUE_SHORT_FLAGS = frozenset({"-e", "-A", "-B", "-C", "-m", "-g", "-t", "-T", "-d"})
+_GREP_SAFE_SHORT_BUNDLE_RE = re.compile(r"^-[nivclLHhowxFEGPqsabIrRSu]+\Z")
+_GREP_SAFE_COUNT_FLAG_RE = re.compile(r"^-[ABCm]\d+\Z")
+_GREP_ALLOWED_LONG_FLAGS = frozenset({
+    "--line-number", "--ignore-case", "--invert-match", "--count", "--files-with-matches",
+    "--files-without-match", "--with-filename", "--no-filename", "--only-matching",
+    "--word-regexp", "--line-regexp", "--fixed-strings", "--extended-regexp", "--basic-regexp",
+    "--perl-regexp", "--quiet", "--silent", "--no-messages", "--text", "--byte-offset",
+    "--color", "--colour", "--no-heading", "--heading", "--column", "--smart-case",
+    "--case-sensitive", "--hidden", "--no-ignore", "--glob", "--type", "--type-not",
+    "--max-count", "--max-depth", "--context", "--before-context", "--after-context",
+    "--regexp", "--multiline", "--vimgrep", "--json", "--stats",
+})
+_SHELL_OR_INTERPRETER_STEMS = frozenset({
+    "sh", "bash", "zsh", "dash", "ash", "ksh", "csh", "tcsh", "fish",
+    "cmd", "powershell", "pwsh",
+    "python", "pythonw", "python3", "py", "pyw",
+    "env", "perl", "ruby", "node", "awk", "gawk", "nawk", "mawk",
+    "xargs", "timeout", "nohup", "nice", "start-process", "eval", "exec",
+    "cscript", "wscript", "mshta", "rundll32", "busybox",
+})
+_EXEC_EXT_RE = re.compile(r"\.(?:exe|com|bat|cmd)\Z", re.IGNORECASE)
 _SED_SAFE_PRINT_EXPR_RE = re.compile(
     r"^\s*(?:\d+(?:,\d+|,\$)?|\$|/(?:\\.|[^/\r\n])+/)\s*[pqd=]"
     r"(?:\s*;\s*(?:\d+(?:,\d+|,\$)?|\$|/(?:\\.|[^/\r\n])+/)\s*[pqd=])*\s*\Z"
@@ -816,34 +856,39 @@ def _sealed_draft_registry_path(home, blind_id: str) -> Path:
 
 
 def _read_sealed_draft_registry(home, blind_id: str) -> tuple[set[str], bool]:
-    """Return ``(tracked_dir_names, readable_ok)`` for ``blind_id``; fail closed on read/parse error."""
+    """Return ``(tracked_dir_names, readable_ok)`` for ``blind_id``; fail closed on mismatch or malformed entries."""
     try:
         reg_path = _sealed_draft_registry_path(home, blind_id)
     except BlindError:
-        return set(), True
+        return set(), False
     try:
         if not reg_path.exists():
             return set(), True
         data = json.loads(reg_path.read_text(encoding="utf-8"))
-        if not isinstance(data, dict) or not isinstance(data.get("dirs"), list):
+        if not isinstance(data, dict):
             return set(), False
-        dirs = {
-            str(item)
-            for item in data["dirs"]
-            if isinstance(item, str) and item and "/" not in item and "\\" not in item and item not in (".", "..")
-        }
+        if data.get("blind_id") != blind_id:
+            return set(), False
+        raw_dirs = data.get("dirs")
+        if not isinstance(raw_dirs, list):
+            return set(), False
+        dirs: set[str] = set()
+        for item in raw_dirs:
+            if not isinstance(item, str) or not _DRAFT_DIR_NAME_RE.fullmatch(item):
+                return set(), False
+            dirs.add(item)
         return dirs, True
     except (OSError, ValueError):
         return set(), False
 
 
 def _record_sealed_draft_dirs(home, blind_id: str, dir_names) -> bool:
-    """Persist ``dir_names`` into the round draft registry so cleanup survives crash/restart."""
-    names = {
-        str(n)
-        for n in (dir_names or ())
-        if isinstance(n, str) and n and "/" not in n and "\\" not in n and n not in (".", "..")
-    }
+    """Persist ``dir_names`` into the round draft registry and readback-verify before returning True."""
+    names: set[str] = set()
+    for n in dir_names or ():
+        if not isinstance(n, str) or not _DRAFT_DIR_NAME_RE.fullmatch(n):
+            return False
+        names.add(n)
     if not names:
         return True
     try:
@@ -858,27 +903,31 @@ def _record_sealed_draft_dirs(home, blind_id: str, dir_names) -> bool:
         return True
     try:
         _write_json_private_atomic(reg_path, {"blind_id": blind_id, "dirs": sorted(merged)})
-        return True
     except OSError:
         return False
+    rb_dirs, rb_ok = _read_sealed_draft_registry(home, blind_id)
+    return rb_ok and merged.issubset(rb_dirs)
 
 
 def sealed_draft_file(home, blind_id: str, agent: str, purpose: str, *, session: str | None = None) -> Path:
     """Return an opaque draft file path under ``~/.traodoi/sealed_drafts/<token>/``."""
+    if not isinstance(blind_id, str) or not _BLIND_ID_RE.fullmatch(blind_id):
+        raise BlindError(f"blind_id không hợp lệ: {blind_id!r}")
     token_seed = json.dumps([blind_id, agent, session or ""], ensure_ascii=True)
     name_seed = json.dumps([blind_id, agent, purpose, session or ""], ensure_ascii=True)
     folder = sealed_drafts_dir(home, token_seed)
     folder.mkdir(parents=True, exist_ok=True)
     _chmod_private(folder.parent, is_dir=True)
     _chmod_private(folder, is_dir=True)
+    marker = folder / ".blind_id"
     try:
-        marker = folder / ".blind_id"
         if not marker.exists():
             marker.write_text(str(blind_id), encoding="utf-8")
             _chmod_private(marker)
-    except OSError:
-        pass
-    _record_sealed_draft_dirs(home, blind_id, (folder.name,))
+    except OSError as exc:
+        raise BlindError(f"Không thể ghi dấu nhận diện thư mục nháp kín ({blind_id}): {exc}") from exc
+    if not _record_sealed_draft_dirs(home, blind_id, (folder.name,)):
+        raise BlindError(f"Không thể lưu sổ theo dõi bền vững thư mục nháp kín ({blind_id}).")
     key = hashlib.sha256(name_seed.encode("utf-8")).hexdigest()[:24]
     return folder / f"draft-{key}.txt"
 
@@ -1356,24 +1405,144 @@ def _shell_scan_words(command: str) -> list[str]:
 
 
 def _contains_interpreter_or_shell_token(command: str) -> bool:
-    """Return True if any token anywhere in ``command`` names a Python interpreter or shell/launcher."""
+    """Return True if any token anywhere in ``command`` names a Python interpreter or shell/launcher (with or without .exe/.com/.bat/.cmd)."""
     for word in _shell_scan_words(command):
         base = Path(_strip_win_extended_prefix(word)).name.casefold()
         if not base:
             continue
-        if _PYTHON_BIN_RE.fullmatch(base) or base in _SHELL_OR_INTERPRETER_NAMES:
+        stem = _EXEC_EXT_RE.sub("", base)
+        if _PYTHON_BIN_RE.fullmatch(base) or stem in _SHELL_OR_INTERPRETER_STEMS:
             return True
     return False
 
 
-def _git_long_flag_is_dangerous(flag_cf: str) -> bool:
-    """Return True if ``flag_cf`` equals or abbreviates any exec/config/pager git long flag (e.g. ``--ope`` -> ``--open-files-in-pager``)."""
-    if not flag_cf.startswith("--"):
+def _git_segment_is_readonly(toks: list[str]) -> bool:
+    """Strict allowlist for read-only git segments (exact global flags, subcommand, and subcommand flags)."""
+    git_subcmd = None
+    idx = 1
+    # 1. Global options before subcommand: ONLY `-C <dir>`, `--no-pager`, `--no-optional-locks`.
+    while idx < len(toks):
+        t = toks[idx]
+        if t == "-C":
+            if idx + 1 >= len(toks):
+                return False
+            idx += 2
+            continue
+        if t in _GIT_ALLOWED_GLOBAL_FLAGS:
+            idx += 1
+            continue
+        if t.startswith("-"):
+            return False
+        git_subcmd = t.casefold()
+        idx += 1
+        break
+    if git_subcmd not in _READONLY_GIT_SUBCOMMANDS:
         return False
-    fp = flag_cf.split("=", 1)[0]
-    if len(fp) < 3:
-        return False
-    return any(danger.startswith(fp) for danger in _DANGEROUS_GIT_LONG_FLAGS)
+    # 2. Subcommand flags before `--` (after `--`, tokens are pathspecs).
+    after_dd = False
+    while idx < len(toks):
+        t = toks[idx]
+        if after_dd:
+            idx += 1
+            continue
+        if t == "--":
+            after_dd = True
+            idx += 1
+            continue
+        if t.startswith("--"):
+            fp = t.casefold().split("=", 1)[0]
+            if fp not in _GIT_ALLOWED_LONG_FLAGS:
+                return False
+            idx += 1
+            continue
+        if t.startswith("-") and len(t) > 1:
+            if t in _GIT_ALLOWED_SHORT_FLAGS:
+                if t in _GIT_VALUE_SHORT_FLAGS:
+                    if idx + 1 >= len(toks):
+                        return False
+                    idx += 2
+                    continue
+                if t == "-n" and git_subcmd in ("log", "rev-list", "shortlog") and idx + 1 < len(toks) and toks[idx + 1].isdigit():
+                    idx += 2
+                    continue
+                idx += 1
+                continue
+            if _GIT_SAFE_COUNT_FLAG_RE.fullmatch(t) or _GIT_SAFE_SHORT_BUNDLE_RE.fullmatch(t):
+                idx += 1
+                continue
+            return False
+        idx += 1
+    return True
+
+
+def _sed_segment_is_readonly(toks: list[str]) -> bool:
+    """Strict allowlist for read-only sed segments (exact flags + pure line-printing expressions only)."""
+    saw_explicit_e = False
+    exprs: list[str] = []
+    idx = 1
+    while idx < len(toks):
+        t = toks[idx]
+        if t == "--":
+            idx += 1
+            break
+        if t.startswith("-") and len(t) > 1:
+            if t in ("-e", "--expression"):
+                saw_explicit_e = True
+                if idx + 1 >= len(toks):
+                    return False
+                exprs.append(toks[idx + 1])
+                idx += 2
+                continue
+            if t.startswith("--expression="):
+                saw_explicit_e = True
+                exprs.append(t.split("=", 1)[1])
+                idx += 1
+                continue
+            if t in _SED_ALLOWED_FLAGS:
+                idx += 1
+                continue
+            # Reject ALL bundled or unknown flags (`-ne`, `-nE`, `-i`, `-f`, `--ex=`, `--expr`, etc.).
+            return False
+        if not saw_explicit_e and not exprs:
+            exprs.append(t)
+        idx += 1
+    return bool(exprs) and all(_SED_SAFE_PRINT_EXPR_RE.fullmatch(expr) for expr in exprs)
+
+
+def _grep_segment_is_readonly(toks: list[str]) -> bool:
+    """Strict allowlist for read-only grep/egrep/fgrep/rg segments (rejects --pre, -f, etc.)."""
+    after_dd = False
+    idx = 1
+    while idx < len(toks):
+        t = toks[idx]
+        if after_dd:
+            idx += 1
+            continue
+        if t == "--":
+            after_dd = True
+            idx += 1
+            continue
+        if t.startswith("--"):
+            fp = t.casefold().split("=", 1)[0]
+            if fp not in _GREP_ALLOWED_LONG_FLAGS:
+                return False
+            idx += 1
+            continue
+        if t.startswith("-") and len(t) > 1:
+            if t in _GREP_ALLOWED_SHORT_FLAGS:
+                if t in _GREP_VALUE_SHORT_FLAGS:
+                    if idx + 1 >= len(toks):
+                        return False
+                    idx += 2
+                    continue
+                idx += 1
+                continue
+            if _GREP_SAFE_COUNT_FLAG_RE.fullmatch(t) or _GREP_SAFE_SHORT_BUNDLE_RE.fullmatch(t):
+                idx += 1
+                continue
+            return False
+        idx += 1
+    return True
 
 
 def _extract_traodoi_cli_rest(tokens: list[str]) -> list[str] | None:
@@ -1468,9 +1637,9 @@ def _is_readonly_repo_command(command: str) -> bool:
     """Return True iff every shell segment is an allowlisted read-only repo tool with no exec/sensitive flags."""
     if not isinstance(command, str) or not command.strip():
         return False
-    # Never exempt command substitution, subshells, stdin redirection (`< traodoi.py`),
+    # Never exempt command substitution, subshells, I/O redirection (`<`/`>`),
     # any interpreter/shell word anywhere in the command, or embedded TraoDoi CLI invocations.
-    if re.search(r"\$\(|`|^\s*\(|<", command):
+    if re.search(r"\$\(|`|^\s*\(|[<>]", command):
         return False
     if _contains_interpreter_or_shell_token(command):
         return False
@@ -1487,75 +1656,14 @@ def _is_readonly_repo_command(command: str) -> bool:
         if first_name not in _READONLY_REPO_TOOLS:
             return False
         if first_name in ("git", "git.exe"):
-            # Require allowlisted read-only git subcommand and reject exec/config/pager flags
-            # (exact-case `-c` so `-C <repo>` remains allowed; catch abbreviated long options like `--ope=`).
-            git_subcmd = None
-            idx = 1
-            while idx < len(toks):
-                t = toks[idx]
-                t_cf = t.casefold()
-                if (
-                    t == "-c" or (t.startswith("-c") and not t.startswith("--"))
-                    or t == "-O" or (t.startswith("-O") and not t.startswith("--"))
-                    or t == "-x" or (t.startswith("-x") and not t.startswith("--"))
-                    or (git_subcmd is None and t == "-p")
-                    or _git_long_flag_is_dangerous(t_cf)
-                ):
-                    return False
-                if git_subcmd is None:
-                    if t == "-C":
-                        idx += 2
-                        continue
-                    if not t.startswith("-"):
-                        git_subcmd = t_cf
-                elif git_subcmd == "grep" and t_cf.startswith("--o"):
-                    return False
-                idx += 1
-            if git_subcmd not in _READONLY_GIT_SUBCOMMANDS:
+            if not _git_segment_is_readonly(toks):
                 return False
         elif first_name in ("sed", "sed.exe"):
-            # Strict allowlist: exempt ONLY pure line-printing sed scripts (e.g. `-n 1,40p`, `/re/p`),
-            # rejecting `-f`/`-i` and any exec/write/regex-address-e scripts (`1e`, `/^/e`, `s///e`, `w`).
-            saw_explicit_e = False
-            exprs: list[str] = []
-            idx = 1
-            while idx < len(toks):
-                t = toks[idx]
-                t_cf = t.casefold()
-                if (
-                    t in ("-f", "-i")
-                    or (t.startswith("-") and not t.startswith("--") and any(ch in t[1:] for ch in ("f", "i")))
-                    or t_cf in ("--file", "--in-place")
-                    or t_cf.startswith(("--file=", "--in-place="))
-                ):
-                    return False
-                if t == "-e" or t_cf == "--expression":
-                    saw_explicit_e = True
-                    if idx + 1 >= len(toks):
-                        return False
-                    exprs.append(toks[idx + 1])
-                    idx += 2
-                    continue
-                if t.startswith("-e") and not t.startswith("--"):
-                    saw_explicit_e = True
-                    exprs.append(t[2:])
-                    idx += 1
-                    continue
-                if t_cf.startswith("--expression="):
-                    saw_explicit_e = True
-                    exprs.append(t.split("=", 1)[1])
-                    idx += 1
-                    continue
-                if not saw_explicit_e and not t.startswith("-") and not exprs:
-                    exprs.append(t)
-                idx += 1
-            if not exprs or not all(_SED_SAFE_PRINT_EXPR_RE.fullmatch(expr) for expr in exprs):
+            if not _sed_segment_is_readonly(toks):
                 return False
-        elif first_name in ("rg", "rg.exe"):
-            for t in toks[1:]:
-                t_cf = t.casefold()
-                if t_cf in ("--pre", "--pre-glob") or t_cf.startswith(("--pre=", "--pre-glob=")):
-                    return False
+        elif first_name in ("grep", "grep.exe", "egrep", "fgrep", "rg", "rg.exe"):
+            if not _grep_segment_is_readonly(toks):
+                return False
     # Never exempt commands containing sensitive TraoDoi identity/owner flags (exact, abbreviated, escaped, or quote-split).
     for norm_tok in _shell_scan_words(command):
         tok_cf = norm_tok.casefold()
@@ -2482,7 +2590,9 @@ def cleanup_sealed_round(home, blind_id: str) -> bool:
     drafts_root = Path(home) / "sealed_drafts"
     tracked_names, reg_ok = _read_sealed_draft_registry(home, blind_id)
     if not reg_ok:
-        cleanup_unknown = True
+        # Registry is corrupt, wrong-round, or has malformed entries: fail closed WITHOUT
+        # touching draft dirs, markers, registry, sealed_index, or active session lock.
+        return False
     matched_dirs: dict[str, Path] = {}
     for dname in tracked_names:
         cand = drafts_root / dname
@@ -2499,17 +2609,21 @@ def cleanup_sealed_round(home, blind_id: str) -> bool:
                         continue
                     marker = child / ".blind_id"
                     if marker.is_file() and marker.read_text(encoding="utf-8").strip() == blind_id:
+                        if not _DRAFT_DIR_NAME_RE.fullmatch(child.name):
+                            cleanup_unknown = True
+                            continue
                         matched_dirs[child.name] = child
                 except OSError:
                     cleanup_unknown = True
     except OSError:
         cleanup_unknown = True
 
-    # Ensure every known draft dir is persisted durably BEFORE unlinking any .blind_id marker
-    # so even an abrupt crash (os._exit/SIGKILL) between unlink and rmdir is recovered on restart.
+    # Ensure every known draft dir is durably recorded & readback-verified BEFORE touching any
+    # draft folder or unlinking any .blind_id marker. If persisting fails, stop immediately so
+    # markers, folders, sealed_index, and active session lock stay intact.
     if matched_dirs:
         if not _record_sealed_draft_dirs(home, blind_id, matched_dirs.keys()):
-            cleanup_unknown = True
+            return False
         for child in matched_dirs.values():
             if not _remove_draft_dir_keep_marker_until_empty(child, blind_id):
                 all_clean = False

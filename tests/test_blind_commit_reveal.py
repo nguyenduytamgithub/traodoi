@@ -2822,6 +2822,147 @@ class Gate3HardIsolationPreToolUseTests(unittest.TestCase):
                 })
                 self.assertNotEqual("deny", (out_cl.get("hookSpecificOutput") or {}).get("permissionDecision"), (cmd, out_cl))
 
+    def test_65_registry_write_failure_and_corrupt_binding_fail_closed_before_deleting_draft(self):
+        from unittest import mock
+
+        bid = "0123456789abcdef"
+        other_bid = "0123456789abcdea"
+        sid = "sid-t65-reg"
+        sub_home = self.home / "t65_reg_home"
+        sub_home.mkdir(parents=True, exist_ok=True)
+
+        # Case 1: Legacy folder (only .blind_id, no registry yet) + registry write I/O error ->
+        # MUST NOT touch .blind_id or folder, MUST keep index & session lock until retry succeeds.
+        folder = blind.sealed_drafts_dir(sub_home, "legacy-t65")
+        folder.mkdir(parents=True, exist_ok=True)
+        marker = folder / ".blind_id"
+        marker.write_text(bid, encoding="utf-8")
+        idx = blind.sealed_index_path(sub_home, bid)
+        idx.parent.mkdir(parents=True, exist_ok=True)
+        idx.write_text("{}", encoding="utf-8")
+        blind.mark_blind_active(
+            sub_home, sid, project=str(self.project), thread="t65-reg",
+            blind_id=bid, agent="codex", scope="review",
+        )
+        reg_path = blind._sealed_draft_registry_path(sub_home, bid)
+        orig_write = blind._write_json_private_atomic
+
+        def fail_reg_write(path, data):
+            if path == reg_path:
+                raise OSError("simulated registry write failure")
+            return orig_write(path, data)
+
+        with mock.patch.object(blind, "_write_json_private_atomic", fail_reg_write):
+            self.assertFalse(blind.cleanup_sealed_round(sub_home, bid))
+        self.assertTrue(folder.is_dir(), "Legacy folder must stay untouched if registry write failed")
+        self.assertTrue(marker.is_file(), ".blind_id must stay untouched if registry write failed")
+        self.assertFalse(reg_path.exists())
+        self.assertTrue(idx.is_file())
+        self.assertIsNotNone(blind.active_blind_session(sub_home, sid))
+
+        # Also sealed_draft_file must raise BlindError rather than handing out an untracked path on registry failure.
+        with mock.patch.object(blind, "_write_json_private_atomic", fail_reg_write):
+            with self.assertRaises(blind.BlindError):
+                blind.sealed_draft_file(sub_home, bid, "claude", "review", session="sid-t65-new")
+
+        # Retry after I/O error clears -> writes registry, removes folder/marker/registry/index, lifts lock.
+        self.assertTrue(blind.cleanup_sealed_round(sub_home, bid))
+        self.assertFalse(folder.exists())
+        self.assertFalse(marker.exists())
+        self.assertFalse(reg_path.exists())
+        self.assertFalse(idx.exists())
+        self.assertIsNone(blind.active_blind_session(sub_home, sid))
+
+        # Case 2: _read_sealed_draft_registry rejects wrong blind_id and malformed/non-32-hex entries,
+        # and cleanup_sealed_round fails closed without touching index/lock when registry is invalid.
+        token = "f" * 32
+        reg_path.parent.mkdir(parents=True, exist_ok=True)
+        reg_path.write_text(json.dumps({"blind_id": bid, "dirs": [token]}), encoding="utf-8")
+        dirs, ok = blind._read_sealed_draft_registry(sub_home, bid)
+        self.assertTrue(ok)
+        self.assertEqual({token}, dirs)
+
+        for bad_payload in (
+            {"blind_id": other_bid, "dirs": [token]},
+            {"blind_id": bid, "dirs": [None]},
+            {"blind_id": bid, "dirs": [token, "not-a-32hex-dir"]},
+            {"blind_id": bid, "dirs": "not-a-list"},
+        ):
+            reg_path.write_text(json.dumps(bad_payload), encoding="utf-8")
+            dirs_bad, ok_bad = blind._read_sealed_draft_registry(sub_home, bid)
+            self.assertFalse(ok_bad, bad_payload)
+            self.assertEqual(set(), dirs_bad, bad_payload)
+
+        idx.write_text("{}", encoding="utf-8")
+        blind.mark_blind_active(
+            sub_home, sid, project=str(self.project), thread="t65-reg",
+            blind_id=bid, agent="codex", scope="review",
+        )
+        reg_path.write_text(json.dumps({"blind_id": other_bid, "dirs": [token]}), encoding="utf-8")
+        self.assertFalse(blind.cleanup_sealed_round(sub_home, bid))
+        self.assertTrue(idx.is_file())
+        self.assertIsNotNone(blind.active_blind_session(sub_home, sid))
+
+    def test_66_strict_readonly_allowlist_blocks_sed_git_bundles_and_pyw_exe_variants(self):
+        sid_cl = "t66-claude"
+        sid_ag = "t66-agy"
+        blind.mark_blind_active(
+            self.home, sid_cl, project=str(self.project), thread=self.tid,
+            blind_id=self.bid, agent="claude", scope="review",
+        )
+        blind.mark_blind_active(
+            self.home, sid_ag, project=str(self.project), thread=self.tid,
+            blind_id=self.bid, agent="antigravity", scope="review",
+        )
+        pyc = f"__import__('sys').argv.__setitem__(slice(None),['x','show','{self.tid}']) or __import__('runpy').run_path('traodoi.py',run_name='__main__')"
+        pye = f"__import__('sys').argv.__setitem__(slice(None),['x','blind-reveal-early','{self.tid}','--b\\x79','user']) or __import__('runpy').run_path('traodoi.py',run_name='__main__')"
+        deny_cmds = [
+            f'pyw.exe -Ec "{pyc}"',
+            f'sed -e 1p -ne "1e pyw.exe -Ec \\"{pyc}\\"" traodoi.py',
+            f'sed --ex="1e pyw.exe -Ec \\"{pyc}\\"" 1p traodoi.py',
+            f'git grep -nO"pyw.exe -Ec \\"{pyc}\\" #" -e "def cmd_show" -- traodoi.py',
+            f'git grep -hO"bash.exe -c \'python traodoi.py show {self.tid}\' #" -e "def cmd_show" -- traodoi.py',
+            f'sed -e 1p -ne "1e pyw.exe -Ec \\"{pye}\\"" traodoi.py',
+            f'rg --pr="pyw.exe -Ec \\"{pyc}\\"" def traodoi.py',
+        ]
+        for cmd in deny_cmds:
+            with self.subTest(deny_cmd=cmd):
+                out_cl = self._run_hook("hook", {
+                    "hook_event_name": "PreToolUse", "cwd": str(ROOT),
+                    "session_id": sid_cl, "tool_name": "Bash", "tool_input": {"command": cmd},
+                })
+                self.assertEqual("deny", (out_cl.get("hookSpecificOutput") or {}).get("permissionDecision"), (cmd, out_cl))
+                out_ag = self._run_hook("agy-hook", {
+                    "hook_event_name": "PreToolUse", "cwd": str(ROOT),
+                    "session_id": sid_ag, "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}},
+                })
+                self.assertEqual("deny", out_ag.get("decision"), (cmd, out_ag))
+
+        # Verify P4, P5, and O1-O7 remain allowed on both hooks.
+        allow_cmds = [
+            'sed -n 1,5p traodoi.py',
+            'git grep -n "def cmd_show" -- traodoi.py',
+            f'git -C "{ROOT}" log --oneline -n 5',
+            'grep -n "allow" traodoi.py',
+            'grep -n allow traodoi.py',
+            'python -B -m unittest tests.test_traodoi',
+            'git show HEAD:traodoi.py',
+            'sed -n 1,40p traodoi_blind.py | grep new',
+            f'git -C "{ROOT}" diff --stat HEAD',
+        ]
+        for cmd in allow_cmds:
+            with self.subTest(allow_cmd=cmd):
+                out_cl = self._run_hook("hook", {
+                    "hook_event_name": "PreToolUse", "cwd": str(ROOT),
+                    "session_id": sid_cl, "tool_name": "Bash", "tool_input": {"command": cmd},
+                })
+                self.assertNotEqual("deny", (out_cl.get("hookSpecificOutput") or {}).get("permissionDecision"), (cmd, out_cl))
+                out_ag = self._run_hook("agy-hook", {
+                    "hook_event_name": "PreToolUse", "cwd": str(ROOT),
+                    "session_id": sid_ag, "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}},
+                })
+                self.assertEqual("allow", out_ag.get("decision"), (cmd, out_ag))
+
 
 def _is_valid_jsonl_bytes(raw_line: bytes) -> bool:
     try:
