@@ -129,7 +129,8 @@ def iterative_state(events):
                                     r for r in state['all_reviewers'] if r not in eff
                                 )
                     elif state['phase'] == 'review' and not active and agent in state['reviewers']:
-                        if agent not in state['reviews']:
+                        if (agent not in state['reviews']
+                                and agent not in state.get('sealed_review_commits', ())):
                             remaining = tuple(r for r in state['reviewers'] if r != agent)
                             if remaining:
                                 state['reviewers'] = remaining
@@ -145,10 +146,21 @@ def iterative_state(events):
                                             cycle=state['cycle'] + 1, phase='execution',
                                             reviewers=next_rev,
                                             absent_reviewers=tuple(r for r in state['all_reviewers'] if r not in next_rev),
-                                            executions={}, reviews={}, feedback=feedback, trigger=event,
+                                            executions={}, reviews={}, sealed_review_commits=set(),
+                                            feedback=feedback, trigger=event,
                                         )
                                     else:
                                         state['phase'], state['trigger'] = 'complete', event
+            continue
+        if kind == 'blind_commit_v1':
+            if (state is not None and state['phase'] == 'review'
+                    and event.get('scope') == 'review'
+                    and event.get('cycle') == state['cycle']
+                    and isinstance(event.get('origin'), dict)
+                    and event['origin'].get('owner_index') == state['decision_index']):
+                agent = event.get('from')
+                if agent in state['reviewers']:
+                    state.setdefault('sealed_review_commits', set()).add(agent)
             continue
         if kind in DECISION_KINDS and event.get('from') == 'user':
             assignees, full_reviewers = decision_roles(event)
@@ -168,6 +180,7 @@ def iterative_state(events):
                      'phase': 'execution', 'assignees': assignees,
                      'reviewers': eff_reviewers, 'all_reviewers': full_reviewers,
                      'absent_reviewers': absent_reviewers, 'executions': {}, 'reviews': {},
+                     'sealed_review_commits': set(),
                      'feedback': [], 'trigger': event}
             if status != 'open':
                 state['phase'] = 'cancelled'
@@ -225,7 +238,8 @@ def iterative_state(events):
                     cycle=state['cycle'] + 1, phase='execution',
                     reviewers=next_rev,
                     absent_reviewers=tuple(r for r in state['all_reviewers'] if r not in next_rev),
-                    executions={}, reviews={}, feedback=feedback, trigger=event,
+                    executions={}, reviews={}, sealed_review_commits=set(),
+                    feedback=feedback, trigger=event,
                 )
             else:
                 state['phase'], state['trigger'] = 'complete', event

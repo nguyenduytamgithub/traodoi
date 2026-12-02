@@ -1602,10 +1602,34 @@ def handle_hook(paths: RuntimePaths, payload: dict, *, core=None, command_prefix
         if not candidate_sessions:
             return {}
         from traodoi_blind import is_blind_read_blocked
-        tool_name = payload.get('toolName') or payload.get('tool_name') or ''
-        tool_input = payload.get('toolInput') if 'toolInput' in payload else payload.get('tool_input')
+        tool_call = payload.get('toolCall') if isinstance(payload.get('toolCall'), dict) else {}
+        tool_name = (
+            tool_call.get('name')
+            or payload.get('toolName')
+            or payload.get('tool_name')
+            or ''
+        )
+        if 'args' in tool_call:
+            tool_input = tool_call.get('args')
+        elif 'toolInput' in payload:
+            tool_input = payload.get('toolInput')
+        else:
+            tool_input = payload.get('tool_input')
         target_path = payload.get('path') or payload.get('file_path')
         command_line = payload.get('command') or payload.get('CommandLine')
+        if isinstance(tool_input, dict):
+            if target_path is None:
+                for key in ('AbsolutePath', 'Path', 'TargetFile', 'SearchPath', 'DirectoryPath', 'path', 'file_path'):
+                    val = tool_input.get(key)
+                    if isinstance(val, str) and val:
+                        target_path = val
+                        break
+            if command_line is None:
+                for key in ('CommandLine', 'command', 'cmd'):
+                    val = tool_input.get(key)
+                    if isinstance(val, str) and val:
+                        command_line = val
+                        break
         raw_cwd = _payload_project(paths, payload)
         for sid in candidate_sessions:
             blocked, reason = is_blind_read_blocked(

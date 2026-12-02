@@ -4216,9 +4216,23 @@ def cmd_join(args):
     # complete its atomic reveal before rendering unread output.
     _pre_events = _read_events(thread_id)
     if _pre_events:
-        from traodoi_blind import BlindError, blind_state as _blind_state, reconcile_blind_reveal
-        _pre_active = (_blind_state(_pre_events) or {}).get("active")
-        if isinstance(_pre_active, dict) and _pre_active.get("ready_to_reveal"):
+        from traodoi_blind import (
+            BlindError,
+            blind_state as _blind_state,
+            reconcile_blind_reveal,
+            sealed_index_path as _sealed_index_path,
+        )
+        _pre_st = _blind_state(_pre_events) or {}
+        _pre_active = _pre_st.get("active")
+        _needs_reconcile = (
+            isinstance(_pre_active, dict)
+            and (
+                _pre_active.get("ready_to_reveal")
+                or _pre_active.get("phase") == "revealing"
+                or _sealed_index_path(BUS, _pre_active["blind_id"]).is_file()
+            )
+        )
+        if _needs_reconcile:
             try:
                 with _thread_write_transaction(thread_id):
                     reconcile_blind_reveal(

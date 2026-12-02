@@ -68,10 +68,12 @@ _PROTECTED_SUBDIRS = (
     "sealed_drafts",
     "audit_replies",
     "antigravity_drafts",
+    "attachments",
 )
 _SHELL_TOOL_NAMES = frozenset({
     "bash",
     "run_command",
+    "shell_exec",
     "powershell",
     "shell",
     "terminal",
@@ -83,16 +85,30 @@ _READ_TOOL_NAMES = frozenset({
     "read",
     "read_file",
     "view_file",
+    "view_file_outline",
+    "view_code_item",
+    "view_content_chunk",
     "grep",
     "grep_search",
     "glob",
+    "find",
     "find_by_name",
     "list_dir",
+    "list_directory",
+    "code_search",
+    "read_terminal",
+    "start_search",
     "ls",
     "cat",
     "head",
     "tail",
 })
+_SEARCH_TOOL_TOKENS = ("grep", "glob", "search", "find", "list", "ls")
+_SAFE_HOME_DIAGNOSTIC_FILES = ("hook-diagnostics.jsonl",)
+_RECURSIVE_SHELL_RE = re.compile(
+    r"(?:(?:^|\s)-[a-zA-Z]*[rR][a-zA-Z]*(?:\s|$)|-recurse\b|\bget-childitem\b|\bgci\b|\bselect-string\b|\bgrep\b|\brg\b|\bfind\b|\bdir\s+/s\b)",
+    re.IGNORECASE,
+)
 _SAFE_TRAODOI_SUBCOMMANDS = frozenset({
     "join",
     "post",
@@ -393,6 +409,11 @@ def blind_state(events) -> dict:
                         and review_tracker["phase"] == "review"
                         and agent in review_tracker["reviewers"]
                         and agent not in review_tracker["reviews"]
+                        and not (
+                            review_round is not None
+                            and review_round.get("cycle") == review_tracker.get("cycle")
+                            and agent in review_round.get("commits", {})
+                        )
                     ):
                         remaining = tuple(r for r in review_tracker["reviewers"] if r != agent)
                         if remaining:
@@ -485,7 +506,24 @@ def blind_state(events) -> dict:
                     }
             continue
 
-        if kind in REPORT_KINDS and review_tracker is not None:
+        if kind in MESSAGE_KINDS and ev.get("from") != "user":
+            bid = ev.get("blind_id")
+            csha = ev.get("blind_commit_sha256")
+            if isinstance(bid, str) and bid in by_id and isinstance(csha, str) and _SHA256_RE.fullmatch(csha):
+                agent = ev.get("from")
+                if isinstance(agent, str) and agent:
+                    by_id[bid].setdefault("revealed_payload_agents", {})[agent] = csha
+            continue
+
+        if kind in REPORT_KINDS:
+            bid = ev.get("blind_id")
+            csha = ev.get("blind_commit_sha256")
+            if isinstance(bid, str) and bid in by_id and isinstance(csha, str) and _SHA256_RE.fullmatch(csha):
+                agent = ev.get("from")
+                if isinstance(agent, str) and agent:
+                    by_id[bid].setdefault("revealed_payload_agents", {})[agent] = csha
+            if review_tracker is None:
+                continue
             if (
                 type(ev.get("decision_index")) is not int
                 or ev["decision_index"] != review_tracker["decision_index"]
@@ -573,8 +611,10 @@ def blind_state(events) -> dict:
         if kind == "blind_reveal_v1":
             bid = ev.get("blind_id")
             target = by_id.get(bid)
-            if target is None or target["phase"] == "revealed":
+            if target is None or target.get("reveal_marker_seen"):
                 continue
+            target["reveal_marker_seen"] = True
+            target["reveal_event"] = ev
             target["phase"] = "revealed"
             target["trigger"] = ev.get("trigger")
             target["revealed_agents"] = list(ev.get("revealed_agents") or [])
@@ -584,10 +624,44 @@ def blind_state(events) -> dict:
             _refresh_round_lists(target)
             continue
 
+    # Post-pass: verify that every blind_reveal_v1 with committed digests actually has
+    # all committed payload events present in the thread JSONL. If a crash interrupted
+    # the reveal batch after the marker landed, hold the round in phase="revealing" so
+    # reconcile_blind_reveal() can recover the missing payloads before cleanup.
+    for item in history:
+        if item.get("reveal_marker_seen"):
+            expected_revealed = list(item.get("revealed_agents") or [])
+            commit_digests = item.get("commit_digests") or {}
+            commits = item.get("commits") or {}
+            present_payloads = item.get("revealed_payload_agents") or {}
+            if commit_digests or commits:
+                missing = [
+                    a for a in expected_revealed
+                    if a not in present_payloads
+                    or (
+                        a in commit_digests
+                        and present_payloads.get(a) != commit_digests.get(a)
+                    )
+                ]
+            else:
+                missing = []
+            item["missing_payload_agents"] = missing
+            if missing:
+                item["phase"] = "revealing"
+                item["ready_to_reveal"] = True
+                item["reveal_complete"] = False
+            else:
+                item["phase"] = "revealed"
+                item["ready_to_reveal"] = False
+                item["reveal_complete"] = True
+        else:
+            item.setdefault("missing_payload_agents", [])
+            item.setdefault("reveal_complete", False)
+
     active = None
-    if review_round and review_round["phase"] == "collecting":
+    if review_round and review_round["phase"] in ("collecting", "revealing"):
         active = review_round
-    elif disc_round and disc_round["phase"] == "collecting":
+    elif disc_round and disc_round["phase"] in ("collecting", "revealing"):
         active = disc_round
 
     return {
@@ -632,6 +706,13 @@ def sealed_draft_file(home, blind_id: str, agent: str, purpose: str, *, session:
     folder.mkdir(parents=True, exist_ok=True)
     _chmod_private(folder.parent, is_dir=True)
     _chmod_private(folder, is_dir=True)
+    try:
+        marker = folder / ".blind_id"
+        if not marker.exists():
+            marker.write_text(str(blind_id), encoding="utf-8")
+            _chmod_private(marker)
+    except OSError:
+        pass
     key = hashlib.sha256(name_seed.encode("utf-8")).hexdigest()[:24]
     return folder / f"draft-{key}.txt"
 
@@ -640,15 +721,89 @@ def blind_active_sessions_path(home) -> Path:
     return Path(home) / "blind_active_sessions.json"
 
 
-def _load_active_sessions(home) -> dict:
+def _load_active_sessions_strict(home) -> tuple[dict, bool]:
     path = blind_active_sessions_path(home)
     if not path.is_file():
-        return {}
+        return {}, False
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
+        if not isinstance(data, dict):
+            return {}, True
+        return data, False
     except (OSError, ValueError):
-        return {}
+        return {}, True
+
+
+def _load_active_sessions(home) -> dict:
+    table, _corrupt = _load_active_sessions_strict(home)
+    return table
+
+
+def _any_sealed_index_present(home) -> bool:
+    idx_dir = Path(home) / "sealed_index"
+    if not idx_dir.is_dir():
+        return False
+    try:
+        return any(p.is_file() and p.suffix == ".json" for p in idx_dir.iterdir())
+    except OSError:
+        return True
+
+
+def _thread_reveal_status(home, thread_id: str | None, blind_id: str | None) -> str:
+    """Return 'revealed', 'collecting', or 'unknown' for ``(thread_id, blind_id)``."""
+    if not blind_id:
+        return "unknown"
+    has_sealed_on_disk = False
+    try:
+        has_sealed_on_disk = (
+            sealed_index_path(home, blind_id).is_file()
+            or sealed_submissions_dir(home, blind_id).is_dir()
+        )
+    except BlindError:
+        has_sealed_on_disk = False
+    if thread_id:
+        tpath = Path(home) / "threads" / f"{thread_id}.jsonl"
+        if tpath.is_file():
+            try:
+                raw = tpath.read_text(encoding="utf-8", errors="replace")
+                events = []
+                for line in raw.splitlines():
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        events.append(json.loads(line))
+                    except ValueError:
+                        continue
+                st = blind_state(events)
+                for item in st["history"]:
+                    if item.get("blind_id") == blind_id:
+                        if item.get("phase") == "revealed" and item.get("reveal_complete", True):
+                            return "revealed"
+                        if item.get("phase") == "cancelled":
+                            return "revealed"
+                        return "collecting"
+                # Fallback for synthetic fixtures that append blind_reveal_v1 directly
+                # without an opening discussion/decision event.
+                for ev in events:
+                    if isinstance(ev, dict) and ev.get("kind") == "blind_reveal_v1" and ev.get("blind_id") == blind_id:
+                        commit_digests = ev.get("commit_digests") or {}
+                        if not has_sealed_on_disk or not commit_digests:
+                            return "revealed"
+                        expected = list(ev.get("revealed_agents") or [])
+                        present = {
+                            e.get("from") for e in events
+                            if isinstance(e, dict)
+                            and e.get("blind_id") == blind_id
+                            and e.get("kind") not in BLIND_EVENT_KINDS
+                            and isinstance(e.get("blind_commit_sha256"), str)
+                        }
+                        if not expected or all(a in present for a in expected):
+                            return "revealed"
+                        return "collecting"
+            except OSError:
+                return "collecting"
+    return "collecting" if has_sealed_on_disk else "unknown"
 
 
 def mark_blind_active(
@@ -670,11 +825,15 @@ def mark_blind_active(
         raise BlindError("blind_id không hợp lệ.")
     now_ts = time.time() if now is None else float(now)
     table = _load_active_sessions(home)
-    cleaned = {
-        sid: entry
-        for sid, entry in table.items()
-        if isinstance(entry, dict) and float(entry.get("expires_at", 0)) > now_ts
-    }
+    cleaned = {}
+    for sid, prev in table.items():
+        if not isinstance(prev, dict):
+            continue
+        if float(prev.get("expires_at", 0)) > now_ts:
+            cleaned[sid] = prev
+        elif _thread_reveal_status(home, prev.get("thread"), prev.get("blind_id")) == "collecting":
+            # Round is still collecting on disk; keep lock active instead of dropping after TTL.
+            cleaned[sid] = prev
     entry = {
         "project": canonical_project(project) if project else "",
         "thread": str(thread),
@@ -725,42 +884,58 @@ def clear_blind_active(
 
 
 def active_blind_session(home, session_id: str, *, now: float | None = None) -> dict | None:
-    """Return active blind entry for ``session_id``, verifying it has not expired or revealed."""
+    """Return active blind entry for ``session_id``, failing closed while a round is collecting."""
     if not isinstance(session_id, str) or not session_id:
         return None
     now_ts = time.time() if now is None else float(now)
-    table = _load_active_sessions(home)
+    table, corrupt = _load_active_sessions_strict(home)
+    if corrupt:
+        # Fail closed when blind_active_sessions.json is corrupted and sealed data exists.
+        if _any_sealed_index_present(home):
+            return {
+                "project": "",
+                "thread": "",
+                "blind_id": "corrupt_fail_closed",
+                "agent": "",
+                "scope": "review",
+                "expires_at": now_ts + DEFAULT_SESSION_TTL_SECONDS,
+            }
+        return None
     entry = table.get(session_id)
     if not isinstance(entry, dict):
         return None
-    if float(entry.get("expires_at", 0)) <= now_ts:
-        clear_blind_active(home, session_id=session_id)
-        return None
-    # Double-check thread log in case reveal completed without clearing the flag (crash recovery).
     tid = entry.get("thread")
     bid = entry.get("blind_id")
-    if tid and bid:
-        tpath = Path(home) / "threads" / f"{tid}.jsonl"
-        if tpath.is_file():
+    reveal_status = _thread_reveal_status(home, tid, bid)
+    if reveal_status == "revealed":
+        clear_blind_active(home, blind_id=bid)
+        return None
+    if float(entry.get("expires_at", 0)) <= now_ts:
+        if reveal_status == "collecting":
+            # Round is still collecting past TTL (e.g. >2h review): keep isolation active and renew TTL.
+            renewed = dict(entry, expires_at=now_ts + DEFAULT_SESSION_TTL_SECONDS)
+            table[session_id] = renewed
             try:
-                raw = tpath.read_text(encoding="utf-8", errors="replace")
-                if '"blind_reveal_v1"' in raw and f'"{bid}"' in raw:
-                    for line in raw.splitlines():
-                        if '"blind_reveal_v1"' in line and bid in line:
-                            try:
-                                ev = json.loads(line)
-                            except ValueError:
-                                continue
-                            if ev.get("kind") == "blind_reveal_v1" and ev.get("blind_id") == bid:
-                                clear_blind_active(home, blind_id=bid)
-                                return None
+                _write_json_private_atomic(blind_active_sessions_path(home), table)
             except OSError:
                 pass
+            return renewed
+        clear_blind_active(home, session_id=session_id)
+        return None
     return entry
 
 
-def _norm_case(value: str) -> str:
+def _strip_win_extended_prefix(value: str) -> str:
     text = value.replace("\\", "/")
+    if text.startswith("//?/UNC/") or text.startswith("//?/unc/"):
+        return "//" + text[8:]
+    if text.startswith("//?/"):
+        return text[4:]
+    return text
+
+
+def _norm_case(value: str) -> str:
+    text = _strip_win_extended_prefix(value)
     return text.casefold() if os.name == "nt" else text
 
 
@@ -790,11 +965,11 @@ def _extract_strings(value, out: list[tuple[str, str]], key: str = "") -> None:
 
 
 def _command_references_protected(command: str, home: Path, cwd: str | None = None) -> str | None:
-    """Inspect a shell command for any attempt to read protected TraoDoi directories."""
+    """Inspect a shell command for any attempt to read protected TraoDoi directories or home root."""
     cmd_norm = _norm_case(command)
     home_norm = _norm_case(str(home.resolve(strict=False))).rstrip("/")
     home_abs = _norm_case(os.path.abspath(str(home))).rstrip("/")
-    home_names = {home_norm, home_abs}
+    home_names = {h for h in (home_norm, home_abs) if h}
 
     # Check if this is a clean single TraoDoi CLI invocation with no chaining.
     stripped = command.strip()
@@ -805,7 +980,6 @@ def _command_references_protected(command: str, home: Path, cwd: str | None = No
             re.search(rf"(?:^|\s){re.escape(sub)}(?:\s|$)", lower)
             for sub in _SAFE_TRAODOI_SUBCOMMANDS
         ):
-            # Still verify it does not pass a protected path (threads/sealed_submissions/sealed_index/audit_replies).
             if not any(
                 seg in lower
                 for seg in (
@@ -828,27 +1002,52 @@ def _command_references_protected(command: str, home: Path, cwd: str | None = No
         return "traodoi show"
 
     for sub in _PROTECTED_SUBDIRS:
-        # Match explicit home/<sub...> or relative <sub...>/ or ~/.traodoi/<sub...>
-        if sub in ("sealed_submissions", "sealed_index", "audit_replies", "antigravity_drafts", "sealed_drafts"):
+        if sub in ("sealed_submissions", "sealed_index", "audit_replies", "antigravity_drafts", "sealed_drafts", "attachments"):
             if sub in cmd_norm:
                 return sub
         else:
-            # "threads": block if combined with home, .traodoi, .jsonl, or resolved relative to home
+            # "threads": block explicit home/threads or .traodoi/threads or threads/*.jsonl
             for hn in home_names:
                 if f"{hn}/{sub}" in cmd_norm:
                     return f"{sub}/"
             if re.search(r"(?:\.traodoi|traodoi_home)[^\"'\s]*[/\\]threads(?:\b|[/\\])", command, re.IGNORECASE):
                 return "threads/"
-            if ".jsonl" in cmd_norm and ("threads" in cmd_norm or ".traodoi" in cmd_norm or any(hn in cmd_norm for hn in home_names)):
+            if ".jsonl" in cmd_norm and "threads" in cmd_norm:
                 return "threads/*.jsonl"
             if cwd:
                 try:
                     cwd_path = Path(cwd)
                     if _path_is_within(cwd_path, home) or _path_is_within(cwd_path, home / "threads"):
-                        if re.search(r"(?:^|[\s\"'/\\])threads(?:$|[\s\"'/\\])", command, re.IGNORECASE) or ".jsonl" in cmd_norm:
+                        if re.search(r"(?:^|[\s\"'/\\])threads(?:$|[\s\"'/\\])", command, re.IGNORECASE) or (
+                            ".jsonl" in cmd_norm
+                            and not any(safe in cmd_norm for safe in _SAFE_HOME_DIAGNOSTIC_FILES)
+                        ):
                             return "threads/"
                 except (OSError, ValueError):
                     pass
+
+    # Block any non-TraoDoi shell command targeting TRAODOI_HOME root (including recursive searches
+    # like `grep -rn <home>`, `Get-ChildItem -Recurse <home>`, or home path aliases ~/.traodoi,
+    # %USERPROFILE%\.traodoi, $env:USERPROFILE\.traodoi), except non-recursive reads of explicitly
+    # allowlisted diagnostic files (e.g. hook-diagnostics.jsonl).
+    mentions_home = any(hn in cmd_norm for hn in home_names) or bool(
+        re.search(
+            r"(?:~|\$home|%userprofile%|\$env:userprofile|\$traodoi_home|%traodoi_home%)[/\\]?\.traodoi\b",
+            command,
+            re.IGNORECASE,
+        )
+        or re.search(r"(?:^|[\s\"'/\\])\.traodoi(?:$|[\s\"'/\\])", command, re.IGNORECASE)
+    )
+    if mentions_home:
+        targets_only_safe_diag = (
+            not _RECURSIVE_SHELL_RE.search(command)
+            and any(safe in cmd_norm for safe in _SAFE_HOME_DIAGNOSTIC_FILES)
+            and not any(sub in cmd_norm for sub in _PROTECTED_SUBDIRS)
+            and "*" not in command
+            and "?" not in command
+        )
+        if not targets_only_safe_diag:
+            return "TRAODOI_HOME/"
     return None
 
 
@@ -878,15 +1077,18 @@ def is_blind_read_blocked(
             except (OSError, ValueError):
                 own_allowed.add(_norm_case(os.path.abspath(str(p))))
 
-    # Also allow an agent to write/edit its own sealed_drafts/<own_token>/ folder.
     agent = entry.get("agent", "")
-    if bid and agent:
+    if bid and agent and bid != "corrupt_fail_closed":
         own_sealed_dir = sealed_drafts_dir(home_path, json.dumps([bid, agent, session_id], ensure_ascii=True))
     else:
         own_sealed_dir = None
 
     tool_lower = (tool_name or "").strip().lower()
     is_write_tool = tool_lower in ("write", "write_file", "edit", "edit_file", "replace_file_content", "multi_replace_file_content")
+    is_search_or_dir_tool = (
+        tool_lower in ("grep", "grep_search", "glob", "find", "find_by_name", "list_dir", "list_directory", "code_search", "ls")
+        or any(tok in tool_lower for tok in _SEARCH_TOOL_TOKENS)
+    )
 
     fields: list[tuple[str, str]] = []
     if target_path:
@@ -897,6 +1099,7 @@ def is_blind_read_blocked(
         _extract_strings(tool_input, fields)
 
     protected_roots = [(sub, home_path / sub) for sub in _PROTECTED_SUBDIRS]
+    home_norm_res = _norm_case(str(home_path.resolve(strict=False))).rstrip("/")
 
     for key, raw_val in fields:
         # 1. Shell command inspection
@@ -911,13 +1114,12 @@ def is_blind_read_blocked(
 
         # 2. Path / glob / directory inspection
         candidate_texts = [raw_val]
-        # Also test path-like tokens inside raw_val (e.g. glob patterns or args)
         for token in re.findall(r"[^\s\"'<>|]+", raw_val):
             if ("/" in token or "\\" in token or token.endswith(".jsonl") or token.endswith(".json")):
                 candidate_texts.append(token)
         for text in candidate_texts:
-            # Strip trailing glob wildcards for directory containment check
-            cleaned = re.sub(r"[*?].*$", "", text).strip().strip("\"'")
+            unprefixed = _strip_win_extended_prefix(text.strip().strip("\"'"))
+            cleaned = re.sub(r"[*?].*$", "", unprefixed).strip().strip("\"'")
             if not cleaned:
                 continue
             try:
@@ -926,14 +1128,22 @@ def is_blind_read_blocked(
                     p = Path(cwd) / p
             except (OSError, ValueError):
                 continue
-            p_norm = _norm_case(str(p.resolve(strict=False)))
+            p_norm = _norm_case(str(p.resolve(strict=False))).rstrip("/")
             if is_write_tool and p_norm in own_allowed:
                 continue
             if is_write_tool and own_sealed_dir is not None and _path_is_within(p, own_sealed_dir):
                 continue
+            # Block direct target on TRAODOI_HOME root itself, or any recursive/directory search
+            # starting at an ancestor of TRAODOI_HOME (e.g. Grep/start_search path=<home> or parent).
+            if not is_write_tool:
+                if p_norm == home_norm_res or (is_search_or_dir_tool and _path_is_within(home_path, p)):
+                    return (
+                        True,
+                        f"TRAODOI_BLIND_ISOLATION: Phiên đang Rà Mù (blind_id={bid}); "
+                        "cấm tìm kiếm/liệt kê từ gốc TRAODOI_HOME hoặc thư mục cha trước khi có blind_reveal_v1.",
+                    )
             for sub, root in protected_roots:
                 if _path_is_within(p, root):
-                    # Allow agent reading/writing ONLY inside its own sealed_drafts/<own_token> dir
                     if sub == "sealed_drafts" and own_sealed_dir is not None and _path_is_within(p, own_sealed_dir):
                         continue
                     return (
@@ -941,7 +1151,6 @@ def is_blind_read_blocked(
                         f"TRAODOI_BLIND_ISOLATION: Phiên đang Rà Mù (blind_id={bid}); "
                         f"cấm truy cập {sub}/ trước khi mở niêm phong (blind_reveal_v1).",
                     )
-            # Also block direct access to blind_active_sessions.json itself
             if _path_is_within(p, blind_active_sessions_path(home_path)):
                 return (
                     True,
@@ -990,15 +1199,52 @@ def seal_submission(
         raise BlindDuplicateCommitError(
             f"Agent '{agent}' đã nộp kín trong đợt blind_id={bid}; từ chối nộp trùng."
         )
+    payload_copy = json.loads(json.dumps(event_payload, ensure_ascii=False))
+    payload_sha = compute_payload_sha256(payload_copy)
+
     index = _read_sealed_index(home, bid)
     if agent in index:
+        # Crash recovery: a prior seal_submission wrote sealed_index before failing to append
+        # blind_commit_v1 to the thread JSONL. Verify the persisted sealed record; if it matches
+        # this retry payload, finish appending the single missing blind_commit_v1 receipt cleanly.
+        idx_entry = index.get(agent)
+        filename = idx_entry.get("file") if isinstance(idx_entry, dict) else None
+        idx_sha = idx_entry.get("payload_sha256") if isinstance(idx_entry, dict) else None
+        sealed_path = sealed_submissions_dir(home, bid) / filename if isinstance(filename, str) and _SEALED_FILENAME_RE.fullmatch(filename) else None
+        if sealed_path is not None and sealed_path.is_file() and isinstance(idx_sha, str) and _SHA256_RE.fullmatch(idx_sha):
+            try:
+                existing_rec = json.loads(sealed_path.read_text(encoding="utf-8"))
+                existing_payload = existing_rec.get("event_payload") if isinstance(existing_rec, dict) else None
+                if (
+                    isinstance(existing_payload, dict)
+                    and secrets.compare_digest(compute_payload_sha256(existing_payload), idx_sha)
+                    and secrets.compare_digest(idx_sha, payload_sha)
+                ):
+                    committed_at = str(idx_entry.get("committed_at") or at or _now_iso())
+                    commit_event = {
+                        "kind": "blind_commit_v1",
+                        "blind_id": bid,
+                        "scope": blind_round["scope"],
+                        "origin": dict(blind_round["origin"]),
+                        "cycle": blind_round["cycle"],
+                        "round": blind_round["round"],
+                        "from": agent,
+                        "payload_sha256": idx_sha,
+                        "at": committed_at,
+                    }
+                    append_fn(thread_path, commit_event)
+                    committed_after = set(blind_round.get("commits", ())) | {agent}
+                    all_committed_now = bool(blind_round["expected_agents"]) and all(
+                        a in committed_after for a in blind_round["expected_agents"]
+                    )
+                    return commit_event, all_committed_now
+            except (OSError, ValueError):
+                pass
         raise BlindDuplicateCommitError(
             f"Agent '{agent}' đã có bản niêm phong trong sealed_index của blind_id={bid}; từ chối nộp trùng."
         )
 
     committed_at = at or _now_iso()
-    payload_copy = json.loads(json.dumps(event_payload, ensure_ascii=False))
-    payload_sha = compute_payload_sha256(payload_copy)
 
     sub_dir = sealed_submissions_dir(home, bid)
     sub_dir.mkdir(parents=True, exist_ok=True)
@@ -1219,7 +1465,7 @@ def build_disagreement_matrix(
 
 
 def cleanup_sealed_round(home, blind_id: str) -> None:
-    """Remove plaintext sealed files, sealed index, and active session locks for ``blind_id``."""
+    """Remove plaintext sealed files, sealed index, round drafts, and active session locks for ``blind_id``."""
     clear_blind_active(home, blind_id=blind_id)
     try:
         sub_dir = sealed_submissions_dir(home, blind_id)
@@ -1232,6 +1478,37 @@ def cleanup_sealed_round(home, blind_id: str) -> None:
         idx.unlink(missing_ok=True)
     except (BlindError, OSError):
         pass
+    drafts_root = Path(home) / "sealed_drafts"
+    if drafts_root.is_dir():
+        try:
+            for child in drafts_root.iterdir():
+                if not child.is_dir():
+                    continue
+                marker = child / ".blind_id"
+                if marker.is_file():
+                    try:
+                        if marker.read_text(encoding="utf-8").strip() == blind_id:
+                            shutil.rmtree(child, ignore_errors=True)
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+
+
+def _revealed_payload_agents_in_events(events, blind_id: str) -> dict[str, str]:
+    found: dict[str, str] = {}
+    for ev in events or ():
+        if (
+            isinstance(ev, dict)
+            and ev.get("blind_id") == blind_id
+            and ev.get("kind") not in BLIND_EVENT_KINDS
+            and isinstance(ev.get("blind_commit_sha256"), str)
+            and _SHA256_RE.fullmatch(ev["blind_commit_sha256"])
+        ):
+            agent = ev.get("from")
+            if isinstance(agent, str) and agent:
+                found[agent] = ev["blind_commit_sha256"]
+    return found
 
 
 def reveal_batch(
@@ -1252,12 +1529,38 @@ def reveal_batch(
     if trigger not in ("all_committed", "owner_early_reveal", "member_absent"):
         raise BlindError(f"trigger mở niêm phong không hợp lệ: {trigger!r}")
     bid = blind_round["blind_id"]
+    present_payloads = _revealed_payload_agents_in_events(events, bid)
 
-    # Idempotency / crash-recovery: if blind_reveal_v1 already landed, clean up and return it.
+    # Idempotency & mid-batch crash recovery: if blind_reveal_v1 already landed in JSONL,
+    # check whether EVERY committed payload also landed before cleaning up sealed storage.
+    existing_reveal = None
     for ev in events or ():
         if isinstance(ev, dict) and ev.get("kind") == "blind_reveal_v1" and ev.get("blind_id") == bid:
+            existing_reveal = ev
+            break
+    if existing_reveal is not None:
+        expected_revealed = list(existing_reveal.get("revealed_agents") or [])
+        commit_digests = existing_reveal.get("commit_digests") or {}
+        missing_agents = [
+            a for a in expected_revealed
+            if a not in present_payloads
+            or (a in commit_digests and present_payloads.get(a) != commit_digests.get(a))
+        ]
+        if not missing_agents:
             cleanup_sealed_round(home, bid)
-            return ev, []
+            return existing_reveal, []
+        # Partial reveal crash: marker persisted, one or more payloads missing -> recover missing
+        # payloads ONLY (do NOT duplicate blind_reveal_v1) and clean up ONLY AFTER durable write.
+        verified_missing = verify_sealed_integrity(home, blind_round, agents=missing_agents)
+        recovered_payloads: list[dict] = []
+        for agent, sha, payload in verified_missing:
+            stamped = dict(payload)
+            stamped["blind_id"] = bid
+            stamped["blind_commit_sha256"] = sha
+            recovered_payloads.append(stamped)
+        append_batch_fn(thread_path, recovered_payloads)
+        cleanup_sealed_round(home, bid)
+        return existing_reveal, recovered_payloads
 
     commits = blind_round.get("commits") or {}
     expected = list(blind_round.get("expected_agents") or [])
@@ -1295,6 +1598,8 @@ def reveal_batch(
 
     revealed_payloads: list[dict] = []
     for agent, sha, payload in verified:
+        if present_payloads.get(agent) == sha:
+            continue
         stamped = dict(payload)
         stamped["blind_id"] = bid
         stamped["blind_commit_sha256"] = sha
@@ -1308,6 +1613,67 @@ def reveal_batch(
     return reveal_event, revealed_payloads
 
 
+def _recover_interrupted_commits(
+    home,
+    thread_path,
+    item: dict,
+    *,
+    append_batch_fn,
+    at: str | None = None,
+) -> list[dict]:
+    """Recover sealed_index entries whose blind_commit_v1 receipt crashed before JSONL append."""
+    bid = item["blind_id"]
+    idx_path = sealed_index_path(home, bid)
+    if not idx_path.is_file():
+        return []
+    index = _read_sealed_index(home, bid)
+    commits = item.get("commits") or {}
+    sub_dir = sealed_submissions_dir(home, bid)
+    recovered: list[dict] = []
+    for agent in item.get("expected_agents") or ():
+        if agent in commits or agent not in index:
+            continue
+        idx_entry = index.get(agent)
+        if not isinstance(idx_entry, dict):
+            continue
+        filename = idx_entry.get("file")
+        expected_sha = idx_entry.get("payload_sha256")
+        if (
+            not isinstance(filename, str)
+            or not _SEALED_FILENAME_RE.fullmatch(filename)
+            or not isinstance(expected_sha, str)
+            or not _SHA256_RE.fullmatch(expected_sha)
+        ):
+            continue
+        sealed_path = sub_dir / filename
+        if not sealed_path.is_file():
+            continue
+        try:
+            record = json.loads(sealed_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        event_payload = record.get("event_payload") if isinstance(record, dict) else None
+        if not isinstance(event_payload, dict):
+            continue
+        if not secrets.compare_digest(compute_payload_sha256(event_payload), expected_sha):
+            continue
+        commit_event = {
+            "kind": "blind_commit_v1",
+            "blind_id": bid,
+            "scope": item["scope"],
+            "origin": dict(item["origin"]),
+            "cycle": item["cycle"],
+            "round": item["round"],
+            "from": agent,
+            "payload_sha256": expected_sha,
+            "at": str(idx_entry.get("committed_at") or at or _now_iso()),
+        }
+        recovered.append(commit_event)
+    if recovered:
+        append_batch_fn(thread_path, recovered)
+    return recovered
+
+
 def reconcile_blind_reveal(
     home,
     thread_path,
@@ -1316,17 +1682,45 @@ def reconcile_blind_reveal(
     append_batch_fn,
     at: str | None = None,
 ) -> list[dict]:
-    """Crash recovery: complete any committed-but-unrevealed round and clean stale locks.
+    """Crash recovery: complete interrupted commits, interrupted reveals, and stale locks.
 
     Caller MUST hold the thread write lock (``_thread_write_transaction``).
     """
     events = read_events_fn() or []
     st = blind_state(events)
-    revealed: list[dict] = []
+    recovered_events: list[dict] = []
 
+    # Pass 1: recover any sealed_index commit that crashed before blind_commit_v1 landed in JSONL.
+    any_commit_recovered = False
     for item in st["history"]:
-        if item["phase"] == "revealed":
-            # Clean any leftover files/locks if process crashed after JSONL write.
+        if item["phase"] == "collecting":
+            commits_rec = _recover_interrupted_commits(
+                home, thread_path, item, append_batch_fn=append_batch_fn, at=at,
+            )
+            if commits_rec:
+                recovered_events.extend(commits_rec)
+                any_commit_recovered = True
+    if any_commit_recovered:
+        events = read_events_fn() or []
+        st = blind_state(events)
+
+    # Pass 2: recover interrupted reveals (marker landed, payloads missing), reveal ready rounds,
+    # and clean up ONLY rounds verified completely revealed in JSONL.
+    for item in st["history"]:
+        if item["phase"] == "revealing":
+            trigger = item.get("trigger") or item.get("reveal_trigger") or "all_committed"
+            reveal_ev, _ = reveal_batch(
+                home,
+                thread_path,
+                events,
+                item,
+                trigger=trigger,
+                append_batch_fn=append_batch_fn,
+                at=at,
+            )
+            recovered_events.append(reveal_ev)
+            events = read_events_fn() or []
+        elif item["phase"] == "revealed" and item.get("reveal_complete", True):
             if (
                 sealed_index_path(home, item["blind_id"]).exists()
                 or sealed_submissions_dir(home, item["blind_id"]).exists()
@@ -1347,9 +1741,9 @@ def reconcile_blind_reveal(
                 append_batch_fn=append_batch_fn,
                 at=at,
             )
-            revealed.append(reveal_ev)
+            recovered_events.append(reveal_ev)
             events = read_events_fn() or []
-    return revealed
+    return recovered_events
 
 
 def render_strict_blind_package(decision_event: dict, executions: dict) -> str:

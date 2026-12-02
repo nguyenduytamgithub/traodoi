@@ -173,13 +173,24 @@ _RUBBER_STAMP_RE = re.compile(
     r"xác nhận đạt|xac nhan dat|không có lỗi|khong co loi)[\s.!?:,-]*$",
     re.IGNORECASE,
 )
+_CONCRETE_CMD_RE = re.compile(
+    r"\b(?:python3?|pytest|unittest|git\s+(?:diff|status|show|log|rev-parse)|"
+    r"sha256sum|shasum|Get-FileHash|curl|npm\s+test|node|go\s+test|cargo\s+test)\b",
+    re.IGNORECASE,
+)
+_CONCRETE_OUTCOME_RE = re.compile(
+    r"(?:"
+    r"\b(?:exit(?:\s+code)?\s*=?\s*\d+|rc\s*=\s*\d+|ran\s+\d+\s+tests?|"
+    r"\d+/\d+\s*(?:pass|ok|đạt|tests?)|ok\s*\(\d+|passed\b|failed\b|0\s+errors?)\b"
+    r"|\bsha-?256\s*[:=]?\s*[0-9a-f]{12,64}\b"
+    r"|\b[0-9a-f]{16,64}\b"
+    r")",
+    re.IGNORECASE,
+)
 _CONCRETE_EVIDENCE_RE = re.compile(
     r"(?:"
-    r"\b(?:python3?|pytest|unittest|git|sha256|exit(?:\s+code)?\s*=?\s*\d+|rc\s*=\s*\d+|"
-    r"ran\s+\d+\s+tests?|\d+/\d+\s+(?:pass|ok|đạt)|diff|curl|npm|node|go\s+test|cargo\s+test)\b"
-    r"|[0-9a-f]{12,64}"
-    r"|[\w./\\-]+\.(?:py|js|ts|json|md|txt|yml|yaml|sh|ps1|c|cpp|go|rs):\d+"
-    r"|`[^`\n]{4,}`"
+    r"\b(?:exit(?:\s+code)?\s*=?\s*\d+|rc\s*=\s*\d+|ran\s+\d+\s+tests?|\d+/\d+\s+(?:pass|ok|đạt))\b"
+    r"|\b[0-9a-f]{16,64}\b"
     r")",
     re.IGNORECASE,
 )
@@ -243,6 +254,8 @@ def _has_independent_verification(submission: dict, body: str) -> bool:
     tu_kiem = _extract_body_section(body, 'TỰ KIỂM')
     if not tu_kiem or len(tu_kiem) < 20 or _RUBBER_STAMP_RE.fullmatch(tu_kiem):
         return False
+    if _CONCRETE_CMD_RE.search(tu_kiem) and _CONCRETE_OUTCOME_RE.search(tu_kiem):
+        return True
     return bool(_CONCRETE_EVIDENCE_RE.search(tu_kiem))
 
 
