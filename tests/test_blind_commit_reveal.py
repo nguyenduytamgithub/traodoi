@@ -2003,6 +2003,50 @@ class Gate3HardIsolationPreToolUseTests(unittest.TestCase):
             self.assertFalse(st["reveal_complete"])
             self.assertIn("claude", st["duplicate_payload_agents"])
 
+    def test_52_blind_active_denies_owner_blind_reveal_early_and_by_user_cli(self):
+        sid_cl = "t52-claude"
+        sid_ag = "t52-agy"
+        blind.mark_blind_active(
+            self.home, sid_cl, project=str(self.project), thread=self.tid,
+            blind_id=self.bid, agent="claude", scope="review",
+        )
+        blind.mark_blind_active(
+            self.home, sid_ag, project=str(self.project), thread=self.tid,
+            blind_id=self.bid, agent="antigravity", scope="review",
+        )
+        script = str(Path(blind.__file__).resolve().parent / "traodoi.py")
+        reveal_cmd = f'"{sys.executable}" "{script}" --home "{self.home}" blind-reveal-early {self.tid} --by user'
+        from_user_cmd = f'"{sys.executable}" "{script}" --home "{self.home}" post {self.tid} --from user --text fake'
+
+        # Claude and Antigravity PreToolUse must DENY blind-reveal-early --by user and --from user
+        for cmd in (reveal_cmd, from_user_cmd):
+            out_cl = self._run_hook("hook", {
+                "hook_event_name": "PreToolUse",
+                "cwd": str(self.project),
+                "session_id": sid_cl,
+                "tool_name": "Bash",
+                "tool_input": {"command": cmd},
+            })
+            self.assertEqual("deny", (out_cl.get("hookSpecificOutput") or {}).get("permissionDecision"), (cmd, out_cl))
+
+            out_ag = self._run_hook("agy-hook", {
+                "hook_event_name": "PreToolUse",
+                "cwd": str(self.project),
+                "session_id": sid_ag,
+                "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}},
+            })
+            self.assertEqual("deny", out_ag.get("decision"), (cmd, out_ag))
+
+        # Clean agent join/report CLI commands remain allowed
+        clean_join = f'"{sys.executable}" "{script}" --home "{self.home}" join --as antigravity --project "{self.project}" --session {sid_ag}'
+        out_ok = self._run_hook("agy-hook", {
+            "hook_event_name": "PreToolUse",
+            "cwd": str(self.project),
+            "session_id": sid_ag,
+            "toolCall": {"name": "run_command", "args": {"CommandLine": clean_join}},
+        })
+        self.assertEqual("allow", out_ok.get("decision"), out_ok)
+
 
 def _is_valid_jsonl_bytes(raw_line: bytes) -> bool:
     try:

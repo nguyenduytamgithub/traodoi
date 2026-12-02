@@ -139,7 +139,6 @@ _SAFE_TRAODOI_SUBCOMMANDS = frozenset({
     "audit-read",
     "audit-discussion",
     "compose",
-    "blind-reveal-early",
 })
 _SHELL_CHAIN_RE = re.compile(r"(?:&&|\|\||[;|`]|\$\(|[\r\n])")
 _PYTHON_BIN_RE = re.compile(r"^(?:pythonw?|python3(?:\.\d+)?|py)(?:\.exe)?\Z", re.IGNORECASE)
@@ -1184,6 +1183,16 @@ def _is_clean_traodoi_cli_command(
 
     if subcmd not in _SAFE_TRAODOI_SUBCOMMANDS:
         return False
+
+    # Never allow owner-only impersonation flags (`--by ...` or `--from user`) during blind isolation.
+    for idx_arg, (_flag, val) in enumerate(arg_pairs):
+        low = val.casefold()
+        if low == "--by" or low.startswith("--by="):
+            return False
+        if low == "--from=user":
+            return False
+        if low == "--from" and idx_arg + 1 < len(arg_pairs) and arg_pairs[idx_arg + 1][1].casefold() == "user":
+            return False
 
     protected_roots = [(sub, home / sub) for sub in _PROTECTED_SUBDIRS]
     active_sessions_file = blind_active_sessions_path(home)
