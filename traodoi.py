@@ -2749,7 +2749,7 @@ def cmd_member_presence(args):
                         f"BLIND_AUTO_REVEAL {args.thread} blind_id={rev['blind_id']} "
                         f"trigger={rev.get('trigger')}"
                     )
-            except BlindError as exc:
+            except (BlindError, OSError, ValueError) as exc:
                 _log_event(f"BLIND_AUTO_REVEAL_ERROR {args.thread}: {exc}")
         # Cancel any stale preparing audit record for this work so the new active group
         # prepares cleanly without hitting the old 3-agent LaunchManager record.
@@ -3531,12 +3531,25 @@ def _iterative_task_output(args, thread_id, state, task, cursor, printed_message
             print(prefix + "_ARTIFACTS=" + json.dumps(expected_artifacts(task["executions"]), ensure_ascii=False))
         body_override = None
         if blind_review is not None and review:
-            from traodoi_blind import sealed_draft_file
-            body_override = str(sealed_draft_file(
-                BUS, blind_review["blind_id"], args.agent,
-                f"review:{index}:{cycle}:{status}:{verdict or ''}",
-                session=getattr(args, "session", None),
-            ))
+            from traodoi_blind import BlindError, sealed_draft_file
+            try:
+                body_override = str(sealed_draft_file(
+                    BUS, blind_review["blind_id"], args.agent,
+                    f"review:{index}:{cycle}:{status}:{verdict or ''}",
+                    session=getattr(args, "session", None),
+                ))
+            except (BlindError, OSError, UnicodeError) as exc:
+                bid = blind_review["blind_id"]
+                print(f"TRAODOI_BLIND_DRAFT_UNVERIFIED={bid} scope=review agent={args.agent} reason={type(exc).__name__}")
+                print(
+                    f"CẢNH BÁO RÀ MÙ: Không thể xác minh sổ theo dõi thư mục nháp kín (blind_id={bid}); "
+                    "giữ nguyên khóa cách ly và bản kín trên đĩa, chưa cấp lệnh nộp review cho đến khi khắc phục."
+                )
+                _log_event(
+                    f"BLIND_DRAFT_UNVERIFIED thread={thread_id} blind_id={bid} "
+                    f"scope=review agent={args.agent} error={type(exc).__name__}"
+                )
+                return
         command = _assigned_report_command(args, thread_id, index, status, **options,
                                            evidence=evidence, artifact_snapshot=snapshot,
                                            project=state["project"], body_override=body_override)
@@ -3837,44 +3850,63 @@ def _render_read(args):
                     and active_blind_round.get("scope") == "discussion"
                     and agent in (active_blind_round.get("expected_agents") or ())
                 )
+                blind_draft_error = None
                 if blind_disc_active:
-                    from traodoi_blind import sealed_draft_file
-                    body_file = str(sealed_draft_file(
-                        BUS, active_blind_round["blind_id"], agent,
-                        f"post:{snapshot}", session=args.session,
-                    ))
+                    from traodoi_blind import BlindError, sealed_draft_file
+                    try:
+                        body_file = str(sealed_draft_file(
+                            BUS, active_blind_round["blind_id"], agent,
+                            f"post:{snapshot}", session=args.session,
+                        ))
+                    except (BlindError, OSError, UnicodeError) as exc:
+                        blind_draft_error = exc
+                        body_file = None
                 else:
                     body_file = _body_file(thread_id, agent, "post", snapshot, session=args.session, project=state["project"])
-                post_parts = [*_agent_command_prefix(args, agent), "--home", BUS,
-                              "post", thread_id, "--from", agent,
-                              "--reply-through", str(snapshot), "--file", body_file, "--session", args.session]
-                command = _agent_command(post_parts, agent)
-                if command:
-                    if agent == "antigravity" and not blind_disc_active:
-                        _ensure_antigravity_draft_dir(state["project"])
-                    if blind_disc_active:
-                        print(f"TRAODOI_BLIND_MODE={active_blind_round['blind_mode']}")
-                        print(f"TRAODOI_BLIND_ID={active_blind_round['blind_id']}")
-                    print(f"TRAODOI_REPLY_FILE={body_file}")
-                    print(f"TRAODOI_POST_COMMAND={command}")
-                    if not blind_disc_active:
-                        if consensus_eligible(state, agent):
-                            print("TRAODOI_CONSENSUS_COMMAND=" + _agent_command(
-                                [*post_parts, "--agree"], agent))
-                        elif discussion_active(state) or state.get("debate_allowed"):
-                            missing_peers = consensus_missing_peers(state, agent)
-                            if missing_peers:
-                                names = ", ".join(AGENT_DISPLAY.get(a, a) for a in missing_peers)
-                                print(
-                                    f"CHƯA MỞ LỆNH ĐỒNG THUẬN: còn chờ {names} lên tiếng ít nhất 1 lượt "
-                                    "trong phiên hiện tại; dùng TRAODOI_POST_COMMAND để gửi phân tích/phản biện."
-                                )
-                ack_command = _agent_command([
-                    *_agent_command_prefix(args, agent), "--home", BUS, "ack", thread_id,
-                    "--from", agent, "--reply-through", str(snapshot), "--session", args.session,
-                ], agent)
-                if ack_command and not reply["user_reply_due"] and not blind_disc_active:
-                    print(f"TRAODOI_ACK_COMMAND={ack_command}")
+                if blind_draft_error is not None:
+                    bid = active_blind_round["blind_id"]
+                    print(f"TRAODOI_BLIND_MODE={active_blind_round['blind_mode']}")
+                    print(f"TRAODOI_BLIND_ID={bid}")
+                    print(f"TRAODOI_BLIND_DRAFT_UNVERIFIED={bid} scope=discussion agent={agent} reason={type(blind_draft_error).__name__}")
+                    print(
+                        f"CẢNH BÁO RÀ MÙ: Không thể xác minh sổ theo dõi thư mục nháp kín (blind_id={bid}); "
+                        "giữ nguyên khóa cách ly và bản kín trên đĩa, chưa cấp lệnh gửi cho đến khi khắc phục."
+                    )
+                    _log_event(
+                        f"BLIND_DRAFT_UNVERIFIED thread={thread_id} blind_id={bid} "
+                        f"scope=discussion agent={agent} error={type(blind_draft_error).__name__}"
+                    )
+                else:
+                    post_parts = [*_agent_command_prefix(args, agent), "--home", BUS,
+                                  "post", thread_id, "--from", agent,
+                                  "--reply-through", str(snapshot), "--file", body_file, "--session", args.session]
+                    command = _agent_command(post_parts, agent)
+                    if command:
+                        if agent == "antigravity" and not blind_disc_active:
+                            _ensure_antigravity_draft_dir(state["project"])
+                        if blind_disc_active:
+                            print(f"TRAODOI_BLIND_MODE={active_blind_round['blind_mode']}")
+                            print(f"TRAODOI_BLIND_ID={active_blind_round['blind_id']}")
+                        print(f"TRAODOI_REPLY_FILE={body_file}")
+                        print(f"TRAODOI_POST_COMMAND={command}")
+                        if not blind_disc_active:
+                            if consensus_eligible(state, agent):
+                                print("TRAODOI_CONSENSUS_COMMAND=" + _agent_command(
+                                    [*post_parts, "--agree"], agent))
+                            elif discussion_active(state) or state.get("debate_allowed"):
+                                missing_peers = consensus_missing_peers(state, agent)
+                                if missing_peers:
+                                    names = ", ".join(AGENT_DISPLAY.get(a, a) for a in missing_peers)
+                                    print(
+                                        f"CHƯA MỞ LỆNH ĐỒNG THUẬN: còn chờ {names} lên tiếng ít nhất 1 lượt "
+                                        "trong phiên hiện tại; dùng TRAODOI_POST_COMMAND để gửi phân tích/phản biện."
+                                    )
+                    ack_command = _agent_command([
+                        *_agent_command_prefix(args, agent), "--home", BUS, "ack", thread_id,
+                        "--from", agent, "--reply-through", str(snapshot), "--session", args.session,
+                    ], agent)
+                    if ack_command and not reply["user_reply_due"] and not blind_disc_active:
+                        print(f"TRAODOI_ACK_COMMAND={ack_command}")
             print()
             if not args.peek:
                 cursor[thread_id] = len(state["messages"])
@@ -4305,26 +4337,29 @@ def cmd_join(args):
             reconcile_blind_reveal,
             sealed_index_path as _sealed_index_path,
         )
-        _pre_st = _blind_state(_pre_events) or {}
-        _pre_active = _pre_st.get("active")
-        _needs_reconcile = (
-            (
-                isinstance(_pre_active, dict)
-                and (
-                    _pre_active.get("ready_to_reveal")
-                    or _pre_active.get("phase") == "revealing"
-                    or _sealed_index_path(BUS, _pre_active["blind_id"]).is_file()
-                )
-            )
-            or any(
-                isinstance(it, dict)
-                and it.get("phase") == "cancelled"
-                and _has_sealed_on_disk(BUS, it["blind_id"], include_index=True)
+        try:
+            _pre_st = _blind_state(_pre_events) or {}
+            _pre_active = _pre_st.get("active")
+            _cancelled_with_artifacts = [
+                it["blind_id"]
                 for it in (_pre_st.get("history") or ())
+                if isinstance(it, dict)
+                and it.get("phase") == "cancelled"
+                and it.get("blind_id")
+                and _has_sealed_on_disk(BUS, it["blind_id"], include_index=True)
+            ]
+            _needs_reconcile = (
+                (
+                    isinstance(_pre_active, dict)
+                    and (
+                        _pre_active.get("ready_to_reveal")
+                        or _pre_active.get("phase") == "revealing"
+                        or _sealed_index_path(BUS, _pre_active["blind_id"]).is_file()
+                    )
+                )
+                or bool(_cancelled_with_artifacts)
             )
-        )
-        if _needs_reconcile:
-            try:
+            if _needs_reconcile:
                 with _thread_write_transaction(thread_id):
                     reconcile_blind_reveal(
                         BUS, _thread_path(thread_id),
@@ -4332,8 +4367,26 @@ def cmd_join(args):
                         append_batch_fn=_append_batch,
                         at=_now(),
                     )
-            except (BlindError, OSError):
-                pass
+            for _cbid in _cancelled_with_artifacts:
+                if _has_sealed_on_disk(BUS, _cbid, include_index=True):
+                    connection += (
+                        f"TRAODOI_BLIND_DRAFT_UNVERIFIED={_cbid} scope=cleanup reason=unverified_or_locked\n"
+                        f"CẢNH BÁO RÀ MÙ: Chưa thể xác minh/dọn sạch bản kín hoặc dấu nhận diện nháp của đợt đã hủy "
+                        f"(blind_id={_cbid}); giữ nguyên khóa cách ly và chỉ mục trên đĩa.\n"
+                    )
+                    _log_event(
+                        f"BLIND_DRAFT_UNVERIFIED thread={thread_id} blind_id={_cbid} "
+                        "scope=cleanup error=unverified_or_locked"
+                    )
+        except (BlindError, OSError, ValueError) as exc:
+            connection += (
+                f"TRAODOI_BLIND_DRAFT_UNVERIFIED={thread_id} scope=reconcile reason={type(exc).__name__}\n"
+                "CẢNH BÁO RÀ MÙ: Không thể xác minh trạng thái bản kín/nháp khi đồng bộ; "
+                "giữ nguyên khóa cách ly và dữ liệu trên đĩa.\n"
+            )
+            _log_event(
+                f"BLIND_DRAFT_UNVERIFIED thread={thread_id} scope=reconcile error={type(exc).__name__}"
+            )
     read_args = argparse.Namespace(
         agent=args.agent, project=project, peek=False, quiet=True,
         thread=thread_id, full=binding_changed, history_budget=HISTORY_BUDGET,

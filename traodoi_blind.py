@@ -862,8 +862,12 @@ def _read_sealed_draft_registry(home, blind_id: str) -> tuple[set[str], bool]:
     except BlindError:
         return set(), False
     try:
+        if reg_path.is_symlink():
+            return set(), False
         if not reg_path.exists():
             return set(), True
+        if not reg_path.is_file():
+            return set(), False
         data = json.loads(reg_path.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
             return set(), False
@@ -913,6 +917,9 @@ def sealed_draft_file(home, blind_id: str, agent: str, purpose: str, *, session:
     """Return an opaque draft file path under ``~/.traodoi/sealed_drafts/<token>/``."""
     if not isinstance(blind_id, str) or not _BLIND_ID_RE.fullmatch(blind_id):
         raise BlindError(f"blind_id không hợp lệ: {blind_id!r}")
+    _, reg_ok = _read_sealed_draft_registry(home, blind_id)
+    if not reg_ok:
+        raise BlindError(f"Không thể xác minh sổ theo dõi bền vững thư mục nháp kín ({blind_id}).")
     token_seed = json.dumps([blind_id, agent, session or ""], ensure_ascii=True)
     name_seed = json.dumps([blind_id, agent, purpose, session or ""], ensure_ascii=True)
     folder = sealed_drafts_dir(home, token_seed)
@@ -921,9 +928,15 @@ def sealed_draft_file(home, blind_id: str, agent: str, purpose: str, *, session:
     _chmod_private(folder, is_dir=True)
     marker = folder / ".blind_id"
     try:
+        if marker.is_symlink():
+            raise BlindError(f"Dấu nhận diện thư mục nháp kín không hợp lệ ({blind_id}).")
         if not marker.exists():
             marker.write_text(str(blind_id), encoding="utf-8")
             _chmod_private(marker)
+        else:
+            marker_bid, marker_ok = _read_draft_marker_blind_id(marker)
+            if not marker_ok or marker_bid != blind_id:
+                raise BlindError(f"Dấu nhận diện thư mục nháp kín không khớp hoặc hỏng ({blind_id}).")
     except OSError as exc:
         raise BlindError(f"Không thể ghi dấu nhận diện thư mục nháp kín ({blind_id}): {exc}") from exc
     if not _record_sealed_draft_dirs(home, blind_id, (folder.name,)):
@@ -1033,10 +1046,33 @@ def _sanitize_trailing_partial_jsonl(path) -> bool:
     return True
 
 
+def _read_draft_marker_blind_id(marker: Path) -> tuple[str | None, bool]:
+    """Read legacy ``.blind_id`` marker safely; return ``(blind_id_or_None, ok)``.
+
+    Returns ``(None, True)`` if no marker entry exists; ``(None, False)`` on symlink,
+    non-file entry, ``OSError``, ``UnicodeError``, or malformed non-16-hex content
+    so callers fail closed without raising.
+    """
+    try:
+        if marker.is_symlink():
+            return None, False
+        if not marker.exists():
+            return None, True
+        if not marker.is_file():
+            return None, False
+        raw = marker.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        return None, False
+    if not _BLIND_ID_RE.fullmatch(raw):
+        return None, False
+    return raw, True
+
+
 def _has_sealed_artifacts_on_disk(home, blind_id: str, *, include_index: bool = True) -> bool:
     """Return True if any sealed payload, draft, or (optionally) index/registry for ``blind_id`` remains on disk.
 
-    Fails closed (returns True) on ``OSError`` or unreadable registry so unknown cleanup state never drops isolation.
+    Fails closed (returns True) on ``OSError``, ``UnicodeError``, or unreadable registry/marker so
+    unknown cleanup state never drops isolation or crashes callers.
     """
     try:
         if sealed_submissions_dir(home, blind_id).exists():
@@ -1075,8 +1111,10 @@ def _has_sealed_artifacts_on_disk(home, blind_id: str, *, include_index: bool = 
                 try:
                     if not child.is_dir():
                         continue
-                    marker = child / ".blind_id"
-                    if marker.is_file() and marker.read_text(encoding="utf-8").strip() == blind_id:
+                    marker_bid, marker_ok = _read_draft_marker_blind_id(child / ".blind_id")
+                    if not marker_ok:
+                        return True
+                    if marker_bid == blind_id:
                         return True
                 except OSError:
                     return True
@@ -2607,8 +2645,11 @@ def cleanup_sealed_round(home, blind_id: str) -> bool:
                 try:
                     if not child.is_dir():
                         continue
-                    marker = child / ".blind_id"
-                    if marker.is_file() and marker.read_text(encoding="utf-8").strip() == blind_id:
+                    marker_bid, marker_ok = _read_draft_marker_blind_id(child / ".blind_id")
+                    if not marker_ok:
+                        cleanup_unknown = True
+                        continue
+                    if marker_bid == blind_id:
                         if not _DRAFT_DIR_NAME_RE.fullmatch(child.name):
                             cleanup_unknown = True
                             continue

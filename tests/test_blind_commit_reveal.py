@@ -2963,6 +2963,210 @@ class Gate3HardIsolationPreToolUseTests(unittest.TestCase):
                 })
                 self.assertEqual("allow", out_ag.get("decision"), (cmd, out_ag))
 
+    def test_67_corrupt_legacy_marker_does_not_crash_join_and_keeps_protection(self):
+        # 1) Direct readback checks: invalid UTF-8 / malformed / directory markers fail closed without raising.
+        bid = "abcdef0123456789"
+        other_bid = "0123456789abcdef"
+        cases = (
+            ("valid_same", bid.encode("utf-8"), True),
+            ("valid_other", other_bid.encode("utf-8"), False),
+            ("invalid_utf8", b"\xff\xfe\x80bad", True),
+            ("malformed_ascii", b"not-a-16-hex-id", True),
+        )
+        for label, raw_bytes, expected in cases:
+            with self.subTest(marker_case=label):
+                sub_home = Path(self._tmp.name) / f"t67-mk-{label}"
+                d = sub_home / "sealed_drafts" / ("0" * 32)
+                d.mkdir(parents=True)
+                (d / ".blind_id").write_bytes(raw_bytes)
+                self.assertEqual(expected, blind._has_sealed_artifacts_on_disk(sub_home, bid, include_index=True))
+
+        dir_home = Path(self._tmp.name) / "t67-mk-dir"
+        (dir_home / "sealed_drafts" / ("1" * 32) / ".blind_id").mkdir(parents=True)
+        self.assertTrue(blind._has_sealed_artifacts_on_disk(dir_home, bid, include_index=True))
+
+        # 2) cleanup_sealed_round with undecodable legacy .blind_id fails closed and preserves index + lock.
+        cl_home = Path(self._tmp.name) / "t67-cleanup"
+        sid = "t67-sid-cleanup"
+        bad_dir = blind.sealed_drafts_dir(cl_home, "other-round-with-corrupt-marker")
+        bad_dir.mkdir(parents=True)
+        bad_marker = bad_dir / ".blind_id"
+        bad_marker.write_bytes(b"\xff")
+        idx = blind.sealed_index_path(cl_home, bid)
+        idx.parent.mkdir(parents=True, exist_ok=True)
+        idx.write_text("{}", encoding="utf-8")
+        blind.mark_blind_active(
+            cl_home, sid, project=str(self.project), thread=self.tid,
+            blind_id=bid, agent="codex", scope="discussion",
+        )
+        self.assertFalse(blind.cleanup_sealed_round(cl_home, bid))
+        self.assertTrue(bad_marker.is_file())
+        self.assertEqual(b"\xff", bad_marker.read_bytes())
+        self.assertTrue(idx.is_file())
+        self.assertIsNotNone(blind.active_blind_session(cl_home, sid))
+
+        # 3) Real cmd_join with cancelled round + undecodable legacy .blind_id delivers output cleanly without UnicodeError.
+        for corrupt in (False, True):
+            with self.subTest(cmd_join_corrupt=corrupt):
+                jhome = Path(self._tmp.name) / f"t67-join-{corrupt}"
+                jproj = Path(self._tmp.name) / f"t67-proj-{corrupt}"
+                (jhome / "threads").mkdir(parents=True)
+                jproj.mkdir(parents=True)
+                jsid = f"t67-session-{corrupt}"
+                with _patch_home(jhome):
+                    owner = OwnerActions(core)
+                    req = owner.prepare(str(jproj), None, "new", body="Synthetic blind discussion", discussion=True, blind_mode="peer_blind")
+                    owner.execute(req, confirmation=req["confirmation"])
+                    tid = req["thread"]
+                    old_bid = blind.active_blind(core._read_events(tid))["blind_id"]
+                    tpath = jhome / "threads" / f"{tid}.jsonl"
+                    core._append(tpath, {
+                        "kind": "message", "from": "user", "text": "Synthetic new message",
+                        "owner_intent": "chat",
+                    })
+                    paths = RuntimePaths(jhome)
+                    touch_app(paths, str(jproj), tid, pid=os.getpid())
+                    bind_session(paths, "codex", str(jproj), jsid)
+                    core._append(tpath, {
+                        "kind": "message", "from": "user", "text": "Synthetic new message after binding",
+                        "owner_intent": "chat",
+                    })
+                other_dir = blind.sealed_drafts_dir(jhome, "other-round-with-old-metadata")
+                other_dir.mkdir(parents=True)
+                marker = other_dir / ".blind_id"
+                marker.write_bytes(b"\xff" if corrupt else other_bid.encode("utf-8"))
+                delivered: list[str] = []
+                args = argparse.Namespace(
+                    agent="codex", project=str(jproj), session=jsid, bind=False,
+                    auto_bind=False, command_prefix=None, output_writer=delivered.append,
+                )
+                with _patch_home(jhome):
+                    rc = core.cmd_join(args)
+                joined_out = "\n".join(delivered)
+                self.assertEqual(0, rc)
+                self.assertTrue(bool(delivered))
+                self.assertIn("Synthetic new message after binding", joined_out)
+                if corrupt:
+                    self.assertIn(f"TRAODOI_BLIND_DRAFT_UNVERIFIED={old_bid}", joined_out)
+                    self.assertTrue(marker.is_file())
+                    self.assertEqual(b"\xff", marker.read_bytes())
+                else:
+                    self.assertNotIn("TRAODOI_BLIND_DRAFT_UNVERIFIED=", joined_out)
+
+    def test_68_corrupt_draft_registry_join_returns_controlled_diagnostic_without_traceback_or_leak(self):
+        td_script = str(ROOT / "traodoi.py")
+        nowin = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+        def _run_join_cli(home_dir: Path, agent: str, proj_dir: Path, sid: str) -> tuple[int, str]:
+            proc = subprocess.run(
+                [sys.executable, "-B", "-X", "utf8", td_script, "--home", str(home_dir),
+                 "join", "--as", agent, "--project", str(proj_dir), "--session", sid],
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=60, creationflags=nowin,
+            )
+            return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+
+        # Case A: peer_blind discussion with corrupt draft registry -> rc=0, no Traceback, diagnostic emitted,
+        # no peer canary leak, blind session lock intact, Read hook denies thread file.
+        h_disc = Path(self._tmp.name) / "t68-disc-home"
+        p_disc = Path(self._tmp.name) / "t68-disc-proj"
+        (h_disc / "threads").mkdir(parents=True)
+        p_disc.mkdir(parents=True)
+        canary_peer = "CANARY_T68_PEER_SEALED_9911"
+        with _patch_home(h_disc):
+            paths = RuntimePaths(h_disc)
+            owner = OwnerActions(core)
+            req = owner.prepare(str(p_disc), None, "new", body="Thảo luận mù T68", discussion=True, blind_mode="peer_blind")
+            owner.execute(req, confirmation=req["confirmation"])
+            tid_d = req["thread"]
+            touch_app(paths, str(p_disc), tid_d, pid=os.getpid())
+            bind_session(paths, "claude", str(p_disc), "t68-sid-cl")
+            bind_session(paths, "codex", str(p_disc), "t68-sid-cx")
+            with redirect_stdout(io.StringIO()):
+                core.cmd_join(argparse.Namespace(agent="claude", project=str(p_disc), session="t68-sid-cl", bind=False))
+                core.cmd_post(argparse.Namespace(
+                    thread=tid_d, sender="codex", agree=False, text=canary_peer, file=None,
+                    reply_through=1, session="t68-sid-cx", discussion=False,
+                ))
+        bid_d = blind.active_blind_session(h_disc, "t68-sid-cl")["blind_id"]
+        reg_d = h_disc / "sealed_drafts" / f".round-{bid_d}.json"
+        self.assertTrue(reg_d.is_file())
+        corrupt_payload = json.dumps({"blind_id": "0" * 16, "dirs": []})
+        reg_d.write_text(corrupt_payload, encoding="utf-8")
+        sealed_before = sorted((h_disc / "sealed_submissions" / bid_d).glob("*.json"))
+        self.assertTrue(sealed_before)
+
+        rc_d, out_d = _run_join_cli(h_disc, "claude", p_disc, "t68-sid-cl")
+        self.assertEqual(0, rc_d, out_d)
+        self.assertNotIn("Traceback", out_d)
+        self.assertIn(f"TRAODOI_BLIND_DRAFT_UNVERIFIED={bid_d}", out_d)
+        self.assertNotIn("TRAODOI_POST_COMMAND=", out_d)
+        self.assertNotIn("TRAODOI_REPLY_FILE=", out_d)
+        self.assertNotIn(canary_peer, out_d)
+        self.assertIsNotNone(blind.active_blind_session(h_disc, "t68-sid-cl"))
+        self.assertEqual(corrupt_payload, reg_d.read_text(encoding="utf-8"))
+        self.assertEqual(sealed_before, sorted((h_disc / "sealed_submissions" / bid_d).glob("*.json")))
+        hook_proc = subprocess.run(
+            [sys.executable, "-B", td_script, "--home", str(h_disc), "hook"],
+            input=json.dumps({
+                "hook_event_name": "PreToolUse", "cwd": str(p_disc), "session_id": "t68-sid-cl",
+                "tool_name": "Read", "tool_input": {"file_path": str(h_disc / "threads" / f"{tid_d}.jsonl")},
+            }),
+            capture_output=True, text=True, encoding="utf-8", timeout=60, creationflags=nowin,
+        )
+        hook_out = json.loads(hook_proc.stdout)
+        self.assertEqual("deny", (hook_out.get("hookSpecificOutput") or {}).get("permissionDecision"))
+
+        # Case B: strict_blind review with corrupt draft registry -> rc=0, no Traceback, single diagnostic,
+        # no review command emitted, no executor canary leak, lock intact.
+        h_rev = Path(self._tmp.name) / "t68-rev-home"
+        p_rev = Path(self._tmp.name) / "t68-rev-proj"
+        (h_rev / "threads").mkdir(parents=True)
+        head_sha = _make_clean_git_repo(p_rev)
+        canary_exec = "CANARY_T68_EXEC_PROSE_4422"
+        with _patch_home(h_rev):
+            paths = RuntimePaths(h_rev)
+            owner = OwnerActions(core)
+            req = owner.prepare(str(p_rev), None, "new", body="Triển khai T68", discussion=False)
+            owner.execute(req, confirmation=req["confirmation"])
+            tid_r = req["thread"]
+            dreq = owner.prepare(
+                str(p_rev), tid_r, "decision", body="CHỐT T68",
+                plan="Codex", assignee="Codex", blind_mode="strict_blind", blind_auto_fresh_cycle=2,
+            )
+            owner.execute(dreq, confirmation=dreq["confirmation"])
+            st_r = core.fold(core._read_events(tid_r))
+            dec_idx = len(st_r["messages"])
+            touch_app(paths, str(p_rev), tid_r, pid=os.getpid())
+            bind_session(paths, "codex", str(p_rev), "t68-sid-cx-rev")
+            bind_session(paths, "claude", str(p_rev), "t68-sid-cl-rev")
+            sub_file = h_rev / "exec-sub.json"
+            sub_file.write_text(json.dumps({
+                "artifacts": {"codex": {"type": "git", "path": str(p_rev.resolve()), "commit": head_sha, "clean": True}},
+                "verification_level": "co_lap",
+            }), encoding="utf-8")
+            exec_body = f"KẾT QUẢ: {canary_exec}\nBẰNG CHỨNG: ok\nCÒN VƯỚNG: không"
+            with redirect_stdout(io.StringIO()):
+                core.cmd_report(argparse.Namespace(
+                    thread=tid_r, sender="codex", decision_index=dec_idx, status="done",
+                    review=False, verdict=None, cycle=1, text=exec_body, file=None,
+                    submission_file=str(sub_file), check_only=False,
+                ))
+                core.cmd_join(argparse.Namespace(agent="claude", project=str(p_rev), session="t68-sid-cl-rev", bind=False))
+        bid_r = blind.active_blind_session(h_rev, "t68-sid-cl-rev")["blind_id"]
+        reg_r = h_rev / "sealed_drafts" / f".round-{bid_r}.json"
+        self.assertTrue(reg_r.is_file())
+        reg_r.write_text("{corrupt-json", encoding="utf-8")
+
+        rc_r, out_r = _run_join_cli(h_rev, "claude", p_rev, "t68-sid-cl-rev")
+        self.assertEqual(0, rc_r, out_r)
+        self.assertNotIn("Traceback", out_r)
+        self.assertEqual(1, out_r.count(f"TRAODOI_BLIND_DRAFT_UNVERIFIED={bid_r}"), out_r)
+        self.assertNotIn("TRAODOI_REVIEW_COMMAND=", out_r)
+        self.assertNotIn(canary_exec, out_r)
+        self.assertIsNotNone(blind.active_blind_session(h_rev, "t68-sid-cl-rev"))
+        self.assertEqual("{corrupt-json", reg_r.read_text(encoding="utf-8"))
+
 
 def _is_valid_jsonl_bytes(raw_line: bytes) -> bool:
     try:
