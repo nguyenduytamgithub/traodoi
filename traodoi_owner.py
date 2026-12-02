@@ -118,6 +118,8 @@ def digest(value):
 
 def stamp_event(path, record):
     """Stamp the persisted event itself, so lost output cannot replay an action."""
+    if isinstance(record, dict) and record.get('blind_commit_sha256'):
+        return record
     stamp = _STAMP.get()
     if not stamp:
         return record

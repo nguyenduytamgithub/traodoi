@@ -1935,6 +1935,74 @@ class Gate3HardIsolationPreToolUseTests(unittest.TestCase):
             mk("Xem independent_verification."),
         ))
 
+    def test_50_reveal_readback_recomputes_canonical_sha256_and_preserves_sealed_on_bitflip(self):
+        import traodoi as core
+        with _patch_home(self.home):
+            tid = "t50-bitflip"
+            tpath = self.home / "threads" / f"{tid}.jsonl"
+            core._append(tpath, {"kind": "meta", "id": tid, "title": "T50", "project": str(self.home)})
+            core._append(tpath, {"kind": "message", "from": "user", "owner_intent": "discussion",
+                                 "text": "Fixture", "blind_mode": "peer_blind", "owner_action_id": tid})
+            for ag in ("claude", "codex"):
+                evs = core._read_events(tid)
+                blind.seal_submission(
+                    self.home, tpath, evs, blind.active_blind(evs), ag,
+                    {"kind": "message", "from": ag, "text": "Meeting at 14:00."},
+                    append_fn=core._append,
+                )
+            bid = blind.active_blind(core._read_events(tid))["blind_id"]
+
+            def bitflip_append(p, recs):
+                rows = [dict(r) for r in recs]
+                rows[1]["text"] = rows[1]["text"].replace("14:00", "15:00", 1)
+                core._append_batch(p, rows)
+
+            with self.assertRaises(blind.BlindIntegrityError):
+                blind.reconcile_blind_reveal(
+                    self.home, tpath,
+                    read_events_fn=lambda: core._read_events(tid),
+                    append_batch_fn=bitflip_append,
+                )
+            self.assertTrue(blind.sealed_index_path(self.home, bid).is_file())
+            st = blind.blind_state(core._read_events(tid))["discussion"]
+            self.assertEqual("revealing", st["phase"])
+            self.assertFalse(st["reveal_complete"])
+            self.assertIn("claude", st["invalid_payload_agents"])
+
+    def test_51_reveal_readback_rejects_duplicate_payload_rows_and_preserves_sealed(self):
+        import traodoi as core
+        with _patch_home(self.home):
+            tid = "t51-duplicate"
+            tpath = self.home / "threads" / f"{tid}.jsonl"
+            core._append(tpath, {"kind": "meta", "id": tid, "title": "T51", "project": str(self.home)})
+            core._append(tpath, {"kind": "message", "from": "user", "owner_intent": "discussion",
+                                 "text": "Fixture", "blind_mode": "peer_blind", "owner_action_id": tid})
+            for ag in ("claude", "codex"):
+                evs = core._read_events(tid)
+                blind.seal_submission(
+                    self.home, tpath, evs, blind.active_blind(evs), ag,
+                    {"kind": "message", "from": ag, "text": "Meeting at 14:00."},
+                    append_fn=core._append,
+                )
+            bid = blind.active_blind(core._read_events(tid))["blind_id"]
+
+            def duplicate_append(p, recs):
+                rows = [dict(r) for r in recs]
+                rows.insert(2, dict(rows[1]))
+                core._append_batch(p, rows)
+
+            with self.assertRaises(blind.BlindIntegrityError):
+                blind.reconcile_blind_reveal(
+                    self.home, tpath,
+                    read_events_fn=lambda: core._read_events(tid),
+                    append_batch_fn=duplicate_append,
+                )
+            self.assertTrue(blind.sealed_index_path(self.home, bid).is_file())
+            st = blind.blind_state(core._read_events(tid))["discussion"]
+            self.assertEqual("revealing", st["phase"])
+            self.assertFalse(st["reveal_complete"])
+            self.assertIn("claude", st["duplicate_payload_agents"])
+
 
 def _is_valid_jsonl_bytes(raw_line: bytes) -> bool:
     try:

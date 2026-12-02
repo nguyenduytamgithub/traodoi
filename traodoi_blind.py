@@ -649,28 +649,40 @@ def blind_state(events) -> dict:
             continue
 
     # Post-pass: verify that every blind_reveal_v1 with committed digests actually has
-    # all committed payload events present in the thread JSONL. If a crash interrupted
-    # the reveal batch after the marker landed, hold the round in phase="revealing" so
-    # reconcile_blind_reveal() can recover the missing payloads before cleanup.
+    # EXACTLY one canonical-SHA256-verified payload record per revealed agent (no missing,
+    # tampered, duplicate, or unexpected payload rows). Hold phase="revealing" otherwise
+    # so reader, fold, and reconcile stay 100% synchronized.
     for item in history:
         if item.get("reveal_marker_seen"):
+            bid = item["blind_id"]
             expected_revealed = list(item.get("revealed_agents") or [])
             commit_digests = item.get("commit_digests") or {}
             commits = item.get("commits") or {}
-            present_payloads = item.get("revealed_payload_agents") or {}
             if commit_digests or commits:
+                insp = _inspect_revealed_payloads(events, bid, commit_digests=commit_digests)
                 missing = [
                     a for a in expected_revealed
-                    if a not in present_payloads
-                    or (
-                        a in commit_digests
-                        and present_payloads.get(a) != commit_digests.get(a)
-                    )
+                    if insp["valid_counts"].get(a, 0) == 0
                 ]
+                invalid = list(insp["invalid_agents"])
+                duplicates = list(insp["duplicate_agents"])
+                unexpected = [
+                    a for a in insp["total_counts"]
+                    if a not in expected_revealed
+                ]
+                count_mismatch = insp["total_rows"] != len(expected_revealed)
+                has_problem = bool(missing or invalid or duplicates or unexpected or count_mismatch)
             else:
                 missing = []
+                invalid = []
+                duplicates = []
+                unexpected = []
+                has_problem = False
             item["missing_payload_agents"] = missing
-            if missing:
+            item["invalid_payload_agents"] = invalid
+            item["duplicate_payload_agents"] = duplicates
+            item["unexpected_payload_agents"] = unexpected
+            if has_problem:
                 item["phase"] = "revealing"
                 item["ready_to_reveal"] = True
                 item["reveal_complete"] = False
@@ -680,6 +692,9 @@ def blind_state(events) -> dict:
                 item["reveal_complete"] = True
         else:
             item.setdefault("missing_payload_agents", [])
+            item.setdefault("invalid_payload_agents", [])
+            item.setdefault("duplicate_payload_agents", [])
+            item.setdefault("unexpected_payload_agents", [])
             item.setdefault("reveal_complete", False)
 
     active = None
@@ -875,14 +890,15 @@ def _thread_reveal_status(home, thread_id: str | None, blind_id: str | None) -> 
                         if not has_sealed_on_disk or not commit_digests:
                             return "revealed"
                         expected = list(ev.get("revealed_agents") or [])
-                        present = {
-                            e.get("from") for e in events
-                            if isinstance(e, dict)
-                            and e.get("blind_id") == blind_id
-                            and e.get("kind") not in BLIND_EVENT_KINDS
-                            and isinstance(e.get("blind_commit_sha256"), str)
-                        }
-                        if not expected or all(a in present for a in expected):
+                        if not expected:
+                            return "revealed"
+                        insp = _inspect_revealed_payloads(events, blind_id, commit_digests=commit_digests)
+                        if (
+                            not insp["invalid_agents"]
+                            and not insp["duplicate_agents"]
+                            and insp["total_rows"] == len(expected)
+                            and all(insp["valid_counts"].get(a, 0) == 1 for a in expected)
+                        ):
                             return "revealed"
                         return "collecting"
             except OSError:
@@ -1807,20 +1823,89 @@ def cleanup_sealed_round(home, blind_id: str) -> None:
             pass
 
 
-def _revealed_payload_agents_in_events(events, blind_id: str) -> dict[str, str]:
-    found: dict[str, str] = {}
+def _recompute_revealed_payload_sha256(ev: dict) -> str:
+    """Recompute canonical SHA-256 of a persisted revealed payload (stripping reveal stamps only)."""
+    body = {k: v for k, v in ev.items() if k not in ("blind_id", "blind_commit_sha256")}
+    return compute_payload_sha256(body)
+
+
+def _inspect_revealed_payloads(
+    events,
+    blind_id: str,
+    commit_digests: dict[str, str] | None = None,
+) -> dict:
+    """Inspect all persisted non-blind payload rows for ``blind_id`` with canonical SHA-256 verification.
+
+    Never trusts the stored ``blind_commit_sha256`` label alone: recomputes
+    ``compute_payload_sha256`` over every persisted payload body and counts exact
+    occurrences per agent so missing, tampered, duplicate, or unexpected rows
+    are detected identically across reader, fold, and reconcile.
+    """
+    valid_counts: dict[str, int] = {}
+    total_counts: dict[str, int] = {}
+    valid_digests: dict[str, str] = {}
+    invalid_agents: list[str] = []
+    duplicate_agents: list[str] = []
+    unexpected_agents: list[str] = []
+    total_rows = 0
+
     for ev in events or ():
-        if (
+        if not (
             isinstance(ev, dict)
             and ev.get("blind_id") == blind_id
             and ev.get("kind") not in BLIND_EVENT_KINDS
             and isinstance(ev.get("blind_commit_sha256"), str)
             and _SHA256_RE.fullmatch(ev["blind_commit_sha256"])
         ):
-            agent = ev.get("from")
-            if isinstance(agent, str) and agent:
-                found[agent] = ev["blind_commit_sha256"]
-    return found
+            continue
+        agent = ev.get("from")
+        if not isinstance(agent, str) or not agent:
+            continue
+        total_rows += 1
+        total_counts[agent] = total_counts.get(agent, 0) + 1
+        stamped_sha = ev["blind_commit_sha256"]
+        expected_sha = (commit_digests or {}).get(agent)
+        actual_sha = _recompute_revealed_payload_sha256(ev)
+        digest_ok = secrets.compare_digest(actual_sha, stamped_sha) and (
+            expected_sha is None or secrets.compare_digest(actual_sha, expected_sha)
+        )
+        if digest_ok:
+            valid_counts[agent] = valid_counts.get(agent, 0) + 1
+            valid_digests[agent] = actual_sha
+        else:
+            if agent not in invalid_agents:
+                invalid_agents.append(agent)
+        if commit_digests is not None and agent not in commit_digests:
+            if agent not in unexpected_agents:
+                unexpected_agents.append(agent)
+
+    for agent, cnt in total_counts.items():
+        if cnt > 1 and agent not in duplicate_agents:
+            duplicate_agents.append(agent)
+
+    return {
+        "total_rows": total_rows,
+        "total_counts": total_counts,
+        "valid_counts": valid_counts,
+        "valid_digests": valid_digests,
+        "invalid_agents": invalid_agents,
+        "duplicate_agents": duplicate_agents,
+        "unexpected_agents": unexpected_agents,
+    }
+
+
+def _revealed_payload_agents_in_events(
+    events,
+    blind_id: str,
+    commit_digests: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Return map of agents having exactly one canonical-SHA256-verified payload for ``blind_id``."""
+    insp = _inspect_revealed_payloads(events, blind_id, commit_digests=commit_digests)
+    return {
+        agent: sha
+        for agent, sha in insp["valid_digests"].items()
+        if insp["valid_counts"].get(agent, 0) == 1 and insp["total_counts"].get(agent, 0) == 1
+    }
 
 
 def _readback_thread_events(thread_path, read_events_fn=None) -> list[dict] | None:
@@ -1881,7 +1966,7 @@ def _verify_reveal_persisted(
     *,
     read_events_fn=None,
 ) -> None:
-    """Fail closed before cleanup unless marker + every revealed payload with matching SHA-256 is readable."""
+    """Fail closed before cleanup unless marker + exact 1 canonical-SHA256-verified payload per agent is readable."""
     sources: list[list[dict]] = []
     if thread_path and Path(thread_path).is_file():
         sources.append(_read_jsonl_events_tolerant(thread_path))
@@ -1889,23 +1974,41 @@ def _verify_reveal_persisted(
         sources.append(list(read_events_fn() or ()))
     if not sources:
         return
+    expected_set = set(expected_agents)
     for evs in sources:
-        has_marker = any(
-            isinstance(ev, dict) and ev.get("kind") == "blind_reveal_v1" and ev.get("blind_id") == blind_id
-            for ev in evs
+        marker_count = sum(
+            1 for ev in evs
+            if isinstance(ev, dict) and ev.get("kind") == "blind_reveal_v1" and ev.get("blind_id") == blind_id
         )
-        if not has_marker:
+        if marker_count != 1:
             raise BlindIntegrityError(
-                f"Không đọc lại được marker blind_reveal_v1 sau khi mở niêm phong (blind_id={blind_id}); giữ nguyên nguồn niêm phong."
+                f"Marker blind_reveal_v1 bất thường (số lượng={marker_count}, blind_id={blind_id}); giữ nguyên nguồn niêm phong."
             )
-        present = _revealed_payload_agents_in_events(evs, blind_id)
-        missing = [
-            a for a in expected_agents
-            if a not in present or (a in commit_digests and present.get(a) != commit_digests.get(a))
-        ]
-        if missing or len([a for a in expected_agents if a in present]) != len(expected_agents):
+        insp = _inspect_revealed_payloads(evs, blind_id, commit_digests=commit_digests)
+        missing = [a for a in expected_agents if insp["valid_counts"].get(a, 0) == 0]
+        invalid = insp["invalid_agents"]
+        duplicates = insp["duplicate_agents"]
+        unexpected = [a for a in insp["total_counts"] if a not in expected_set]
+        if (
+            missing
+            or invalid
+            or duplicates
+            or unexpected
+            or insp["total_rows"] != len(expected_agents)
+        ):
+            details = []
+            if missing:
+                details.append(f"thiếu={','.join(missing)}")
+            if invalid:
+                details.append(f"sai_SHA={','.join(invalid)}")
+            if duplicates:
+                details.append(f"trùng={','.join(duplicates)}")
+            if unexpected:
+                details.append(f"dư_agent={','.join(unexpected)}")
+            if insp["total_rows"] != len(expected_agents):
+                details.append(f"số_bản_ghi={insp['total_rows']}!={len(expected_agents)}")
             raise BlindIntegrityError(
-                f"Không đọc lại đủ payload sau mở niêm phong (thiếu: {', '.join(missing) or 'lệch số lượng'}, blind_id={blind_id}); giữ nguyên nguồn niêm phong."
+                f"Kiểm đọc lại sau mở niêm phong thất bại ({'; '.join(details)}, blind_id={blind_id}); giữ nguyên nguồn niêm phong."
             )
 
 
@@ -1940,10 +2043,17 @@ def reveal_batch(
     if existing_reveal is not None:
         expected_revealed = list(existing_reveal.get("revealed_agents") or [])
         commit_digests = existing_reveal.get("commit_digests") or {}
+        insp = _inspect_revealed_payloads(events, bid, commit_digests=commit_digests)
+        unexpected = [a for a in insp["total_counts"] if a not in set(expected_revealed)]
+        if insp["invalid_agents"] or insp["duplicate_agents"] or unexpected:
+            raise BlindIntegrityError(
+                f"Phát hiện bài đã mở bị sửa đổi hoặc ghi trùng trong JSONL "
+                f"(sai_SHA={insp['invalid_agents']}, trùng={insp['duplicate_agents']}, dư={unexpected}, blind_id={bid}); "
+                "giữ nguyên nguồn niêm phong."
+            )
         missing_agents = [
             a for a in expected_revealed
-            if a not in present_payloads
-            or (a in commit_digests and present_payloads.get(a) != commit_digests.get(a))
+            if insp["valid_counts"].get(a, 0) == 0
         ]
         if not missing_agents:
             _verify_reveal_persisted(
