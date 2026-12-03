@@ -924,6 +924,8 @@ def sealed_draft_file(home, blind_id: str, agent: str, purpose: str, *, session:
     token_seed = json.dumps([blind_id, agent, session or ""], ensure_ascii=True)
     name_seed = json.dumps([blind_id, agent, purpose, session or ""], ensure_ascii=True)
     folder = sealed_drafts_dir(home, token_seed)
+    if folder.name in _dirs_owned_by_other_verified_registries(home, blind_id):
+        raise BlindError(f"Xung đột quyền sở hữu thư mục nháp kín ({blind_id}).")
     folder.mkdir(parents=True, exist_ok=True)
     _chmod_private(folder.parent, is_dir=True)
     _chmod_private(folder, is_dir=True)
@@ -1095,10 +1097,71 @@ def _dirs_owned_by_other_verified_registries(home, blind_id: str) -> set[str]:
     return owned
 
 
+def _classify_draft_dir_ownership(
+    child: Path,
+    blind_id: str,
+    tracked_dirs: set[str],
+    other_owned: set[str],
+) -> str:
+    """Classify a draft entry under ``sealed_drafts/`` relative to ``blind_id``.
+
+    Returns one of ``'owned_target'``, ``'owned_other'``, ``'unrelated'``,
+    ``'conflict'``, or ``'unverified'``.
+    """
+    dname = child.name
+    in_target = dname in tracked_dirs
+    in_other = dname in other_owned
+    if in_target and in_other:
+        return "conflict"
+    try:
+        if child.is_symlink():
+            return "unverified" if (in_target or not in_other) else "owned_other"
+        if not child.exists():
+            return "unrelated"
+        if not child.is_dir():
+            return "unverified" if in_target else "unrelated"
+    except OSError:
+        return "unverified"
+    marker_bid, marker_ok = _read_draft_marker_blind_id(child / ".blind_id")
+    if in_target:
+        if not marker_ok:
+            return "unverified"
+        if marker_bid is not None and marker_bid != blind_id:
+            return "conflict"
+        return "owned_target"
+    if in_other:
+        if marker_ok and marker_bid == blind_id:
+            return "conflict"
+        return "owned_other"
+    if not marker_ok:
+        return "unverified"
+    if marker_bid == blind_id:
+        return "owned_target" if _DRAFT_DIR_NAME_RE.fullmatch(dname) else "unverified"
+    if marker_bid is not None:
+        return "owned_other"
+    return "unrelated"
+
+
+def _candidate_draft_dir_names(drafts_root: Path, tracked_dirs: set[str]) -> tuple[set[str], bool]:
+    """Return ``(candidate_names, scan_ok)`` combining ``tracked_dirs`` and subdirectories under ``drafts_root``."""
+    names: set[str] = set(tracked_dirs)
+    try:
+        if drafts_root.is_dir():
+            for child in drafts_root.iterdir():
+                try:
+                    if child.is_dir() or child.is_symlink():
+                        names.add(child.name)
+                except OSError:
+                    return names, False
+    except OSError:
+        return names, False
+    return names, True
+
+
 def list_unverified_blind_draft_paths(
     home, blind_id: str, *, include_remaining_target: bool = True,
 ) -> list[str]:
-    """Return sorted home-relative POSIX paths of unverified/blocking draft or sealed artifacts for ``blind_id``."""
+    """Return sorted home-relative POSIX paths of unverified/conflicting/blocking draft or sealed artifacts."""
     found: set[str] = set()
     try:
         if not isinstance(blind_id, str) or not _BLIND_ID_RE.fullmatch(blind_id):
@@ -1114,38 +1177,27 @@ def list_unverified_blind_draft_paths(
                     found.add(f"sealed_submissions/{blind_id}")
             except (BlindError, OSError):
                 found.add(f"sealed_submissions/{blind_id}")
-            for dname in tracked_dirs:
-                try:
-                    if (drafts_root / dname).exists():
-                        found.add(f"sealed_drafts/{dname}")
-                except OSError:
-                    found.add(f"sealed_drafts/{dname}")
-        if drafts_root.is_dir():
-            for child in drafts_root.iterdir():
-                try:
-                    if not child.is_dir():
-                        continue
-                    marker_bid, marker_ok = _read_draft_marker_blind_id(child / ".blind_id")
-                    if not marker_ok:
-                        if child.name in other_owned and child.name not in tracked_dirs:
-                            continue
-                        found.add(f"sealed_drafts/{child.name}")
-                    elif marker_bid == blind_id and (include_remaining_target or child.name in other_owned):
-                        found.add(f"sealed_drafts/{child.name}")
-                except OSError:
-                    found.add(f"sealed_drafts/{child.name}")
+        cand_names, scan_ok = _candidate_draft_dir_names(drafts_root, tracked_dirs)
+        if not scan_ok:
+            found.add("sealed_drafts")
+        for dname in cand_names:
+            status = _classify_draft_dir_ownership(drafts_root / dname, blind_id, tracked_dirs, other_owned)
+            if status in ("conflict", "unverified"):
+                found.add(f"sealed_drafts/{dname}")
+            elif status == "owned_target" and include_remaining_target:
+                found.add(f"sealed_drafts/{dname}")
     except OSError:
         found.add("sealed_drafts")
     return sorted(found)
 
 
 def _has_sealed_artifacts_on_disk(home, blind_id: str, *, include_index: bool = True) -> bool:
-    """Return True if any sealed payload, draft, or (optionally) index/registry for ``blind_id`` remains on disk.
+    """Return True if any sealed payload, draft, conflict, or (optionally) index/registry for ``blind_id`` remains.
 
-    Fails closed (returns True) on ``OSError``, ``UnicodeError``, or unreadable registry/marker so
-    unknown cleanup state never drops isolation or crashes callers. Corrupt markers inside draft
-    directories proven by a verified registry to belong exclusively to another round are ignored
-    for ``blind_id`` so unrelated projects in a shared home do not deadlock each other.
+    Fails closed (returns True) on ``OSError``, ``UnicodeError``, ownership conflict, or unreadable
+    registry/marker so unknown cleanup state never drops isolation or crashes callers. Corrupt markers
+    inside draft directories proven by a verified registry to belong exclusively to another round are
+    ignored for ``blind_id`` so unrelated projects in a shared home do not deadlock each other.
     """
     try:
         if sealed_submissions_dir(home, blind_id).exists():
@@ -1166,36 +1218,22 @@ def _has_sealed_artifacts_on_disk(home, blind_id: str, *, include_index: bool = 
     tracked_dirs, reg_ok = _read_sealed_draft_registry(home, blind_id)
     if not reg_ok:
         return True
-    try:
-        for dname in tracked_dirs:
-            if (drafts_root / dname).exists():
+    if include_index:
+        try:
+            if _sealed_draft_registry_path(home, blind_id).exists():
                 return True
-        if include_index:
-            try:
-                if _sealed_draft_registry_path(home, blind_id).exists():
-                    return True
-            except BlindError:
-                pass
-    except OSError:
-        return True
+        except BlindError:
+            pass
+        except OSError:
+            return True
     other_owned = _dirs_owned_by_other_verified_registries(home, blind_id)
-    try:
-        if drafts_root.exists():
-            for child in drafts_root.iterdir():
-                try:
-                    if not child.is_dir():
-                        continue
-                    marker_bid, marker_ok = _read_draft_marker_blind_id(child / ".blind_id")
-                    if not marker_ok:
-                        if child.name in other_owned and child.name not in tracked_dirs:
-                            continue
-                        return True
-                    if marker_bid == blind_id:
-                        return True
-                except OSError:
-                    return True
-    except OSError:
+    cand_names, scan_ok = _candidate_draft_dir_names(drafts_root, tracked_dirs)
+    if not scan_ok:
         return True
+    for dname in cand_names:
+        status = _classify_draft_dir_ownership(drafts_root / dname, blind_id, tracked_dirs, other_owned)
+        if status in ("owned_target", "conflict", "unverified"):
+            return True
     return False
 
 
@@ -2708,37 +2746,17 @@ def cleanup_sealed_round(home, blind_id: str) -> bool:
         # touching draft dirs, markers, registry, sealed_index, or active session lock.
         return False
     matched_dirs: dict[str, Path] = {}
-    for dname in tracked_names:
-        cand = drafts_root / dname
-        try:
-            if cand.exists():
-                matched_dirs[dname] = cand
-        except OSError:
-            cleanup_unknown = True
     other_owned = _dirs_owned_by_other_verified_registries(home, blind_id)
-    try:
-        if drafts_root.is_dir():
-            for child in list(drafts_root.iterdir()):
-                try:
-                    if not child.is_dir():
-                        continue
-                    marker_bid, marker_ok = _read_draft_marker_blind_id(child / ".blind_id")
-                    if not marker_ok:
-                        if child.name in other_owned and child.name not in tracked_names:
-                            continue
-                        matched_dirs.pop(child.name, None)
-                        cleanup_unknown = True
-                        continue
-                    if marker_bid == blind_id:
-                        if child.name in other_owned or not _DRAFT_DIR_NAME_RE.fullmatch(child.name):
-                            matched_dirs.pop(child.name, None)
-                            cleanup_unknown = True
-                            continue
-                        matched_dirs[child.name] = child
-                except OSError:
-                    cleanup_unknown = True
-    except OSError:
+    cand_names, scan_ok = _candidate_draft_dir_names(drafts_root, tracked_names)
+    if not scan_ok:
         cleanup_unknown = True
+    for dname in sorted(cand_names):
+        cand = drafts_root / dname
+        status = _classify_draft_dir_ownership(cand, blind_id, tracked_names, other_owned)
+        if status == "owned_target":
+            matched_dirs[dname] = cand
+        elif status in ("conflict", "unverified"):
+            cleanup_unknown = True
 
     # Ensure every known draft dir is durably recorded & readback-verified BEFORE touching any
     # draft folder or unlinking any .blind_id marker. If persisting fails, stop immediately so

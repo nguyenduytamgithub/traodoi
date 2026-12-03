@@ -3332,6 +3332,126 @@ class Gate3HardIsolationPreToolUseTests(unittest.TestCase):
         self.assertIsNone(blind.active_blind_session(rhome, "t69-r-cl"))
         self.assertTrue(owned_stray.is_dir())
 
+    def test_70_bidirectional_ownership_conflict_never_selects_or_deletes_other_round_dir(self):
+        from unittest.mock import patch
+
+        # 1) Selection-only conflict matrix (Codex C11 cases): other folder MUST NEVER be selected for deletion.
+        target_bid = "0123456789abcdef"
+        other_bid = "0123456789abcdea"
+        for case in (
+            "no_conflict",
+            "two_registries_marker_target",
+            "two_registries_marker_other",
+            "two_registries_marker_absent",
+            "single_registry_marker_other",
+        ):
+            with self.subTest(selection_case=case):
+                shome = Path(self._tmp.name) / f"t70-sel-{case}"
+                target_dir = blind.sealed_draft_file(shome, target_bid, "codex", "review", session="t70-t").parent
+                other_dir = blind.sealed_draft_file(shome, other_bid, "codex", "review", session="t70-o").parent
+                other_marker = other_dir / ".blind_id"
+                if case != "no_conflict":
+                    blind._write_json_private_atomic(
+                        blind._sealed_draft_registry_path(shome, target_bid),
+                        {"blind_id": target_bid, "dirs": [target_dir.name, other_dir.name]},
+                    )
+                if case == "two_registries_marker_target":
+                    other_marker.write_text(target_bid, encoding="utf-8")
+                elif case == "two_registries_marker_absent":
+                    other_marker.unlink()
+                elif case == "single_registry_marker_other":
+                    blind._sealed_draft_registry_path(shome, other_bid).unlink()
+                selected: list[Path] = []
+
+                def _capture(folder, round_id):
+                    selected.append(folder)
+                    return False
+
+                with patch.object(blind, "_remove_draft_dir_keep_marker_until_empty", _capture):
+                    status = blind.cleanup_sealed_round(shome, target_bid)
+                self.assertFalse(status)
+                self.assertIn(target_dir, selected)
+                self.assertNotIn(other_dir, selected)
+                self.assertTrue(other_dir.is_dir())
+
+        # 2) End-to-end cancel + CLI join matrix K1..K5 (Claude PROBE-C11C).
+        td_script = str(ROOT / "traodoi.py")
+        nowin = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        for label, marker_kind, reg_b, expect_preserved in (
+            ("K1_both_reg_marker_B", "B", True, True),
+            ("K2_both_reg_marker_absent", None, True, True),
+            ("K3_both_reg_marker_A", "A", True, True),
+            ("K4_only_A_reg_marker_B", "B", False, True),
+            ("K5_only_A_reg_marker_absent_control", None, False, False),
+        ):
+            with self.subTest(e2e_case=label):
+                h = Path(self._tmp.name) / f"t70-{label}-home"
+                p = Path(self._tmp.name) / f"t70-{label}-proj"
+                (h / "threads").mkdir(parents=True)
+                p.mkdir(parents=True)
+                with _patch_home(h):
+                    paths = RuntimePaths(h)
+                    owner = OwnerActions(core)
+                    req = owner.prepare(str(p), None, "new", body=f"T70 {label}", discussion=True, blind_mode="peer_blind")
+                    owner.execute(req, confirmation=req["confirmation"])
+                    tid = req["thread"]
+                    touch_app(paths, str(p), tid, pid=os.getpid())
+                    bind_session(paths, "claude", str(p), "t70-sid-cl")
+                    bind_session(paths, "codex", str(p), "t70-sid-cx")
+                    with redirect_stdout(io.StringIO()):
+                        core.cmd_join(argparse.Namespace(agent="claude", project=str(p), session="t70-sid-cl", bind=False))
+                        core.cmd_post(argparse.Namespace(
+                            thread=tid, sender="codex", agree=False, text="CANARY_T70_PEER_7711", file=None,
+                            reply_through=1, session="t70-sid-cx", discussion=False,
+                        ))
+                bid = blind.active_blind_session(h, "t70-sid-cl")["blind_id"]
+                other = "b" * 16
+                y_dir = h / "sealed_drafts" / ("c" * 32)
+                y_dir.mkdir(parents=True, exist_ok=True)
+                (y_dir / "draft-other.txt").write_text("OTHER_ROUND_DRAFT_BODY_T70", encoding="utf-8")
+                if marker_kind == "B":
+                    (y_dir / ".blind_id").write_text(other, encoding="utf-8")
+                elif marker_kind == "A":
+                    (y_dir / ".blind_id").write_text(bid, encoding="utf-8")
+                if reg_b:
+                    (h / "sealed_drafts" / f".round-{other}.json").write_text(
+                        json.dumps({"blind_id": other, "dirs": [y_dir.name]}), encoding="utf-8",
+                    )
+                reg_a = h / "sealed_drafts" / f".round-{bid}.json"
+                data_a = json.loads(reg_a.read_text(encoding="utf-8"))
+                data_a["dirs"] = sorted(set(data_a["dirs"]) | {y_dir.name})
+                reg_a.write_text(json.dumps(data_a), encoding="utf-8")
+
+                with _patch_home(h), redirect_stdout(io.StringIO()):
+                    core.cmd_post(argparse.Namespace(
+                        thread=tid, sender="user", agree=False, text="Chủ hủy T70",
+                        file=None, reply_through=None, session=None, discussion=False,
+                    ))
+                proc = subprocess.run(
+                    [sys.executable, "-B", "-X", "utf8", td_script, "--home", str(h),
+                     "join", "--as", "claude", "--project", str(p), "--session", "t70-sid-cl"],
+                    capture_output=True, text=True, encoding="utf-8", errors="replace",
+                    timeout=60, creationflags=nowin,
+                )
+                jout = (proc.stdout or "") + (proc.stderr or "")
+                self.assertEqual(0, proc.returncode, jout)
+                self.assertNotIn("Traceback", jout)
+                self.assertNotIn("OTHER_ROUND_DRAFT_BODY_T70", jout)
+                self.assertNotIn("CANARY_T70_PEER_7711", jout)
+                diag = [ln for ln in jout.splitlines() if ln.startswith(f"TRAODOI_BLIND_DRAFT_UNVERIFIED={bid}")]
+                if expect_preserved:
+                    self.assertTrue(y_dir.is_dir(), label)
+                    self.assertTrue((y_dir / "draft-other.txt").is_file(), label)
+                    self.assertIsNotNone(blind.active_blind_session(h, "t70-sid-cl"), label)
+                    self.assertTrue(blind.sealed_index_path(h, bid).is_file(), label)
+                    self.assertTrue(diag, (label, jout))
+                    self.assertIn(f"sealed_drafts/{y_dir.name}", diag[0][:160])
+                else:
+                    self.assertFalse(y_dir.exists(), label)
+                    self.assertIsNone(blind.active_blind_session(h, "t70-sid-cl"), label)
+                    self.assertFalse(blind.sealed_index_path(h, bid).exists(), label)
+                    self.assertEqual([], diag, (label, jout))
+
 
 def _is_valid_jsonl_bytes(raw_line: bytes) -> bool:
     try:
