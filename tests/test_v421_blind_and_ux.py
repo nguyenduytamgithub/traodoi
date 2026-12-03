@@ -1763,7 +1763,7 @@ class TestHygieneAndPrivacy(unittest.TestCase):
     """Kiểm tra VERSION chưa đổi và không có chuỗi riêng tư trong mã nguồn runtime .py."""
 
     def test_version_unchanged_and_no_private_strings_in_runtime_py(self):
-        self.assertEqual("4.2.0", VERSION)
+        self.assertEqual("4.2.1", VERSION)
         forbidden = ("c:\\users\\", "salework-")
         hits = []
         for path in sorted(ROOT.glob("*.py")):

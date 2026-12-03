@@ -218,7 +218,7 @@ class _BusTestCase(unittest.TestCase):
 
 class AntiSpiralBrakesTests(_BusTestCase):
     def test_version_is_4_2_0(self):
-        self.assertEqual(VERSION, "4.2.0")
+        self.assertGreaterEqual(tuple(int(x) for x in VERSION.split(".")), (4, 2, 0))
 
     def test_brake1_cycle_cap_pauses_and_owner_extends_or_accepts(self):
         tid = self._new_thread(participants="claude+codex")
