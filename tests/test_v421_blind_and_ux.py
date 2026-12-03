@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import redirect_stdout
+import gc
 import hashlib
 import io
 import json
@@ -1050,6 +1051,12 @@ class TestItem5AcceptCancelsCollectingBlindReview(_V421BaseCase):
 class TestItem6And8DesktopGuiUx(_V421BaseCase):
     """Mục 6 & 8: Bộ lọc Đã đóng -> Đang mở khi tạo Việc mới; ưu tiên 'Cả ba' khi Antigravity sẵn sàng."""
 
+    def setUp(self):
+        super().setUp()
+        # Collect Tk Variable/interpreter objects deterministically on the main thread
+        # before the next test initializes a new Tk root (avoids PyEval_RestoreThread).
+        self.addCleanup(gc.collect)
+
     def _walk_widgets(self, widget):
         yield widget
         for child in widget.winfo_children():
@@ -1064,12 +1071,20 @@ class TestItem6And8DesktopGuiUx(_V421BaseCase):
         errors = []
 
         def _close_win():
+            try:
+                for pending in root.tk.splitlist(root.tk.call("after", "info")):
+                    try:
+                        root.after_cancel(pending)
+                    except TypeError:
+                        root.tk.call("after", "cancel", pending)
+            except tk.TclError:
+                pass
             handler = root.protocol("WM_DELETE_WINDOW")
             if callable(handler):
                 handler()
             else:
                 try:
-                    root.eval(handler) if handler else root.destroy()
+                    root.tk.call(handler) if handler else root.destroy()
                 except tk.TclError:
                     try:
                         root.destroy()
@@ -1266,6 +1281,100 @@ class TestItem6And8DesktopGuiUx(_V421BaseCase):
         self._drive_view([(400, check_unready)])
         self.assertEqual("Claude + Codex", obs_unready["armed_unready"])
 
+    def test_8c_live_window_refreshes_readiness_on_arm_new_across_ready_disable_reenable(self):
+        cfg_dir = self.tmp / "gemini-live-toggle"
+        sid = _setup_ready_antigravity_config(self.home, self.project, cfg_dir)
+        traodoi.ANTIGRAVITY_CONFIG_DIR = str(cfg_dir)
+        cfg_file = cfg_dir / "config.json"
+        observed = {}
+
+        def _set_sidecar_enabled(flag: bool):
+            data = json.loads(cfg_file.read_text(encoding="utf-8"))
+            data["sidecars"][sid]["enabled"] = flag
+            cfg_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+        def step1_verify_startup_then_disable_and_arm(root):
+            widgets = list(self._walk_widgets(root))
+            combos = [w for w in widgets if w.winfo_class() == "TCombobox"]
+            group_cb = next(w for w in combos if "Cả ba" in tuple(w.cget("values")))
+            buttons = {str(w.cget("text")): w for w in widgets if w.winfo_class() == "Button"}
+            observed["startup_group"] = group_cb.get()
+            # Mutate saved config to enabled=False while THIS window stays open!
+            _set_sidecar_enabled(False)
+            buttons["Việc mới"].invoke()
+            root.update_idletasks()
+            observed["after_disable_arm_group"] = group_cb.get()
+            texts = [w for w in widgets if w.winfo_class() == "Text" and str(w.cget("state")) == "normal"]
+            texts[0].insert("1.0", "Việc hai bên sau khi tắt Antigravity")
+            buttons["GỬI"].invoke()
+            root.update_idletasks()
+            return {}
+
+        def step2_verify_2a_saved_then_reenable_and_arm(root):
+            open_ids = traodoi.filtered_thread_ids(str(self.project), "open")
+            observed["after_disable_open_count"] = len(open_ids)
+            if open_ids:
+                ev = traodoi._read_events(open_ids[0])
+                observed["after_disable_participants"] = list(traodoi.work_participants(ev))
+                _run_capture(traodoi.cmd_close, argparse.Namespace(thread=open_ids[0], by="user"))
+            # Re-enable Antigravity on disk while the SAME window stays open!
+            _set_sidecar_enabled(True)
+            widgets = list(self._walk_widgets(root))
+            combos = [w for w in widgets if w.winfo_class() == "TCombobox"]
+            group_cb = next(w for w in combos if "Cả ba" in tuple(w.cget("values")))
+            buttons = {str(w.cget("text")): w for w in widgets if w.winfo_class() == "Button"}
+            buttons["Việc mới"].invoke()
+            root.update_idletasks()
+            observed["after_reenable_arm_group"] = group_cb.get()
+            texts = [w for w in widgets if w.winfo_class() == "Text" and str(w.cget("state")) == "normal"]
+            texts[0].insert("1.0", "Việc cả ba sau khi bật lại Antigravity")
+            buttons["GỬI"].invoke()
+            root.update_idletasks()
+            return {}
+
+        def step3_verify_3a_saved_and_guard_still_blocks_manual_override(root):
+            open_ids = traodoi.filtered_thread_ids(str(self.project), "open")
+            observed["after_reenable_open_count"] = len(open_ids)
+            if open_ids:
+                ev = traodoi._read_events(open_ids[0])
+                observed["after_reenable_participants"] = list(traodoi.work_participants(ev))
+            # Disable again, arm_new defaults to 2-agent, manual override to 'Cả ba' STILL blocked by OwnerActions guard!
+            _set_sidecar_enabled(False)
+            widgets = list(self._walk_widgets(root))
+            combos = [w for w in widgets if w.winfo_class() == "TCombobox"]
+            group_cb = next(w for w in combos if "Cả ba" in tuple(w.cget("values")))
+            buttons = {str(w.cget("text")): w for w in widgets if w.winfo_class() == "Button"}
+            buttons["Việc mới"].invoke()
+            root.update_idletasks()
+            observed["second_disable_arm_group"] = group_cb.get()
+            group_cb.set("Cả ba")
+            root.update_idletasks()
+            texts = [w for w in widgets if w.winfo_class() == "Text" and str(w.cget("state")) == "normal"]
+            texts[0].insert("1.0", "Thử chọn tay Cả ba khi đã tắt")
+            buttons["GỬI"].invoke()
+            root.update_idletasks()
+            labels = [str(w.cget("text")) for w in widgets if w.winfo_class() == "Label"]
+            observed["manual_override_blocked"] = any("antigravity_permissions_missing" in t for t in labels)
+            observed["open_after_blocked_override"] = traodoi.filtered_thread_ids(str(self.project), "open")
+            return observed
+
+        with patch("tkinter.messagebox.askyesno", return_value=True):
+            res = self._drive_view([
+                (450, step1_verify_startup_then_disable_and_arm),
+                (1200, step2_verify_2a_saved_then_reenable_and_arm),
+                (1200, step3_verify_3a_saved_and_guard_still_blocks_manual_override),
+            ])
+        self.assertEqual("Cả ba", res["startup_group"])
+        self.assertEqual("Claude + Codex", res["after_disable_arm_group"])
+        self.assertEqual(1, res["after_disable_open_count"])
+        self.assertEqual(["claude", "codex"], res["after_disable_participants"])
+        self.assertEqual("Cả ba", res["after_reenable_arm_group"])
+        self.assertEqual(1, res["after_reenable_open_count"])
+        self.assertEqual(["claude", "codex", "antigravity"], res["after_reenable_participants"])
+        self.assertEqual("Claude + Codex", res["second_disable_arm_group"])
+        self.assertTrue(res["manual_override_blocked"])
+        self.assertEqual(1, len(res["open_after_blocked_override"]))
+
 
 class TestItem7OrphanedProjectIdSelfHeal(_V421BaseCase):
     """Mục 7: Tự chữa projectId mồ côi khi bật standalone Sidecar Antigravity."""
@@ -1383,6 +1492,97 @@ class TestItem7OrphanedProjectIdSelfHeal(_V421BaseCase):
         after2 = json.loads((cfg_no_proj / "config.json").read_text(encoding="utf-8"))
         self.assertNotIn("projectId", after2["sidecars"][sid_p])
         self.assertFalse((cfg_no_proj / "projects").exists())
+
+    def test_7c_cli_agy_plugin_enable_sidecar_prunes_orphan_with_or_without_projects_dir(self):
+        sid_p = installer.standalone_sidecar_id(self.home, self.project)
+        foreign_entry = {"enabled": True, "projectId": "foreign-keep", "schemaVersion": 1}
+
+        # Case 1: CLI agy-plugin --enable-sidecar when projects/ directory is MISSING -> prunes orphan, never creates projects/!
+        cfg_missing = self.tmp / "gemini-cli-missing"
+        cfg_missing.mkdir()
+        (cfg_missing / "config.json").write_text(
+            json.dumps({
+                "sidecars": {
+                    "swarm/swarm_board": foreign_entry,
+                    sid_p: {"enabled": True, "projectId": "orphan-cli-missing", "schemaVersion": 1},
+                },
+            }, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        bdir1 = self.tmp / "bk-cli-1"
+        out1 = io.StringIO()
+        with redirect_stdout(out1):
+            rc1 = traodoi.main([
+                "--home", str(self.home), "agy-plugin",
+                "--scope", "project", "--project", str(self.project),
+                "--config-dir", str(cfg_missing), "--backup-dir", str(bdir1),
+                "--enable-sidecar",
+            ])
+        self.assertEqual(0, rc1)
+        res1 = json.loads(out1.getvalue())
+        self.assertTrue(Path(res1["backup_manifest"]).is_file())
+        after1 = json.loads((cfg_missing / "config.json").read_text(encoding="utf-8"))
+        self.assertNotIn("projectId", after1["sidecars"][sid_p])
+        self.assertEqual(1, after1["sidecars"][sid_p]["schemaVersion"])
+        self.assertEqual(foreign_entry, after1["sidecars"]["swarm/swarm_board"])
+        self.assertFalse((cfg_missing / "projects").exists())
+
+        # Case 2: CLI agy-plugin --enable-sidecar when projects/ EXISTS but target file is missing -> prunes orphan!
+        cfg_present = self.tmp / "gemini-cli-present"
+        (cfg_present / "projects").mkdir(parents=True)
+        other_pf = cfg_present / "projects" / "other-project.json"
+        other_pf.write_text('{"id":"other-project"}\n', encoding="utf-8")
+        other_bytes = other_pf.read_bytes()
+        (cfg_present / "config.json").write_text(
+            json.dumps({
+                "sidecars": {
+                    "swarm/swarm_board": foreign_entry,
+                    sid_p: {"enabled": True, "projectId": "orphan-cli-present", "schemaVersion": 1},
+                },
+            }, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        bdir2 = self.tmp / "bk-cli-2"
+        out2 = io.StringIO()
+        with redirect_stdout(out2):
+            rc2 = traodoi.main([
+                "--home", str(self.home), "agy-plugin",
+                "--scope", "project", "--project", str(self.project),
+                "--config-dir", str(cfg_present), "--backup-dir", str(bdir2),
+                "--enable-sidecar",
+            ])
+        self.assertEqual(0, rc2)
+        res2 = json.loads(out2.getvalue())
+        self.assertTrue(Path(res2["backup_manifest"]).is_file())
+        after2 = json.loads((cfg_present / "config.json").read_text(encoding="utf-8"))
+        self.assertNotIn("projectId", after2["sidecars"][sid_p])
+        self.assertEqual(foreign_entry, after2["sidecars"]["swarm/swarm_board"])
+        self.assertEqual(["other-project.json"], sorted(p.name for p in (cfg_present / "projects").iterdir()))
+        self.assertEqual(other_bytes, other_pf.read_bytes())
+
+        # Case 3: CLI agy-plugin --enable-sidecar when valid managed project file EXISTS -> preserves projectId!
+        valid_pid = "valid-cli-managed"
+        valid_pf = cfg_present / "projects" / f"{valid_pid}.json"
+        valid_pf.write_text(json.dumps({"id": valid_pid, "sidecar": {"sidecarId": sid_p}}) + "\n", encoding="utf-8")
+        valid_bytes = valid_pf.read_bytes()
+        after2["sidecars"][sid_p]["projectId"] = valid_pid
+        (cfg_present / "config.json").write_text(json.dumps(after2, indent=2) + "\n", encoding="utf-8")
+        bdir3 = self.tmp / "bk-cli-3"
+        out3 = io.StringIO()
+        with redirect_stdout(out3):
+            rc3 = traodoi.main([
+                "--home", str(self.home), "agy-plugin",
+                "--scope", "project", "--project", str(self.project),
+                "--config-dir", str(cfg_present), "--backup-dir", str(bdir3),
+                "--enable-sidecar",
+            ])
+        self.assertEqual(0, rc3)
+        res3 = json.loads(out3.getvalue())
+        self.assertTrue(Path(res3["backup_manifest"]).is_file())
+        after3 = json.loads((cfg_present / "config.json").read_text(encoding="utf-8"))
+        self.assertEqual(valid_pid, after3["sidecars"][sid_p]["projectId"])
+        self.assertEqual(foreign_entry, after3["sidecars"]["swarm/swarm_board"])
+        self.assertEqual(valid_bytes, valid_pf.read_bytes())
 
 
 class TestHygieneAndPrivacy(unittest.TestCase):

@@ -5927,14 +5927,13 @@ def _default_new_work_participants(
 ):
     """Select default New Work participants without blocking the Tk UI thread.
 
-    Prefers 'Cả ba' (3 agents) when Antigravity is already ready for ``project``
-    (cached GUI readiness or fast read-only permission verification); otherwise
-    keeps legacy 'Claude + Codex' for Option A backwards compatibility.
+    Always re-checks saved Antigravity permission readiness on disk (pure JSON
+    reads, no subprocesses) so disabling or re-enabling Antigravity while the
+    Desktop window stays open immediately updates the New Work default without
+    relying on a stale cached readiness flag.
     """
     if agy_non_perm_blocked:
         return LEGACY_AI_AGENTS
-    if agy_ready is True:
-        return AI_AGENTS
     if not bus_home or not project:
         return LEGACY_AI_AGENTS
     try:
@@ -6757,9 +6756,20 @@ def cmd_view(args):
                 BUS,
                 state_ref.get('project'),
                 antigravity_config_dir=getattr(sys.modules[__name__], 'ANTIGRAVITY_CONFIG_DIR', None),
-                agy_ready=state_ref.get('agy_ready'),
                 agy_non_perm_blocked=bool(state_ref.get('agy_non_perm_blocked')),
             )
+            perms_ready = default_group == AI_AGENTS
+            if not perms_ready:
+                state_ref['agy_ready'] = False
+                try:
+                    agy_btn_var.set('Bật Antigravity')
+                except NameError:
+                    pass
+            elif state_ref.get('agy_ready') is not True:
+                try:
+                    root.after(0, refresh_agy_button)
+                except (NameError, RuntimeError, tk.TclError):
+                    pass
             default_label = format_group_label(default_group) or "Claude + Codex"
             if _gv.get() != default_label:
                 _gv.set(default_label)
@@ -8656,6 +8666,7 @@ def cmd_agy_plugin(args):
         sidecar_project_id=getattr(args, "sidecar_project_id", None),
         include_full_loop_permissions=bool(getattr(args, "full_loop", False)),
         include_full_access_permissions=bool(getattr(args, "full_access", False)),
+        prune_orphaned_project_id=bool(args.enable_sidecar),
         command_note=note,
     )
     print(json.dumps(res, ensure_ascii=False))
