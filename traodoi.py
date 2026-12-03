@@ -5918,7 +5918,6 @@ def _filter_mode_after_new_saved(current_mode):
 
 
 _NEW_WORK_PROBE_SLOW_WARN_SEC = 5.0
-_NEW_WORK_READY_MSG = "ĐÃ BẬT chế độ VIỆC MỚI - gõ rồi bấm GỬI hoặc THẢO LUẬN. Bấm lại nút này để hủy."
 _NEW_WORK_PROBE_WAIT_MSG = "Đang kiểm tra sẵn sàng Antigravity… vui lòng đợi xong hoặc chọn nhóm bằng tay."
 _NEW_WORK_PROBE_SLOW_MSG = "Kiểm tra sẵn sàng Antigravity đang quá lâu — giữ khóa gửi tự chọn; hãy chọn nhóm bằng tay hoặc bấm Việc mới để thử lại."
 
@@ -6805,7 +6804,7 @@ def cmd_view(args):
             discussion_btn.configure(state="disabled")
         say.focus_set()
         chat_msg.configure(fg=colors["user"])
-        chat_msg_var.set(_NEW_WORK_READY_MSG)
+        chat_msg_var.set("ĐÃ BẬT chế độ VIỆC MỚI - gõ rồi bấm GỬI hoặc THẢO LUẬN. Bấm lại nút này để hủy.")
         if probe is not None:
             gen, done, holder = probe
             try:
@@ -7627,7 +7626,7 @@ def cmd_view(args):
                 chat_msg_var.set(_NEW_WORK_PROBE_SLOW_MSG if slow_warn else _NEW_WORK_PROBE_WAIT_MSG)
         elif not auto_busy and not req_active and chat_msg_var.get() in (_NEW_WORK_PROBE_WAIT_MSG, _NEW_WORK_PROBE_SLOW_MSG):
             chat_msg.configure(fg=colors['user'])
-            chat_msg_var.set(_NEW_WORK_READY_MSG)
+            chat_msg_var.set("ĐÃ BẬT chế độ VIỆC MỚI - gõ rồi bấm GỬI hoặc THẢO LUẬN. Bấm lại nút này để hủy.")
 
     def _apply_agy_probe_result(gen, res):
         if state_ref.get('_closing') or gen <= state_ref.get('_agy_probe_applied_gen', 0):
