@@ -8,10 +8,11 @@ from traodoi_attachments import AttachmentError, import_bytes, import_files, val
 
 
 class AttachmentControls:
-    def __init__(self, parent, text_widget, home, *, on_error):
+    def __init__(self, parent, text_widget, home, *, on_error, disabled_paste_message=None):
         self.home = home
         self.text_widget = text_widget
         self.on_error = on_error
+        self._disabled_paste_message = disabled_paste_message
         self._records = []
         self._enabled = True
         self.frame = ttk.Frame(parent)
@@ -92,6 +93,8 @@ class AttachmentControls:
 
     def paste(self, event=None):
         if not self._enabled:
+            if self._disabled_paste_message:
+                self.on_error(self._disabled_paste_message)
             return 'break'
         from traodoi_clipboard import ClipboardError, clipboard_payload
         try:

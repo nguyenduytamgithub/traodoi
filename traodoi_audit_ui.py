@@ -125,7 +125,9 @@ def _agreed(state):
 
 
 def _awaited(state):
-    if state['phase']=='scanning':pending=[who for who in state['participants'] if who not in state['findings']]
+    if state['phase']=='scanning':
+        committed=set(state.get('sealed_commits') or ())
+        pending=[who for who in state['participants'] if who not in state['findings'] and who not in committed]
     elif state['phase']=='comparing':pending=[who for who in state['participants'] if who not in state['confirmations']]
     else:pending=[]
     return ', '.join(who.title() for who in pending)
@@ -201,6 +203,17 @@ def audit_progress(state,status=None,message='',waits=None):
     if state['kind']=='review' and state['level']=='N':
         text+=f" · đạt liên tiếp {state['pass_streak']}/2"
         short+=f" · PASS {state['pass_streak']}/2"
+    if state.get('blind_mode') in ('peer_blind', 'strict_blind'):
+        from traodoi_blind import BLIND_LABELS
+        text+=f" · 🔒 {BLIND_LABELS.get(state['blind_mode'], state['blind_mode'])}"
+        fresh_cycle=state.get('blind_auto_fresh_cycle')
+        if fresh_cycle and state.get('cycle', 1) >= fresh_cycle:
+            text+=f" · 🔄 Tự làm mới ngữ cảnh (vòng {state['cycle']} >= {fresh_cycle})"
+    matrix=state.get('disagreement_matrix')
+    if state['kind']=='review' and state.get('phase')=='comparing' and isinstance(matrix, dict) and matrix.get('summary'):
+        text+=f" · ⚖ {matrix['summary']}"
+    if state.get('cycle_limit_reached') and state.get('cycle_limit_note'):
+        text+=f" · ⛔ {state['cycle_limit_note']}"
     return dict(scope=state['kind'],origin=state['origin'],level=state['level'],count=count,
         audit_round=state['audit_round'],has_candidate=bool(state.get('candidate') or state.get('package')),
         status=status,summary=text,short_text=short,message=message,text=text+(f' · {message}' if message else ''),

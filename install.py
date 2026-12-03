@@ -23,7 +23,7 @@ RUNTIME_FILES = ("traodoi.py", "traodoi_agents.py", "traodoi_antigravity.py", "t
                  "traodoi_owner.py", "traodoi_telegram.py", "traodoi_telegram_api.py",
                  "traodoi_telegram_state.py", "traodoi_telegram_ui.py",
                  "traodoi_attachments.py", "traodoi_clipboard.py", "traodoi_attachment_ui.py",
-                 "traodoi_review_contract.py", "traodoi_autonomy.py", "traodoi_launch.py",
+                 "traodoi_review_contract.py", "traodoi_blind.py", "traodoi_autonomy.py", "traodoi_launch.py",
                  "traodoi_launch_native.py", "traodoi_launch_dispatch.py", "traodoi_autostart.py", "traodoi_resume.py", "traodoi_mac_autostart.py",
                  "traodoi_keychain.py", "install_mac.py", "traodoi_install_session.py",
                  "traodoi_mac_bundle.py", "traodoi_mac_install_session.py", "install_mac_app.py",
@@ -788,12 +788,25 @@ def inspect_antigravity_plugin_dir(plugin_dir):
         return {"owned": False, "reason": "hooks.json không có khối traodoi"}
     homes = set()
     has_gui_launcher = False
-    for entries in hj[_ANTIGRAVITY_PLUGIN_NAME].values():
+    for event_name, entries in hj[_ANTIGRAVITY_PLUGIN_NAME].items():
         if not isinstance(entries, list):
             return {"owned": False, "reason": "nhóm hook sai kiểu"}
+        flat_handlers = []
         for entry in entries:
-            if not isinstance(entry, dict) or not isinstance(entry.get("command"), str):
+            if not isinstance(entry, dict):
                 return {"owned": False, "reason": "mục hook không phải command hợp lệ"}
+            if event_name in ("PreToolUse", "PostToolUse") and isinstance(entry.get("hooks"), list):
+                if not entry["hooks"]:
+                    return {"owned": False, "reason": "nhóm PreToolUse/PostToolUse rỗng"}
+                for sub_entry in entry["hooks"]:
+                    if not isinstance(sub_entry, dict) or not isinstance(sub_entry.get("command"), str):
+                        return {"owned": False, "reason": "mục hook không phải command hợp lệ"}
+                    flat_handlers.append(sub_entry)
+            elif isinstance(entry.get("command"), str):
+                flat_handlers.append(entry)
+            else:
+                return {"owned": False, "reason": "mục hook không phải command hợp lệ"}
+        for entry in flat_handlers:
             try:
                 raw_tokens = shlex.split(entry["command"], posix=(os.name != "nt"))
             except ValueError:
@@ -1136,10 +1149,23 @@ def antigravity_plugin_files(command, *, project=None, include_sidecar=True,
         "description": "Kênh trao đổi cục bộ 3 bên (Claude, Codex, Antigravity) với tự đánh thức qua Sidecar và Hooks.",
         "version": VERSION,
     }
+    _agy_pretool_matcher = (
+        "view_file|view_file_outline|view_code_item|view_content_chunk|"
+        "grep_search|list_directory|find|find_by_name|find_all_references|code_search|"
+        "read_terminal|read_file|read_url_content|read_notebook|read_resource|"
+        "open_browser_url|read_browser_page|command_status|"
+        "run_command|shell_exec|send_command_input|mcp_tool"
+    )
     hooks_json = {
         _ANTIGRAVITY_PLUGIN_NAME: {
             "SessionStart": [{"type": "command", "command": hook_cmd, "timeout": 15}],
             "PreInvocation": [{"type": "command", "command": hook_cmd, "timeout": 15}],
+            "PreToolUse": [
+                {
+                    "matcher": _agy_pretool_matcher,
+                    "hooks": [{"type": "command", "command": hook_cmd, "timeout": 5}],
+                }
+            ],
         }
     }
     rules_md = (

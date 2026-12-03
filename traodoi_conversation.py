@@ -16,8 +16,16 @@ _MARK = 'conv_footer'  # Start of the status footer; events are inserted here.
 
 
 def _event_key(event):
-    digest = hashlib.sha256(str(event.get('text') or '').encode('utf-8')).hexdigest()
-    return (event.get('from'), event.get('at'), event.get('kind'), event.get('round'), digest)
+    kind = event.get('kind')
+    if kind == 'blind_commit_v1':
+        digest = str(event.get('payload_sha256') or '')
+    elif kind == 'blind_reveal_v1':
+        digest = hashlib.sha256(
+            f"{event.get('blind_id')}|{event.get('trigger')}|{event.get('revealed_agents')}".encode('utf-8')
+        ).hexdigest()
+    else:
+        digest = hashlib.sha256(str(event.get('text') or '').encode('utf-8')).hexdigest()
+    return (event.get('from'), event.get('at'), kind, event.get('round'), digest)
 
 
 class ConversationView:
@@ -46,8 +54,9 @@ class ConversationView:
                            foreground=colors['code_fg'], lmargin1=14, lmargin2=14, rmargin=8)
         text.tag_configure('link', font=fonts['meta'], foreground=colors['link'], underline=True)
         text.tag_configure('warn', font=fonts['read_bold'], foreground=colors['warn'])
-        for role in ('claude', 'codex', 'user', 'other'):
-            text.tag_configure('role_' + role, font=fonts['read_bold'], foreground=colors[role])
+        for role in ('claude', 'codex', 'antigravity', 'user', 'other'):
+            if role in colors:
+                text.tag_configure('role_' + role, font=fonts['read_bold'], foreground=colors[role])
         text.tag_configure('gap', font=fonts['meta'])
         text.tag_raise('link')
 
@@ -129,7 +138,15 @@ class ConversationView:
     def _emit_events(self, events, *, start):
         for offset, event in enumerate(events):
             index = start + offset
-            message = str(event.get('text') or '')
+            ev_kind = event.get('kind')
+            if ev_kind == 'blind_commit_v1':
+                from traodoi_blind import format_blind_commit_line
+                message = format_blind_commit_line(event)
+            elif ev_kind == 'blind_reveal_v1':
+                from traodoi_blind import format_blind_reveal_block
+                message = format_blind_reveal_block(event)
+            else:
+                message = str(event.get('text') or '')
             role, label, when, kind = view.header_parts(event, now=self.now)
             if self.kind_label:
                 kind = self.kind_label(event)
@@ -140,19 +157,22 @@ class ConversationView:
             self._link('Sao chép', f'copymsg{index}', lambda i=index: self.copy_message(i))
             self._put('\n')
             body_start = self.text.index(_MARK)
-            # Split the ORIGINAL text: a block's copy must keep every character (an
-            # unclosed fence runs to the end, trailing spaces/newlines included).
-            # Only the display drops trailing blank lines.
-            for kind_name, content in view.split_message_blocks(message):
-                if kind_name == 'code':
-                    number = len(self.blocks[index])
-                    self.blocks[index].append(content)
-                    self._link('Sao chép khối', f'copyblk{index}_{number}',
-                               lambda i=index, n=number: self.copy_block(i, n))
-                    self._put('\n')
-                    self._put(content.rstrip('\n') + '\n', 'code')
-                else:
-                    self._put(content.rstrip() + '\n', 'body')
+            if ev_kind == 'blind_reveal_v1' and isinstance(event.get('disagreement_matrix'), dict) and event['disagreement_matrix'].get('has_disagreement'):
+                self._put(message.rstrip() + '\n', 'warn')
+            else:
+                # Split the ORIGINAL text: a block's copy must keep every character (an
+                # unclosed fence runs to the end, trailing spaces/newlines included).
+                # Only the display drops trailing blank lines.
+                for kind_name, content in view.split_message_blocks(message):
+                    if kind_name == 'code':
+                        number = len(self.blocks[index])
+                        self.blocks[index].append(content)
+                        self._link('Sao chép khối', f'copyblk{index}_{number}',
+                                   lambda i=index, n=number: self.copy_block(i, n))
+                        self._put('\n')
+                        self._put(content.rstrip('\n') + '\n', 'code')
+                    else:
+                        self._put(content.rstrip() + '\n', 'body')
             for line in self.extra_lines(event):
                 self._put(line + '\n', 'meta')
             fold = view.fold_point(message.rstrip())

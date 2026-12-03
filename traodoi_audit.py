@@ -168,16 +168,31 @@ def _new(event,index,kind,closed,*,active_group=None):
             participants=tuple(active_group)
             origin_active=tuple(active_group)
             absent=tuple(agent for agent in group if agent not in origin_active)
+    from traodoi_blind import BlindError as _BlindError, normalize_auto_fresh_cycle as _norm_fresh, normalize_blind_mode as _norm_blind
+    from traodoi_review import _safe_max_auto_cycles
+    try:
+        blind_mode = _norm_blind(event.get('blind_mode'), scope=kind)
+    except _BlindError:
+        blind_mode = 'off'
+    try:
+        blind_auto_fresh_cycle = _norm_fresh(event.get('blind_auto_fresh_cycle')) if blind_mode != 'off' else None
+    except _BlindError:
+        blind_auto_fresh_cycle = 2 if blind_mode != 'off' else None
+    max_auto_cycles = _safe_max_auto_cycles(event.get('max_auto_cycles')) if kind == 'review' else None
     return dict(kind=kind,level=level,origin=dict(kind=kind,owner_index=index,
         owner_action_id=event['owner_action_id'],owner_digest=owner_digest),
         request=event.get('text',''),participants=participants,group=group,origin_active=origin_active,
         absent=absent,next_absent=None,next_participants=None,presence_nonce=None,presence_changed=False,
         assignees=assignees,
         audit_round=0,cycle=1,phase='cancelled' if closed else 'execution' if kind=='review' else 'preparing',
-        executions={},artifacts={},findings={},confirmations={},contexts={},used_sessions=[],
+        executions={},artifacts={},findings={},initial_findings={},confirmations={},contexts={},used_sessions=[],
         pass_streak=0,pass_digest=None,accepted_digest=None,accepted_candidate=None,candidate_digest=None,
         package=None,input_digest=None,attempt_id=None,history=[],trigger=event,audit_stopped=False,
-        policy=policy,exchange_revision=0,exchange_log=[])
+        policy=policy,exchange_revision=0,exchange_log=[],
+        blind_mode=blind_mode,blind_auto_fresh_cycle=blind_auto_fresh_cycle,
+        sealed_commits=[],disagreement_matrix=None,review_compared=False,
+        max_auto_cycles=max_auto_cycles,cycle_limit_reached=False,cycle_limit_note=None,
+        churn_paused=False,churn_warning=None,accepted_by_owner=False)
 
 
 def _exchange(state):
@@ -237,7 +252,8 @@ def _start(state,event):
         sessions.append(item['session_id'])
     state.update(audit_round=event['audit_round'],attempt_id=event['attempt_id'],phase='scanning',
         contexts=copy.deepcopy(contexts),package=copy.deepcopy(package),input_digest=event['input_digest'],
-        candidate=copy.deepcopy(package),candidate_digest=event['input_digest'],findings={},confirmations={},
+        candidate=copy.deepcopy(package),candidate_digest=event['input_digest'],findings={},initial_findings={},confirmations={},
+        sealed_commits=[],disagreement_matrix=None,review_compared=False,
         used_sessions=[*state['used_sessions'],*sessions],trigger=event,exchange_revision=1,exchange_log=[])
 
 
@@ -247,15 +263,29 @@ def _review_finished(state):
         cycle=state['cycle'],input_digest=state['input_digest'],result='pass' if passed else 'changes_requested')
     if state.get('absent'):
         entry['absent']=list(state['absent'])
+    if isinstance(state.get('disagreement_matrix'), dict):
+        entry['disagreement_matrix']=copy.deepcopy(state['disagreement_matrix'])
     state['history'].append(entry)
     if not passed:
+        if state.get('max_auto_cycles') is not None and state['cycle'] >= state['max_auto_cycles']:
+            state.update(
+                pass_streak=0,
+                pass_digest=None,
+                phase='needs_user',
+                cycle_limit_reached=True,
+                cycle_limit_note=(
+                    f"Đã chạm trần {state['max_auto_cycles']} vòng review tự động "
+                    f"(vòng {state['cycle']}); dừng chờ Chủ chọn +2 vòng hoặc Chấp nhận & Dừng."
+                ),
+            )
+            return
         if state.get('next_participants'):
             state['participants']=state['next_participants']
             state['absent']=state.get('next_absent',())
             state['next_participants']=None
             state['next_absent']=None
         state.update(pass_streak=0,pass_digest=None,cycle=state['cycle']+1,
-            phase='execution',executions={},artifacts={})
+            phase='execution',executions={},artifacts={},review_compared=False)
         return
     same=state['pass_digest']==state['input_digest']
     state['pass_streak']=state['pass_streak']+1 if same else 1
@@ -288,16 +318,29 @@ def _execution(state,event):
     state['trigger']=event
     if len(state['executions'])==len(state['assignees']):
         state['artifacts']={who:state['executions'][who]['artifacts'][who] for who in state['assignees']}
-        state['phase']='stopped' if state['audit_stopped'] else 'preparing' if _room(state) else 'exhausted'
+        churn_hit=next(
+            (rep.get('churn_warning') for rep in state['executions'].values()
+             if isinstance(rep.get('churn_warning'), dict)),
+            None,
+        )
+        if churn_hit is not None and state.get('max_auto_cycles') is not None and state['cycle']>=3:
+            state.update(phase='needs_user',churn_paused=True,churn_warning=churn_hit)
+        else:
+            state['phase']='stopped' if state['audit_stopped'] else 'preparing' if _room(state) else 'exhausted'
 
 
-def _report(state,event):
+def _report(state,event,*,blind_by_id=None):
     agent=event.get('from')
     if (state['phase']!='scanning' or not _bound(state,event) or not _session(state,event)
             or not _integer(event.get('cycle')) or event['cycle']!=state['cycle']
             or event.get('input_digest')!=state['input_digest'] or agent in state['findings']
             or not isinstance(event.get('text'),str) or not event['text'].strip()):
         return
+    ev_bid=event.get('blind_id')
+    if ev_bid:
+        bround=(blind_by_id or {}).get(ev_bid)
+        if bround is None or bround.get('phase')!='revealed' or not bround.get('reveal_complete'):
+            return
     verdict=event.get('verdict')
     if verdict=='needs_user':
         state['findings'][agent]=copy.deepcopy(event)
@@ -309,8 +352,21 @@ def _report(state,event):
     state['findings'][agent]=copy.deepcopy(event)
     state['trigger']=event
     if len(state['findings'])==len(state['participants']):
-        if state['kind']=='review':_review_finished(state)
-        else:state['phase']='comparing'
+        from traodoi_blind import build_disagreement_matrix
+        records=[(who, '', state['findings'][who]) for who in state['participants'] if who in state['findings']]
+        matrix=build_disagreement_matrix(state['kind'], records)
+        state['disagreement_matrix']=matrix
+        if state['kind']=='review':
+            if (state.get('blind_mode') in ('peer_blind', 'strict_blind')
+                    and matrix.get('has_disagreement')
+                    and not state.get('review_compared')):
+                state['initial_findings']=copy.deepcopy(state['findings'])
+                state['confirmations']={}
+                state['phase']='comparing'
+            else:
+                _review_finished(state)
+        else:
+            state['phase']='comparing'
 
 
 def _log_confirmations(state):
@@ -351,7 +407,33 @@ def _finish_confirm(state):
         state['next_absent']=None
 
 
+def _confirm_review(state,event):
+    agent=event.get('from')
+    if (state['kind']!='review' or state['phase']!='comparing' or not _bound(state,event)
+            or not _session(state,event) or agent in state['confirmations']
+            or event.get('verdict') not in ('pass','changes_requested','needs_user')
+            or not isinstance(event.get('text'),str) or not event['text'].strip()):
+        return
+    state['confirmations'][agent]=copy.deepcopy(event)
+    state['trigger']=event
+    if event['verdict']=='needs_user':
+        state['phase']='needs_user'
+        return
+    if len(state['confirmations'])!=len(state['participants']):return
+    for who in state['participants']:
+        if who in state['findings'] and who in state['confirmations']:
+            state['findings'][who]['verdict']=state['confirmations'][who]['verdict']
+    from traodoi_blind import build_disagreement_matrix
+    records=[(who, '', state['findings'][who]) for who in state['participants'] if who in state['findings']]
+    state['disagreement_matrix']=build_disagreement_matrix('review', records)
+    state['review_compared']=True
+    _review_finished(state)
+
+
 def _confirm(state,event):
+    if state['kind']=='review':
+        _confirm_review(state,event)
+        return
     agent=event.get('from')
     exchange=_exchange(state)
     if (state['kind']!='discussion' or state['phase']!='comparing' or not _bound(state,event)
@@ -464,6 +546,14 @@ def audit_state(events,kind):
     """Reconstruct one owner scope. Normal1 and legacy events stay untouched."""
     if kind not in ('discussion','review'):raise ValueError('Unknown audit scope')
     events=list(events or ())
+    blind_by_id=None
+    if any(isinstance(e,dict) and e.get('blind_id') for e in events):
+        from traodoi_blind import blind_state as _blind_state
+        blind_by_id={
+            item['blind_id']:item
+            for item in (_blind_state(events).get('history') or ())
+            if isinstance(item,dict) and item.get('blind_id')
+        }
     base_group=work_participants(events)
     absent=set()
     state,index,closed=None,0,False
@@ -517,16 +607,44 @@ def audit_state(events,kind):
             state.update(phase='artifact_changed',pass_streak=0,pass_digest=None,accepted_digest=None,
                 invalidation=copy.deepcopy(event),trigger=event)
             continue
+        if (state and event_kind=='review_cycles_extend' and event.get('from')=='user'
+                and state['kind']=='review'
+                and (event.get('decision_index')==state['origin']['owner_index'] or _origin(state,event))):
+            if event.get('accept_stop') is True and state['phase'] in ('needs_user','execution','preparing','scanning','comparing'):
+                state.update(phase='complete',accepted_by_owner=True,cycle_limit_reached=False,
+                    cycle_limit_note=None,churn_paused=False,trigger=event)
+            elif event.get('clear_churn') is True and state['phase']=='needs_user' and state.get('churn_paused'):
+                next_phase='stopped' if state['audit_stopped'] else 'preparing' if _room(state) else 'exhausted'
+                state.update(phase=next_phase,churn_paused=False,trigger=event)
+            elif type(event.get('add_cycles')) is int and 1<=event['add_cycles']<=10:
+                state['max_auto_cycles']=(state.get('max_auto_cycles') or state['cycle'])+event['add_cycles']
+                if state['phase']=='needs_user' and state.get('cycle_limit_reached'):
+                    if state.get('next_participants'):
+                        state['participants']=state['next_participants']
+                        state['absent']=state.get('next_absent',())
+                        state['next_participants']=None
+                        state['next_absent']=None
+                    state.update(cycle=state['cycle']+1,phase='execution',executions={},artifacts={},
+                        cycle_limit_reached=False,cycle_limit_note=None,review_compared=False,trigger=event)
+            continue
         if not state or state['phase'] in ('cancelled','stopped','needs_user','complete','exhausted','artifact_changed'):
             continue
-        if event_kind=='audit_stop' and event.get('from')=='user' and _origin(state,event):
+        if event_kind=='blind_commit_v1':
+            origin_ev=event.get('origin')
+            who=event.get('from')
+            if (state['phase']=='scanning' and isinstance(origin_ev,dict)
+                    and origin_ev.get('attempt_id')==state['attempt_id']
+                    and who in state['participants']
+                    and who not in state.get('sealed_commits',())):
+                state.setdefault('sealed_commits',[]).append(who)
+        elif event_kind=='audit_stop' and event.get('from')=='user' and _origin(state,event):
             state['audit_stopped']=True
             if state['kind']=='discussion' or state['phase'] not in ('execution','scanning'):
                 state['phase']='stopped'
             state['trigger']=event
         elif event_kind in REPORT_KINDS:_execution(state,event)
         elif event_kind=='audit_round':_start(state,event)
-        elif event_kind in AUDIT_REPORT_KINDS:_report(state,event)
+        elif event_kind in AUDIT_REPORT_KINDS:_report(state,event,blind_by_id=blind_by_id)
         elif event_kind=='audit_confirm':_confirm(state,event)
         elif (event_kind=='audit_candidate' and state['kind']=='discussion' and state['phase']=='comparing'
                 and event.get('from')=='app' and _bound(state,event)
@@ -558,6 +676,8 @@ def private_input(state,agent):
         ('origin','audit_round','attempt_id','cycle','package','input_digest')}
     if agent in state['findings']:
         value['peer_findings']={who:copy.deepcopy(report) for who,report in state['findings'].items() if who!=agent}
+        if isinstance(state.get('disagreement_matrix'), dict):
+            value['disagreement_matrix']=copy.deepcopy(state['disagreement_matrix'])
         if state['kind']=='discussion':
             value.update(candidate=copy.deepcopy(state['candidate']),candidate_digest=state['candidate_digest'])
             if _exchange(state):
@@ -574,9 +694,9 @@ def audit_task(state,agent,session):
     """
     if not state or agent not in state['participants'] or state['contexts'].get(agent,{}).get('session_id')!=session:
         return None
-    if state['phase']=='scanning' and agent not in state['findings']:
+    if state['phase']=='scanning' and agent not in state['findings'] and agent not in state.get('sealed_commits',()):
         role='first'
-    elif (state['kind']=='discussion' and state['phase']=='comparing'
+    elif (state['kind'] in ('discussion','review') and state['phase']=='comparing'
             and agent in state['findings'] and agent not in state['confirmations']):
         role='compare'
     else:return None

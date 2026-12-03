@@ -1585,14 +1585,69 @@ def _record_handled_turn(paths: RuntimePaths, project, session: str, turn_id: st
 
 
 def handle_hook(paths: RuntimePaths, payload: dict, *, core=None, command_prefix=None) -> dict:
-    """Process one Antigravity hooks.json event (SessionStart / PreInvocation).
+    """Process one Antigravity hooks.json event (SessionStart / PreInvocation / PreToolUse).
 
-    Silent and write-free whenever the workspace has no live TraoDoi app.
+    Silent and write-free whenever the workspace has no live TraoDoi app
+    (except PreToolUse blind-isolation checks, which fail closed whenever
+    ``blind_active_sessions.json`` flags this session or its parent).
     Stop and unknown events return immediately with zero I/O.
     """
     if not isinstance(payload, dict):
         return {}
     event = payload.get('hookEventName') or payload.get('hook_event_name') or ''
+    if event == 'PreToolUse':
+        session = payload.get('conversationId') or payload.get('session_id') or ''
+        parent_session = payload.get('parentConversationId') or payload.get('parent_conversation_id') or ''
+        candidate_sessions = [s for s in (session, parent_session) if isinstance(s, str) and s]
+        if not candidate_sessions:
+            return {'decision': 'allow'}
+        from traodoi_blind import is_blind_read_blocked
+        tool_call = payload.get('toolCall') if isinstance(payload.get('toolCall'), dict) else {}
+        tool_name = (
+            tool_call.get('name')
+            or payload.get('toolName')
+            or payload.get('tool_name')
+            or ''
+        )
+        if 'args' in tool_call:
+            tool_input = tool_call.get('args')
+        elif 'toolInput' in payload:
+            tool_input = payload.get('toolInput')
+        else:
+            tool_input = payload.get('tool_input')
+        target_path = payload.get('path') or payload.get('file_path')
+        command_line = payload.get('command') or payload.get('CommandLine')
+        if isinstance(tool_input, dict):
+            if target_path is None:
+                for key in (
+                    'AbsolutePath', 'Path', 'TargetFile', 'SearchPath', 'SearchDirectory',
+                    'DirectoryPath', 'Url', 'url', 'Uri', 'uri', 'path', 'file_path',
+                ):
+                    val = tool_input.get(key)
+                    if isinstance(val, str) and val:
+                        target_path = val
+                        break
+            if command_line is None:
+                cmd_keys = ('CommandLine', 'command', 'cmd', 'Input') if str(tool_name).lower() == 'send_command_input' else ('CommandLine', 'command', 'cmd')
+                for key in cmd_keys:
+                    val = tool_input.get(key)
+                    if isinstance(val, str) and val:
+                        command_line = val
+                        break
+        raw_cwd = _payload_project(paths, payload)
+        for sid in candidate_sessions:
+            blocked, reason = is_blind_read_blocked(
+                paths.home,
+                sid,
+                tool_name=str(tool_name),
+                tool_input=tool_input,
+                target_path=str(target_path) if isinstance(target_path, str) else None,
+                command_line=str(command_line) if isinstance(command_line, str) else None,
+                cwd=raw_cwd,
+            )
+            if blocked:
+                return {'decision': 'deny', 'reason': reason}
+        return {'decision': 'allow'}
     if event not in ('SessionStart', 'PreInvocation'):
         return {}
     if payload.get('parentConversationId') or payload.get('parent_conversation_id'):

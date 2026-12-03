@@ -216,6 +216,12 @@ class TelegramController:
         if discussion.get('audit_round',0)>0 and discussion.get('has_candidate') and discussion.get('status') in ('complete','exhausted','stopped','needs_user','artifact_changed'):
             result=discussion_result(self.core,context['thread'])
             if result:buttons.append(('Xem kết quả rà','audit_result',result['signature']))
+        if context['thread']:
+            from traodoi_blind import active_blind
+            ab = active_blind(self.core._read_events(context['thread']) or [])
+            if ab and ab.get('phase') == 'collecting':
+                buttons.append(('Mở niêm phong sớm', 'blind_reveal_early',
+                                {'scope': ab['scope'], 'blind_id': ab['blind_id']}))
         self._emit('Cấu hình · ' + Path(context['project']).name + '\nTự thảo luận dự án: ' + ('ON' if policy['enabled'] else 'OFF') + (' — DỪNG' if policy['blocked'] else ''),buttons)
 
     def _job(self, op, payload, *, intent=None):
@@ -265,12 +271,16 @@ class TelegramController:
                 buttons.insert(1,('Tự Start phiên mới: '+('Tắt' if request['payload']['launch_auto_start'] else 'Bật'),
                     'launch_autostart_toggle',request))
             if action in ('discussion','decision') or action=='new' and request['payload'].get('discussion'):
+                from traodoi_blind import BLIND_LABELS
                 if request['payload'].get('participants'):
                     preview+='\n\nNhóm tham gia: '+format_group_label(request['payload']['participants'])
                 preview+='\nMức rà: '+str(request['payload'].get('audit_level',1))
+                bmode = request['payload'].get('blind_mode', 'off')
+                preview+='\nRà mù: '+BLIND_LABELS.get(bmode, bmode)
                 buttons.insert(1,('Đổi mức rà','audit_levels',request))
+                buttons.insert(2,('Đổi rà mù','blind_modes',request))
                 if action=='new':
-                    buttons.insert(2,('Đổi nhóm','participant_groups',request))
+                    buttons.insert(3,('Đổi nhóm','participant_groups',request))
             elif action=='new' and request['payload'].get('participants'):
                 preview+='\n\nNhóm tham gia: '+format_group_label(request['payload']['participants'])
                 buttons.insert(1,('Đổi nhóm','participant_groups',request))
@@ -305,6 +315,7 @@ class TelegramController:
             self._prepare(draft['kind'], body=body, attachments=records or None, force_confirmation=draft['kind'] == 'chat',
                 audit_level=draft.get('audit_level',1) if draft['kind']=='discussion' else 1,
                 auto_start=draft.get('auto_start') if draft['kind']=='discussion' else None,
+                blind_mode=draft.get('blind_mode','off') if draft['kind']=='discussion' else 'off',
                 participants=draft.get('participants'))
 
     @staticmethod
@@ -541,11 +552,13 @@ class TelegramController:
             d = self.store.read('session')['draft']
             if action == 'assignee':
                 self._prepare('decision', body='\n'.join(d['parts']), plan=d['plan'], assignee=payload, attachments=d.get('attachments') or None,
-                    audit_level=d.get('audit_level',1),auto_start=d.get('auto_start'),participants=d.get('participants'))
+                    audit_level=d.get('audit_level',1),auto_start=d.get('auto_start'),
+                    blind_mode=d.get('blind_mode','off'),participants=d.get('participants'))
             else:
                 self._prepare('new', body='\n'.join(d['parts']), discussion=payload, attachments=d.get('attachments') or None,
                     launch_mode=d.get('launch_mode','current'),audit_level=d.get('audit_level',1) if payload else 1,
                     auto_start=d.get('auto_start') if payload else None,
+                    blind_mode=d.get('blind_mode','off') if payload else 'off',
                     launch_auto_start=d.get('launch_auto_start') if 'claude' in launch_mode_agents(d.get('launch_mode')) else None,
                     participants=d.get('participants'))
         elif action in ('participant_groups','participant_group'):
@@ -584,8 +597,64 @@ class TelegramController:
                     launch_mode=mode,
                     audit_level=request['payload'].get('audit_level',1) if discussion else 1,
                     auto_start=request['payload'].get('auto_start') if discussion else None,
+                    blind_mode=request['payload'].get('blind_mode','off') if discussion else 'off',
                     launch_auto_start=launch_auto,
                     participants=list(group))
+        elif action in ('blind_modes', 'blind_mode'):
+            from traodoi_blind import BLIND_LABELS, DISCUSSION_BLIND_MODES, REVIEW_BLIND_MODES, normalize_blind_mode
+            request = payload if action == 'blind_modes' else payload['request']
+            if (request.get('fingerprint') != self.owner._fingerprint(request)
+                    or request.get('action') not in ('discussion', 'decision', 'new')
+                    or (request['action'] == 'new' and not request['payload'].get('discussion'))):
+                raise ValueError('Bản xem trước rà mù không hợp lệ.')
+            self.owner._check(request)
+            draft = self.store.read('session').get('draft') or {}
+            if draft.get('context') != self._context() or draft.get('pending_job'):
+                raise ValueError('Bản nháp đã đổi hoặc đã xếp hàng; xem trước lại.')
+            scope = 'review' if request['action'] == 'decision' else 'discussion'
+            if action == 'blind_modes':
+                choices = REVIEW_BLIND_MODES if scope == 'review' else DISCUSSION_BLIND_MODES
+                self._emit(
+                    'Chọn chế độ rà mù cho bản xem trước này (Tắt / Ẩn nhau / Mù toàn phần):',
+                    [(BLIND_LABELS[m], 'blind_mode', dict(request=request, mode=m)) for m in choices],
+                )
+            else:
+                mode = normalize_blind_mode(payload.get('mode'), scope=scope)
+                self._session(draft={**draft, 'blind_mode': mode})
+                params = dict(
+                    audit_level=request['payload'].get('audit_level', 1),
+                    attachments=draft.get('attachments') or None,
+                    auto_start=draft.get('auto_start'),
+                    blind_mode=mode,
+                    participants=draft.get('participants'),
+                )
+                if request['action'] == 'decision':
+                    params.update(
+                        plan=request['payload']['plan'],
+                        assignee=request['payload'].get('doer_choice') or request['payload']['doer'],
+                    )
+                if request['action'] == 'new':
+                    params.update(
+                        discussion=True,
+                        launch_mode=request['payload'].get('launch_mode', 'current'),
+                        launch_auto_start=request['payload'].get('launch_auto_start'),
+                    )
+                self._prepare(request['action'], body='\n'.join(draft.get('parts', [])), **params)
+        elif action == 'blind_reveal_early':
+            context = self._context()
+            request = self.owner.prepare(
+                context['project'], context['thread'], 'blind_reveal_early',
+                blind_scope=payload.get('scope') if isinstance(payload, dict) else None,
+            )
+            if isinstance(payload, dict) and payload.get('blind_id') and request['payload'].get('blind_id') != payload['blind_id']:
+                raise ValueError('Đợt rà mù đã đổi hoặc đã mở niêm phong trước đó.')
+            committed = ', '.join(a.upper() for a in request['payload'].get('committed_agents') or ()) or 'chưa có'
+            waiting = ', '.join(a.upper() for a in request['payload'].get('waiting_agents') or ()) or 'không còn'
+            self._emit(
+                f"Mở niêm phong sớm đợt rà mù ({request['payload']['scope']})?\n"
+                f"Đã nộp kín: {committed}\nĐang chờ: {waiting}",
+                [('Xác nhận mở sớm', 'confirm', request), ('Hủy', 'cancel', None)],
+            )
         elif action in ('audit_levels','audit_level'):
             from traodoi_audit_ui import AUDIT_LEVELS
             request=payload if action=='audit_levels' else payload['request']
@@ -605,7 +674,8 @@ class TelegramController:
                 level=normalize_level(payload['level'])
                 self._session(draft={**draft,'audit_level':level})
                 params=dict(audit_level=level,attachments=draft.get('attachments') or None,
-                    auto_start=draft.get('auto_start'),participants=draft.get('participants'))
+                    auto_start=draft.get('auto_start'),blind_mode=draft.get('blind_mode','off'),
+                    participants=draft.get('participants'))
                 if request['action']=='decision':params.update(plan=request['payload']['plan'],
                     assignee=request['payload'].get('doer_choice') or request['payload']['doer'])
                 if request['action']=='new':params.update(discussion=True,launch_mode=request['payload'].get('launch_mode','current'),
@@ -627,7 +697,9 @@ class TelegramController:
             self._prepare('new',body='\n'.join(draft.get('parts',[])),discussion=discussion,
                 attachments=draft.get('attachments') or None,launch_mode=request['payload']['launch_mode'],
                 audit_level=request['payload'].get('audit_level',1) if discussion else 1,
-                auto_start=request['payload'].get('auto_start') if discussion else None,launch_auto_start=on,
+                auto_start=request['payload'].get('auto_start') if discussion else None,
+                blind_mode=draft.get('blind_mode','off') if discussion else 'off',
+                launch_auto_start=on,
                 participants=draft.get('participants'))
         elif action=='audit_autostart_toggle':
             request=payload
@@ -642,7 +714,7 @@ class TelegramController:
             on=not request['payload']['auto_start']
             self._session(draft={**draft,'auto_start':on})
             params=dict(audit_level=request['payload']['audit_level'],attachments=draft.get('attachments') or None,
-                auto_start=on,participants=draft.get('participants'))
+                auto_start=on,blind_mode=draft.get('blind_mode','off'),participants=draft.get('participants'))
             if request['action']=='decision':params.update(plan=request['payload']['plan'],
                 assignee=request['payload'].get('doer_choice') or request['payload']['doer'])
             if request['action']=='new':params.update(discussion=True,launch_mode=request['payload'].get('launch_mode','current'),
@@ -824,7 +896,7 @@ class TelegramController:
                 self._answer_callback(callback)
                 self._emit('Nút đã được dùng; kiểm tra trạng thái yêu cầu, không gửi lại.')
                 return
-            if (b['action'] in ('preview', 'plan', 'assignee', 'new_mode', 'new_sessions','new_session_mode','confirm', 'open_confirm','audit_levels','audit_level','participant_groups','participant_group','audit_autostart_toggle','launch_autostart_toggle','audit_result_draft',
+            if (b['action'] in ('preview', 'plan', 'assignee', 'new_mode', 'new_sessions','new_session_mode','confirm', 'open_confirm','audit_levels','audit_level','blind_modes','blind_mode','participant_groups','participant_group','audit_autostart_toggle','launch_autostart_toggle','audit_result_draft',
                     'retarget_chat', 'resume_draft', 'cancel_draft_chat', 'cancel')
                     or b['action'].startswith('suffix_')):
                 if b.get('intent_revision') != self.store.read('session').get('intent_revision', 0):
@@ -948,7 +1020,8 @@ class TelegramController:
             'decision': 'CHỐT', 'decision_v2': 'CHỐT',
             'report': report_label, 'report_v2': report_label}
         labels.update(audit_report='Báo cáo rà độc lập', audit_report_v2='Báo cáo rà độc lập',
-            audit_candidate='Ứng viên Thảo luận', audit_confirm='Xác nhận ứng viên')
+            audit_candidate='Ứng viên Thảo luận', audit_confirm='Xác nhận ứng viên',
+            blind_commit_v1='🔒 Nộp kín (Rà mù)', blind_reveal_v1='🔓 Mở niêm phong đồng loạt')
         kind = event.get('kind')
         extras = []
         if kind in ('message', 'message_v2') and event.get('agree'):
@@ -965,14 +1038,24 @@ class TelegramController:
         return (f"{actor} | {labels.get(kind, kind)} | {self._thread_title(thread)[:60]} | #{index}"
             + (' | ' + ' | '.join(extras) if extras else ''))
 
-    def _event(self, project, thread, index, event):
-        return (self._event_heading(thread, index, event) + '\n'
-            + event.get('text', json.dumps(event, ensure_ascii=False))
-            + self._attachment_summary(event.get('attachments', [])))
+    def _event_body(self, event, *, blind_counts=None):
+        kind = event.get('kind')
+        if kind == 'blind_commit_v1':
+            from traodoi_blind import format_blind_commit_line
+            committed, total = blind_counts if isinstance(blind_counts, tuple) else (None, None)
+            return format_blind_commit_line(event, committed_count=committed, total_count=total)
+        if kind == 'blind_reveal_v1':
+            from traodoi_blind import format_blind_reveal_block
+            return format_blind_reveal_block(event)
+        return event.get('text', json.dumps(event, ensure_ascii=False)) + self._attachment_summary(event.get('attachments', []))
 
-    def _emit_event(self, project, thread, index, event, *, key=None):
+    def _event(self, project, thread, index, event, *, blind_counts=None):
+        return (self._event_heading(thread, index, event) + '\n'
+            + self._event_body(event, blind_counts=blind_counts))
+
+    def _emit_event(self, project, thread, index, event, *, key=None, blind_counts=None):
         heading = self._event_heading(thread, index, event)
-        body = event.get('text', json.dumps(event, ensure_ascii=False)) + self._attachment_summary(event.get('attachments', []))
+        body = self._event_body(event, blind_counts=blind_counts)
         parts = split_text(body, 3400) or ['']
         for part_index, part in enumerate(parts):
             suffix = f' · phần {part_index + 1}/{len(parts)}' if len(parts) > 1 else ''
@@ -1036,8 +1119,33 @@ class TelegramController:
                 for thread in self.core.thread_ids_for_project(project):
                     events = self.core._read_events(thread) or []
                     start = tails.get(thread, 0) if checkpoint else len(events)
+                    from traodoi_blind import blind_state as _blind_state
+                    bstate = _blind_state(events)
+                    b_by_id = {item['blind_id']: item for item in bstate.get('history', ())}
+                    active_b = bstate.get('active')
+                    seen_commits_by_bid = {}
+                    for prev_ev in events[:start]:
+                        if prev_ev.get('kind') == 'blind_commit_v1':
+                            bid = prev_ev.get('blind_id')
+                            seen_commits_by_bid[bid] = seen_commits_by_bid.get(bid, 0) + 1
                     for index, event in enumerate(events[start:], start + 1):
-                        if event.get('kind') in (*HISTORY_KINDS, 'audit_candidate', 'audit_confirm'):
+                        ev_kind = event.get('kind')
+                        if ev_kind == 'blind_commit_v1':
+                            bid = event.get('blind_id')
+                            seen_commits_by_bid[bid] = seen_commits_by_bid.get(bid, 0) + 1
+                            bitem = b_by_id.get(bid) or {}
+                            total_n = len(bitem.get('expected_agents') or ())
+                            self._emit_event(
+                                project, thread, index, event,
+                                key=_id('mirror', project, thread, index, event),
+                                blind_counts=(seen_commits_by_bid[bid], total_n or None),
+                            )
+                        elif ev_kind in (*HISTORY_KINDS, 'audit_candidate', 'audit_confirm', 'blind_reveal_v1'):
+                            # Defense-in-depth zero-leak: never mirror any unrevealed plaintext for a collecting round.
+                            if (isinstance(active_b, dict) and active_b.get('phase') == 'collecting'
+                                    and event.get('blind_id') == active_b.get('blind_id')
+                                    and ev_kind != 'blind_reveal_v1'):
+                                continue
                             self._emit_event(project, thread, index, event,
                                 key=_id('mirror', project, thread, index, event))
                     updated[thread] = len(events)
@@ -1059,7 +1167,7 @@ class TelegramController:
     def _history(self, page):
         c = self._context()
         events = [(i, e) for i, e in enumerate(self.core._read_events(c['thread']) or [], 1)
-                  if e.get('kind') in (*HISTORY_KINDS, 'audit_candidate', 'audit_confirm')]
+                  if e.get('kind') in (*HISTORY_KINDS, 'audit_candidate', 'audit_confirm', 'blind_commit_v1', 'blind_reveal_v1')]
         end = max(0, len(events) - page * 8)
         start = max(0, end - 8)
         for index, event in events[start:end]:
@@ -1154,6 +1262,10 @@ class TelegramController:
                     )
         from traodoi_audit_ui import audit_snapshot
         lines.extend(item['text'] for item in audit_snapshot(self.core,c['project'],state.get('events',[]),thread=c['thread']).values())
+        from traodoi_blind import active_blind, format_blind_progress
+        ab = active_blind(state.get('events', []))
+        if ab and ab.get('phase') == 'collecting':
+            lines.append(format_blind_progress(ab))
         receipt = self.store.read('last-confirmed')
         if receipt:
             lines.append(f"Biên nhận lưu gần nhất: {receipt.get('thread', '')} #{receipt.get('event_index', '-')} — {receipt.get('message', '')}")

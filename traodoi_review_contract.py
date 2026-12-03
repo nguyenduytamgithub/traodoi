@@ -167,13 +167,307 @@ def _require_evidence(attachments):
         raise ReviewContractError('Review PASS requires validated attachment evidence') from exc
 
 
+_RUBBER_STAMP_RE = re.compile(
+    r"^\s*(?:ok|lgtm|pass|đạt|dat|ổn|on|thấy ổn|thay on|đồng ý|dong y|nhất trí|nhat tri|"
+    r"nhìn ổn|nhin on|thấy đúng|thay dung|đã xem báo cáo|da xem bao cao|xem code|"
+    r"xác nhận đạt|xac nhan dat|không có lỗi|khong co loi)[\s.!?:,-]*$",
+    re.IGNORECASE,
+)
+_REAL_CMD_CALL_RE = re.compile(
+    r"(?:"
+    r"\b(?:python3?(?:\.\d+)?|py)\s+(?:-[A-Za-z]|[^\s]+\.py\b)"
+    r"|\b(?:pytest|unittest|npm\s+test|npx\s+\S+|node\s+\S+|go\s+test|cargo\s+test|"
+    r"git\s+(?:diff|status|show|log|rev-parse|archive|ls-tree)|"
+    r"sha256sum|shasum|Get-FileHash|curl|rg|grep|findstr|bash|powershell|pwsh)\b"
+    r"|\b[A-Za-z0-9_.-]+\.(?:py|sh|ps1|exe)\b"
+    r")",
+    re.IGNORECASE,
+)
+_CONCRETE_OUTCOME_RE = re.compile(
+    r"(?:"
+    r"\b(?:exit(?:\s+code)?\s*[:=]?\s*\d+|rc\s*[:=]?\s*\d+|ran\s+\d+\s+tests?|"
+    r"\d+/\d+\s*(?:pass|ok|đạt|tests?)|\d+\s+(?:passed|failed|errors?|ok|tests?)\b|"
+    r"ok\s*\(\d+|0\s+errors?|0\s+failures?)\b"
+    r"|\bsha-?256\s*[:=]?\s*[0-9a-f]{12,64}\b"
+    r"|(?:==|!=|->|=>)\s*[^\s]{2,}"
+    r")",
+    re.IGNORECASE,
+)
+_FILE_LINE_RANGE_RE = re.compile(
+    r"\b[A-Za-z0-9_./\\-]+\.(?:py|js|ts|tsx|jsx|json|md|txt|sh|ps1|yaml|yml|toml|cfg|ini|c|h|cpp|go|rs|java|html|css):\d+-\d+\b",
+    re.IGNORECASE,
+)
+_FILE_LINE_CITE_RE = re.compile(
+    r"\b[A-Za-z0-9_./\\-]+\.(?:py|js|ts|tsx|jsx|json|md|txt|sh|ps1|yaml|yml|toml|cfg|ini|c|h|cpp|go|rs|java|html|css):\d+(?:-\d+)?\b",
+    re.IGNORECASE,
+)
+_FLUFF_REVIEW_RE = re.compile(
+    r"(?:khớp mô tả của executor|khop mo ta cua executor|kiểm tra nhanh|kiem tra nhanh)",
+    re.IGNORECASE,
+)
+_REAL_FILE_PATH_RE = re.compile(
+    r"(?:"
+    r"[A-Za-z0-9_.-]+\.(?:py|js|ts|tsx|jsx|json|md|txt|log|sh|ps1|yaml|yml|toml|cfg|ini|c|h|cpp|go|rs|java|html|css)(?::\d+(?:-\d+)?)?\b"
+    r"|[A-Za-z0-9_.-]+[/\\][A-Za-z0-9_.-]+"
+    r")",
+    re.IGNORECASE,
+)
+_HEX_DIGEST_RE = re.compile(r"\b[0-9a-f]{12,64}\b", re.IGNORECASE)
+_CONCRETE_EVIDENCE_RE = re.compile(
+    r"(?:"
+    r"\b(?:exit(?:\s+code)?\s*[:=]?\s*\d+|rc\s*[:=]?\s*\d+|ran\s+\d+\s+tests?|\d+/\d+\s+(?:pass|ok|đạt)|\d+\s+(?:passed|failed))\b"
+    r"|\bsha-?256\s*[:=]?\s*[0-9a-f]{12,64}\b"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _extract_body_section(body: str, heading_name: str) -> str:
+    if not isinstance(body, str) or not body.strip():
+        return ""
+    lines = body.splitlines()
+    collecting = False
+    out = []
+    target_re = re.compile(rf"^(?:#{{1,6}}\s+)?{re.escape(heading_name)}\s*(?::\s*(.*))?$")
+    any_heading_re = re.compile(
+        r"^(?:#{1,6}}\s+)?(?:KẾT QUẢ|BẰNG CHỨNG|CÒN VƯỚNG|TỰ KIỂM|PHẢN VÍ DỤ|CHƯA CHỨNG MINH)\s*(?::.*)?$"
+    )
+    for line in lines:
+        stripped = line.strip()
+        m = target_re.match(stripped)
+        if m:
+            collecting = True
+            if m.group(1) and m.group(1).strip():
+                out.append(m.group(1).strip())
+            continue
+        if collecting and any_heading_re.match(stripped):
+            break
+        if collecting and stripped:
+            out.append(stripped)
+    return "\n".join(out).strip()
+
+
+def _is_valid_cmd_entry(value: str) -> bool:
+    s = value.strip()
+    return len(s) >= 4 and not _RUBBER_STAMP_RE.fullmatch(s) and bool(_REAL_CMD_CALL_RE.search(s))
+
+
+def _is_valid_observed_entry(value: str) -> bool:
+    s = value.strip()
+    return len(s) >= 4 and not _RUBBER_STAMP_RE.fullmatch(s) and bool(_CONCRETE_OUTCOME_RE.search(s))
+
+
+def _is_valid_file_or_hash_entry(value: str) -> bool:
+    s = value.strip()
+    if len(s) < 4 or _RUBBER_STAMP_RE.fullmatch(s):
+        return False
+    return bool(_REAL_FILE_PATH_RE.search(s) or _HEX_DIGEST_RE.search(s))
+
+
+def _has_independent_verification(submission: dict, body: str) -> bool:
+    """Verify concrete independent verification evidence for blind PASS (Invariant I3)."""
+    iv = submission.get('independent_verification')
+    if iv is not None:
+        if isinstance(iv, dict):
+            cmds = iv.get('commands') if 'commands' in iv else iv.get('command')
+            observed = iv.get('observed') or iv.get('result') or iv.get('output')
+            hashes = iv.get('hashes')
+            files_checked = iv.get('files_checked')
+            has_cmd = (
+                (isinstance(cmds, str) and _is_valid_cmd_entry(cmds))
+                or (isinstance(cmds, list) and any(isinstance(c, str) and _is_valid_cmd_entry(c) for c in cmds))
+            )
+            has_obs = isinstance(observed, str) and _is_valid_observed_entry(observed)
+            has_hash = (
+                (isinstance(hashes, dict) and any(isinstance(k, str) and isinstance(v, str) and _HEX_DIGEST_RE.search(v) for k, v in hashes.items()))
+                or (isinstance(hashes, list) and any(isinstance(h, str) and _HEX_DIGEST_RE.search(h) for h in hashes))
+            )
+            has_files = (
+                isinstance(files_checked, list)
+                and any(isinstance(f, str) and _is_valid_file_or_hash_entry(f) for f in files_checked)
+            )
+            if (has_cmd and has_obs) or has_hash or has_files:
+                return True
+        elif isinstance(iv, list):
+            joined = " ".join(str(x).strip() for x in iv if isinstance(x, str) and x.strip())
+            if len(joined) >= 12 and not _RUBBER_STAMP_RE.fullmatch(joined) and (
+                (_REAL_CMD_CALL_RE.search(joined) and _CONCRETE_OUTCOME_RE.search(joined))
+                or _FILE_LINE_CITE_RE.search(joined)
+            ):
+                return True
+        elif isinstance(iv, str):
+            text = iv.strip()
+            if len(text) >= 12 and not _RUBBER_STAMP_RE.fullmatch(text) and (
+                (_REAL_CMD_CALL_RE.search(text) and _CONCRETE_OUTCOME_RE.search(text))
+                or _FILE_LINE_CITE_RE.search(text)
+            ):
+                return True
+        return False
+
+    # Fallback: inspect TỰ KIỂM section of the review body when supplied.
+    tu_kiem = _extract_body_section(body, 'TỰ KIỂM')
+    if not tu_kiem or len(tu_kiem) < 20 or _RUBBER_STAMP_RE.fullmatch(tu_kiem):
+        return False
+    if _REAL_CMD_CALL_RE.search(tu_kiem) and _CONCRETE_OUTCOME_RE.search(tu_kiem):
+        return True
+    if not _FLUFF_REVIEW_RE.search(tu_kiem):
+        if _FILE_LINE_RANGE_RE.search(tu_kiem) or len(set(_FILE_LINE_CITE_RE.findall(tu_kiem))) >= 2:
+            return True
+    return bool(_CONCRETE_EVIDENCE_RE.search(tu_kiem))
+
+
+def _check_no_copied_executor_prose(body: str, hidden_executor_texts) -> None:
+    """Reject strict-blind reviews that copy substantial hidden Executor prose verbatim."""
+    if not body or not hidden_executor_texts:
+        return
+    body_norm = re.sub(r"\s+", " ", body).strip().lower()
+    if len(body_norm) < 80:
+        return
+    for raw in hidden_executor_texts:
+        if not isinstance(raw, str):
+            continue
+        for para in raw.splitlines():
+            clean = re.sub(r"\s+", " ", para).strip().lower()
+            if len(clean) >= 80 and clean in body_norm:
+                raise ReviewContractError(
+                    'Strict blind review cannot copy hidden Executor prose verbatim; '
+                    'write independent verification findings from source/artifacts'
+                )
+
+
+def _check_not_in_workspace(file_path, project_root) -> None:
+    if not file_path or not project_root:
+        return
+    try:
+        fp = Path(file_path).resolve(strict=False)
+        root = Path(project_root).resolve(strict=False)
+        fp_s = str(fp).replace('\\', '/')
+        root_s = str(root).replace('\\', '/').rstrip('/')
+        if os.name == 'nt':
+            fp_s, root_s = fp_s.casefold(), root_s.casefold()
+        if fp_s == root_s or fp_s.startswith(root_s + '/'):
+            raise ReviewContractError(
+                'Blind review draft/submission must be stored outside the project workspace '
+                '(use TRAODOI_HOME/sealed_drafts)'
+            )
+    except ReviewContractError:
+        raise
+    except (OSError, RuntimeError, ValueError):
+        return
+
+
+_BLOCKER_TAG_RE = re.compile(r"\[(?:BLOCKER(?:\s+P[01])?|P0|P1)\b", re.IGNORECASE)
+_NON_BLOCKING_TAG_RE = re.compile(r"\[(?:NON-BLOCKING(?:\s*/\s*NIT)?|NIT)\b", re.IGNORECASE)
+
+
+def has_blocker_finding(body: str) -> bool:
+    """Return True if ``CÒN VƯỚNG`` (or full body fallback) declares a ``[BLOCKER]`` / ``[P0]`` / ``[P1]`` finding."""
+    section = _extract_body_section(body, 'CÒN VƯỚNG') or (body if isinstance(body, str) else '')
+    return bool(_BLOCKER_TAG_RE.search(section))
+
+
+def has_only_non_blocking_findings(body: str) -> bool:
+    """Return True if ``CÒN VƯỚNG`` explicitly tags ``[NON-BLOCKING]``/``[NIT]`` with zero ``[BLOCKER]``/``[P0]``/``[P1]``."""
+    section = _extract_body_section(body, 'CÒN VƯỚNG')
+    if not section:
+        return False
+    return bool(_NON_BLOCKING_TAG_RE.search(section)) and not bool(_BLOCKER_TAG_RE.search(section))
+
+
+def validate_convergence_gate(body: str, *, verdict: str | None, cycle: int = 1, convergence_gate: bool = False) -> None:
+    """Enforce Brake 2: reject nit-only ``changes_requested`` and scope-lock ``cycle >= 2`` when enabled."""
+    if verdict != 'changes_requested':
+        return
+    if has_only_non_blocking_findings(body):
+        raise ReviewContractError(
+            'CẦN SỬA chỉ chứa mục [NON-BLOCKING/NIT], không có [BLOCKER P0/P1] — '
+            'hãy chuyển sang verdict=pass và giữ ghi chú ở mục không chặn.'
+        )
+    if convergence_gate and isinstance(cycle, int) and cycle >= 2 and not has_blocker_finding(body):
+        raise ReviewContractError(
+            'Từ vòng 2 trở đi (khóa phạm vi hội tụ), CẦN SỬA bắt buộc nêu ít nhất 1 mục [BLOCKER P0/P1] '
+            'gắn lỗi vòng trước hoặc hồi quy trực tiếp từ diff; ghi chú nhỏ/ngoài threat model gắn [NON-BLOCKING/NIT] và chọn pass.'
+        )
+
+
+def measure_cycle_diff_churn(
+    prev_artifacts: dict | None,
+    curr_artifacts: dict | None,
+    *,
+    line_threshold: int = 200,
+) -> dict | None:
+    """Measure late-cycle git diff bloat (added lines or new files) between cycle N-1 and cycle N.
+
+    Returns a warning dict iff ``added > line_threshold`` or any new file was added; else None.
+    Read-only and fail-safe (returns None if git inspection is unavailable).
+    """
+    if not isinstance(prev_artifacts, dict) or not isinstance(curr_artifacts, dict):
+        return None
+    for agent, curr in curr_artifacts.items():
+        prev = prev_artifacts.get(agent)
+        if not (isinstance(prev, dict) and isinstance(curr, dict)):
+            continue
+        if prev.get('type') != 'git' or curr.get('type') != 'git':
+            continue
+        prev_sha = prev.get('commit')
+        curr_sha = curr.get('commit')
+        repo_path = curr.get('path')
+        if not (prev_sha and curr_sha and repo_path and prev_sha != curr_sha):
+            continue
+        if prev.get('path') and prev.get('path') != repo_path:
+            continue
+        try:
+            numstat = _git(repo_path, 'diff', '--numstat', f'{prev_sha}..{curr_sha}')
+            added_names = _git(repo_path, 'diff', '--name-only', '--diff-filter=A', f'{prev_sha}..{curr_sha}')
+        except ReviewContractError:
+            continue
+        added = 0
+        deleted = 0
+        files_changed = 0
+        for line in numstat.splitlines():
+            parts = line.split('\t')
+            if len(parts) < 3:
+                continue
+            files_changed += 1
+            if parts[0].isdigit():
+                added += int(parts[0])
+            if parts[1].isdigit():
+                deleted += int(parts[1])
+        new_files = [ln.strip() for ln in added_names.splitlines() if ln.strip()]
+        if added > line_threshold or new_files:
+            reasons = []
+            if added > line_threshold:
+                reasons.append(f'+{added} dòng (> ngưỡng {line_threshold})')
+            if new_files:
+                reasons.append(f'{len(new_files)} tệp mới ({", ".join(new_files[:3])})')
+            return {
+                'agent': agent,
+                'prev_commit': prev_sha,
+                'curr_commit': curr_sha,
+                'added': added,
+                'deleted': deleted,
+                'files_changed': files_changed,
+                'new_files': new_files,
+                'threshold': line_threshold,
+                'warning': f'CHURN_WARNING: bản sửa vòng muộn phình độ phức tạp ({"; ".join(reasons)}).',
+            }
+    return None
+
+
 def validate_submission(submission, *, agent, role, status, verdict=None,
-                        executions=None, attachments=()):
+                        executions=None, attachments=(),
+                        blind_mode='off', body='', hidden_executor_texts=(),
+                        project_root=None, report_file_path=None, submission_file_path=None,
+                        cycle=1, convergence_gate=False):
     """Return event fields after validating this report's artifact contract.
 
     The caller owns cycle/decision authority and attachment byte validation.
     Failure/blocked reviews identify the same expected map but may report that
     its files/checkout are no longer available; only PASS revalidates bytes.
+    In blind modes (``peer_blind`` / ``strict_blind``), PASS additionally
+    requires concrete independent verification evidence (anti-rubber-stamp),
+    draft/submission files must stay outside ``project_root``, and
+    ``strict_blind`` forbids copying hidden Executor prose verbatim.
     """
     if not isinstance(submission, dict):
         raise ReviewContractError('Report submission must be an object')
@@ -196,13 +490,29 @@ def validate_submission(submission, *, agent, role, status, verdict=None,
         artifacts = _artifacts(submission.get('artifacts'))
         if artifacts != expected_artifacts(executions):
             raise ReviewContractError('Review must identify the complete current-cycle artifact map')
+        if blind_mode in ('peer_blind', 'strict_blind'):
+            _check_not_in_workspace(report_file_path, project_root)
+            _check_not_in_workspace(submission_file_path, project_root)
+            if blind_mode == 'strict_blind':
+                _check_no_copied_executor_prose(body, hidden_executor_texts)
+        if verdict == 'changes_requested':
+            validate_convergence_gate(body, verdict=verdict, cycle=cycle, convergence_gate=convergence_gate)
         if verdict == 'pass':
             _require_evidence(attachments)
+            if blind_mode in ('peer_blind', 'strict_blind'):
+                if not _has_independent_verification(submission, body):
+                    raise ReviewContractError(
+                        'Blind review PASS requires concrete independent_verification '
+                        '(real command + observed output or verified file/hash check; rubber-stamp PASS rejected)'
+                    )
             artifacts = {key: verify_artifact(value) for key, value in artifacts.items()}
     level = submission.get('verification_level', 'nguon' if role == 'execution' or verdict != 'pass' else None)
     level_label(level)
-    return {'artifacts': artifacts, 'artifact_digest': artifact_digest(artifacts),
-            'verification_level': level}
+    result = {'artifacts': artifacts, 'artifact_digest': artifact_digest(artifacts),
+              'verification_level': level}
+    if role == 'review' and blind_mode in ('peer_blind', 'strict_blind') and 'independent_verification' in submission:
+        result['independent_verification'] = submission['independent_verification']
+    return result
 
 
 def level_label(level):

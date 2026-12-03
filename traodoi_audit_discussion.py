@@ -8,8 +8,12 @@ from traodoi_bridge import InvalidStateError,canonical_project,read_mapping
 from traodoi_review_contract import verify_artifact
 
 
-def _files(core,thread,task,operation,choice,*,project=None):
+def _files(core,thread,task,operation,choice,*,project=None,blind_id=None):
     key=_digest([thread,task['task_key'],operation,choice])
+    if blind_id and operation=='findings':
+        from traodoi_blind import sealed_draft_file
+        body=sealed_draft_file(core.BUS,blind_id,task['agent'],f'audit-disc-{choice}',session=task.get('session_id'))
+        return str(body),str(body)+'.json',str(body)+'.candidate.json'
     if task.get('agent')=='antigravity':
         if not project:
             raise InvalidStateError('Thiếu dự án hợp lệ cho thư mục bài nộp audit Antigravity.')
@@ -19,7 +23,7 @@ def _files(core,thread,task,operation,choice,*,project=None):
     return str(body),str(body)+'.json',str(body)+'.candidate.json'
 
 
-def emit(core,args,task,*,package=None):
+def emit(core,args,task,*,package=None,blind_id=None):
     if args.agent!='antigravity':
         print(core._audit_powershell_guidance(),end='')
     else:
@@ -32,7 +36,7 @@ def emit(core,args,task,*,package=None):
         ('confirm','disputed','TRAODOI_AUDIT_CONFIRM_DISPUTED'),
         ('confirm','needs_user','TRAODOI_AUDIT_CONFIRM_NEEDS_USER'))
     for operation,choice,prefix in options:
-        body,submission,candidate=_files(core,args.thread,task,operation,choice,project=args.project)
+        body,submission,candidate=_files(core,args.thread,task,operation,choice,project=args.project,blind_id=blind_id)
         print(prefix+'_FILE='+body)
         print(prefix+'_CHECK_FILE='+body)
         print(prefix+'_SUBMISSION_FILE='+submission)
@@ -134,6 +138,46 @@ def submit(core,args):
             attempt_id=task['attempt_id'],session_id=args.session,input_digest=task['input_digest'])
         if args.check_only:
             print('TRAODOI_AUDIT_CHECKED='+json.dumps(dict(identity,ready=True,saved=False),ensure_ascii=False))
+            return 0
+        blind_round=None
+        if args.operation=='findings' and audit.get('blind_mode')=='peer_blind':
+            from traodoi_blind import blind_state as _blind_state, reveal_batch, seal_submission
+            binfo=_blind_state(events)
+            for cand in reversed(binfo.get('history') or ()):
+                if (isinstance(cand, dict) and cand.get('phase')=='collecting'
+                        and cand.get('scope')=='discussion'
+                        and cand.get('attempt_id')==task['attempt_id']
+                        and args.agent in (cand.get('expected_agents') or ())):
+                    blind_round=cand
+                    break
+        if blind_round is not None:
+            commit_ev, all_committed_now = seal_submission(
+                core.BUS, core._thread_path(args.thread), events, blind_round, args.agent, event,
+                append_fn=core._append, at=event['at'],
+            )
+            print(
+                f"TRAODOI_BLIND_COMMITTED thread={args.thread} blind_id={blind_round['blind_id']} "
+                f"from={args.agent} payload_sha256={commit_ev['payload_sha256']}"
+            )
+            if all_committed_now:
+                fresh_events = core._read_events(args.thread)
+                fresh_round = next(
+                    (it for it in reversed(_blind_state(fresh_events).get('history') or ())
+                     if it.get('blind_id') == blind_round['blind_id']),
+                    None,
+                )
+                if fresh_round is not None:
+                    rev_ev, _ = reveal_batch(
+                        core.BUS, core._thread_path(args.thread), fresh_events, fresh_round,
+                        trigger='all_committed', append_batch_fn=core._append_batch,
+                        read_events_fn=lambda: core._read_events(args.thread), at=event['at'],
+                    )
+                    print(
+                        f"TRAODOI_BLIND_REVEALED thread={args.thread} blind_id={blind_round['blind_id']} "
+                        f"trigger=all_committed agents={','.join(rev_ev.get('revealed_agents') or ())}"
+                    )
+            imported=[]
+            print('TRAODOI_AUDIT_SAVED='+json.dumps(dict(identity,blind_id=blind_round['blind_id'],sealed=True),ensure_ascii=False))
             return 0
         core._append(core._thread_path(args.thread),event)
         imported=[]

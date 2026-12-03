@@ -79,6 +79,10 @@ def header_parts(event, *, now=None, report_label=None):
     sender = str(event.get('from') or '?')
     role = sender if sender in ROLE_LABELS else 'other'
     label = ROLE_LABELS.get(sender, sender.upper())
+    if event.get('kind') == 'blind_commit_v1':
+        return role, label, _time_label(event.get('at'), now), '🔒 NỘP KÍN (RÀ MÙ)'
+    if event.get('kind') == 'blind_reveal_v1':
+        return 'other', 'RÀ MÙ', _time_label(event.get('at'), now), '🔓 MỞ NIÊM PHONG ĐỒNG LOẠT'
     if event.get('kind') in ALL_REPORT_KINDS:
         result = report_label(event) if report_label else ''
         kind = 'REVIEW' if event.get('report_type') == 'review' else 'BÁO CÁO'

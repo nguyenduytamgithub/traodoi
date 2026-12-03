@@ -1,5 +1,14 @@
 # Thay đổi phiên bản
 
+## 4.2.0 — 2026-12-03
+
+- **Rà mù Commit–Reveal (GĐ 1–2 & GĐ 3)**: thêm chế độ `Rà mù` (`Tắt`, `Ẩn nhau / peer_blind` cho Thảo luận và CHỐT; `Mù hoàn toàn / strict_blind` cho CHỐT), lưu bản nộp kín dưới `sealed_submissions/<blind_id>/` với chữ ký SHA-256, chỉ ghi `blind_commit_v1` cho đến khi đủ thành viên nộp rồi mở niêm phong nguyên tử `blind_reveal_v1` kèm `disagreement_matrix`, rào `PreToolUse` / `agy-hook` chặn đọc lịch sử/nháp peer khi đang khóa kín, chống PASS rỗng (`independent_verification`), nút **Mở sớm** của chủ, và chỉ báo **Tự làm mới ngữ cảnh** từ vòng 2.
+- **Tích hợp Rà mù cho Rà độc lập nhiều đợt (`audit_level = 2/3/N`)**: niêm phong nhận xét `findings` của cả Thảo luận và CHỐT nhiều đợt, loại trừ thành viên đã nộp kín khỏi `audit_task` và danh sách đang chờ, tự mở pha `comparing` cùng lệnh `audit-review-confirm` để đối chiếu khi reviewer lệch kết luận trong CHỐT nhiều đợt mù, giữ nguyên hành vi cũ khi rà mù tắt.
+- **3 phanh tối giản chống xoáy vòng lặp review**:
+  1. **Trần vòng review tự động (`max_auto_cycles`)**: mặc định `3 vòng` trên GUI (`3 vòng` / `5 vòng` / `Không giới hạn`, bỏ trống = không giới hạn cho việc cũ theo Phương án A); chạm trần tự dừng `needs_user` để chủ chọn **+2 vòng** (`review-extend --add-cycles`) hoặc **Chấp nhận & Dừng** (`review-extend --accept`).
+  2. **Khóa phạm vi hội tụ (`[BLOCKER P0/P1]` vs `[NON-BLOCKING / NIT]`)**: từ chối `changes_requested` chỉ gồm mục `[NON-BLOCKING/NIT]`, yêu cầu tối thiểu 1 mục `[BLOCKER P0/P1]` từ vòng 2 khi bật `convergence_gate`, và ghim tóm tắt `CÒN VƯỚNG` vòng trước lên đầu lời mời review từ vòng 2.
+  3. **Cảnh báo phình diff vòng muộn (`CHURN_WARNING`)**: từ vòng 3 trở đi, đo `git diff --numstat` và tệp thêm mới so với vòng `N-1`; nếu thêm >200 dòng hoặc thêm tệp mới thì gắn `churn_warning`, tạm dừng CHỐT có trần chờ chủ xác nhận **Tiếp tục review** (`--clear-churn`) hoặc **Chấp nhận & Dừng**.
+
 ## 4.1.1 — 2026-11-24
 
 - Lọc các lựa chọn **LÀM THEO phương án**, **GIAO CHO** và **Phiên** khi mở việc mới hoặc CHỐT theo đúng nhóm tham gia đang hoạt động (`N6`).

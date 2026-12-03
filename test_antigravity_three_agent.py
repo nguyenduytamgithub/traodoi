@@ -3063,7 +3063,7 @@ class AntigravityPluginInstallRollbackTests(unittest.TestCase):
         self.assertTrue((pdir / "rules" / "AGENTS.md").is_file())
 
         hooks = json.loads((pdir / "hooks.json").read_text(encoding="utf-8"))["traodoi"]
-        self.assertEqual({"SessionStart", "PreInvocation"}, set(hooks))
+        self.assertEqual({"SessionStart", "PreInvocation", "PreToolUse"}, set(hooks))
         self.assertNotIn("Stop", hooks)
 
         sidecar = json.loads((pdir / "sidecars" / "traodoi-bridge" / "sidecar.json").read_text(encoding="utf-8"))
@@ -7060,8 +7060,10 @@ class AntigravityNarrowAllowlistTests(unittest.TestCase):
         hooks_after = json.loads((pdir / "hooks.json").read_text(encoding="utf-8"))
         for entries in hooks_after["traodoi"].values():
             for entry in entries:
-                self.assertIn("TraoDoi.exe", entry["command"])
-                self.assertNotIn("TraoDoi-GUI.exe", entry["command"])
+                sub_entries = entry.get("hooks") if isinstance(entry, dict) and isinstance(entry.get("hooks"), list) else [entry]
+                for sub in sub_entries:
+                    self.assertIn("TraoDoi.exe", sub["command"])
+                    self.assertNotIn("TraoDoi-GUI.exe", sub["command"])
         agents_md = (pdir / "rules" / "AGENTS.md").read_text(encoding="utf-8")
         self.assertIn("TraoDoi.exe", agents_md)
         self.assertNotIn("TraoDoi-GUI.exe", agents_md)
