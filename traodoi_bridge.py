@@ -1002,7 +1002,7 @@ def _is_wake_revision_event(event):
     kind = event.get("kind")
     if kind in HISTORY_KINDS:
         return True
-    if kind in PRESENCE_KINDS and event.get("from") == "user":
+    if kind in (*PRESENCE_KINDS, "review_cycles_extend") and event.get("from") == "user":
         return True
     return _is_allow_debate_event(event)
 
@@ -1190,7 +1190,8 @@ def _unread_upto(paths, agent, channel):
         trig = task["trigger"]
         if not (
             task["role"] == "execution" and task["cycle"] > 1
-            and isinstance(trig, dict) and trig.get("kind") in PRESENCE_KINDS
+            and isinstance(trig, dict) and trig.get("kind") in (*PRESENCE_KINDS, "review_cycles_extend")
+            and trig.get("from") == "user"
             and _cursor_position(paths, agent, f"rework:{channel}:{task['decision_index']}") >= task["cycle"]
         ):
             unread.append(trig)

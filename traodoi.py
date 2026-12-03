@@ -2772,6 +2772,8 @@ def cmd_review_extend(args):
         record["add_cycles"] = add_cycles
         action_label = f"add_cycles={add_cycles}"
     _append(_thread_path(args.thread), record)
+    if accept:
+        _cleanup_cancelled_blind_rounds(args.thread)
     _log_event(f"REVIEW_EXTEND {args.thread} <- user decision={wf['decision_index']} {action_label}")
     print(f"TRAODOI_REVIEW_EXTENDED thread={args.thread} decision={wf['decision_index']} action={action_label}")
     return 0
@@ -3683,6 +3685,16 @@ def cmd_audit_review_confirm(args):
             )
         except ReviewContractError as exc:
             raise SystemExit('Đối chiếu review mù bị từ chối: ' + str(exc)) from exc
+    if args.verdict=='pass':
+        from traodoi_review_contract import verify_artifact
+        artifacts=audit.get('artifacts') if isinstance(audit,dict) else None
+        if not isinstance(artifacts,dict) or not artifacts:
+            raise SystemExit('Đối chiếu review mù PASS bị từ chối: thiếu bản đồ artifact đã khóa.')
+        try:
+            for artifact in artifacts.values():
+                verify_artifact(artifact)
+        except (ReviewContractError,OSError,ValueError) as exc:
+            raise SystemExit('Đối chiếu review mù PASS bị từ chối: ' + str(exc)) from exc
     identity=dict(
         thread=args.thread, sender=args.agent, operation='review_confirm', verdict=args.verdict,
         task_key=task['task_key'], origin=task['origin'], audit_round=task['audit_round'],
@@ -5893,6 +5905,62 @@ def claim_project_window(paths, project, *, pid, executable, confirm_recovery,
     return {"lock": holder, "instance_id": instance_id, "owner": owner}
 
 
+def _gui_decide_brake_args(assignee_token, rev_cap):
+    """Return (max_auto_cycles, convergence_gate) for GUI CHỐT; omit both when assignee is none."""
+    if not assignee_token or assignee_token == "none":
+        return None, None
+    return rev_cap, (True if rev_cap is not None else None)
+
+
+def _filter_mode_after_new_saved(current_mode):
+    """Auto-switch 'closed' filter to 'open' when a new work is saved so it stays selected."""
+    return "open" if current_mode == "closed" else current_mode
+
+
+_NEW_WORK_PROBE_SLOW_WARN_SEC = 5.0
+_NEW_WORK_PROBE_WAIT_MSG = "Đang kiểm tra sẵn sàng Antigravity… vui lòng đợi xong hoặc chọn nhóm bằng tay."
+_NEW_WORK_PROBE_SLOW_MSG = "Kiểm tra sẵn sàng Antigravity đang quá lâu — giữ khóa gửi tự chọn; hãy chọn nhóm bằng tay hoặc bấm Việc mới để thử lại."
+
+
+def _new_work_readiness_pending(state_ref):
+    arm_gen = state_ref.get('_agy_arm_probe_gen')
+    return bool(
+        state_ref.get('pending_new')
+        and not state_ref.get('group_user_picked')
+        and not state_ref.get('desktop_request')
+        and arm_gen is not None
+        and state_ref.get('_agy_probe_applied_gen', 0) < arm_gen
+    )
+
+
+def _run_agy_readiness_worker(bus_home, target_project, cfg_dir, include_button_check, done, holder):
+    try:
+        from traodoi_autonomy import check_antigravity_runtime_ready
+        new_ready = not check_antigravity_runtime_ready(bus_home, target_project, antigravity_config_dir=cfg_dir)
+        btn_ready = (None if new_ready else False) if not include_button_check else (
+            not check_antigravity_runtime_ready(bus_home, target_project, antigravity_config_dir=cfg_dir, require_full_loop=True, require_full_access=True)
+            if new_ready else False
+        )
+        holder['res'] = {'new_work_ready': new_ready, 'btn_ready': btn_ready}
+    except Exception:
+        holder['res'] = {'new_work_ready': False, 'btn_ready': False}
+    finally:
+        done.set()
+
+
+def _default_new_work_participants(bus_home, project, *, antigravity_config_dir=None, agy_ready=None, agy_non_perm_blocked=False, claude_settings=None):
+    """Select default New Work participants via check_antigravity_runtime_ready (matching OwnerActions.prepare)."""
+    if agy_non_perm_blocked or not bus_home or not project:
+        return LEGACY_AI_AGENTS
+    try:
+        from traodoi_autonomy import check_antigravity_runtime_ready
+        if not check_antigravity_runtime_ready(bus_home, project, claude_settings=claude_settings, antigravity_config_dir=antigravity_config_dir):
+            return AI_AGENTS
+    except Exception:
+        pass
+    return LEGACY_AI_AGENTS
+
+
 def view_process_image():
     compiled = bool(globals().get('__compiled__')) or getattr(sys, 'frozen', False)
     if os.name == 'nt' and not compiled:
@@ -6174,8 +6242,18 @@ def cmd_view(args):
                        indicatoron=False, padx=12, font=("Segoe UI", 10, "bold"),
                        command=lambda: show_mode()).pack(side="left", padx=(0, 4))
     group_var = tk.StringVar(value="Claude + Codex")
-    state_ref["participants"] = list(LEGACY_AI_AGENTS)
+    state_ref.update(participants=list(LEGACY_AI_AGENTS), group_user_picked=False)
+    def _set_group_programmatically(target_group):
+        target_label = format_group_label(target_group) or "Claude + Codex"
+        state_ref["_programmatic_group"] = True
+        try:
+            group_var.set(target_label) if group_var.get() != target_label else _sync_group_selection()
+        finally:
+            state_ref["_programmatic_group"] = False
     def _sync_group_selection(*_args):
+        if not state_ref.get("_programmatic_group") and (state_ref.get("pending_new") or not state_ref.get("current")):
+            state_ref["group_user_picked"] = True
+            state_ref.get("sync_new_work_send_controls", lambda: None)()
         prev_group = normalize_group(state_ref.get("participants")) or LEGACY_AI_AGENTS
         new_group = normalize_group(dict(PARTICIPANT_GROUP_CHOICES).get(group_var.get(), LEGACY_AI_AGENTS)) or LEGACY_AI_AGENTS
         state_ref["participants"] = list(new_group)
@@ -6188,6 +6266,7 @@ def cmd_view(args):
     tk.Label(mode_row, text="Nhóm:").pack(side="left", padx=(8, 4))
     group_selector = ttk.Combobox(mode_row, textvariable=group_var, state="readonly",
         values=[label for label, _ in PARTICIPANT_GROUP_CHOICES], width=19)
+    group_selector.bind("<<ComboboxSelected>>", _sync_group_selection, add="+")
     group_selector.pack(side="left")
     presence_frame = tk.Frame(mode_row)
     tk.Label(presence_frame, text="Thành viên:").pack(side="left", padx=(6, 2))
@@ -6367,7 +6446,15 @@ def cmd_view(args):
             say.configure(state='normal')
             say.delete('1.0','end')
             chat_attachments.clear()
-            state_ref.update(desktop_request=None,current=req['thread'],pending_new=False,ids=[],sig=None)
+            try:
+                cur_filter = filter_mode.get()
+            except NameError:
+                cur_filter = None
+            if cur_filter is not None:
+                next_filter = _filter_mode_after_new_saved(cur_filter)
+                if next_filter != cur_filter:
+                    filter_mode.set(next_filter)
+            state_ref.update(desktop_request=None,current=req['thread'],pending_new=False,group_user_picked=False,_agy_arm_probe_gen=None,_agy_arm_probe_started_at=None,ids=[],sig=None)
             if state_ref.get('switch_draft'):
                 state_ref['switch_draft']((req['thread'],False))
             listbox.selection_clear(0,'end')
@@ -6559,6 +6646,11 @@ def cmd_view(args):
         if state_ref.get('desktop_request'):
             chat_msg_var.set('Đang chuẩn bị phiên; hủy mở phiên trước khi sửa/gửi bản nháp.')
             return 'break'
+        if _new_work_readiness_pending(state_ref):
+            chat_msg.configure(fg=colors['warn'])
+            if chat_msg_var.get() != _NEW_WORK_PROBE_SLOW_MSG:
+                chat_msg_var.set(_NEW_WORK_PROBE_WAIT_MSG)
+            return 'break'
         body_text = say.get("1.0", "end-1c")
         if not discussion:
             body_text = body_text.strip()
@@ -6680,18 +6772,64 @@ def cmd_view(args):
     def arm_new():
         if state_ref.get('switch_draft'):
             state_ref['switch_draft']((state_ref.get('current'), True))
+        state_ref['group_user_picked'] = False
+        try:
+            _gv = group_var
+        except NameError:
+            _gv = None
+        probe = None
+        if _gv is not None:
+            cached_ready = state_ref.get('agy_new_work_ready') is True
+            try:
+                _set_group_programmatically(AI_AGENTS if cached_ready else LEGACY_AI_AGENTS)
+            except NameError:
+                state_ref["participants"] = list(AI_AGENTS if cached_ready else LEGACY_AI_AGENTS)
+            starter = state_ref.get('start_agy_readiness_probe')
+            if callable(starter):
+                probe = starter(include_button_check=False, force=True)
         state_ref["pending_new"] = True
         state_ref["sig"] = None
+        state_ref['_agy_arm_probe_gen'] = probe[0] if probe is not None else None
+        state_ref['_agy_arm_probe_started_at'] = time.monotonic() if probe is not None else None
         say.configure(state="normal")
         chat_attachments.set_enabled(True)
-        send_btn.configure(state="normal")
-        discussion_btn.configure(state="normal")
+        if not state_ref.get("desktop_request") and not state_ref.get("agy_auto_enable_busy"):
+            try: group_selector.configure(state="readonly")
+            except Exception: pass
+        if probe is None:
+            send_btn.configure(state="normal")
+            discussion_btn.configure(state="normal")
+        else:
+            send_btn.configure(state="disabled")
+            discussion_btn.configure(state="disabled")
         say.focus_set()
         chat_msg.configure(fg=colors["user"])
-        chat_msg_var.set("ĐÃ BẬT chế độ VIỆC MỚI - gõ rồi bấm GỬI hoặc THẢO LUẬN. "
-                         "Bấm lại nút này để hủy.")
+        chat_msg_var.set("ĐÃ BẬT chế độ VIỆC MỚI - gõ rồi bấm GỬI hoặc THẢO LUẬN. Bấm lại nút này để hủy.")
+        if probe is not None:
+            gen, done, holder = probe
+            try:
+                import _tkinter
+                pump_flags = _tkinter.TIMER_EVENTS | _tkinter.IDLE_EVENTS | _tkinter.DONT_WAIT
+            except (ImportError, AttributeError):
+                pump_flags = None
+            state_ref['_arm_new_pumping'] = True
+            try:
+                deadline = time.monotonic() + 0.08
+                while not done.is_set() and time.monotonic() < deadline and not state_ref.get('_closing'):
+                    if pump_flags is not None:
+                        try:
+                            while root.tk.dooneevent(pump_flags): pass
+                        except Exception: break
+                    done.wait(0.004)
+                if done.is_set() and 'res' in holder and not state_ref.get('_closing'):
+                    state_ref.get('apply_agy_probe_result', lambda *_: None)(gen, holder['res'])
+            finally:
+                state_ref['_arm_new_pumping'] = False
+            state_ref.get('sync_new_work_send_controls', lambda: None)()
 
     def toggle_new():
+        if state_ref.get('_arm_new_pumping'):
+            return
         if state_ref.get('agy_auto_enable_busy'):
             chat_msg_var.set('Đang bật Antigravity…')
             return
@@ -6701,8 +6839,8 @@ def cmd_view(args):
         if state_ref.get("pending_new"):
             if state_ref.get('switch_draft'):
                 state_ref['switch_draft']((state_ref.get('current'), False))
-            state_ref["pending_new"] = False
-            state_ref["sig"] = None
+            state_ref.update(group_user_picked=False, pending_new=False, _agy_arm_probe_gen=None, _agy_arm_probe_started_at=None, sig=None)
+            state_ref.get('apply_current_controls', lambda: None)()
             chat_msg.configure(fg=colors["user"])
             chat_msg_var.set("Đã hủy chế độ việc mới; tin sẽ vào việc đang chọn.")
         else:
@@ -7054,6 +7192,8 @@ def cmd_view(args):
                 rev_cap = dict(_CYCLE_CAP_CHOICES).get(decision_cap_var.get(), 3)
             except NameError:
                 rev_cap = 3
+            resolved_doer = OWNER_ASSIGNEES.get(doer.get())
+            eff_cap, eff_gate = _gui_decide_brake_args(resolved_doer, rev_cap)
             if review_audit.level()!=1:
                 from traodoi_owner import OwnerActions
                 from traodoi_blind import BLIND_LABELS as _bl
@@ -7063,12 +7203,12 @@ def cmd_view(args):
                     auto_start=review_audit.auto_start(),force_start=review_audit.force_start(),
                     participants=state_ref.get('participants'),blind_mode=rev_blind,
                     blind_auto_fresh_cycle=2 if rev_blind != 'off' else None,
-                    max_auto_cycles=rev_cap,
-                    convergence_gate=True if rev_cap is not None else None)
+                    max_auto_cycles=eff_cap,
+                    convergence_gate=eff_gate)
                 if not _askyesno_safe('Xác nhận CHỐT và mức rà?',
                         'Nhóm: '+format_group_label(req['payload']['participants'])+
                         '\nMức rà CHỐT: '+str(req['payload']['audit_level'])+
-                        (f' · trần {rev_cap} vòng' if rev_cap is not None else '')+
+                        (f' · trần {eff_cap} vòng' if eff_cap is not None else '')+
                         auto_start_line(req)+force_start_line(req)+
                         ('\nRà mù CHỐT: '+_bl.get(rev_blind, rev_blind) if rev_blind != 'off' else '')+
                         '\nPhương án: '+req['payload']['plan']+'\nGiao cho: '+req['payload']['doer']+
@@ -7091,9 +7231,9 @@ def cmd_view(args):
                 participants=state_ref.get('participants'),
                 blind_mode=rev_blind,
                 blind_auto_fresh_cycle=2 if rev_blind != 'off' else None,
-                max_auto_cycles=rev_cap,
-                convergence_gate=True if rev_cap is not None else None,
-                assignee=OWNER_ASSIGNEES.get(doer.get())))
+                max_auto_cycles=eff_cap,
+                convergence_gate=eff_gate,
+                assignee=resolved_doer))
             entry.delete("1.0", "end")
             decision_attachments.clear()
             try:
@@ -7405,7 +7545,7 @@ def cmd_view(args):
 
     def select_remote_thread(thread_id):
         drafts.switch((thread_id, False))
-        state_ref.update(current=thread_id, pending_new=False, sig=None)
+        state_ref.update(current=thread_id, pending_new=False, group_user_picked=False, _agy_arm_probe_gen=None, _agy_arm_probe_started_at=None, sig=None)
         filter_mode.set('all')
         ids = filtered_thread_ids(state_ref['project'], 'all')
         state_ref['ids'] = ids
@@ -7415,6 +7555,7 @@ def cmd_view(args):
             listbox.insert('end', f"[{work_item_mark(st)}] {st['title'][:30]}")
         if thread_id in ids:
             listbox.selection_set(ids.index(thread_id))
+        state_ref.get('apply_current_controls', lambda: None)()
         chat_msg_var.set('Đã đổi việc từ Telegram; bản nháp của việc trước được giữ riêng.')
 
     telegram_bridge = DesktopBridge(sys.modules[__name__], telegram_store, project,
@@ -7427,7 +7568,8 @@ def cmd_view(args):
         if selected and selected[0] < len(state_ref['ids']):
             thread_id = state_ref['ids'][selected[0]]
             drafts.switch((thread_id, False))
-            state_ref.update(current=thread_id, pending_new=False, sig=None)
+            state_ref.update(current=thread_id, pending_new=False, group_user_picked=False, _agy_arm_probe_gen=None, _agy_arm_probe_started_at=None, sig=None)
+            state_ref.get('apply_current_controls', lambda: None)()
             try:
                 telegram_bridge.publish()
             except (ValueError, OSError):
@@ -7469,12 +7611,90 @@ def cmd_view(args):
         details = ', '.join(f"{k}={v}" for k, v in blocker.items() if k != 'kind')
         return f"{kind} ({details})" if details else kind
 
-    def refresh_agy_button():
-        try:
-            ready = not _agy_readiness_blockers()
-            agy_btn_var.set('Antigravity: Sẵn sàng' if ready else 'Bật Antigravity')
-        except Exception:
+    def _sync_new_work_send_controls(*, slow_warn=False):
+        if state_ref.get('_closing') or not state_ref.get('pending_new'):
+            return
+        auto_busy = bool(state_ref.get('agy_auto_enable_busy'))
+        req_active = bool(state_ref.get('desktop_request'))
+        pending = _new_work_readiness_pending(state_ref)
+        send_state = 'disabled' if (auto_busy or req_active or pending) else 'normal'
+        send_btn.configure(state=send_state)
+        discussion_btn.configure(state=send_state)
+        if pending:
+            chat_msg.configure(fg=colors['warn'])
+            if slow_warn or chat_msg_var.get() != _NEW_WORK_PROBE_SLOW_MSG:
+                chat_msg_var.set(_NEW_WORK_PROBE_SLOW_MSG if slow_warn else _NEW_WORK_PROBE_WAIT_MSG)
+        elif not auto_busy and not req_active and chat_msg_var.get() in (_NEW_WORK_PROBE_WAIT_MSG, _NEW_WORK_PROBE_SLOW_MSG):
+            chat_msg.configure(fg=colors['user'])
+            chat_msg_var.set("ĐÃ BẬT chế độ VIỆC MỚI - gõ rồi bấm GỬI hoặc THẢO LUẬN. Bấm lại nút này để hủy.")
+
+    def _apply_agy_probe_result(gen, res):
+        if state_ref.get('_closing') or gen <= state_ref.get('_agy_probe_applied_gen', 0):
+            return
+        state_ref['_agy_probe_applied_gen'] = gen
+        if state_ref.get('_agy_probe_gen') == gen:
+            state_ref['_agy_probe_inflight'] = False
+        arm_gen = state_ref.get('_agy_arm_probe_gen')
+        if arm_gen is not None and gen >= arm_gen:
+            state_ref['_agy_arm_probe_gen'] = None
+            state_ref['_agy_arm_probe_started_at'] = None
+        new_ready, btn_ready = bool(res.get('new_work_ready')), res.get('btn_ready')
+        state_ref['agy_new_work_ready'] = new_ready
+        if btn_ready is not None:
+            state_ref['agy_ready'] = bool(btn_ready)
+            agy_btn_var.set('Antigravity: Sẵn sàng' if btn_ready else 'Bật Antigravity')
+        elif not new_ready:
+            state_ref['agy_ready'] = False
             agy_btn_var.set('Bật Antigravity')
+        elif state_ref.get('agy_ready') is not True:
+            root.after(0, refresh_agy_button)
+        if not state_ref.get('desktop_request') and not state_ref.get('group_user_picked') and (state_ref.get('pending_new') or not state_ref.get('current')):
+            _set_group_programmatically(AI_AGENTS if new_ready else LEGACY_AI_AGENTS)
+        _sync_new_work_send_controls()
+
+    def _cancel_agy_probe_poll():
+        aid = state_ref.pop('_agy_probe_after_id', None)
+        if aid:
+            try: root.tk.call('after', 'cancel', aid)
+            except (RuntimeError, tk.TclError): pass
+
+    def _start_agy_readiness_probe(*, include_button_check=True, force=False):
+        import threading
+        if state_ref.get('_closing') or (not force and state_ref.get('_agy_probe_inflight')):
+            return None
+        _cancel_agy_probe_poll()
+        gen = state_ref.get('_agy_probe_gen', 0) + 1
+        state_ref.update(_agy_probe_gen=gen, _agy_probe_inflight=True)
+        done, holder = threading.Event(), {}
+        threading.Thread(
+            target=_run_agy_readiness_worker,
+            args=(BUS, state_ref['project'], getattr(sys.modules[__name__], 'ANTIGRAVITY_CONFIG_DIR', None), include_button_check, done, holder),
+            daemon=True,
+        ).start()
+        def _poll():
+            state_ref['_agy_probe_after_id'] = None
+            if state_ref.get('_closing') or state_ref.get('_agy_probe_gen') != gen:
+                return
+            if done.is_set():
+                state_ref['_agy_probe_inflight'] = False
+                _apply_agy_probe_result(gen, holder.get('res') or {'new_work_ready': False, 'btn_ready': False})
+                return
+            started = state_ref.get('_agy_arm_probe_started_at')
+            if started is not None and _new_work_readiness_pending(state_ref) and (time.monotonic() - started) >= _NEW_WORK_PROBE_SLOW_WARN_SEC:
+                _sync_new_work_send_controls(slow_warn=True)
+            try: state_ref['_agy_probe_after_id'] = root.after(20, _poll)
+            except (RuntimeError, tk.TclError): state_ref['_agy_probe_inflight'] = False
+        try: state_ref['_agy_probe_after_id'] = root.after(20, _poll)
+        except (RuntimeError, tk.TclError): state_ref['_agy_probe_inflight'] = False
+        return gen, done, holder
+
+    state_ref.update(
+        start_agy_readiness_probe=_start_agy_readiness_probe,
+        apply_agy_probe_result=_apply_agy_probe_result,
+        sync_new_work_send_controls=_sync_new_work_send_controls,
+    )
+    def refresh_agy_button():
+        _start_agy_readiness_probe(include_button_check=True, force=True)
 
     def show_antigravity_setup():
         import threading
@@ -7680,21 +7900,22 @@ def cmd_view(args):
         _update_dialog_status()
 
     tk.Button(version_header, textvariable=agy_btn_var, command=show_antigravity_setup).pack(side='right', padx=5)
-    root.after(100, refresh_agy_button)
+    root.after(0, refresh_agy_button)
 
     def apply_item_controls(state):
         controls = work_item_controls(
             state, pending_new=bool(state_ref.get("pending_new")),
         )
         auto_busy = bool(state_ref.get("agy_auto_enable_busy"))
+        send_blocked = auto_busy or _new_work_readiness_pending(state_ref)
         state_ref["can_decide"] = bool(controls["decide"])
         say.configure(state="normal" if (controls["chat"] and not auto_busy) else "disabled")
         chat_attachments.set_enabled(controls["chat"] and not auto_busy)
         entry.configure(state="normal" if (controls["decide"] and not auto_busy) else "disabled")
         decision_attachments.set_enabled(controls["decide"] and not auto_busy)
-        send_btn.configure(state="normal" if (controls["chat"] and not auto_busy) else "disabled")
+        send_btn.configure(state="normal" if (controls["chat"] and not send_blocked) else "disabled")
         discussion_btn.configure(
-            state="normal" if (controls["discussion"] and not auto_busy) else "disabled",
+            state="normal" if (controls["discussion"] and not send_blocked) else "disabled",
         )
         decide_btn.configure(state="normal" if (controls["decide"] and not auto_busy) else "disabled")
         if mode_var.get() == "decision":
@@ -7755,8 +7976,20 @@ def cmd_view(args):
             back_active_btn.pack_forget()
         desktop_controls()
 
+    def _apply_current_controls():
+        if state_ref.get('_closing'):
+            return
+        cur_id = state_ref.get('current')
+        ev = _read_events(cur_id) if cur_id else None
+        apply_item_controls(fold(ev) if ev is not None else None)
+        if not state_ref.get('pending_new') and chat_msg_var.get() in (_NEW_WORK_PROBE_WAIT_MSG, _NEW_WORK_PROBE_SLOW_MSG):
+            chat_msg_var.set('')
+
+    state_ref['apply_current_controls'] = _apply_current_controls
+
     def refresh():
         poll_desktop_new()
+        _start_agy_readiness_probe(include_button_check=True, force=False)
         from traodoi_autonomy import read_policy
         policy = read_policy(BUS, state_ref["project"])
         autonomy_var.set("TỰ THẢO LUẬN DỰ ÁN: " + ("ON" if policy["enabled"] else "OFF")
@@ -8130,6 +8363,8 @@ def cmd_view(args):
             root.after(max(1000, int(args.interval) * 1000), safe_refresh)
 
     def close_view():
+        state_ref["_closing"] = True
+        _cancel_agy_probe_poll()
         cancel_ev = state_ref.get("agy_auto_enable_cancel")
         if cancel_ev is not None:
             cancel_ev.set()
@@ -8559,6 +8794,7 @@ def cmd_agy_plugin(args):
         sidecar_project_id=getattr(args, "sidecar_project_id", None),
         include_full_loop_permissions=bool(getattr(args, "full_loop", False)),
         include_full_access_permissions=bool(getattr(args, "full_access", False)),
+        prune_orphaned_project_id=bool(args.enable_sidecar),
         command_note=note,
     )
     print(json.dumps(res, ensure_ascii=False))

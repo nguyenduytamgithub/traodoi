@@ -198,13 +198,16 @@ def verify_installed(paths, python):
 
 def install_antigravity_plugin(paths, *, python=PYTHON, scope="project", project=None,
                                config_dir=None, backup_dir=None, enable_sidecar=False,
-                               sidecar_project_id=None):
+                               sidecar_project_id=None, prune_orphaned_project_id=None):
     script = paths["app"] / "traodoi.py"
     return core.install_antigravity_plugin(
         core.command_spec(python, paths["home"], script),
         scope=scope, project=project, config_dir=config_dir,
         backup_dir=backup_dir, enable_sidecar=enable_sidecar,
         sidecar_project_id=sidecar_project_id,
+        prune_orphaned_project_id=(
+            bool(enable_sidecar) if prune_orphaned_project_id is None else prune_orphaned_project_id
+        ),
         command_note=POSIX_COMMAND_NOTE,
     )
 
