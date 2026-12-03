@@ -1577,6 +1577,11 @@ def _validate_consensus(body):
 
 def _text_from_args(args):
     if getattr(args, "file", None):
+        from traodoi_blind import BlindError, verify_blind_draft_read_path
+        try:
+            verify_blind_draft_read_path(BUS, args.file)
+        except BlindError as exc:
+            raise SystemExit(str(exc)) from exc
         with open(args.file, "r", encoding="utf-8-sig") as handle:
             return handle.read().strip()
     if getattr(args, "text", None):
@@ -2354,6 +2359,11 @@ def cmd_report(args):
             submission_path = getattr(args, "submission_file", None)
             if not submission_path:
                 raise ReviewContractError("Evidence report requires --submission-file JSON")
+            from traodoi_blind import BlindError, verify_blind_draft_read_path
+            try:
+                verify_blind_draft_read_path(BUS, submission_path)
+            except BlindError as exc:
+                raise ReviewContractError(str(exc)) from exc
             with open(submission_path, encoding="utf-8-sig") as stream:
                 submission = json.load(stream)
             if not isinstance(submission, dict):
@@ -4350,11 +4360,13 @@ def cmd_join(args):
         from traodoi_blind import (
             BlindError,
             _has_sealed_artifacts_on_disk as _has_sealed_on_disk,
+            _verify_sealed_index_location,
             blind_state as _blind_state,
             list_unverified_blind_draft_paths,
             reconcile_blind_reveal,
-            sealed_index_path as _sealed_index_path,
         )
+        _pre_active = None
+        _cancelled_with_artifacts = []
         try:
             _pre_st = _blind_state(_pre_events) or {}
             _pre_active = _pre_st.get("active")
@@ -4366,13 +4378,19 @@ def cmd_join(args):
                 and it.get("blind_id")
                 and _has_sealed_on_disk(BUS, it["blind_id"], include_index=True)
             ]
+            _idx_path_active, _idx_ok_active = (
+                _verify_sealed_index_location(BUS, _pre_active["blind_id"], allow_missing_parent=True)
+                if isinstance(_pre_active, dict) and _pre_active.get("blind_id")
+                else (None, True)
+            )
             _needs_reconcile = (
                 (
                     isinstance(_pre_active, dict)
                     and (
                         _pre_active.get("ready_to_reveal")
                         or _pre_active.get("phase") == "revealing"
-                        or _sealed_index_path(BUS, _pre_active["blind_id"]).is_file()
+                        or (not _idx_ok_active)
+                        or (_idx_path_active is not None and _idx_path_active.is_file())
                     )
                 )
                 or bool(_cancelled_with_artifacts)
@@ -4402,13 +4420,27 @@ def cmd_join(args):
                         f"scope=cleanup error=unverified_or_locked{_paths_part}"
                     )
         except (BlindError, OSError, ValueError) as exc:
+            _exc_bid = (
+                _pre_active["blind_id"]
+                if isinstance(_pre_active, dict) and _pre_active.get("blind_id")
+                else (_cancelled_with_artifacts[0] if _cancelled_with_artifacts else None)
+            )
+            _unverified = (
+                list_unverified_blind_draft_paths(BUS, _exc_bid, include_remaining_target=False)
+                if _exc_bid else []
+            )
+            _paths_part = (
+                " paths=" + ",".join(_unverified[:4]) + (f",+{len(_unverified) - 4}" if len(_unverified) > 4 else "")
+            ) if _unverified else ""
+            _paths_note = f" Đường dẫn chưa xác minh: {', '.join(_unverified)}." if _unverified else ""
             connection += (
-                f"TRAODOI_BLIND_DRAFT_UNVERIFIED={thread_id} scope=reconcile reason={type(exc).__name__}\n"
-                "CẢNH BÁO RÀ MÙ: Không thể xác minh trạng thái bản kín/nháp khi đồng bộ; "
-                "giữ nguyên khóa cách ly và dữ liệu trên đĩa.\n"
+                f"TRAODOI_BLIND_DRAFT_UNVERIFIED={_exc_bid or thread_id} scope=reconcile reason={type(exc).__name__}{_paths_part}\n"
+                f"CẢNH BÁO RÀ MÙ: Không thể xác minh trạng thái bản kín/nháp khi đồng bộ; "
+                f"giữ nguyên khóa cách ly và dữ liệu trên đĩa.{_paths_note}\n"
             )
             _log_event(
-                f"BLIND_DRAFT_UNVERIFIED thread={thread_id} scope=reconcile error={type(exc).__name__}"
+                f"BLIND_DRAFT_UNVERIFIED thread={thread_id} blind_id={_exc_bid or thread_id} "
+                f"scope=reconcile error={type(exc).__name__}{_paths_part}"
             )
     read_args = argparse.Namespace(
         agent=args.agent, project=project, peek=False, quiet=True,

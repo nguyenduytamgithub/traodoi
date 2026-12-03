@@ -3615,6 +3615,222 @@ class Gate3HardIsolationPreToolUseTests(unittest.TestCase):
         self.assertFalse(blind._remove_draft_dir_keep_marker_until_empty(nfolder, nbid))
         self.assertTrue((next_dir / "KEEP_NESTED.txt").is_file())
 
+    def test_72_sealed_index_reparse_guard_and_hardlinked_draft_file_blocked(self):
+        import shutil
+        from unittest.mock import patch
+
+        td_script = str(ROOT / "traodoi.py")
+        nowin = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+        def _make_dir_link(link_path: Path, target_dir: Path) -> None:
+            link_path.parent.mkdir(parents=True, exist_ok=True)
+            if os.name == "nt":
+                res = subprocess.run(
+                    ["cmd", "/c", "mklink", "/J", str(link_path), str(target_dir)],
+                    capture_output=True, text=True, creationflags=nowin,
+                )
+                self.assertEqual(0, res.returncode, res.stdout + res.stderr)
+            else:
+                os.symlink(str(target_dir), str(link_path), target_is_directory=True)
+            self.assertTrue(blind._is_link_or_reparse(link_path))
+
+        # 1) Codex C13: simulated sealed_index parent reparse MUST block idx.unlink() before it is attempted.
+        for reparse_reported in (False, True):
+            with self.subTest(codex_index_guard_reparse=reparse_reported):
+                gh = Path(self._tmp.name) / f"t72-idx-guard-{reparse_reported}"
+                gbid = "0123456789abcdef"
+                idx = blind.sealed_index_path(gh, gbid)
+                idx.parent.mkdir(parents=True, exist_ok=True)
+                idx.write_text("{}", encoding="utf-8")
+                blind.mark_blind_active(
+                    gh, "t72-sid", project=str(gh), thread="fixture", blind_id=gbid, agent="codex",
+                )
+                real_check = blind._is_link_or_reparse
+                real_unlink = Path.unlink
+                attempts: list[str] = []
+
+                def _patched_reparse(path):
+                    if path == idx.parent and reparse_reported:
+                        return True
+                    return real_check(path)
+
+                def _intercept_unlink(path, *a, **kw):
+                    if path == idx:
+                        attempts.append(path.name)
+                        raise PermissionError("Probe intercepted index removal")
+                    return real_unlink(path, *a, **kw)
+
+                with patch.object(blind, "_is_link_or_reparse", _patched_reparse), patch.object(Path, "unlink", _intercept_unlink):
+                    outcome = blind.cleanup_sealed_round(gh, gbid)
+                self.assertFalse(outcome)
+                self.assertEqual(not reparse_reported, bool(attempts))
+                self.assertTrue(idx.is_file())
+                self.assertIsNotNone(blind.active_blind_session(gh, "t72-sid"))
+
+        # 2) Claude J8 (junction after commit) & J9 (junction before commit) on sealed_index.
+        for mode in ("J8", "J9"):
+            with self.subTest(sealed_index_mode=mode):
+                ih = Path(self._tmp.name) / f"t72-{mode}-home"
+                ip = Path(self._tmp.name) / f"t72-{mode}-proj"
+                ext = Path(self._tmp.name) / f"t72-{mode}-ext"
+                (ih / "threads").mkdir(parents=True)
+                ip.mkdir(parents=True)
+                ext.mkdir(parents=True)
+                (ext / "EXTERNAL_KEEP.txt").write_text("EXTERNAL_FILE_BODY", encoding="utf-8")
+                with _patch_home(ih):
+                    paths = RuntimePaths(ih)
+                    owner = OwnerActions(core)
+                    req = owner.prepare(str(ip), None, "new", body=f"T72 {mode}", discussion=True, blind_mode="peer_blind")
+                    owner.execute(req, confirmation=req["confirmation"])
+                    tid = req["thread"]
+                    touch_app(paths, str(ip), tid, pid=os.getpid())
+                    bind_session(paths, "claude", str(ip), "t72-sid-cl")
+                    bind_session(paths, "codex", str(ip), "t72-sid-cx")
+                    with redirect_stdout(io.StringIO()):
+                        core.cmd_join(argparse.Namespace(agent="claude", project=str(ip), session="t72-sid-cl", bind=False))
+                    idx_dir = ih / "sealed_index"
+                    if mode == "J8":
+                        with redirect_stdout(io.StringIO()):
+                            core.cmd_post(argparse.Namespace(
+                                thread=tid, sender="codex", agree=False, text="CANARY_T72_PEER", file=None,
+                                reply_through=1, session="t72-sid-cx", discussion=False,
+                            ))
+                        for p_item in list(idx_dir.iterdir()):
+                            shutil.move(str(p_item), str(ext / p_item.name))
+                        idx_dir.rmdir()
+                        _make_dir_link(idx_dir, ext)
+                    else:
+                        _make_dir_link(idx_dir, ext)
+                        with self.assertRaises(SystemExit), redirect_stdout(io.StringIO()):
+                            core.cmd_post(argparse.Namespace(
+                                thread=tid, sender="codex", agree=False, text="CANARY_T72_PEER", file=None,
+                                reply_through=1, session="t72-sid-cx", discussion=False,
+                            ))
+                        self.assertEqual(["EXTERNAL_KEEP.txt"], sorted(p.name for p in ext.iterdir()))
+                        payloads = list((ih / "sealed_submissions").rglob("*.json")) if (ih / "sealed_submissions").exists() else []
+                        self.assertEqual([], payloads)
+                    bid = blind.active_blind_session(ih, "t72-sid-cl")["blind_id"]
+                    with redirect_stdout(io.StringIO()):
+                        core.cmd_post(argparse.Namespace(
+                            thread=tid, sender="user", agree=False, text="Chủ hủy T72",
+                            file=None, reply_through=None, session=None, discussion=False,
+                        ))
+                proc = subprocess.run(
+                    [sys.executable, "-B", "-X", "utf8", td_script, "--home", str(ih),
+                     "join", "--as", "claude", "--project", str(ip), "--session", "t72-sid-cl"],
+                    capture_output=True, text=True, encoding="utf-8", errors="replace",
+                    timeout=60, creationflags=nowin,
+                )
+                out = (proc.stdout or "") + (proc.stderr or "")
+                self.assertEqual(0, proc.returncode, out)
+                self.assertNotIn("Traceback", out)
+                self.assertNotIn("CANARY_T72_PEER", out)
+                self.assertTrue((ext / "EXTERNAL_KEEP.txt").is_file())
+                if mode == "J8":
+                    self.assertTrue((ext / f"{bid}.json").is_file())
+                self.assertIsNotNone(blind.active_blind_session(ih, "t72-sid-cl"))
+                diag = [ln for ln in out.splitlines() if ln.startswith(f"TRAODOI_BLIND_DRAFT_UNVERIFIED={bid}")]
+                self.assertTrue(diag, out)
+                self.assertIn("sealed_index", diag[0][:160])
+
+        # 3) Claude J5 & J5c: hardlinked draft file MUST be rejected by sealed_draft_file, cleanup, and CLI read paths.
+        for make_link in (False, True):
+            with self.subTest(hardlink_draft=make_link):
+                jh = Path(self._tmp.name) / f"t72-j5-{make_link}" / ".traodoi"
+                jext = Path(self._tmp.name) / f"t72-j5-{make_link}" / "EXT"
+                (jh / "sealed_drafts").mkdir(parents=True)
+                jext.mkdir(parents=True)
+                target = jext / "target.txt"
+                target.write_text("EXTERNAL_ORIGINAL", encoding="utf-8")
+                jbid = "0123456789abcdef"
+                p1 = blind.sealed_draft_file(jh, jbid, "claude", "discussion", session="sid-j5")
+                if make_link:
+                    os.link(target, p1)
+                    with self.assertRaises(blind.BlindError) as cm:
+                        blind.sealed_draft_file(jh, jbid, "claude", "discussion", session="sid-j5")
+                    self.assertIn(f"sealed_drafts/{p1.parent.name}/{p1.name}", str(cm.exception))
+                    self.assertEqual("EXTERNAL_ORIGINAL", target.read_text(encoding="utf-8"))
+                    self.assertFalse(blind.cleanup_sealed_round(jh, jbid))
+                    self.assertTrue(p1.exists())
+                    self.assertEqual("EXTERNAL_ORIGINAL", target.read_text(encoding="utf-8"))
+                    unv = blind.list_unverified_blind_draft_paths(jh, jbid, include_remaining_target=False)
+                    self.assertIn(f"sealed_drafts/{p1.parent.name}/{p1.name}", unv)
+                    # CLI _text_from_args MUST also reject reading a hardlinked draft under sealed_drafts/.
+                    with _patch_home(jh), self.assertRaises(SystemExit) as syscm:
+                        core._text_from_args(argparse.Namespace(file=str(p1), text=None, attach=None, attachments=None))
+                    self.assertIn(f"sealed_drafts/{p1.parent.name}/{p1.name}", str(syscm.exception))
+                    # Sidecar submission JSON hardlink under sealed_drafts/ MUST also be rejected.
+                    sub_json = p1.with_name(p1.name + ".json")
+                    os.link(target, sub_json)
+                    with self.assertRaises(blind.BlindError) as subcm:
+                        blind.verify_blind_draft_read_path(jh, sub_json)
+                    self.assertIn(f"sealed_drafts/{p1.parent.name}/{sub_json.name}", str(subcm.exception))
+                else:
+                    p2 = blind.sealed_draft_file(jh, jbid, "claude", "discussion", session="sid-j5")
+                    self.assertEqual(p1, p2)
+                    p2.write_text("CLAUDE_SEALED_DRAFT_BODY_J5", encoding="utf-8")
+                    with _patch_home(jh):
+                        self.assertEqual(
+                            "CLAUDE_SEALED_DRAFT_BODY_J5",
+                            core._text_from_args(argparse.Namespace(file=str(p2), text=None, attach=None, attachments=None)),
+                        )
+                    self.assertTrue(blind.cleanup_sealed_round(jh, jbid))
+                    self.assertFalse(p2.exists())
+                    self.assertEqual("EXTERNAL_ORIGINAL", target.read_text(encoding="utf-8"))
+
+        # 4) End-to-end CLI join + post on hardlinked draft file under sealed_drafts/ emits diagnostic & blocks sealing.
+        eh = Path(self._tmp.name) / "t72-e2e-j5-home"
+        ep = Path(self._tmp.name) / "t72-e2e-j5-proj"
+        eext = Path(self._tmp.name) / "t72-e2e-j5-ext"
+        (eh / "threads").mkdir(parents=True)
+        ep.mkdir(parents=True)
+        eext.mkdir(parents=True)
+        etarget = eext / "target.txt"
+        etarget.write_text("EXTERNAL_ORIGINAL_E2E", encoding="utf-8")
+        with _patch_home(eh):
+            paths = RuntimePaths(eh)
+            owner = OwnerActions(core)
+            req = owner.prepare(str(ep), None, "new", body="T72 E2E J5", discussion=True, blind_mode="peer_blind")
+            owner.execute(req, confirmation=req["confirmation"])
+            etid = req["thread"]
+            touch_app(paths, str(ep), etid, pid=os.getpid())
+            bind_session(paths, "claude", str(ep), "t72-e2e-cl")
+            bind_session(paths, "codex", str(ep), "t72-e2e-cx")
+            buf1 = io.StringIO()
+            with redirect_stdout(buf1):
+                core.cmd_join(argparse.Namespace(agent="claude", project=str(ep), session="t72-e2e-cl", bind=False))
+        reply_lines = [ln.split("=", 1)[1].strip() for ln in buf1.getvalue().splitlines() if ln.startswith("TRAODOI_REPLY_FILE=")]
+        self.assertEqual(1, len(reply_lines), buf1.getvalue())
+        edraft = Path(reply_lines[0])
+        ebid = blind.active_blind_session(eh, "t72-e2e-cl")["blind_id"]
+        os.link(etarget, edraft)
+        # Re-join MUST emit diagnostic with exact relative path and NOT hand out TRAODOI_POST_COMMAND.
+        jproc = subprocess.run(
+            [sys.executable, "-B", "-X", "utf8", td_script, "--home", str(eh),
+             "join", "--as", "claude", "--project", str(ep), "--session", "t72-e2e-cl"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=60, creationflags=nowin,
+        )
+        jout = (jproc.stdout or "") + (jproc.stderr or "")
+        self.assertEqual(0, jproc.returncode, jout)
+        self.assertNotIn("Traceback", jout)
+        self.assertNotIn("TRAODOI_POST_COMMAND=", jout)
+        jdiag = [ln for ln in jout.splitlines() if ln.startswith(f"TRAODOI_BLIND_DRAFT_UNVERIFIED={ebid}")]
+        self.assertTrue(jdiag, jout)
+        self.assertIn(f"sealed_drafts/{edraft.parent.name}/{edraft.name}", jdiag[0])
+        # Direct CLI post --file on the hardlinked draft MUST be rejected with relative path and 0 sealed payload/index.
+        pproc = subprocess.run(
+            [sys.executable, "-B", "-X", "utf8", td_script, "--home", str(eh),
+             "post", etid, "--from", "claude", "--reply-through", "1", "--file", str(edraft), "--session", "t72-e2e-cl"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=60, creationflags=nowin,
+        )
+        pout = (pproc.stdout or "") + (pproc.stderr or "")
+        self.assertNotEqual(0, pproc.returncode, pout)
+        self.assertIn(f"sealed_drafts/{edraft.parent.name}/{edraft.name}", pout)
+        self.assertFalse(blind.sealed_index_path(eh, ebid).exists())
+        self.assertEqual("EXTERNAL_ORIGINAL_E2E", etarget.read_text(encoding="utf-8"))
+
 
 def _is_valid_jsonl_bytes(raw_line: bytes) -> bool:
     try:

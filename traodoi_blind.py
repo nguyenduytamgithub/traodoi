@@ -892,6 +892,169 @@ def _is_real_dir_within(path: Path, expected_parent: Path) -> bool:
         return False
 
 
+def _is_safe_regular_single_link_file(path: Path, expected_parent: Path | None = None) -> bool:
+    """Return True iff ``path`` is a regular, non-reparse, single-hardlink (``st_nlink == 1``) file inside ``expected_parent``."""
+    try:
+        if _is_link_or_reparse(path):
+            return False
+        st = os.lstat(path)
+        if not stat.S_ISREG(st.st_mode):
+            return False
+        if int(getattr(st, "st_nlink", 0)) != 1:
+            return False
+        if expected_parent is not None:
+            if _is_link_or_reparse(expected_parent):
+                return False
+            parent_res = expected_parent.resolve(strict=True)
+            path_res = path.resolve(strict=True)
+            if path_res.parent != parent_res:
+                return False
+            if os.name == "nt":
+                return path_res.name.lower() == path.name.lower()
+            return path_res.name == path.name
+        return True
+    except OSError:
+        return False
+
+
+def _verify_sealed_index_location(
+    home, blind_id: str, *, allow_missing_parent: bool = False,
+) -> tuple[Path | None, bool]:
+    """Verify ``home/sealed_index/<blind_id>.json`` and its parent dir are real, non-link paths inside ``home``."""
+    try:
+        idx = sealed_index_path(home, blind_id)
+    except BlindError:
+        return None, False
+    home_path = Path(home)
+    idx_dir = idx.parent
+    try:
+        if _is_link_or_reparse(home_path) or _is_link_or_reparse(idx_dir) or _is_link_or_reparse(idx):
+            return idx, False
+        if idx_dir.exists():
+            if not _is_real_dir_within(idx_dir, home_path):
+                return idx, False
+        elif not allow_missing_parent:
+            return idx, False
+        if idx.exists():
+            if not _is_safe_regular_single_link_file(idx, expected_parent=idx_dir):
+                return idx, False
+        return idx, True
+    except OSError:
+        return idx, False
+
+
+def _unsafe_draft_entry_relpaths(draft_dir: Path, dname: str) -> list[str]:
+    """Return sorted home-relative paths of unsafe entries inside ``draft_dir`` (empty if all entries are safe)."""
+    unsafe: set[str] = set()
+    stack: list[tuple[Path, str]] = [(draft_dir, f"sealed_drafts/{dname}")]
+    while stack:
+        current, rel_prefix = stack.pop()
+        try:
+            entries = list(current.iterdir())
+        except OSError:
+            unsafe.add(rel_prefix)
+            continue
+        for entry in entries:
+            entry_rel = f"{rel_prefix}/{entry.name}"
+            try:
+                if _is_link_or_reparse(entry):
+                    unsafe.add(entry_rel)
+                    continue
+                st = os.lstat(entry)
+                if stat.S_ISDIR(st.st_mode):
+                    if not _is_real_dir_within(entry, current):
+                        unsafe.add(entry_rel)
+                    else:
+                        stack.append((entry, entry_rel))
+                elif stat.S_ISREG(st.st_mode):
+                    if not _is_safe_regular_single_link_file(entry, expected_parent=current):
+                        unsafe.add(entry_rel)
+                else:
+                    unsafe.add(entry_rel)
+            except OSError:
+                unsafe.add(entry_rel)
+    return sorted(unsafe)
+
+
+def _has_unsafe_draft_entries(draft_dir: Path) -> bool:
+    """Return True if ``draft_dir`` contains any link, reparse point, hardlinked/non-regular file, or unreadable entry."""
+    return bool(_unsafe_draft_entry_relpaths(draft_dir, draft_dir.name))
+
+
+def _lexical_path_within(candidate: Path, base: Path) -> bool:
+    cand_abs = os.path.normcase(os.path.abspath(str(candidate)))
+    base_abs = os.path.normcase(os.path.abspath(str(base)))
+    if cand_abs == base_abs:
+        return True
+    return cand_abs.startswith(base_abs.rstrip("\\/") + os.sep)
+
+
+def verify_blind_draft_read_path(home, file_path) -> None:
+    """If ``file_path`` targets ``home/sealed_drafts``, verify every dir segment and ``st_nlink == 1`` before reading."""
+    if not file_path:
+        return
+    home_path = Path(home)
+    drafts_root = home_path / "sealed_drafts"
+    cand = Path(file_path)
+
+    matched_root: Path | None = None
+    if _lexical_path_within(cand, drafts_root):
+        matched_root = Path(os.path.abspath(str(drafts_root)))
+    else:
+        try:
+            if home_path.exists() and not _is_link_or_reparse(home_path):
+                res_drafts = home_path.resolve(strict=True) / "sealed_drafts"
+                if _lexical_path_within(cand, res_drafts):
+                    matched_root = res_drafts
+                elif drafts_root.exists() and not _is_link_or_reparse(drafts_root):
+                    res_cand = cand.resolve(strict=False)
+                    if _lexical_path_within(res_cand, drafts_root.resolve(strict=True)):
+                        matched_root = drafts_root.resolve(strict=True)
+        except OSError:
+            pass
+    if matched_root is None:
+        return
+
+    cand_abs = Path(os.path.abspath(str(cand)))
+    try:
+        rel_label = Path(os.path.relpath(str(cand_abs), os.path.abspath(str(home_path)))).as_posix()
+    except ValueError:
+        rel_label = str(cand)
+
+    if _is_link_or_reparse(home_path) or _is_link_or_reparse(drafts_root) or not _is_real_dir_within(drafts_root, home_path):
+        raise BlindError(f"Thư mục sealed_drafts không hợp lệ hoặc là liên kết ngoài phạm vi: {rel_label}")
+
+    try:
+        rel_parts = cand_abs.relative_to(matched_root).parts
+    except ValueError:
+        try:
+            rel_parts = cand.resolve(strict=False).relative_to(drafts_root.resolve(strict=True)).parts
+        except (OSError, ValueError) as exc:
+            raise BlindError(f"Đường dẫn tệp nháp kín nằm ngoài sealed_drafts: {rel_label}") from exc
+
+    if not rel_parts:
+        raise BlindError(f"Đường dẫn tệp nháp kín không phải tệp thường: {rel_label}")
+
+    current = drafts_root
+    for seg in rel_parts[:-1]:
+        nxt = current / seg
+        if not _is_real_dir_within(nxt, current):
+            raise BlindError(f"Thư mục chứa tệp nháp kín là liên kết/junction không hợp lệ: {rel_label}")
+        current = nxt
+
+    leaf = current / rel_parts[-1]
+    if _is_link_or_reparse(leaf):
+        raise BlindError(f"Tệp nháp kín là liên kết/junction không hợp lệ: {rel_label}")
+    try:
+        exists = leaf.exists()
+    except OSError as exc:
+        raise BlindError(f"Không thể xác minh tệp nháp kín: {rel_label}: {exc}") from exc
+    if not exists:
+        return
+    if not _is_safe_regular_single_link_file(leaf, expected_parent=current):
+        raise BlindError(f"Tệp nháp kín không phải tệp thường đơn liên kết (st_nlink=1): {rel_label}")
+
+
 def _sealed_draft_registry_path(home, blind_id: str) -> Path:
     if not isinstance(blind_id, str) or not _BLIND_ID_RE.fullmatch(blind_id):
         raise BlindError(f"blind_id không hợp lệ: {blind_id!r}")
@@ -905,11 +1068,14 @@ def _read_sealed_draft_registry(home, blind_id: str) -> tuple[set[str], bool]:
     except BlindError:
         return set(), False
     try:
-        if _is_link_or_reparse(reg_path.parent) or _is_link_or_reparse(reg_path):
+        home_path = Path(home)
+        if _is_link_or_reparse(home_path) or _is_link_or_reparse(reg_path.parent) or _is_link_or_reparse(reg_path):
+            return set(), False
+        if reg_path.parent.exists() and not _is_real_dir_within(reg_path.parent, home_path):
             return set(), False
         if not reg_path.exists():
             return set(), True
-        if not reg_path.is_file():
+        if not _is_safe_regular_single_link_file(reg_path, expected_parent=reg_path.parent):
             return set(), False
         data = json.loads(reg_path.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
@@ -942,7 +1108,10 @@ def _record_sealed_draft_dirs(home, blind_id: str, dir_names) -> bool:
         reg_path = _sealed_draft_registry_path(home, blind_id)
     except BlindError:
         return False
-    if _is_link_or_reparse(reg_path.parent) or _is_link_or_reparse(reg_path):
+    home_path = Path(home)
+    if _is_link_or_reparse(home_path) or _is_link_or_reparse(reg_path.parent) or _is_link_or_reparse(reg_path):
+        return False
+    if reg_path.parent.exists() and not _is_real_dir_within(reg_path.parent, home_path):
         return False
     existing, ok = _read_sealed_draft_registry(home, blind_id)
     if not ok:
@@ -951,6 +1120,11 @@ def _record_sealed_draft_dirs(home, blind_id: str, dir_names) -> bool:
     if merged == existing and reg_path.is_file():
         return True
     try:
+        reg_path.parent.mkdir(parents=True, exist_ok=True)
+        if not _is_real_dir_within(reg_path.parent, home_path):
+            return False
+        if reg_path.exists() and not _is_safe_regular_single_link_file(reg_path, expected_parent=reg_path.parent):
+            return False
         _write_json_private_atomic(reg_path, {"blind_id": blind_id, "dirs": sorted(merged)})
     except OSError:
         return False
@@ -967,15 +1141,20 @@ def sealed_draft_file(home, blind_id: str, agent: str, purpose: str, *, session:
         raise BlindError(f"Không thể xác minh sổ theo dõi bền vững thư mục nháp kín ({blind_id}).")
     token_seed = json.dumps([blind_id, agent, session or ""], ensure_ascii=True)
     name_seed = json.dumps([blind_id, agent, purpose, session or ""], ensure_ascii=True)
+    home_path = Path(home)
     folder = sealed_drafts_dir(home, token_seed)
-    if _is_link_or_reparse(folder.parent) or _is_link_or_reparse(folder):
+    if _is_link_or_reparse(home_path) or _is_link_or_reparse(folder.parent) or _is_link_or_reparse(folder):
         raise BlindError(f"Thư mục nháp kín là liên kết/junction không hợp lệ ({blind_id}).")
+    if folder.parent.exists() and not _is_real_dir_within(folder.parent, home_path):
+        raise BlindError(f"Thư mục sealed_drafts không phải thư mục thực trong home ({blind_id}).")
     if folder.name in _dirs_owned_by_other_verified_registries(home, blind_id):
         raise BlindError(f"Xung đột quyền sở hữu thư mục nháp kín ({blind_id}).")
     try:
         folder.parent.mkdir(parents=True, exist_ok=True)
-        if _is_link_or_reparse(folder.parent) or _is_link_or_reparse(folder):
+        if _is_link_or_reparse(home_path) or _is_link_or_reparse(folder.parent) or _is_link_or_reparse(folder):
             raise BlindError(f"Thư mục nháp kín là liên kết/junction không hợp lệ ({blind_id}).")
+        if not _is_real_dir_within(folder.parent, home_path):
+            raise BlindError(f"Thư mục sealed_drafts không phải thư mục thực trong home ({blind_id}).")
         folder.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise BlindError(f"Không thể tạo thư mục nháp kín ({blind_id}): {exc}") from exc
@@ -1000,8 +1179,18 @@ def sealed_draft_file(home, blind_id: str, agent: str, purpose: str, *, session:
         raise BlindError(f"Không thể lưu sổ theo dõi bền vững thư mục nháp kín ({blind_id}).")
     key = hashlib.sha256(name_seed.encode("utf-8")).hexdigest()[:24]
     draft_path = folder / f"draft-{key}.txt"
-    if _is_link_or_reparse(draft_path):
-        raise BlindError(f"Đường dẫn tệp nháp kín là liên kết/junction không hợp lệ ({blind_id}).")
+    for candidate in (draft_path, folder / f"draft-{key}.txt.json"):
+        rel = f"sealed_drafts/{folder.name}/{candidate.name}"
+        if _is_link_or_reparse(candidate):
+            raise BlindError(f"Đường dẫn tệp nháp kín là liên kết/junction không hợp lệ: {rel} ({blind_id}).")
+        try:
+            cand_exists = candidate.exists()
+        except OSError as exc:
+            raise BlindError(f"Không thể xác minh tệp nháp kín: {rel} ({blind_id}): {exc}") from exc
+        if cand_exists and not _is_safe_regular_single_link_file(candidate, expected_parent=folder):
+            raise BlindError(
+                f"Tệp nháp kín không phải tệp thường đơn liên kết (st_nlink=1): {rel} ({blind_id})."
+            )
     return draft_path
 
 
@@ -1011,8 +1200,13 @@ def blind_active_sessions_path(home) -> Path:
 
 def _load_active_sessions_strict(home) -> tuple[dict, bool]:
     path = blind_active_sessions_path(home)
-    if not path.is_file():
+    home_path = Path(home)
+    if _is_link_or_reparse(home_path) or _is_link_or_reparse(path):
+        return {}, True
+    if not path.exists():
         return {}, False
+    if not _is_safe_regular_single_link_file(path, expected_parent=home_path):
+        return {}, True
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
@@ -1028,11 +1222,21 @@ def _load_active_sessions(home) -> dict:
 
 
 def _any_sealed_index_present(home) -> bool:
-    idx_dir = Path(home) / "sealed_index"
-    if not idx_dir.is_dir():
+    home_path = Path(home)
+    idx_dir = home_path / "sealed_index"
+    if _is_link_or_reparse(home_path) or _is_link_or_reparse(idx_dir):
+        return True
+    if not idx_dir.exists():
         return False
+    if not _is_real_dir_within(idx_dir, home_path):
+        return True
     try:
-        return any(p.is_file() and p.suffix == ".json" for p in idx_dir.iterdir())
+        for p in idx_dir.iterdir():
+            if _is_link_or_reparse(p):
+                return True
+            if p.is_file() and p.suffix == ".json":
+                return True
+        return False
     except OSError:
         return True
 
@@ -1110,15 +1314,15 @@ def _read_draft_marker_blind_id(marker: Path) -> tuple[str | None, bool]:
     """Read legacy ``.blind_id`` marker safely; return ``(blind_id_or_None, ok)``.
 
     Returns ``(None, True)`` if no marker entry exists; ``(None, False)`` on symlink/junction,
-    reparse point, non-file entry, ``OSError``, ``UnicodeError``, or malformed non-16-hex content
-    so callers fail closed without raising.
+    reparse point, hardlink (``st_nlink != 1``), non-file entry, ``OSError``, ``UnicodeError``,
+    or malformed non-16-hex content so callers fail closed without raising.
     """
     try:
         if _is_link_or_reparse(marker):
             return None, False
         if not marker.exists():
             return None, True
-        if not marker.is_file():
+        if not _is_safe_regular_single_link_file(marker, expected_parent=marker.parent):
             return None, False
         raw = marker.read_text(encoding="utf-8").strip()
     except (OSError, UnicodeError):
@@ -1134,10 +1338,13 @@ def _dirs_owned_by_other_verified_registries(home, blind_id: str) -> set[str]:
     Only registries that pass full ``_read_sealed_draft_registry`` validation contribute.
     Corrupt/unreadable registries contribute nothing so ambiguous directories fail closed.
     """
-    drafts_root = Path(home) / "sealed_drafts"
+    home_path = Path(home)
+    drafts_root = home_path / "sealed_drafts"
     owned: set[str] = set()
     try:
-        if _is_link_or_reparse(drafts_root) or not drafts_root.is_dir():
+        if _is_link_or_reparse(home_path) or _is_link_or_reparse(drafts_root) or not drafts_root.is_dir():
+            return owned
+        if not _is_real_dir_within(drafts_root, home_path):
             return owned
         for entry in drafts_root.iterdir():
             m = _DRAFT_REGISTRY_NAME_RE.fullmatch(entry.name)
@@ -1192,6 +1399,8 @@ def _classify_draft_dir_ownership(
             return "unverified"
         if marker_bid is not None and marker_bid != blind_id:
             return "conflict"
+        if _has_unsafe_draft_entries(child):
+            return "unverified"
         return "owned_target"
     if in_other:
         if marker_ok and marker_bid == blind_id:
@@ -1200,7 +1409,9 @@ def _classify_draft_dir_ownership(
     if not marker_ok:
         return "unverified"
     if marker_bid == blind_id:
-        return "owned_target" if _DRAFT_DIR_NAME_RE.fullmatch(dname) else "unverified"
+        if not _DRAFT_DIR_NAME_RE.fullmatch(dname) or _has_unsafe_draft_entries(child):
+            return "unverified"
+        return "owned_target"
     if marker_bid is not None:
         return "owned_other"
     return "unrelated"
@@ -1227,50 +1438,90 @@ def _candidate_draft_dir_names(drafts_root: Path, tracked_dirs: set[str]) -> tup
 def list_unverified_blind_draft_paths(
     home, blind_id: str, *, include_remaining_target: bool = True,
 ) -> list[str]:
-    """Return sorted home-relative POSIX paths of unverified/conflicting/blocking draft or sealed artifacts."""
-    found: set[str] = set()
+    """Return home-relative POSIX paths of unverified/conflicting (first) and remaining blocking artifacts."""
+    unverified: set[str] = set()
+    remaining: set[str] = set()
     try:
         if not isinstance(blind_id, str) or not _BLIND_ID_RE.fullmatch(blind_id):
             return []
-        drafts_root = Path(home) / "sealed_drafts"
+        home_path = Path(home)
+        drafts_root = home_path / "sealed_drafts"
         tracked_dirs, reg_ok = _read_sealed_draft_registry(home, blind_id)
         if not reg_ok:
-            found.add(f"sealed_drafts/.round-{blind_id}.json")
+            unverified.add(f"sealed_drafts/.round-{blind_id}.json")
         other_owned = _dirs_owned_by_other_verified_registries(home, blind_id)
         try:
+            idx_path, idx_ok = _verify_sealed_index_location(home, blind_id, allow_missing_parent=True)
+            if not idx_ok:
+                idx_dir = home_path / "sealed_index"
+                if _is_link_or_reparse(idx_dir) or (idx_dir.exists() and not _is_real_dir_within(idx_dir, home_path)):
+                    unverified.add("sealed_index")
+                else:
+                    unverified.add(f"sealed_index/{blind_id}.json")
+            elif include_remaining_target and idx_path is not None and idx_path.exists():
+                remaining.add(f"sealed_index/{blind_id}.json")
+        except (BlindError, OSError):
+            unverified.add("sealed_index")
+        try:
             sub_dir = sealed_submissions_dir(home, blind_id)
-            if _is_link_or_reparse(sub_dir.parent) or _is_link_or_reparse(sub_dir):
-                found.add(f"sealed_submissions/{blind_id}")
+            if (
+                _is_link_or_reparse(sub_dir.parent)
+                or _is_link_or_reparse(sub_dir)
+                or (sub_dir.parent.exists() and not _is_real_dir_within(sub_dir.parent, home_path))
+                or (sub_dir.exists() and not _is_real_dir_within(sub_dir, sub_dir.parent))
+            ):
+                unverified.add(f"sealed_submissions/{blind_id}")
             elif include_remaining_target and sub_dir.exists():
-                found.add(f"sealed_submissions/{blind_id}")
+                remaining.add(f"sealed_submissions/{blind_id}")
         except (BlindError, OSError):
             if include_remaining_target:
-                found.add(f"sealed_submissions/{blind_id}")
+                remaining.add(f"sealed_submissions/{blind_id}")
         cand_names, scan_ok = _candidate_draft_dir_names(drafts_root, tracked_dirs)
         if not scan_ok:
-            found.add("sealed_drafts")
+            unverified.add("sealed_drafts")
         for dname in cand_names:
-            status = _classify_draft_dir_ownership(drafts_root / dname, blind_id, tracked_dirs, other_owned)
+            child = drafts_root / dname
+            status = _classify_draft_dir_ownership(child, blind_id, tracked_dirs, other_owned)
             if status in ("conflict", "unverified"):
-                found.add(f"sealed_drafts/{dname}")
+                unsafe_children = (
+                    _unsafe_draft_entry_relpaths(child, dname)
+                    if status == "unverified" and not _is_link_or_reparse(child) and _is_real_dir_within(child, drafts_root)
+                    else []
+                )
+                if unsafe_children:
+                    unverified.update(unsafe_children)
+                else:
+                    unverified.add(f"sealed_drafts/{dname}")
             elif status == "owned_target" and include_remaining_target:
-                found.add(f"sealed_drafts/{dname}")
+                remaining.add(f"sealed_drafts/{dname}")
     except OSError:
-        found.add("sealed_drafts")
-    return sorted(found)
+        unverified.add("sealed_drafts")
+    ordered = sorted(unverified)
+    for item in sorted(remaining):
+        if item not in unverified:
+            ordered.append(item)
+    return ordered
 
 
 def _has_sealed_artifacts_on_disk(home, blind_id: str, *, include_index: bool = True) -> bool:
     """Return True if any sealed payload, draft, conflict, or (optionally) index/registry for ``blind_id`` remains.
 
     Fails closed (returns True) on ``OSError``, ``UnicodeError``, ownership conflict, symlink/junction,
-    or unreadable registry/marker so unknown cleanup state never drops isolation or crashes callers.
+    hardlinked file, or unreadable registry/marker so unknown cleanup state never drops isolation or crashes callers.
     Corrupt markers or links inside draft directories proven by a verified registry to belong exclusively
     to another round are ignored for ``blind_id`` so unrelated projects in a shared home do not deadlock each other.
     """
+    home_path = Path(home)
+    if _is_link_or_reparse(home_path):
+        return True
     try:
         sub_dir = sealed_submissions_dir(home, blind_id)
-        if _is_link_or_reparse(sub_dir.parent) or _is_link_or_reparse(sub_dir) or sub_dir.exists():
+        if (
+            _is_link_or_reparse(sub_dir.parent)
+            or _is_link_or_reparse(sub_dir)
+            or (sub_dir.parent.exists() and not _is_real_dir_within(sub_dir.parent, home_path))
+            or sub_dir.exists()
+        ):
             return True
     except BlindError:
         return False
@@ -1278,15 +1529,13 @@ def _has_sealed_artifacts_on_disk(home, blind_id: str, *, include_index: bool = 
         return True
     if include_index:
         try:
-            idx_path = sealed_index_path(home, blind_id)
-            if _is_link_or_reparse(idx_path.parent) or _is_link_or_reparse(idx_path) or idx_path.exists():
+            idx_path, idx_ok = _verify_sealed_index_location(home, blind_id, allow_missing_parent=True)
+            if not idx_ok or (idx_path is not None and idx_path.exists()):
                 return True
-        except BlindError:
-            return False
         except OSError:
             return True
-    drafts_root = Path(home) / "sealed_drafts"
-    if _is_link_or_reparse(drafts_root):
+    drafts_root = home_path / "sealed_drafts"
+    if _is_link_or_reparse(drafts_root) or (drafts_root.exists() and not _is_real_dir_within(drafts_root, home_path)):
         return True
     tracked_dirs, reg_ok = _read_sealed_draft_registry(home, blind_id)
     if not reg_ok:
@@ -2400,9 +2649,17 @@ def is_blind_read_blocked(
 
 
 def _read_sealed_index(home, blind_id: str) -> dict:
-    path = sealed_index_path(home, blind_id)
-    if not path.is_file():
+    path, ok = _verify_sealed_index_location(home, blind_id, allow_missing_parent=True)
+    if not ok or path is None:
+        raise BlindIntegrityError(
+            f"Thư mục hoặc tệp sealed_index không hợp lệ / là liên kết ngoài phạm vi ({blind_id})."
+        )
+    if not path.exists():
         return {}
+    if not _is_safe_regular_single_link_file(path, expected_parent=path.parent):
+        raise BlindIntegrityError(
+            f"Tệp sealed_index không phải tệp thường đơn liên kết ({blind_id})."
+        )
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
@@ -2441,6 +2698,7 @@ def seal_submission(
     payload_copy = json.loads(json.dumps(event_payload, ensure_ascii=False))
     payload_sha = compute_payload_sha256(payload_copy)
 
+    home_path = Path(home)
     index = _read_sealed_index(home, bid)
     if agent in index:
         # Crash recovery: a prior seal_submission wrote sealed_index before failing to append
@@ -2449,8 +2707,23 @@ def seal_submission(
         idx_entry = index.get(agent)
         filename = idx_entry.get("file") if isinstance(idx_entry, dict) else None
         idx_sha = idx_entry.get("payload_sha256") if isinstance(idx_entry, dict) else None
-        sealed_path = sealed_submissions_dir(home, bid) / filename if isinstance(filename, str) and _SEALED_FILENAME_RE.fullmatch(filename) else None
-        if sealed_path is not None and sealed_path.is_file() and isinstance(idx_sha, str) and _SHA256_RE.fullmatch(idx_sha):
+        sub_dir_rec = sealed_submissions_dir(home, bid)
+        sealed_path = (
+            sub_dir_rec / filename
+            if (
+                isinstance(filename, str)
+                and _SEALED_FILENAME_RE.fullmatch(filename)
+                and _is_real_dir_within(sub_dir_rec.parent, home_path)
+                and _is_real_dir_within(sub_dir_rec, sub_dir_rec.parent)
+            )
+            else None
+        )
+        if (
+            sealed_path is not None
+            and _is_safe_regular_single_link_file(sealed_path, expected_parent=sub_dir_rec)
+            and isinstance(idx_sha, str)
+            and _SHA256_RE.fullmatch(idx_sha)
+        ):
             try:
                 existing_rec = json.loads(sealed_path.read_text(encoding="utf-8"))
                 existing_payload = existing_rec.get("event_payload") if isinstance(existing_rec, dict) else None
@@ -2486,22 +2759,40 @@ def seal_submission(
     committed_at = at or _now_iso()
 
     sub_dir = sealed_submissions_dir(home, bid)
-    if _is_link_or_reparse(sub_dir.parent) or _is_link_or_reparse(sub_dir):
+    if _is_link_or_reparse(home_path) or _is_link_or_reparse(sub_dir.parent) or _is_link_or_reparse(sub_dir):
         raise BlindError(f"Thư mục niêm phong là liên kết/junction không hợp lệ ({bid}).")
+    if sub_dir.parent.exists() and not _is_real_dir_within(sub_dir.parent, home_path):
+        raise BlindError(f"Thư mục sealed_submissions không phải thư mục thực trong home ({bid}).")
+    idx_path, idx_ok = _verify_sealed_index_location(home, bid, allow_missing_parent=True)
+    if not idx_ok or idx_path is None:
+        raise BlindIntegrityError(
+            f"Thư mục hoặc tệp sealed_index không hợp lệ / là liên kết ngoài phạm vi ({bid})."
+        )
     try:
         sub_dir.parent.mkdir(parents=True, exist_ok=True)
-        if _is_link_or_reparse(sub_dir.parent) or _is_link_or_reparse(sub_dir):
+        if _is_link_or_reparse(home_path) or _is_link_or_reparse(sub_dir.parent) or _is_link_or_reparse(sub_dir):
             raise BlindError(f"Thư mục niêm phong là liên kết/junction không hợp lệ ({bid}).")
+        if not _is_real_dir_within(sub_dir.parent, home_path):
+            raise BlindError(f"Thư mục sealed_submissions không phải thư mục thực trong home ({bid}).")
         sub_dir.mkdir(parents=True, exist_ok=True)
+        idx_path.parent.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise BlindError(f"Không thể tạo thư mục niêm phong ({bid}): {exc}") from exc
     if not _is_real_dir_within(sub_dir, sub_dir.parent):
         raise BlindError(f"Thư mục niêm phong không phải thư mục thực trong sealed_submissions ({bid}).")
+    idx_path, idx_ok = _verify_sealed_index_location(home, bid, allow_missing_parent=False)
+    if not idx_ok or idx_path is None:
+        raise BlindIntegrityError(
+            f"Thư mục hoặc tệp sealed_index không hợp lệ / là liên kết ngoài phạm vi ({bid})."
+        )
     _chmod_private(sub_dir.parent, is_dir=True)
     _chmod_private(sub_dir, is_dir=True)
+    _chmod_private(idx_path.parent, is_dir=True)
 
     filename = f"{secrets.token_hex(16)}.json"
     sealed_path = sub_dir / filename
+    if _is_link_or_reparse(sealed_path) or sealed_path.exists():
+        raise BlindIntegrityError(f"Đường dẫn tệp niêm phong xung đột hoặc không hợp lệ ({bid}).")
     sealed_record = {
         "blind_id": bid,
         "agent": agent,
@@ -2515,12 +2806,17 @@ def seal_submission(
     }
     _write_json_private_atomic(sealed_path, sealed_record)
 
+    idx_path, idx_ok = _verify_sealed_index_location(home, bid, allow_missing_parent=False)
+    if not idx_ok or idx_path is None:
+        raise BlindIntegrityError(
+            f"Thư mục hoặc tệp sealed_index không hợp lệ / là liên kết ngoài phạm vi ({bid})."
+        )
     index[agent] = {
         "file": filename,
         "payload_sha256": payload_sha,
         "committed_at": committed_at,
     }
-    _write_json_private_atomic(sealed_index_path(home, bid), index)
+    _write_json_private_atomic(idx_path, index)
 
     commit_event = {
         "kind": "blind_commit_v1",
@@ -2563,8 +2859,13 @@ def verify_sealed_integrity(
     if not ordered:
         return []
 
+    home_path = Path(home)
     index = _read_sealed_index(home, bid)
     sub_dir = sealed_submissions_dir(home, bid)
+    if not _is_real_dir_within(sub_dir.parent, home_path) or not _is_real_dir_within(sub_dir, sub_dir.parent):
+        raise BlindIntegrityError(
+            f"Thư mục sealed_submissions không hợp lệ / là liên kết ngoài phạm vi ({bid})."
+        )
     verified: list[tuple[str, str, dict]] = []
 
     for agent in ordered:
@@ -2584,8 +2885,12 @@ def verify_sealed_integrity(
             raise BlindIntegrityError(f"SHA-256 trong sealed_index không khớp blind_commit_v1 cho '{agent}'.")
 
         sealed_path = sub_dir / filename
-        if not sealed_path.is_file():
+        if not sealed_path.exists():
             raise BlindIntegrityError(f"Thiếu tệp niêm phong của '{agent}' ({filename}).")
+        if not _is_safe_regular_single_link_file(sealed_path, expected_parent=sub_dir):
+            raise BlindIntegrityError(
+                f"Tệp niêm phong của '{agent}' không phải tệp thường đơn liên kết ({filename})."
+            )
         try:
             record = json.loads(sealed_path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
@@ -2736,6 +3041,8 @@ def _remove_tree_best_effort(root: Path, *, expected_parent: Path | None = None)
         except OSError:
             return False
     if root.is_file():
+        if not _is_safe_regular_single_link_file(root, expected_parent=expected_parent):
+            return False
         try:
             root.unlink(missing_ok=True)
         except OSError:
@@ -2770,8 +3077,10 @@ def _remove_tree_best_effort(root: Path, *, expected_parent: Path | None = None)
 
 
 def _remove_draft_dir_keep_marker_until_empty(draft_dir: Path, blind_id: str) -> bool:
-    """Remove a real blind draft dir inside ``sealed_drafts``, refusing junctions/symlinks and restoring ``.blind_id`` if ``rmdir`` fails."""
+    """Remove a real blind draft dir inside ``sealed_drafts``, refusing junctions/symlinks/hardlinks and restoring ``.blind_id`` if ``rmdir`` fails."""
     if not _is_real_dir_within(draft_dir, draft_dir.parent):
+        return False
+    if _has_unsafe_draft_entries(draft_dir):
         return False
     try:
         entries = list(draft_dir.iterdir())
@@ -2790,7 +3099,9 @@ def _remove_draft_dir_keep_marker_until_empty(draft_dir: Path, blind_id: str) ->
     if any(name != ".blind_id" for name in remaining):
         return False
     marker = draft_dir / ".blind_id"
-    if _is_link_or_reparse(marker):
+    if _is_link_or_reparse(marker) or (
+        marker.exists() and not _is_safe_regular_single_link_file(marker, expected_parent=draft_dir)
+    ):
         return False
     try:
         marker.unlink(missing_ok=True)
@@ -2826,20 +3137,33 @@ def cleanup_sealed_round(home, blind_id: str) -> bool:
     Returns True iff all sealed submissions, tracked draft directories, draft registry, and sealed index
     were removed and the blind session lock was cleared. If any sealed file or draft directory remains
     locked (e.g. open Windows handle, directory ``PermissionError``, or interrupted cleanup across restart)
-    or disk state cannot be confirmed, keeps durable draft tracking, ``sealed_index``, and
+    or any storage boundary (``sealed_submissions``, ``sealed_index``, ``sealed_drafts``, draft files) is
+    unverified/reparse/hardlinked, keeps durable draft tracking, ``sealed_index``, and
     ``blind_active_sessions`` intact and returns False.
     """
     cleanup_unknown = False
     all_clean = True
+    home_path = Path(home)
+    if _is_link_or_reparse(home_path):
+        return False
     try:
         sub_dir = sealed_submissions_dir(home, blind_id)
-        idx = sealed_index_path(home, blind_id)
         reg_path = _sealed_draft_registry_path(home, blind_id)
     except BlindError:
         return False
 
+    idx, idx_ok = _verify_sealed_index_location(home, blind_id, allow_missing_parent=True)
+    if not idx_ok or idx is None:
+        # sealed_index dir or index file is a link/reparse/hardlink/outside home:
+        # fail closed WITHOUT touching sealed payloads, drafts, registry, index, or lock.
+        return False
+
     try:
-        if _is_link_or_reparse(sub_dir.parent) or _is_link_or_reparse(sub_dir):
+        if (
+            _is_link_or_reparse(sub_dir.parent)
+            or _is_link_or_reparse(sub_dir)
+            or (sub_dir.parent.exists() and not _is_real_dir_within(sub_dir.parent, home_path))
+        ):
             cleanup_unknown = True
         elif sub_dir.exists():
             if not _is_real_dir_within(sub_dir, sub_dir.parent):
@@ -2849,7 +3173,7 @@ def cleanup_sealed_round(home, blind_id: str) -> bool:
     except OSError:
         cleanup_unknown = True
 
-    drafts_root = Path(home) / "sealed_drafts"
+    drafts_root = home_path / "sealed_drafts"
     tracked_names, reg_ok = _read_sealed_draft_registry(home, blind_id)
     if not reg_ok:
         # Registry is corrupt, wrong-round, or has malformed entries: fail closed WITHOUT
@@ -2882,6 +3206,14 @@ def cleanup_sealed_round(home, blind_id: str) -> bool:
     if not all_clean or cleanup_unknown or _has_sealed_artifacts_on_disk(home, blind_id, include_index=False):
         return False
 
+    if (
+        _is_link_or_reparse(home_path)
+        or _is_link_or_reparse(reg_path.parent)
+        or _is_link_or_reparse(reg_path)
+        or (reg_path.parent.exists() and not _is_real_dir_within(reg_path.parent, home_path))
+        or (reg_path.exists() and not _is_safe_regular_single_link_file(reg_path, expected_parent=reg_path.parent))
+    ):
+        return False
     try:
         reg_path.unlink(missing_ok=True)
         if reg_path.exists():
@@ -2889,6 +3221,9 @@ def cleanup_sealed_round(home, blind_id: str) -> bool:
     except OSError:
         return False
 
+    idx_check, idx_ok_before_unlink = _verify_sealed_index_location(home, blind_id, allow_missing_parent=True)
+    if not idx_ok_before_unlink or idx_check is None:
+        return False
     try:
         idx.unlink(missing_ok=True)
         if idx.exists():
@@ -3248,16 +3583,25 @@ def _recover_interrupted_commits(
 ) -> list[dict]:
     """Recover sealed_index entries whose blind_commit_v1 receipt crashed before JSONL append."""
     bid = item["blind_id"]
-    idx_path = sealed_index_path(home, bid)
-    if not idx_path.is_file():
+    idx_path, idx_ok = _verify_sealed_index_location(home, bid, allow_missing_parent=True)
+    if not idx_ok:
+        raise BlindIntegrityError(
+            f"Thư mục hoặc tệp sealed_index không hợp lệ / là liên kết ngoài phạm vi ({bid})."
+        )
+    if idx_path is None or not idx_path.exists():
         return []
     index = _read_sealed_index(home, bid)
     commits = item.get("commits") or {}
+    home_path = Path(home)
     sub_dir = sealed_submissions_dir(home, bid)
     recovered: list[dict] = []
     for agent in item.get("expected_agents") or ():
         if agent in commits or agent not in index:
             continue
+        if not _is_real_dir_within(sub_dir.parent, home_path) or not _is_real_dir_within(sub_dir, sub_dir.parent):
+            raise BlindIntegrityError(
+                f"Thư mục sealed_submissions không hợp lệ / là liên kết ngoài phạm vi ({bid})."
+            )
         idx_entry = index.get(agent)
         if not isinstance(idx_entry, dict):
             continue
@@ -3271,7 +3615,7 @@ def _recover_interrupted_commits(
         ):
             continue
         sealed_path = sub_dir / filename
-        if not sealed_path.is_file():
+        if not _is_safe_regular_single_link_file(sealed_path, expected_parent=sub_dir):
             continue
         try:
             record = json.loads(sealed_path.read_text(encoding="utf-8"))
