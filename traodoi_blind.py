@@ -850,6 +850,48 @@ def sealed_drafts_dir(home, token: str) -> Path:
     return Path(home) / "sealed_drafts" / safe
 
 
+def _is_link_or_reparse(path: Path) -> bool:
+    """Return True if ``path`` is a symlink, Windows NTFS junction, or any other reparse point."""
+    try:
+        if path.is_symlink():
+            return True
+        is_junction = getattr(path, "is_junction", None)
+        if callable(is_junction) and is_junction():
+            return True
+        isjunction_fn = getattr(os.path, "isjunction", None)
+        if callable(isjunction_fn) and isjunction_fn(path):
+            return True
+        st = os.lstat(path)
+        reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+        if reparse_flag and (getattr(st, "st_file_attributes", 0) & reparse_flag):
+            return True
+        if stat.S_ISLNK(st.st_mode):
+            return True
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return False
+
+
+def _is_real_dir_within(path: Path, expected_parent: Path) -> bool:
+    """Return True iff ``path`` is a real (non-symlink, non-junction) directory directly under ``expected_parent``."""
+    try:
+        if _is_link_or_reparse(expected_parent) or _is_link_or_reparse(path):
+            return False
+        if not path.is_dir():
+            return False
+        parent_res = expected_parent.resolve(strict=True)
+        path_res = path.resolve(strict=True)
+        if path_res.parent != parent_res:
+            return False
+        if os.name == "nt":
+            return path_res.name.lower() == path.name.lower()
+        return path_res.name == path.name
+    except OSError:
+        return False
+
+
 def _sealed_draft_registry_path(home, blind_id: str) -> Path:
     if not isinstance(blind_id, str) or not _BLIND_ID_RE.fullmatch(blind_id):
         raise BlindError(f"blind_id không hợp lệ: {blind_id!r}")
@@ -863,7 +905,7 @@ def _read_sealed_draft_registry(home, blind_id: str) -> tuple[set[str], bool]:
     except BlindError:
         return set(), False
     try:
-        if reg_path.is_symlink():
+        if _is_link_or_reparse(reg_path.parent) or _is_link_or_reparse(reg_path):
             return set(), False
         if not reg_path.exists():
             return set(), True
@@ -900,6 +942,8 @@ def _record_sealed_draft_dirs(home, blind_id: str, dir_names) -> bool:
         reg_path = _sealed_draft_registry_path(home, blind_id)
     except BlindError:
         return False
+    if _is_link_or_reparse(reg_path.parent) or _is_link_or_reparse(reg_path):
+        return False
     existing, ok = _read_sealed_draft_registry(home, blind_id)
     if not ok:
         return False
@@ -924,14 +968,24 @@ def sealed_draft_file(home, blind_id: str, agent: str, purpose: str, *, session:
     token_seed = json.dumps([blind_id, agent, session or ""], ensure_ascii=True)
     name_seed = json.dumps([blind_id, agent, purpose, session or ""], ensure_ascii=True)
     folder = sealed_drafts_dir(home, token_seed)
+    if _is_link_or_reparse(folder.parent) or _is_link_or_reparse(folder):
+        raise BlindError(f"Thư mục nháp kín là liên kết/junction không hợp lệ ({blind_id}).")
     if folder.name in _dirs_owned_by_other_verified_registries(home, blind_id):
         raise BlindError(f"Xung đột quyền sở hữu thư mục nháp kín ({blind_id}).")
-    folder.mkdir(parents=True, exist_ok=True)
+    try:
+        folder.parent.mkdir(parents=True, exist_ok=True)
+        if _is_link_or_reparse(folder.parent) or _is_link_or_reparse(folder):
+            raise BlindError(f"Thư mục nháp kín là liên kết/junction không hợp lệ ({blind_id}).")
+        folder.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise BlindError(f"Không thể tạo thư mục nháp kín ({blind_id}): {exc}") from exc
+    if not _is_real_dir_within(folder, folder.parent):
+        raise BlindError(f"Thư mục nháp kín không phải thư mục thực trong sealed_drafts ({blind_id}).")
     _chmod_private(folder.parent, is_dir=True)
     _chmod_private(folder, is_dir=True)
     marker = folder / ".blind_id"
     try:
-        if marker.is_symlink():
+        if _is_link_or_reparse(marker):
             raise BlindError(f"Dấu nhận diện thư mục nháp kín không hợp lệ ({blind_id}).")
         if not marker.exists():
             marker.write_text(str(blind_id), encoding="utf-8")
@@ -945,7 +999,10 @@ def sealed_draft_file(home, blind_id: str, agent: str, purpose: str, *, session:
     if not _record_sealed_draft_dirs(home, blind_id, (folder.name,)):
         raise BlindError(f"Không thể lưu sổ theo dõi bền vững thư mục nháp kín ({blind_id}).")
     key = hashlib.sha256(name_seed.encode("utf-8")).hexdigest()[:24]
-    return folder / f"draft-{key}.txt"
+    draft_path = folder / f"draft-{key}.txt"
+    if _is_link_or_reparse(draft_path):
+        raise BlindError(f"Đường dẫn tệp nháp kín là liên kết/junction không hợp lệ ({blind_id}).")
+    return draft_path
 
 
 def blind_active_sessions_path(home) -> Path:
@@ -1052,12 +1109,12 @@ def _sanitize_trailing_partial_jsonl(path) -> bool:
 def _read_draft_marker_blind_id(marker: Path) -> tuple[str | None, bool]:
     """Read legacy ``.blind_id`` marker safely; return ``(blind_id_or_None, ok)``.
 
-    Returns ``(None, True)`` if no marker entry exists; ``(None, False)`` on symlink,
-    non-file entry, ``OSError``, ``UnicodeError``, or malformed non-16-hex content
+    Returns ``(None, True)`` if no marker entry exists; ``(None, False)`` on symlink/junction,
+    reparse point, non-file entry, ``OSError``, ``UnicodeError``, or malformed non-16-hex content
     so callers fail closed without raising.
     """
     try:
-        if marker.is_symlink():
+        if _is_link_or_reparse(marker):
             return None, False
         if not marker.exists():
             return None, True
@@ -1080,7 +1137,7 @@ def _dirs_owned_by_other_verified_registries(home, blind_id: str) -> set[str]:
     drafts_root = Path(home) / "sealed_drafts"
     owned: set[str] = set()
     try:
-        if not drafts_root.is_dir():
+        if _is_link_or_reparse(drafts_root) or not drafts_root.is_dir():
             return owned
         for entry in drafts_root.iterdir():
             m = _DRAFT_REGISTRY_NAME_RE.fullmatch(entry.name)
@@ -1111,17 +1168,24 @@ def _classify_draft_dir_ownership(
     dname = child.name
     in_target = dname in tracked_dirs
     in_other = dname in other_owned
+    try:
+        is_reparse = _is_link_or_reparse(child)
+        exists = True if is_reparse else child.exists()
+    except OSError:
+        return "unverified"
+    if not exists:
+        return "unrelated"
+    if is_reparse:
+        return "unverified" if (in_target or not in_other) else "owned_other"
     if in_target and in_other:
         return "conflict"
     try:
-        if child.is_symlink():
-            return "unverified" if (in_target or not in_other) else "owned_other"
-        if not child.exists():
-            return "unrelated"
         if not child.is_dir():
             return "unverified" if in_target else "unrelated"
     except OSError:
         return "unverified"
+    if not _is_real_dir_within(child, child.parent):
+        return "unverified" if (in_target or not in_other) else "owned_other"
     marker_bid, marker_ok = _read_draft_marker_blind_id(child / ".blind_id")
     if in_target:
         if not marker_ok:
@@ -1143,13 +1207,15 @@ def _classify_draft_dir_ownership(
 
 
 def _candidate_draft_dir_names(drafts_root: Path, tracked_dirs: set[str]) -> tuple[set[str], bool]:
-    """Return ``(candidate_names, scan_ok)`` combining ``tracked_dirs`` and subdirectories under ``drafts_root``."""
+    """Return ``(candidate_names, scan_ok)`` combining ``tracked_dirs`` and subdirectories/links under ``drafts_root``."""
     names: set[str] = set(tracked_dirs)
     try:
+        if _is_link_or_reparse(drafts_root):
+            return names, False
         if drafts_root.is_dir():
             for child in drafts_root.iterdir():
                 try:
-                    if child.is_dir() or child.is_symlink():
+                    if child.is_dir() or _is_link_or_reparse(child):
                         names.add(child.name)
                 except OSError:
                     return names, False
@@ -1171,11 +1237,14 @@ def list_unverified_blind_draft_paths(
         if not reg_ok:
             found.add(f"sealed_drafts/.round-{blind_id}.json")
         other_owned = _dirs_owned_by_other_verified_registries(home, blind_id)
-        if include_remaining_target:
-            try:
-                if sealed_submissions_dir(home, blind_id).exists():
-                    found.add(f"sealed_submissions/{blind_id}")
-            except (BlindError, OSError):
+        try:
+            sub_dir = sealed_submissions_dir(home, blind_id)
+            if _is_link_or_reparse(sub_dir.parent) or _is_link_or_reparse(sub_dir):
+                found.add(f"sealed_submissions/{blind_id}")
+            elif include_remaining_target and sub_dir.exists():
+                found.add(f"sealed_submissions/{blind_id}")
+        except (BlindError, OSError):
+            if include_remaining_target:
                 found.add(f"sealed_submissions/{blind_id}")
         cand_names, scan_ok = _candidate_draft_dir_names(drafts_root, tracked_dirs)
         if not scan_ok:
@@ -1194,13 +1263,14 @@ def list_unverified_blind_draft_paths(
 def _has_sealed_artifacts_on_disk(home, blind_id: str, *, include_index: bool = True) -> bool:
     """Return True if any sealed payload, draft, conflict, or (optionally) index/registry for ``blind_id`` remains.
 
-    Fails closed (returns True) on ``OSError``, ``UnicodeError``, ownership conflict, or unreadable
-    registry/marker so unknown cleanup state never drops isolation or crashes callers. Corrupt markers
-    inside draft directories proven by a verified registry to belong exclusively to another round are
-    ignored for ``blind_id`` so unrelated projects in a shared home do not deadlock each other.
+    Fails closed (returns True) on ``OSError``, ``UnicodeError``, ownership conflict, symlink/junction,
+    or unreadable registry/marker so unknown cleanup state never drops isolation or crashes callers.
+    Corrupt markers or links inside draft directories proven by a verified registry to belong exclusively
+    to another round are ignored for ``blind_id`` so unrelated projects in a shared home do not deadlock each other.
     """
     try:
-        if sealed_submissions_dir(home, blind_id).exists():
+        sub_dir = sealed_submissions_dir(home, blind_id)
+        if _is_link_or_reparse(sub_dir.parent) or _is_link_or_reparse(sub_dir) or sub_dir.exists():
             return True
     except BlindError:
         return False
@@ -1208,13 +1278,16 @@ def _has_sealed_artifacts_on_disk(home, blind_id: str, *, include_index: bool = 
         return True
     if include_index:
         try:
-            if sealed_index_path(home, blind_id).exists():
+            idx_path = sealed_index_path(home, blind_id)
+            if _is_link_or_reparse(idx_path.parent) or _is_link_or_reparse(idx_path) or idx_path.exists():
                 return True
         except BlindError:
             return False
         except OSError:
             return True
     drafts_root = Path(home) / "sealed_drafts"
+    if _is_link_or_reparse(drafts_root):
+        return True
     tracked_dirs, reg_ok = _read_sealed_draft_registry(home, blind_id)
     if not reg_ok:
         return True
@@ -2413,7 +2486,17 @@ def seal_submission(
     committed_at = at or _now_iso()
 
     sub_dir = sealed_submissions_dir(home, bid)
-    sub_dir.mkdir(parents=True, exist_ok=True)
+    if _is_link_or_reparse(sub_dir.parent) or _is_link_or_reparse(sub_dir):
+        raise BlindError(f"Thư mục niêm phong là liên kết/junction không hợp lệ ({bid}).")
+    try:
+        sub_dir.parent.mkdir(parents=True, exist_ok=True)
+        if _is_link_or_reparse(sub_dir.parent) or _is_link_or_reparse(sub_dir):
+            raise BlindError(f"Thư mục niêm phong là liên kết/junction không hợp lệ ({bid}).")
+        sub_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise BlindError(f"Không thể tạo thư mục niêm phong ({bid}): {exc}") from exc
+    if not _is_real_dir_within(sub_dir, sub_dir.parent):
+        raise BlindError(f"Thư mục niêm phong không phải thư mục thực trong sealed_submissions ({bid}).")
     _chmod_private(sub_dir.parent, is_dir=True)
     _chmod_private(sub_dir, is_dir=True)
 
@@ -2631,14 +2714,28 @@ def build_disagreement_matrix(
     }
 
 
-def _remove_tree_best_effort(root: Path) -> bool:
-    """Best-effort recursive deletion continuing past locked files; returns True iff ``root`` is gone."""
+def _remove_tree_best_effort(root: Path, *, expected_parent: Path | None = None) -> bool:
+    """Best-effort recursive deletion inside real directories only; refuses symlinks, junctions, and reparse points."""
     try:
+        if _is_link_or_reparse(root):
+            return False
         if not root.exists():
             return True
     except OSError:
         return False
-    if root.is_file() or root.is_symlink():
+    if expected_parent is not None:
+        try:
+            if _is_link_or_reparse(expected_parent):
+                return False
+            if root.is_dir():
+                if not _is_real_dir_within(root, expected_parent):
+                    return False
+            else:
+                if root.resolve(strict=True).parent != expected_parent.resolve(strict=True):
+                    return False
+        except OSError:
+            return False
+    if root.is_file():
         try:
             root.unlink(missing_ok=True)
         except OSError:
@@ -2647,18 +2744,21 @@ def _remove_tree_best_effort(root: Path) -> bool:
             return not root.exists()
         except OSError:
             return False
-    for dirpath, dirnames, filenames in os.walk(root, topdown=False):
-        dp = Path(dirpath)
-        for fname in filenames:
-            try:
-                (dp / fname).unlink(missing_ok=True)
-            except OSError:
-                pass
-        for dname in dirnames:
-            try:
-                (dp / dname).rmdir()
-            except OSError:
-                pass
+    if not root.is_dir():
+        return False
+    all_ok = True
+    try:
+        children = list(root.iterdir())
+    except OSError:
+        return False
+    for child in children:
+        if _is_link_or_reparse(child):
+            all_ok = False
+            continue
+        if not _remove_tree_best_effort(child, expected_parent=root):
+            all_ok = False
+    if not all_ok:
+        return False
     try:
         root.rmdir()
     except OSError:
@@ -2670,7 +2770,9 @@ def _remove_tree_best_effort(root: Path) -> bool:
 
 
 def _remove_draft_dir_keep_marker_until_empty(draft_dir: Path, blind_id: str) -> bool:
-    """Remove a blind draft dir, restoring ``.blind_id`` if ``rmdir`` fails so retries/restarts keep tracking it."""
+    """Remove a real blind draft dir inside ``sealed_drafts``, refusing junctions/symlinks and restoring ``.blind_id`` if ``rmdir`` fails."""
+    if not _is_real_dir_within(draft_dir, draft_dir.parent):
+        return False
     try:
         entries = list(draft_dir.iterdir())
     except OSError:
@@ -2678,7 +2780,9 @@ def _remove_draft_dir_keep_marker_until_empty(draft_dir: Path, blind_id: str) ->
     for entry in entries:
         if entry.name == ".blind_id":
             continue
-        _remove_tree_best_effort(entry)
+        if _is_link_or_reparse(entry):
+            return False
+        _remove_tree_best_effort(entry, expected_parent=draft_dir)
     try:
         remaining = [e.name for e in draft_dir.iterdir()]
     except OSError:
@@ -2686,6 +2790,8 @@ def _remove_draft_dir_keep_marker_until_empty(draft_dir: Path, blind_id: str) ->
     if any(name != ".blind_id" for name in remaining):
         return False
     marker = draft_dir / ".blind_id"
+    if _is_link_or_reparse(marker):
+        return False
     try:
         marker.unlink(missing_ok=True)
     except OSError:
@@ -2694,7 +2800,7 @@ def _remove_draft_dir_keep_marker_until_empty(draft_dir: Path, blind_id: str) ->
         draft_dir.rmdir()
     except OSError:
         try:
-            if draft_dir.is_dir() and not marker.exists():
+            if _is_real_dir_within(draft_dir, draft_dir.parent) and not marker.exists():
                 marker.write_text(str(blind_id), encoding="utf-8")
                 _chmod_private(marker)
         except OSError:
@@ -2703,7 +2809,7 @@ def _remove_draft_dir_keep_marker_until_empty(draft_dir: Path, blind_id: str) ->
     try:
         if draft_dir.exists():
             try:
-                if draft_dir.is_dir() and not marker.exists():
+                if _is_real_dir_within(draft_dir, draft_dir.parent) and not marker.exists():
                     marker.write_text(str(blind_id), encoding="utf-8")
                     _chmod_private(marker)
             except OSError:
@@ -2733,8 +2839,12 @@ def cleanup_sealed_round(home, blind_id: str) -> bool:
         return False
 
     try:
-        if sub_dir.exists():
-            if not _remove_tree_best_effort(sub_dir):
+        if _is_link_or_reparse(sub_dir.parent) or _is_link_or_reparse(sub_dir):
+            cleanup_unknown = True
+        elif sub_dir.exists():
+            if not _is_real_dir_within(sub_dir, sub_dir.parent):
+                cleanup_unknown = True
+            elif not _remove_tree_best_effort(sub_dir, expected_parent=sub_dir.parent):
                 all_clean = False
     except OSError:
         cleanup_unknown = True

@@ -3452,6 +3452,169 @@ class Gate3HardIsolationPreToolUseTests(unittest.TestCase):
                     self.assertFalse(blind.sealed_index_path(h, bid).exists(), label)
                     self.assertEqual([], diag, (label, jout))
 
+    def test_71_windows_junction_and_reparse_point_blocked_on_draft_write_classify_and_cleanup(self):
+        from unittest.mock import patch
+
+        td_script = str(ROOT / "traodoi.py")
+        nowin = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+        def _make_dir_link(link_path: Path, target_dir: Path) -> None:
+            link_path.parent.mkdir(parents=True, exist_ok=True)
+            if os.name == "nt":
+                res = subprocess.run(
+                    ["cmd", "/c", "mklink", "/J", str(link_path), str(target_dir)],
+                    capture_output=True, text=True, creationflags=nowin,
+                )
+                self.assertEqual(0, res.returncode, res.stdout + res.stderr)
+            else:
+                os.symlink(str(target_dir), str(link_path), target_is_directory=True)
+            self.assertTrue(blind._is_link_or_reparse(link_path))
+
+        def _setup_disc(tag: str):
+            h = Path(self._tmp.name) / f"t71-{tag}-home"
+            p = Path(self._tmp.name) / f"t71-{tag}-proj"
+            (h / "threads").mkdir(parents=True)
+            p.mkdir(parents=True)
+            with _patch_home(h):
+                paths = RuntimePaths(h)
+                owner = OwnerActions(core)
+                req = owner.prepare(str(p), None, "new", body=f"T71 {tag}", discussion=True, blind_mode="peer_blind")
+                owner.execute(req, confirmation=req["confirmation"])
+                tid = req["thread"]
+                touch_app(paths, str(p), tid, pid=os.getpid())
+                bind_session(paths, "claude", str(p), "t71-sid-cl")
+                bind_session(paths, "codex", str(p), "t71-sid-cx")
+                with redirect_stdout(io.StringIO()):
+                    core.cmd_join(argparse.Namespace(agent="claude", project=str(p), session="t71-sid-cl", bind=False))
+                    core.cmd_post(argparse.Namespace(
+                        thread=tid, sender="codex", agree=False, text="CANARY_T71_PEER_8811", file=None,
+                        reply_through=1, session="t71-sid-cx", discussion=False,
+                    ))
+            bid = blind.active_blind_session(h, "t71-sid-cl")["blind_id"]
+            return h, p, tid, bid
+
+        def _cancel_and_join(h: Path, p: Path, tid: str) -> str:
+            with _patch_home(h), redirect_stdout(io.StringIO()):
+                core.cmd_post(argparse.Namespace(
+                    thread=tid, sender="user", agree=False, text="Chủ hủy T71",
+                    file=None, reply_through=None, session=None, discussion=False,
+                ))
+            proc = subprocess.run(
+                [sys.executable, "-B", "-X", "utf8", td_script, "--home", str(h),
+                 "join", "--as", "claude", "--project", str(p), "--session", "t71-sid-cl"],
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=60, creationflags=nowin,
+            )
+            self.assertEqual(0, proc.returncode, (proc.stdout or "") + (proc.stderr or ""))
+            out = (proc.stdout or "") + (proc.stderr or "")
+            self.assertNotIn("Traceback", out)
+            return out
+
+        # 1) K6: stale conflict where Y no longer exists on disk -> target cleans up and unlocks cleanly.
+        h6, p6, tid6, bid6 = _setup_disc("k6")
+        other_bid = "b" * 16
+        y_name = "c" * 32
+        (h6 / "sealed_drafts" / f".round-{other_bid}.json").write_text(
+            json.dumps({"blind_id": other_bid, "dirs": [y_name]}), encoding="utf-8",
+        )
+        reg6 = h6 / "sealed_drafts" / f".round-{bid6}.json"
+        d6 = json.loads(reg6.read_text(encoding="utf-8"))
+        d6["dirs"] = sorted(set(d6["dirs"]) | {y_name})
+        reg6.write_text(json.dumps(d6), encoding="utf-8")
+        out6 = _cancel_and_join(h6, p6, tid6)
+        self.assertIsNone(blind.active_blind_session(h6, "t71-sid-cl"))
+        self.assertFalse(blind.sealed_index_path(h6, bid6).exists())
+        self.assertNotIn("TRAODOI_BLIND_DRAFT_UNVERIFIED=", out6)
+
+        # 2) Selection-only check (Codex C12): ordinary dir selected; junction NEVER selected or entered by helper.
+        sel_home = Path(self._tmp.name) / "t71-sel-junc"
+        sel_bid = "0123456789abcdef"
+        ord_dir = blind.sealed_draft_file(sel_home, sel_bid, "codex", "review", session="s1").parent
+        ext_empty = Path(self._tmp.name) / "t71-ext-empty"
+        ext_empty.mkdir(parents=True)
+        junc_dir = sel_home / "sealed_drafts" / ("a" * 32)
+        _make_dir_link(junc_dir, ext_empty)
+        blind._write_json_private_atomic(
+            blind._sealed_draft_registry_path(sel_home, sel_bid),
+            {"blind_id": sel_bid, "dirs": [ord_dir.name, junc_dir.name]},
+        )
+        selected: list[Path] = []
+        with patch.object(blind, "_remove_draft_dir_keep_marker_until_empty", lambda f, b: (selected.append(f) or False)):
+            ok_sel = blind.cleanup_sealed_round(sel_home, sel_bid)
+        self.assertFalse(ok_sel)
+        self.assertIn(ord_dir, selected)
+        self.assertNotIn(junc_dir, selected)
+        # Direct defense-in-depth check on deletion helper itself:
+        (ext_empty / "KEEP.txt").write_text("keep", encoding="utf-8")
+        self.assertFalse(blind._remove_draft_dir_keep_marker_until_empty(junc_dir, sel_bid))
+        self.assertTrue((ext_empty / "KEEP.txt").is_file())
+
+        # 3) J1, J2, J3 end-to-end cancel + CLI join against NTFS junction / symlink to external dir.
+        for mode in ("J1", "J2", "J3"):
+            with self.subTest(junction_mode=mode):
+                hj, pj, tidj, bidj = _setup_disc(mode.lower())
+                ext = Path(self._tmp.name) / f"t71-ext-{mode}"
+                ext.mkdir(parents=True)
+                (ext / "EXTERNAL_KEEP.txt").write_text("EXTERNAL_FILE_BODY", encoding="utf-8")
+                if mode == "J2":
+                    (ext / ".blind_id").write_text(bidj, encoding="utf-8")
+                y_link = hj / "sealed_drafts" / y_name
+                _make_dir_link(y_link, ext)
+                if mode == "J1":
+                    regj = hj / "sealed_drafts" / f".round-{bidj}.json"
+                    dj = json.loads(regj.read_text(encoding="utf-8"))
+                    dj["dirs"] = sorted(set(dj["dirs"]) | {y_name})
+                    regj.write_text(json.dumps(dj), encoding="utf-8")
+                elif mode == "J3":
+                    (hj / "sealed_drafts" / f".round-{other_bid}.json").write_text(
+                        json.dumps({"blind_id": other_bid, "dirs": [y_name]}), encoding="utf-8",
+                    )
+                outj = _cancel_and_join(hj, pj, tidj)
+                self.assertTrue((ext / "EXTERNAL_KEEP.txt").is_file(), mode)
+                self.assertTrue(y_link.exists(), mode)
+                diag = [ln for ln in outj.splitlines() if ln.startswith(f"TRAODOI_BLIND_DRAFT_UNVERIFIED={bidj}")]
+                if mode in ("J1", "J2"):
+                    self.assertIsNotNone(blind.active_blind_session(hj, "t71-sid-cl"), mode)
+                    self.assertTrue(blind.sealed_index_path(hj, bidj).is_file(), mode)
+                    self.assertTrue(diag, (mode, outj))
+                    self.assertIn(f"sealed_drafts/{y_name}", diag[0][:160])
+                else:
+                    self.assertIsNone(blind.active_blind_session(hj, "t71-sid-cl"), mode)
+                    self.assertFalse(blind.sealed_index_path(hj, bidj).exists(), mode)
+                    self.assertEqual([], diag)
+
+        # 4) J4 & J4c: sealed_draft_file MUST reject pre-existing junction at draft folder and leave EXT empty.
+        for is_junc in (False, True):
+            with self.subTest(j4_junction=is_junc):
+                j4_home = Path(self._tmp.name) / f"t71-j4-{is_junc}" / ".traodoi"
+                (j4_home / "sealed_drafts").mkdir(parents=True)
+                j4_ext = Path(self._tmp.name) / f"t71-j4-{is_junc}" / "EXT"
+                j4_ext.mkdir(parents=True)
+                j4_bid = "0123456789abcdef"
+                seed = json.dumps([j4_bid, "claude", "sid-j4"], ensure_ascii=True)
+                j4_folder = blind.sealed_drafts_dir(j4_home, seed)
+                if is_junc:
+                    _make_dir_link(j4_folder, j4_ext)
+                    with self.assertRaises(blind.BlindError):
+                        blind.sealed_draft_file(j4_home, j4_bid, "claude", "discussion", session="sid-j4")
+                    self.assertEqual([], list(j4_ext.iterdir()))
+                else:
+                    dp = blind.sealed_draft_file(j4_home, j4_bid, "claude", "discussion", session="sid-j4")
+                    dp.write_text("J4C_OK", encoding="utf-8")
+                    self.assertTrue(str(dp.resolve()).startswith(str(j4_home.resolve())))
+                    self.assertEqual([], list(j4_ext.iterdir()))
+
+        # 5) Nested junction inside a real target draft dir MUST NOT delete external files.
+        nhome = Path(self._tmp.name) / "t71-nested"
+        nbid = "abcdef0123456789"
+        nfolder = blind.sealed_draft_file(nhome, nbid, "claude", "discussion", session="sid-n").parent
+        next_dir = Path(self._tmp.name) / "t71-nested-ext"
+        next_dir.mkdir(parents=True)
+        (next_dir / "KEEP_NESTED.txt").write_text("nested", encoding="utf-8")
+        _make_dir_link(nfolder / "sub_link", next_dir)
+        self.assertFalse(blind._remove_draft_dir_keep_marker_until_empty(nfolder, nbid))
+        self.assertTrue((next_dir / "KEEP_NESTED.txt").is_file())
+
 
 def _is_valid_jsonl_bytes(raw_line: bytes) -> bool:
     try:
