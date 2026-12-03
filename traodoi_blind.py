@@ -758,11 +758,32 @@ def blind_state(events) -> dict:
             continue
 
         if kind == "review_cycles_extend" and ev.get("from") == "user":
-            if review_tracker is not None and ev.get("decision_index") == review_tracker["decision_index"]:
-                if ev.get("accept_stop") is True:
+            ext_didx = ev.get("decision_index")
+            ext_origin = ev.get("origin") if isinstance(ev.get("origin"), dict) else None
+            if ev.get("accept_stop") is True:
+                if review_round and review_round["phase"] == "collecting":
+                    r_origin = review_round.get("origin") if isinstance(review_round.get("origin"), dict) else None
+                    if ext_origin is not None and r_origin is not None:
+                        ext_aid = ext_origin.get("owner_action_id")
+                        r_aid = r_origin.get("owner_action_id")
+                        matches_round = (
+                            ext_origin.get("owner_index") is not None
+                            and ext_origin.get("owner_index") == r_origin.get("owner_index")
+                            and (not ext_aid or not r_aid or ext_aid == r_aid)
+                        )
+                    else:
+                        matches_round = (
+                            ext_didx is not None
+                            and review_round.get("decision_index") == ext_didx
+                        )
+                    if matches_round:
+                        review_round["phase"] = "cancelled"
+                        _refresh_round_lists(review_round)
+                if review_tracker is not None and ext_didx == review_tracker["decision_index"]:
                     review_tracker["phase"] = "complete"
                     review_tracker["churn_paused"] = False
-                elif (
+            elif review_tracker is not None and ext_didx == review_tracker["decision_index"]:
+                if (
                     ev.get("clear_churn") is True
                     and review_tracker["phase"] == "needs_user"
                     and review_tracker.get("churn_paused")

@@ -2772,6 +2772,8 @@ def cmd_review_extend(args):
         record["add_cycles"] = add_cycles
         action_label = f"add_cycles={add_cycles}"
     _append(_thread_path(args.thread), record)
+    if accept:
+        _cleanup_cancelled_blind_rounds(args.thread)
     _log_event(f"REVIEW_EXTEND {args.thread} <- user decision={wf['decision_index']} {action_label}")
     print(f"TRAODOI_REVIEW_EXTENDED thread={args.thread} decision={wf['decision_index']} action={action_label}")
     return 0
@@ -3683,6 +3685,16 @@ def cmd_audit_review_confirm(args):
             )
         except ReviewContractError as exc:
             raise SystemExit('Đối chiếu review mù bị từ chối: ' + str(exc)) from exc
+    if args.verdict=='pass':
+        from traodoi_review_contract import verify_artifact
+        artifacts=audit.get('artifacts') if isinstance(audit,dict) else None
+        if not isinstance(artifacts,dict) or not artifacts:
+            raise SystemExit('Đối chiếu review mù PASS bị từ chối: thiếu bản đồ artifact đã khóa.')
+        try:
+            for artifact in artifacts.values():
+                verify_artifact(artifact)
+        except (ReviewContractError,OSError,ValueError) as exc:
+            raise SystemExit('Đối chiếu review mù PASS bị từ chối: ' + str(exc)) from exc
     identity=dict(
         thread=args.thread, sender=args.agent, operation='review_confirm', verdict=args.verdict,
         task_key=task['task_key'], origin=task['origin'], audit_round=task['audit_round'],
@@ -5893,6 +5905,49 @@ def claim_project_window(paths, project, *, pid, executable, confirm_recovery,
     return {"lock": holder, "instance_id": instance_id, "owner": owner}
 
 
+def _gui_decide_brake_args(assignee_token, rev_cap):
+    """Return (max_auto_cycles, convergence_gate) for GUI CHỐT; omit both when assignee is none."""
+    if not assignee_token or assignee_token == "none":
+        return None, None
+    return rev_cap, (True if rev_cap is not None else None)
+
+
+def _filter_mode_after_new_saved(current_mode):
+    """Auto-switch 'closed' filter to 'open' when a new work is saved so it stays selected."""
+    return "open" if current_mode == "closed" else current_mode
+
+
+def _default_new_work_participants(
+    bus_home,
+    project,
+    *,
+    antigravity_config_dir=None,
+    agy_ready=None,
+    agy_non_perm_blocked=False,
+):
+    """Select default New Work participants without blocking the Tk UI thread.
+
+    Prefers 'Cả ba' (3 agents) when Antigravity is already ready for ``project``
+    (cached GUI readiness or fast read-only permission verification); otherwise
+    keeps legacy 'Claude + Codex' for Option A backwards compatibility.
+    """
+    if agy_non_perm_blocked:
+        return LEGACY_AI_AGENTS
+    if agy_ready is True:
+        return AI_AGENTS
+    if not bus_home or not project:
+        return LEGACY_AI_AGENTS
+    try:
+        from traodoi_autonomy import check_antigravity_permissions_ready
+        if not check_antigravity_permissions_ready(
+            bus_home, project, config_dir=antigravity_config_dir,
+        ):
+            return AI_AGENTS
+    except Exception:
+        pass
+    return LEGACY_AI_AGENTS
+
+
 def view_process_image():
     compiled = bool(globals().get('__compiled__')) or getattr(sys, 'frozen', False)
     if os.name == 'nt' and not compiled:
@@ -6173,8 +6228,13 @@ def cmd_view(args):
         tk.Radiobutton(mode_row, text=mode_label, value=mode_value, variable=mode_var,
                        indicatoron=False, padx=12, font=("Segoe UI", 10, "bold"),
                        command=lambda: show_mode()).pack(side="left", padx=(0, 4))
-    group_var = tk.StringVar(value="Claude + Codex")
-    state_ref["participants"] = list(LEGACY_AI_AGENTS)
+    initial_participants = _default_new_work_participants(
+        BUS,
+        state_ref["project"],
+        antigravity_config_dir=getattr(sys.modules[__name__], "ANTIGRAVITY_CONFIG_DIR", None),
+    )
+    group_var = tk.StringVar(value=format_group_label(initial_participants) or "Claude + Codex")
+    state_ref["participants"] = list(initial_participants)
     def _sync_group_selection(*_args):
         prev_group = normalize_group(state_ref.get("participants")) or LEGACY_AI_AGENTS
         new_group = normalize_group(dict(PARTICIPANT_GROUP_CHOICES).get(group_var.get(), LEGACY_AI_AGENTS)) or LEGACY_AI_AGENTS
@@ -6367,6 +6427,14 @@ def cmd_view(args):
             say.configure(state='normal')
             say.delete('1.0','end')
             chat_attachments.clear()
+            try:
+                cur_filter = filter_mode.get()
+            except NameError:
+                cur_filter = None
+            if cur_filter is not None:
+                next_filter = _filter_mode_after_new_saved(cur_filter)
+                if next_filter != cur_filter:
+                    filter_mode.set(next_filter)
             state_ref.update(desktop_request=None,current=req['thread'],pending_new=False,ids=[],sig=None)
             if state_ref.get('switch_draft'):
                 state_ref['switch_draft']((req['thread'],False))
@@ -6680,6 +6748,26 @@ def cmd_view(args):
     def arm_new():
         if state_ref.get('switch_draft'):
             state_ref['switch_draft']((state_ref.get('current'), True))
+        try:
+            _gv = group_var
+        except NameError:
+            _gv = None
+        if _gv is not None:
+            default_group = _default_new_work_participants(
+                BUS,
+                state_ref.get('project'),
+                antigravity_config_dir=getattr(sys.modules[__name__], 'ANTIGRAVITY_CONFIG_DIR', None),
+                agy_ready=state_ref.get('agy_ready'),
+                agy_non_perm_blocked=bool(state_ref.get('agy_non_perm_blocked')),
+            )
+            default_label = format_group_label(default_group) or "Claude + Codex"
+            if _gv.get() != default_label:
+                _gv.set(default_label)
+            else:
+                try:
+                    _sync_group_selection()
+                except NameError:
+                    state_ref["participants"] = list(default_group)
         state_ref["pending_new"] = True
         state_ref["sig"] = None
         say.configure(state="normal")
@@ -7054,6 +7142,8 @@ def cmd_view(args):
                 rev_cap = dict(_CYCLE_CAP_CHOICES).get(decision_cap_var.get(), 3)
             except NameError:
                 rev_cap = 3
+            resolved_doer = OWNER_ASSIGNEES.get(doer.get())
+            eff_cap, eff_gate = _gui_decide_brake_args(resolved_doer, rev_cap)
             if review_audit.level()!=1:
                 from traodoi_owner import OwnerActions
                 from traodoi_blind import BLIND_LABELS as _bl
@@ -7063,12 +7153,12 @@ def cmd_view(args):
                     auto_start=review_audit.auto_start(),force_start=review_audit.force_start(),
                     participants=state_ref.get('participants'),blind_mode=rev_blind,
                     blind_auto_fresh_cycle=2 if rev_blind != 'off' else None,
-                    max_auto_cycles=rev_cap,
-                    convergence_gate=True if rev_cap is not None else None)
+                    max_auto_cycles=eff_cap,
+                    convergence_gate=eff_gate)
                 if not _askyesno_safe('Xác nhận CHỐT và mức rà?',
                         'Nhóm: '+format_group_label(req['payload']['participants'])+
                         '\nMức rà CHỐT: '+str(req['payload']['audit_level'])+
-                        (f' · trần {rev_cap} vòng' if rev_cap is not None else '')+
+                        (f' · trần {eff_cap} vòng' if eff_cap is not None else '')+
                         auto_start_line(req)+force_start_line(req)+
                         ('\nRà mù CHỐT: '+_bl.get(rev_blind, rev_blind) if rev_blind != 'off' else '')+
                         '\nPhương án: '+req['payload']['plan']+'\nGiao cho: '+req['payload']['doer']+
@@ -7091,9 +7181,9 @@ def cmd_view(args):
                 participants=state_ref.get('participants'),
                 blind_mode=rev_blind,
                 blind_auto_fresh_cycle=2 if rev_blind != 'off' else None,
-                max_auto_cycles=rev_cap,
-                convergence_gate=True if rev_cap is not None else None,
-                assignee=OWNER_ASSIGNEES.get(doer.get())))
+                max_auto_cycles=eff_cap,
+                convergence_gate=eff_gate,
+                assignee=resolved_doer))
             entry.delete("1.0", "end")
             decision_attachments.clear()
             try:
@@ -7471,9 +7561,16 @@ def cmd_view(args):
 
     def refresh_agy_button():
         try:
-            ready = not _agy_readiness_blockers()
+            blockers = _agy_readiness_blockers()
+            ready = not blockers
+            state_ref['agy_ready'] = ready
+            state_ref['agy_non_perm_blocked'] = any(
+                b.get('kind') != 'antigravity_permissions_missing' for b in blockers
+            )
             agy_btn_var.set('Antigravity: Sẵn sàng' if ready else 'Bật Antigravity')
         except Exception:
+            state_ref['agy_ready'] = False
+            state_ref['agy_non_perm_blocked'] = False
             agy_btn_var.set('Bật Antigravity')
 
     def show_antigravity_setup():

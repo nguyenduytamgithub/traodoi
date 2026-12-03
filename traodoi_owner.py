@@ -512,13 +512,13 @@ class OwnerActions:
                 payload_ext['add_cycles'] = add_cycles
             req['payload'] = payload_ext
             req['requires_confirmation'] = True
-        if kind == 'decision' and max_auto_cycles is not None:
+        if kind == 'decision' and resolved_assignees and max_auto_cycles is not None:
             from traodoi_review import normalize_max_auto_cycles
             cap = normalize_max_auto_cycles(max_auto_cycles)
             if cap is not None:
                 req['payload']['max_auto_cycles'] = cap
                 req['payload']['convergence_gate'] = True if convergence_gate is None else bool(convergence_gate)
-        elif kind == 'decision' and convergence_gate is True:
+        elif kind == 'decision' and resolved_assignees and convergence_gate is True:
             req['payload']['convergence_gate'] = True
         if blind_mode_norm != 'off':
             req['payload']['blind_mode'] = blind_mode_norm

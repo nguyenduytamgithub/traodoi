@@ -407,6 +407,17 @@ def _finish_confirm(state):
         state['next_absent']=None
 
 
+def _finalize_review_confirm(state):
+    for who in state['participants']:
+        if who in state['findings'] and who in state['confirmations']:
+            state['findings'][who]['verdict']=state['confirmations'][who]['verdict']
+    from traodoi_blind import build_disagreement_matrix
+    records=[(who, '', state['findings'][who]) for who in state['participants'] if who in state['findings']]
+    state['disagreement_matrix']=build_disagreement_matrix('review', records)
+    state['review_compared']=True
+    _review_finished(state)
+
+
 def _confirm_review(state,event):
     agent=event.get('from')
     if (state['kind']!='review' or state['phase']!='comparing' or not _bound(state,event)
@@ -420,14 +431,7 @@ def _confirm_review(state,event):
         state['phase']='needs_user'
         return
     if len(state['confirmations'])!=len(state['participants']):return
-    for who in state['participants']:
-        if who in state['findings'] and who in state['confirmations']:
-            state['findings'][who]['verdict']=state['confirmations'][who]['verdict']
-    from traodoi_blind import build_disagreement_matrix
-    records=[(who, '', state['findings'][who]) for who in state['participants'] if who in state['findings']]
-    state['disagreement_matrix']=build_disagreement_matrix('review', records)
-    state['review_compared']=True
-    _review_finished(state)
+    _finalize_review_confirm(state)
 
 
 def _confirm(state,event):
@@ -520,7 +524,8 @@ def _apply_presence(state,event,active_group,active):
                 state['participants']=new_participants
                 state['next_participants']=None
                 state['trigger']=event
-                _finish_confirm(state)
+                if state['kind']=='review':_finalize_review_confirm(state)
+                else:_finish_confirm(state)
             else:
                 entry=dict(audit_round=state['audit_round'],attempt_id=state['attempt_id'],
                     cycle=state['cycle'],input_digest=state['input_digest'],

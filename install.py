@@ -1205,9 +1205,23 @@ def antigravity_plugin_files(command, *, project=None, include_sidecar=True,
     return files
 
 
+def _antigravity_project_file_exists(config_dir, project_id):
+    """Return True only when ``<config_dir>/projects/<project_id>.json`` exists as a regular file."""
+    if not config_dir or not isinstance(project_id, str):
+        return False
+    pid = project_id.strip()
+    if not pid or "/" in pid or "\\" in pid or pid in (".", "..") or Path(pid).name != pid:
+        return False
+    cand = Path(config_dir) / "projects" / f"{pid}.json"
+    try:
+        return cand.is_file()
+    except OSError:
+        return False
+
+
 def merge_antigravity_config(raw, *, remove=False, enable_sidecar=False, restore=None,
                              sidecar_key=_ANTIGRAVITY_SIDECAR_KEY, touch_plugin=True,
-                             sidecar_project_id=None):
+                             sidecar_project_id=None, config_dir=None):
     """Modify ONLY owned TraoDoi keys in ~/.gemini/config/config.json, preserving all other keys.
 
     Supports both global-plugin registration (``touch_plugin=True``, ``sidecar_key="traodoi/traodoi-bridge"``)
@@ -1296,9 +1310,14 @@ def merge_antigravity_config(raw, *, remove=False, enable_sidecar=False, restore
             existing_sc = sc if isinstance(sc, dict) else {}
             updated_sc = {**existing_sc, "enabled": True}
             # Preserve platform-owned migrated identity (projectId/schemaVersion) on reinstall;
-            # only populate projectId when not already recorded by the platform.
-            if (isinstance(sidecar_project_id, str) and sidecar_project_id.strip()
-                    and not (isinstance(existing_sc.get("projectId"), str) and existing_sc["projectId"].strip())):
+            # self-heal an orphaned projectId whose <config_dir>/projects/<projectId>.json no
+            # longer exists on disk so Antigravity Desktop recreates a valid managed project.
+            existing_pid = existing_sc.get("projectId")
+            has_existing_pid = isinstance(existing_pid, str) and bool(existing_pid.strip())
+            if has_existing_pid:
+                if config_dir is not None and not _antigravity_project_file_exists(config_dir, existing_pid):
+                    updated_sc.pop("projectId", None)
+            elif isinstance(sidecar_project_id, str) and sidecar_project_id.strip():
                 updated_sc["projectId"] = sidecar_project_id.strip()
             sidecars[sidecar_key] = updated_sc
     return (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
@@ -1503,6 +1522,7 @@ def install_antigravity_plugin(command, *, scope="project", project=None, config
                                backup_dir=None, enable_sidecar=False, sidecar_project_id=None,
                                include_full_loop_permissions=False,
                                include_full_access_permissions=False,
+                               prune_orphaned_project_id=None,
                                command_note=WINDOWS_COMMAND_NOTE):
     """Install the TraoDoi Antigravity plugin with scoped backup for surgical rollback.
 
@@ -1742,11 +1762,18 @@ def install_antigravity_plugin(command, *, scope="project", project=None, config
         sidecar_payload = (
             json.dumps(sidecar_spec_obj, ensure_ascii=False, indent=2) + "\n"
         ).encode("utf-8")
+    prune_cfg_dir = None
+    if standalone_sidecar:
+        if prune_orphaned_project_id is True or (
+            prune_orphaned_project_id is None and (cfg_root / "projects").is_dir()
+        ):
+            prune_cfg_dir = cfg_root
     after_config = (
         merge_antigravity_config(
             before_config, remove=False, enable_sidecar=enable_sidecar,
             sidecar_key=sidecar_key, touch_plugin=touch_plugin,
             sidecar_project_id=resolved_project_id,
+            config_dir=prune_cfg_dir,
         )
         if config_touched else None
     )
@@ -1921,6 +1948,7 @@ def enable_antigravity_for_project(
         enable_sidecar=True,
         include_full_loop_permissions=True,
         include_full_access_permissions=bool(full_access),
+        prune_orphaned_project_id=True,
         command_note=command_note,
     )
     backup_manifest = str(fixed_manifest_path) if reuse_existing_backup else manifest.get("backup_manifest")
