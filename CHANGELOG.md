@@ -1,5 +1,15 @@
 # Thay đổi phiên bản
 
+## 4.2.1 — 2026-12-03
+
+- **Tự đánh thức khi mở rộng/đóng vòng review (`traodoi_bridge.py`)**: bổ sung sự kiện `review_cycles_extend` của chủ dự án vào `_is_wake_revision_event`, chống lặp cursor khi chuyển vòng rework, đánh thức reviewer một lần khi `--clear-churn`, và dọn sạch nhiệm vụ chờ khi `--accept`.
+- **CHỐT chỉ ghi nhận (`traodoi.py`, `traodoi_owner.py`)**: khi chọn `Chưa giao - chỉ ghi nhận` (`assignee='none'`), không gửi hoặc đóng dấu `max_auto_cycles` / `convergence_gate`.
+- **An toàn Rà mù & Rà nhiều đợt (`traodoi_audit.py`, `traodoi_blind.py`, `traodoi.py`)**: sửa lỗi `KeyError: 'status'` khi bật Tạm vắng trong pha `comparing` của CHỐT nhiều đợt mù; xác minh đủ artifact trong khóa ở `audit-review-confirm` khi verdict là `pass` (cả `--check` và lưu); tự chuyển `phase='cancelled'` và dọn phiên rà mù đang thu khi bấm `Chấp nhận & Dừng` (`review-extend --accept`).
+- **3 cải tiến UX Desktop (`traodoi.py`, `install.py`, `install_mac.py`)**:
+  - Tự chuyển bộ lọc danh sách việc từ `Đã đóng` sang `Đang mở` khi tạo việc mới để cửa sổ chọn đúng việc mới và đánh thức agent ngay.
+  - Tự phát hiện và dọn `projectId` mồ côi trong `config.json` khi tệp `projects/<projectId>.json` không còn trên đĩa (cả nút GUI và CLI `agy-plugin --enable-project` / `--enable-sidecar`).
+  - Mặc định chọn nhóm `Cả ba` cho `Việc mới` khi Antigravity đã sẵn sàng, kiểm tra sẵn sàng ngoài luồng Tk và tạm khóa `GỬI` / `THẢO LUẬN` / `Enter` trong lúc lượt kiểm đầu tiên chưa trả về để không lưu nhầm nhóm 2 agent.
+
 ## 4.2.0 — 2026-12-03
 
 - **Rà mù Commit–Reveal (GĐ 1–2 & GĐ 3)**: thêm chế độ `Rà mù` (`Tắt`, `Ẩn nhau / peer_blind` cho Thảo luận và CHỐT; `Mù hoàn toàn / strict_blind` cho CHỐT), lưu bản nộp kín dưới `sealed_submissions/<blind_id>/` với chữ ký SHA-256, chỉ ghi `blind_commit_v1` cho đến khi đủ thành viên nộp rồi mở niêm phong nguyên tử `blind_reveal_v1` kèm `disagreement_matrix`, rào `PreToolUse` / `agy-hook` chặn đọc lịch sử/nháp peer khi đang khóa kín, chống PASS rỗng (`independent_verification`), nút **Mở sớm** của chủ, và chỉ báo **Tự làm mới ngữ cảnh** từ vòng 2.
