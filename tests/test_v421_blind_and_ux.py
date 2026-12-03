@@ -1073,10 +1073,7 @@ class TestItem6And8DesktopGuiUx(_V421BaseCase):
         def _close_win():
             try:
                 for pending in root.tk.splitlist(root.tk.call("after", "info")):
-                    try:
-                        root.after_cancel(pending)
-                    except TypeError:
-                        root.tk.call("after", "cancel", pending)
+                    root.tk.call("after", "cancel", pending)
             except tk.TclError:
                 pass
             handler = root.protocol("WM_DELETE_WINDOW")
@@ -1374,6 +1371,80 @@ class TestItem6And8DesktopGuiUx(_V421BaseCase):
         self.assertEqual("Claude + Codex", res["second_disable_arm_group"])
         self.assertTrue(res["manual_override_blocked"])
         self.assertEqual(1, len(res["open_after_blocked_override"]))
+
+    def test_8d_old_claude_hook_blocker_and_slow_io_tk_timer_non_blocking(self):
+        import threading, time
+        cfg_dir = self.tmp / "gemini-c3"
+        _setup_ready_antigravity_config(self.home, self.project, cfg_dir)
+        for i in range(25):
+            (cfg_dir / "projects" / f"extra-{i:02d}.json").write_text(json.dumps({"id": f"extra-{i:02d}"}), encoding="utf-8")
+        fake_home = self.tmp / "fake-home"
+        settings_file = fake_home / ".claude" / "settings.json"
+        settings_file.parent.mkdir(parents=True, exist_ok=True)
+        settings_file.write_text("{}\n", encoding="utf-8")
+        old_rt = self.tmp / "old-409"
+        old_rt.mkdir()
+        (old_rt / "traodoi.py").write_text("# old\n", encoding="utf-8")
+        (old_rt / "traodoi_version.py").write_text('VERSION = "4.0.9"\n', encoding="utf-8")
+        old_hook_json = json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": sys.executable, "args": [str(old_rt / "traodoi.py"), "--home", str(self.home), "hook", "stop"]}]}]}})
+        traodoi.ANTIGRAVITY_CONFIG_DIR = str(cfg_dir)
+        def _controls(root):
+            ws = list(self._walk_widgets(root))
+            gcb = next(w for w in ws if w.winfo_class() == "TCombobox" and "Cả ba" in tuple(w.cget("values")))
+            return ws, gcb, {str(w.cget("text")): w for w in ws if w.winfo_class() == "Button"}
+
+        # Part 1: Live window detects runtime old_claude_hook change while sidecar permissions stay valid!
+        obs = {}
+        def step_old_hook(root):
+            ws, gcb, btns = _controls(root)
+            obs["start_group"] = gcb.get()
+            settings_file.write_text(old_hook_json, encoding="utf-8")
+            btns["Việc mới"].invoke()
+            obs["old_hook_group"] = gcb.get()
+            next(w for w in ws if w.winfo_class() == "Text" and str(w.cget("state")) == "normal").insert("1.0", "Việc hai bên khi hook cũ")
+            btns["GỬI"].invoke()
+            return {}
+        def step_clear_hook(root):
+            obs["old_hook_saved"] = [list(traodoi.work_participants(traodoi._read_events(t))) for t in traodoi.filtered_thread_ids(str(self.project), "open")]
+            settings_file.write_text("{}\n", encoding="utf-8")
+            _, gcb, btns = _controls(root)
+            btns["Việc mới"].invoke()
+            obs["restored_group"] = gcb.get()
+            return obs
+        with patch.object(Path, "home", return_value=fake_home), patch("tkinter.messagebox.askyesno", return_value=True):
+            res1 = self._drive_view([(300, step_old_hook), (800, step_clear_hook)])
+        self.assertEqual(("Cả ba", "Claude + Codex", [["claude", "codex"]], "Cả ba"),
+                         (res1["start_group"], res1["old_hook_group"], res1["old_hook_saved"], res1["restored_group"]))
+
+        # Part 2: Slow registry I/O runs OFF Tk thread; 15ms timer fires promptly & async result converges UI!
+        main_tid, orig_read = threading.main_thread().ident, agy_mod.read_mapping
+        tk_reads, bg_reads, slow_on = [0], [0], [False]
+        def slow_read(path):
+            if str(cfg_dir / "projects") in str(path):
+                (tk_reads if threading.current_thread().ident == main_tid else bg_reads)[0] += 1
+                if slow_on[0]:
+                    time.sleep(0.015)
+            return orig_read(path)
+        obs2 = {"fired": []}
+        def step_slow_timer(root):
+            _, _, btns = _controls(root)
+            slow_on[0] = True
+            settings_file.write_text(old_hook_json, encoding="utf-8")
+            t0 = time.monotonic()
+            root.after(15, lambda: obs2["fired"].append((time.monotonic() - t0) * 1000))
+            btns["Việc mới"].invoke()
+            obs2["arm_ms"] = (time.monotonic() - t0) * 1000
+            return {}
+        def step_after_slow(root):
+            _, gcb, _ = _controls(root)
+            obs2["after_slow_group"] = gcb.get()
+            return obs2
+        with patch.object(Path, "home", return_value=fake_home), patch.object(agy_mod, "read_mapping", side_effect=slow_read):
+            self._drive_view([(250, step_slow_timer), (700, step_after_slow)])
+        self.assertEqual(0, tk_reads[0])
+        self.assertGreater(bg_reads[0], 0)
+        self.assertTrue(obs2["fired"] and obs2["arm_ms"] < 250.0 and obs2["fired"][0] < 200.0)
+        self.assertEqual("Claude + Codex", obs2["after_slow_group"])
 
 
 class TestItem7OrphanedProjectIdSelfHeal(_V421BaseCase):

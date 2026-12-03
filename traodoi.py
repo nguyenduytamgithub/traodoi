@@ -5917,30 +5917,28 @@ def _filter_mode_after_new_saved(current_mode):
     return "open" if current_mode == "closed" else current_mode
 
 
-def _default_new_work_participants(
-    bus_home,
-    project,
-    *,
-    antigravity_config_dir=None,
-    agy_ready=None,
-    agy_non_perm_blocked=False,
-):
-    """Select default New Work participants without blocking the Tk UI thread.
+def _run_agy_readiness_worker(bus_home, target_project, cfg_dir, include_button_check, done, holder):
+    try:
+        from traodoi_autonomy import check_antigravity_runtime_ready
+        new_ready = not check_antigravity_runtime_ready(bus_home, target_project, antigravity_config_dir=cfg_dir)
+        btn_ready = (None if new_ready else False) if not include_button_check else (
+            not check_antigravity_runtime_ready(bus_home, target_project, antigravity_config_dir=cfg_dir, require_full_loop=True, require_full_access=True)
+            if new_ready else False
+        )
+        holder['res'] = {'new_work_ready': new_ready, 'btn_ready': btn_ready}
+    except Exception:
+        holder['res'] = {'new_work_ready': False, 'btn_ready': False}
+    finally:
+        done.set()
 
-    Always re-checks saved Antigravity permission readiness on disk (pure JSON
-    reads, no subprocesses) so disabling or re-enabling Antigravity while the
-    Desktop window stays open immediately updates the New Work default without
-    relying on a stale cached readiness flag.
-    """
-    if agy_non_perm_blocked:
-        return LEGACY_AI_AGENTS
-    if not bus_home or not project:
+
+def _default_new_work_participants(bus_home, project, *, antigravity_config_dir=None, agy_ready=None, agy_non_perm_blocked=False, claude_settings=None):
+    """Select default New Work participants via check_antigravity_runtime_ready (matching OwnerActions.prepare)."""
+    if agy_non_perm_blocked or not bus_home or not project:
         return LEGACY_AI_AGENTS
     try:
-        from traodoi_autonomy import check_antigravity_permissions_ready
-        if not check_antigravity_permissions_ready(
-            bus_home, project, config_dir=antigravity_config_dir,
-        ):
+        from traodoi_autonomy import check_antigravity_runtime_ready
+        if not check_antigravity_runtime_ready(bus_home, project, claude_settings=claude_settings, antigravity_config_dir=antigravity_config_dir):
             return AI_AGENTS
     except Exception:
         pass
@@ -6227,14 +6225,18 @@ def cmd_view(args):
         tk.Radiobutton(mode_row, text=mode_label, value=mode_value, variable=mode_var,
                        indicatoron=False, padx=12, font=("Segoe UI", 10, "bold"),
                        command=lambda: show_mode()).pack(side="left", padx=(0, 4))
-    initial_participants = _default_new_work_participants(
-        BUS,
-        state_ref["project"],
-        antigravity_config_dir=getattr(sys.modules[__name__], "ANTIGRAVITY_CONFIG_DIR", None),
-    )
-    group_var = tk.StringVar(value=format_group_label(initial_participants) or "Claude + Codex")
-    state_ref["participants"] = list(initial_participants)
+    group_var = tk.StringVar(value="Claude + Codex")
+    state_ref.update(participants=list(LEGACY_AI_AGENTS), group_user_picked=False)
+    def _set_group_programmatically(target_group):
+        target_label = format_group_label(target_group) or "Claude + Codex"
+        state_ref["_programmatic_group"] = True
+        try:
+            group_var.set(target_label) if group_var.get() != target_label else _sync_group_selection()
+        finally:
+            state_ref["_programmatic_group"] = False
     def _sync_group_selection(*_args):
+        if not state_ref.get("_programmatic_group") and (state_ref.get("pending_new") or not state_ref.get("current")):
+            state_ref["group_user_picked"] = True
         prev_group = normalize_group(state_ref.get("participants")) or LEGACY_AI_AGENTS
         new_group = normalize_group(dict(PARTICIPANT_GROUP_CHOICES).get(group_var.get(), LEGACY_AI_AGENTS)) or LEGACY_AI_AGENTS
         state_ref["participants"] = list(new_group)
@@ -6434,7 +6436,7 @@ def cmd_view(args):
                 next_filter = _filter_mode_after_new_saved(cur_filter)
                 if next_filter != cur_filter:
                     filter_mode.set(next_filter)
-            state_ref.update(desktop_request=None,current=req['thread'],pending_new=False,ids=[],sig=None)
+            state_ref.update(desktop_request=None,current=req['thread'],pending_new=False,group_user_picked=False,ids=[],sig=None)
             if state_ref.get('switch_draft'):
                 state_ref['switch_draft']((req['thread'],False))
             listbox.selection_clear(0,'end')
@@ -6747,37 +6749,21 @@ def cmd_view(args):
     def arm_new():
         if state_ref.get('switch_draft'):
             state_ref['switch_draft']((state_ref.get('current'), True))
+        state_ref['group_user_picked'] = False
         try:
             _gv = group_var
         except NameError:
             _gv = None
+        probe = None
         if _gv is not None:
-            default_group = _default_new_work_participants(
-                BUS,
-                state_ref.get('project'),
-                antigravity_config_dir=getattr(sys.modules[__name__], 'ANTIGRAVITY_CONFIG_DIR', None),
-                agy_non_perm_blocked=bool(state_ref.get('agy_non_perm_blocked')),
-            )
-            perms_ready = default_group == AI_AGENTS
-            if not perms_ready:
-                state_ref['agy_ready'] = False
-                try:
-                    agy_btn_var.set('Bật Antigravity')
-                except NameError:
-                    pass
-            elif state_ref.get('agy_ready') is not True:
-                try:
-                    root.after(0, refresh_agy_button)
-                except (NameError, RuntimeError, tk.TclError):
-                    pass
-            default_label = format_group_label(default_group) or "Claude + Codex"
-            if _gv.get() != default_label:
-                _gv.set(default_label)
-            else:
-                try:
-                    _sync_group_selection()
-                except NameError:
-                    state_ref["participants"] = list(default_group)
+            cached_ready = state_ref.get('agy_new_work_ready') is True
+            try:
+                _set_group_programmatically(AI_AGENTS if cached_ready else LEGACY_AI_AGENTS)
+            except NameError:
+                state_ref["participants"] = list(AI_AGENTS if cached_ready else LEGACY_AI_AGENTS)
+            starter = state_ref.get('start_agy_readiness_probe')
+            if callable(starter):
+                probe = starter(include_button_check=False, force=True)
         state_ref["pending_new"] = True
         state_ref["sig"] = None
         say.configure(state="normal")
@@ -6788,8 +6774,30 @@ def cmd_view(args):
         chat_msg.configure(fg=colors["user"])
         chat_msg_var.set("ĐÃ BẬT chế độ VIỆC MỚI - gõ rồi bấm GỬI hoặc THẢO LUẬN. "
                          "Bấm lại nút này để hủy.")
+        if probe is not None:
+            gen, done, holder = probe
+            try:
+                import _tkinter
+                pump_flags = _tkinter.TIMER_EVENTS | _tkinter.IDLE_EVENTS | _tkinter.DONT_WAIT
+            except (ImportError, AttributeError):
+                pump_flags = None
+            state_ref['_arm_new_pumping'] = True
+            try:
+                deadline = time.monotonic() + 0.08
+                while not done.is_set() and time.monotonic() < deadline and not state_ref.get('_closing'):
+                    if pump_flags is not None:
+                        try:
+                            while root.tk.dooneevent(pump_flags): pass
+                        except (NameError, tk.TclError): break
+                    done.wait(0.004)
+                if done.is_set() and 'res' in holder and not state_ref.get('_closing'):
+                    state_ref.get('apply_agy_probe_result', lambda *_: None)(gen, holder['res'])
+            finally:
+                state_ref['_arm_new_pumping'] = False
 
     def toggle_new():
+        if state_ref.get('_arm_new_pumping'):
+            return
         if state_ref.get('agy_auto_enable_busy'):
             chat_msg_var.set('Đang bật Antigravity…')
             return
@@ -6799,6 +6807,7 @@ def cmd_view(args):
         if state_ref.get("pending_new"):
             if state_ref.get('switch_draft'):
                 state_ref['switch_draft']((state_ref.get('current'), False))
+            state_ref["group_user_picked"] = False
             state_ref["pending_new"] = False
             state_ref["sig"] = None
             chat_msg.configure(fg=colors["user"])
@@ -7569,19 +7578,59 @@ def cmd_view(args):
         details = ', '.join(f"{k}={v}" for k, v in blocker.items() if k != 'kind')
         return f"{kind} ({details})" if details else kind
 
-    def refresh_agy_button():
-        try:
-            blockers = _agy_readiness_blockers()
-            ready = not blockers
-            state_ref['agy_ready'] = ready
-            state_ref['agy_non_perm_blocked'] = any(
-                b.get('kind') != 'antigravity_permissions_missing' for b in blockers
-            )
-            agy_btn_var.set('Antigravity: Sẵn sàng' if ready else 'Bật Antigravity')
-        except Exception:
+    def _apply_agy_probe_result(gen, res):
+        if state_ref.get('_closing') or gen <= state_ref.get('_agy_probe_applied_gen', 0):
+            return
+        state_ref['_agy_probe_applied_gen'] = gen
+        new_ready, btn_ready = bool(res.get('new_work_ready')), res.get('btn_ready')
+        state_ref['agy_new_work_ready'] = new_ready
+        if btn_ready is not None:
+            state_ref['agy_ready'] = bool(btn_ready)
+            agy_btn_var.set('Antigravity: Sẵn sàng' if btn_ready else 'Bật Antigravity')
+        elif not new_ready:
             state_ref['agy_ready'] = False
-            state_ref['agy_non_perm_blocked'] = False
             agy_btn_var.set('Bật Antigravity')
+        elif state_ref.get('agy_ready') is not True:
+            root.after(0, refresh_agy_button)
+        if not state_ref.get('desktop_request') and not state_ref.get('group_user_picked') and (state_ref.get('pending_new') or not state_ref.get('current')):
+            _set_group_programmatically(AI_AGENTS if new_ready else LEGACY_AI_AGENTS)
+
+    def _cancel_agy_probe_poll():
+        aid = state_ref.pop('_agy_probe_after_id', None)
+        if aid:
+            try: root.tk.call('after', 'cancel', aid)
+            except (RuntimeError, tk.TclError): pass
+
+    def _start_agy_readiness_probe(*, include_button_check=True, force=False):
+        import threading
+        if state_ref.get('_closing') or (not force and state_ref.get('_agy_probe_inflight')):
+            return None
+        _cancel_agy_probe_poll()
+        gen = state_ref.get('_agy_probe_gen', 0) + 1
+        state_ref.update(_agy_probe_gen=gen, _agy_probe_inflight=True)
+        done, holder = threading.Event(), {}
+        threading.Thread(
+            target=_run_agy_readiness_worker,
+            args=(BUS, state_ref['project'], getattr(sys.modules[__name__], 'ANTIGRAVITY_CONFIG_DIR', None), include_button_check, done, holder),
+            daemon=True,
+        ).start()
+        def _poll():
+            state_ref['_agy_probe_after_id'] = None
+            if state_ref.get('_closing') or state_ref.get('_agy_probe_gen') != gen:
+                return
+            if done.is_set():
+                state_ref['_agy_probe_inflight'] = False
+                _apply_agy_probe_result(gen, holder.get('res') or {'new_work_ready': False, 'btn_ready': False})
+                return
+            try: state_ref['_agy_probe_after_id'] = root.after(20, _poll)
+            except (RuntimeError, tk.TclError): state_ref['_agy_probe_inflight'] = False
+        try: state_ref['_agy_probe_after_id'] = root.after(20, _poll)
+        except (RuntimeError, tk.TclError): state_ref['_agy_probe_inflight'] = False
+        return gen, done, holder
+
+    state_ref.update(start_agy_readiness_probe=_start_agy_readiness_probe, apply_agy_probe_result=_apply_agy_probe_result)
+    def refresh_agy_button():
+        _start_agy_readiness_probe(include_button_check=True, force=True)
 
     def show_antigravity_setup():
         import threading
@@ -7787,7 +7836,7 @@ def cmd_view(args):
         _update_dialog_status()
 
     tk.Button(version_header, textvariable=agy_btn_var, command=show_antigravity_setup).pack(side='right', padx=5)
-    root.after(100, refresh_agy_button)
+    root.after(0, refresh_agy_button)
 
     def apply_item_controls(state):
         controls = work_item_controls(
@@ -7864,6 +7913,7 @@ def cmd_view(args):
 
     def refresh():
         poll_desktop_new()
+        _start_agy_readiness_probe(include_button_check=True, force=False)
         from traodoi_autonomy import read_policy
         policy = read_policy(BUS, state_ref["project"])
         autonomy_var.set("TỰ THẢO LUẬN DỰ ÁN: " + ("ON" if policy["enabled"] else "OFF")
@@ -8237,6 +8287,8 @@ def cmd_view(args):
             root.after(max(1000, int(args.interval) * 1000), safe_refresh)
 
     def close_view():
+        state_ref["_closing"] = True
+        _cancel_agy_probe_poll()
         cancel_ev = state_ref.get("agy_auto_enable_cancel")
         if cancel_ev is not None:
             cancel_ev.set()
