@@ -3831,6 +3831,152 @@ class Gate3HardIsolationPreToolUseTests(unittest.TestCase):
         self.assertFalse(blind.sealed_index_path(eh, ebid).exists())
         self.assertEqual("EXTERNAL_ORIGINAL_E2E", etarget.read_text(encoding="utf-8"))
 
+    def test_73_linked_home_supported_and_corrupt_ledger_keeps_lock_before_first_commit(self):
+        td_script = str(ROOT / "traodoi.py")
+        nowin = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+        def _make_dir_link(link_path: Path, target_dir: Path) -> None:
+            link_path.parent.mkdir(parents=True, exist_ok=True)
+            if os.name == "nt":
+                res = subprocess.run(
+                    ["cmd", "/c", "mklink", "/J", str(link_path), str(target_dir)],
+                    capture_output=True, text=True, creationflags=nowin,
+                )
+                self.assertEqual(0, res.returncode, res.stdout + res.stderr)
+            else:
+                os.symlink(str(target_dir), str(link_path), target_is_directory=True)
+            self.assertTrue(blind._is_link_or_reparse(link_path))
+
+        # 1) Claude H0n, H1n, H0b, H1b: owner-linked TRAODOI_HOME (junction on Windows / symlink on POSIX)
+        #    MUST preserve Option A normal threads AND full blind commit-reveal while still blocking inner junctions.
+        for as_link in (False, True):
+            for is_blind in (False, True):
+                with self.subTest(home_is_link=as_link, blind_thread=is_blind):
+                    tag = f"{'link' if as_link else 'real'}-{'blind' if is_blind else 'norm'}"
+                    base = Path(self._tmp.name) / f"t73-{tag}"
+                    real_home = base / "real-home"
+                    real_home.mkdir(parents=True)
+                    if as_link:
+                        home = base / ".traodoi"
+                        _make_dir_link(home, real_home)
+                    else:
+                        home = real_home
+                    proj = base / "proj"
+                    proj.mkdir(parents=True)
+                    (home / "threads").mkdir(parents=True, exist_ok=True)
+                    canary = f"CANARY_T73_{tag}"
+                    with _patch_home(home):
+                        paths = RuntimePaths(home)
+                        owner = OwnerActions(core)
+                        if is_blind:
+                            req = owner.prepare(str(proj), None, "new", body="Thảo luận mù T73", discussion=True, blind_mode="peer_blind")
+                        else:
+                            req = owner.prepare(str(proj), None, "new", body="Việc thường T73", discussion=True)
+                        owner.execute(req, confirmation=req["confirmation"])
+                        tid = req["thread"]
+                        touch_app(paths, str(proj), tid, pid=os.getpid())
+                        bind_session(paths, "claude", str(proj), "t73-sid-cl")
+                        bind_session(paths, "codex", str(proj), "t73-sid-cx")
+                        with redirect_stdout(io.StringIO()):
+                            core.cmd_join(argparse.Namespace(agent="claude", project=str(proj), session="t73-sid-cl", bind=False))
+                            core.cmd_post(argparse.Namespace(
+                                thread=tid, sender="codex", agree=False, text=canary, file=None,
+                                reply_through=1, session="t73-sid-cx", discussion=False,
+                            ))
+                    act = blind.active_blind_session(home, "t73-sid-cl")
+                    jproc = subprocess.run(
+                        [sys.executable, "-B", "-X", "utf8", td_script, "--home", str(home),
+                         "join", "--as", "claude", "--project", str(proj), "--session", "t73-sid-cl"],
+                        capture_output=True, text=True, encoding="utf-8", errors="replace",
+                        timeout=60, creationflags=nowin,
+                    )
+                    jout = (jproc.stdout or "") + (jproc.stderr or "")
+                    self.assertEqual(0, jproc.returncode, jout)
+                    self.assertNotIn("Traceback", jout)
+                    payload = json.dumps({
+                        "hook_event_name": "PreToolUse", "cwd": str(proj), "session_id": "t73-sid-cl",
+                        "transcript_path": str(proj / "t.jsonl"), "tool_name": "Read",
+                        "tool_input": {"file_path": str(home / "threads" / f"{tid}.jsonl")},
+                    })
+                    hproc = subprocess.run(
+                        [sys.executable, "-B", td_script, "--home", str(home), "hook"],
+                        input=payload, capture_output=True, text=True, encoding="utf-8",
+                        timeout=60, creationflags=nowin,
+                    )
+                    hout = json.loads(hproc.stdout) if hproc.stdout.strip() else {}
+                    hso = hout.get("hookSpecificOutput") or {}
+                    dec = hso.get("permissionDecision") or "allow"
+                    why = hso.get("permissionDecisionReason", "")
+                    if not is_blind:
+                        self.assertIsNone(act)
+                        self.assertEqual("allow", dec, why)
+                        self.assertIn(canary, jout)
+                    else:
+                        self.assertIsNotNone(act)
+                        self.assertNotEqual("corrupt_fail_closed", act["blind_id"])
+                        self.assertIn("Đã nộp kín [Codex]", jout)
+                        self.assertNotIn("TRAODOI_BLIND_DRAFT_UNVERIFIED=", jout)
+                        self.assertNotIn(canary, jout)
+                        self.assertEqual("deny", dec)
+                        self.assertIn(act["blind_id"], why)
+                        # Inner junction inside a linked home MUST STILL be rejected.
+                        if as_link:
+                            ext_inner = base / "ext-inner"
+                            ext_inner.mkdir(parents=True)
+                            inner_idx = home / "sealed_index"
+                            for item in list(inner_idx.iterdir()):
+                                item.unlink()
+                            inner_idx.rmdir()
+                            _make_dir_link(inner_idx, ext_inner)
+                            _, idx_ok = blind._verify_sealed_index_location(home, act["blind_id"], allow_missing_parent=True)
+                            self.assertFalse(idx_ok)
+
+        # 2) Codex C14: rejected/corrupt blind_active_sessions.json MUST keep fail-closed protection
+        #    even BEFORE first submission (draft + registry only, no sealed_index), after index exists,
+        #    and drop cleanly ONLY after all blind storage artifacts are cleaned up.
+        cbid = "0123456789abcdef"
+        csid = "t73-codex-session"
+        # (a) Control: valid single-link ledger, draft + registry only, no sealed_index -> returns real lock.
+        ch1 = Path(self._tmp.name) / "t73-ledger-control"
+        draft1 = blind.sealed_draft_file(ch1, cbid, "codex", "review", session=csid)
+        draft1.write_text("", encoding="utf-8")
+        blind.mark_blind_active(ch1, csid, project=str(ch1), thread="fixture", blind_id=cbid, agent="codex")
+        self.assertFalse(blind.sealed_index_path(ch1, cbid).exists())
+        table1, corrupt1 = blind._load_active_sessions_strict(ch1)
+        self.assertFalse(corrupt1)
+        self.assertIn(csid, table1)
+        act1 = blind.active_blind_session(ch1, csid)
+        self.assertIsNotNone(act1)
+        self.assertEqual(cbid, act1["blind_id"])
+
+        # (b) Unusable ledger (hardlinked st_nlink=2) BEFORE first submission (draft + registry, NO sealed_index).
+        ch2 = Path(self._tmp.name) / "t73-ledger-draft-only"
+        draft2 = blind.sealed_draft_file(ch2, cbid, "codex", "review", session=csid)
+        draft2.write_text("", encoding="utf-8")
+        blind.mark_blind_active(ch2, csid, project=str(ch2), thread="fixture", blind_id=cbid, agent="codex")
+        ledger2 = blind.blind_active_sessions_path(ch2)
+        os.link(ledger2, ch2 / "ledger-hardlink-alias.json")
+        self.assertEqual(2, os.lstat(ledger2).st_nlink)
+        self.assertFalse(blind.sealed_index_path(ch2, cbid).exists())
+        table2, corrupt2 = blind._load_active_sessions_strict(ch2)
+        self.assertTrue(corrupt2)
+        self.assertEqual({}, table2)
+        act2 = blind.active_blind_session(ch2, csid)
+        self.assertIsNotNone(act2)
+        self.assertEqual("corrupt_fail_closed", act2["blind_id"])
+
+        # (c) Unusable ledger AFTER sealed_index exists -> still returns fail-closed protection.
+        idx2 = blind.sealed_index_path(ch2, cbid)
+        idx2.parent.mkdir(parents=True, exist_ok=True)
+        idx2.write_text("{}", encoding="utf-8")
+        act3 = blind.active_blind_session(ch2, csid)
+        self.assertIsNotNone(act3)
+        self.assertEqual("corrupt_fail_closed", act3["blind_id"])
+
+        # (d) Cleaned-up state (all sealed drafts, submissions, index removed) -> returns None even if ledger rejected.
+        self.assertTrue(blind.cleanup_sealed_round(ch2, cbid))
+        self.assertIsNone(blind.active_blind_session(ch2, csid))
+
 
 def _is_valid_jsonl_bytes(raw_line: bytes) -> bool:
     try:
