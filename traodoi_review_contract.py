@@ -356,10 +356,109 @@ def _check_not_in_workspace(file_path, project_root) -> None:
         return
 
 
+_BLOCKER_TAG_RE = re.compile(r"\[(?:BLOCKER(?:\s+P[01])?|P0|P1)\b", re.IGNORECASE)
+_NON_BLOCKING_TAG_RE = re.compile(r"\[(?:NON-BLOCKING(?:\s*/\s*NIT)?|NIT)\b", re.IGNORECASE)
+
+
+def has_blocker_finding(body: str) -> bool:
+    """Return True if ``CÒN VƯỚNG`` (or full body fallback) declares a ``[BLOCKER]`` / ``[P0]`` / ``[P1]`` finding."""
+    section = _extract_body_section(body, 'CÒN VƯỚNG') or (body if isinstance(body, str) else '')
+    return bool(_BLOCKER_TAG_RE.search(section))
+
+
+def has_only_non_blocking_findings(body: str) -> bool:
+    """Return True if ``CÒN VƯỚNG`` explicitly tags ``[NON-BLOCKING]``/``[NIT]`` with zero ``[BLOCKER]``/``[P0]``/``[P1]``."""
+    section = _extract_body_section(body, 'CÒN VƯỚNG')
+    if not section:
+        return False
+    return bool(_NON_BLOCKING_TAG_RE.search(section)) and not bool(_BLOCKER_TAG_RE.search(section))
+
+
+def validate_convergence_gate(body: str, *, verdict: str | None, cycle: int = 1, convergence_gate: bool = False) -> None:
+    """Enforce Brake 2: reject nit-only ``changes_requested`` and scope-lock ``cycle >= 2`` when enabled."""
+    if verdict != 'changes_requested':
+        return
+    if has_only_non_blocking_findings(body):
+        raise ReviewContractError(
+            'CẦN SỬA chỉ chứa mục [NON-BLOCKING/NIT], không có [BLOCKER P0/P1] — '
+            'hãy chuyển sang verdict=pass và giữ ghi chú ở mục không chặn.'
+        )
+    if convergence_gate and isinstance(cycle, int) and cycle >= 2 and not has_blocker_finding(body):
+        raise ReviewContractError(
+            'Từ vòng 2 trở đi (khóa phạm vi hội tụ), CẦN SỬA bắt buộc nêu ít nhất 1 mục [BLOCKER P0/P1] '
+            'gắn lỗi vòng trước hoặc hồi quy trực tiếp từ diff; ghi chú nhỏ/ngoài threat model gắn [NON-BLOCKING/NIT] và chọn pass.'
+        )
+
+
+def measure_cycle_diff_churn(
+    prev_artifacts: dict | None,
+    curr_artifacts: dict | None,
+    *,
+    line_threshold: int = 200,
+) -> dict | None:
+    """Measure late-cycle git diff bloat (added lines or new files) between cycle N-1 and cycle N.
+
+    Returns a warning dict iff ``added > line_threshold`` or any new file was added; else None.
+    Read-only and fail-safe (returns None if git inspection is unavailable).
+    """
+    if not isinstance(prev_artifacts, dict) or not isinstance(curr_artifacts, dict):
+        return None
+    for agent, curr in curr_artifacts.items():
+        prev = prev_artifacts.get(agent)
+        if not (isinstance(prev, dict) and isinstance(curr, dict)):
+            continue
+        if prev.get('type') != 'git' or curr.get('type') != 'git':
+            continue
+        prev_sha = prev.get('commit')
+        curr_sha = curr.get('commit')
+        repo_path = curr.get('path')
+        if not (prev_sha and curr_sha and repo_path and prev_sha != curr_sha):
+            continue
+        if prev.get('path') and prev.get('path') != repo_path:
+            continue
+        try:
+            numstat = _git(repo_path, 'diff', '--numstat', f'{prev_sha}..{curr_sha}')
+            added_names = _git(repo_path, 'diff', '--name-only', '--diff-filter=A', f'{prev_sha}..{curr_sha}')
+        except ReviewContractError:
+            continue
+        added = 0
+        deleted = 0
+        files_changed = 0
+        for line in numstat.splitlines():
+            parts = line.split('\t')
+            if len(parts) < 3:
+                continue
+            files_changed += 1
+            if parts[0].isdigit():
+                added += int(parts[0])
+            if parts[1].isdigit():
+                deleted += int(parts[1])
+        new_files = [ln.strip() for ln in added_names.splitlines() if ln.strip()]
+        if added > line_threshold or new_files:
+            reasons = []
+            if added > line_threshold:
+                reasons.append(f'+{added} dòng (> ngưỡng {line_threshold})')
+            if new_files:
+                reasons.append(f'{len(new_files)} tệp mới ({", ".join(new_files[:3])})')
+            return {
+                'agent': agent,
+                'prev_commit': prev_sha,
+                'curr_commit': curr_sha,
+                'added': added,
+                'deleted': deleted,
+                'files_changed': files_changed,
+                'new_files': new_files,
+                'threshold': line_threshold,
+                'warning': f'CHURN_WARNING: bản sửa vòng muộn phình độ phức tạp ({"; ".join(reasons)}).',
+            }
+    return None
+
+
 def validate_submission(submission, *, agent, role, status, verdict=None,
                         executions=None, attachments=(),
                         blind_mode='off', body='', hidden_executor_texts=(),
-                        project_root=None, report_file_path=None, submission_file_path=None):
+                        project_root=None, report_file_path=None, submission_file_path=None,
+                        cycle=1, convergence_gate=False):
     """Return event fields after validating this report's artifact contract.
 
     The caller owns cycle/decision authority and attachment byte validation.
@@ -396,6 +495,8 @@ def validate_submission(submission, *, agent, role, status, verdict=None,
             _check_not_in_workspace(submission_file_path, project_root)
             if blind_mode == 'strict_blind':
                 _check_no_copied_executor_prose(body, hidden_executor_texts)
+        if verdict == 'changes_requested':
+            validate_convergence_gate(body, verdict=verdict, cycle=cycle, convergence_gate=convergence_gate)
         if verdict == 'pass':
             _require_evidence(attachments)
             if blind_mode in ('peer_blind', 'strict_blind'):

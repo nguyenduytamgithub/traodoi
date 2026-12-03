@@ -2346,13 +2346,22 @@ def cmd_report(args):
     attachment_fields = {}
     imported_evidence = []
     blind_review = None
-    if is_review and not audit_fields and iterative:
-        _br = (state.get("blind") or {}).get("review")
-        if (isinstance(_br, dict) and _br.get("phase") == "collecting"
-                and _br.get("decision_index") == decision_index
-                and _br.get("cycle") == cycle
-                and args.sender in (_br.get("expected_agents") or ())):
-            blind_review = _br
+    if is_review and iterative:
+        if audit_fields:
+            for _cand in reversed((state.get("blind") or {}).get("history") or ()):
+                if (isinstance(_cand, dict) and _cand.get("phase") == "collecting"
+                        and _cand.get("scope") == "review"
+                        and _cand.get("attempt_id") == audit_fields.get("attempt_id")
+                        and args.sender in (_cand.get("expected_agents") or ())):
+                    blind_review = _cand
+                    break
+        else:
+            _br = (state.get("blind") or {}).get("review")
+            if (isinstance(_br, dict) and _br.get("phase") == "collecting"
+                    and _br.get("decision_index") == decision_index
+                    and _br.get("cycle") == cycle
+                    and args.sender in (_br.get("expected_agents") or ())):
+                blind_review = _br
     if decision.get("review_contract") == "evidence_v1":
         from traodoi_review_contract import ReviewContractError, validate_submission, expected_artifacts, artifact_digest
         try:
@@ -2403,6 +2412,8 @@ def cmd_report(args):
                 project_root=state.get("project"),
                 report_file_path=getattr(args, "file", None),
                 submission_file_path=submission_path,
+                cycle=cycle if isinstance(cycle, int) else 1,
+                convergence_gate=bool(decision.get("convergence_gate")),
             )
         except (ReviewContractError, OSError, ValueError) as exc:
             from traodoi_attachments import resolve_attachment
@@ -2413,11 +2424,32 @@ def cmd_report(args):
             raise SystemExit("Evidence report rejected: " + str(exc)) from exc
     else:
         attachment_fields = _attachment_fields(args, check_only=check_only)
+    churn_warning = None
+    if (report_type == "execution" and iterative and isinstance(cycle, int) and cycle >= 3
+            and args.status == "done" and evidence_fields.get("artifacts")):
+        prev_exec = next(
+            (rep for rep in reversed(state["reports"])
+             if rep.get("from") == args.sender
+             and rep.get("decision_index") == decision_index
+             and rep.get("report_type", "execution") == "execution"
+             and rep.get("cycle") == cycle - 1
+             and rep.get("status") == "done"
+             and isinstance(rep.get("artifacts"), dict)),
+            None,
+        )
+        if prev_exec is not None:
+            from traodoi_review_contract import measure_cycle_diff_churn
+            churn_warning = measure_cycle_diff_churn(
+                prev_exec.get("artifacts"), evidence_fields.get("artifacts")
+            )
+    if churn_warning is not None:
+        print("TRAODOI_CHURN_WARNING=" + json.dumps(churn_warning, ensure_ascii=False))
     if check_only:
         print('TRAODOI_REPORT_CHECKED=' + json.dumps(dict(
             thread=args.thread, sender=args.sender, decision=decision_index,
             cycle=cycle, report_type=report_type, status=args.status, verdict=verdict,
             **({key:audit_fields[key] for key in ('audit_round','attempt_id','session_id','input_digest')} if audit_fields else {}),
+            **({"churn_warning": churn_warning} if churn_warning is not None else {}),
             saved=False, ready=True), ensure_ascii=False))
         return 0
     at = _now()
@@ -2430,6 +2462,7 @@ def cmd_report(args):
         **attachment_fields,
         **evidence_fields,
         **audit_fields,
+        **({"churn_warning": churn_warning} if churn_warning is not None else {}),
         **({"cycle": cycle, **({"verdict": verdict} if is_review else {})} if iterative else {}),
     }
     if blind_review is not None:
@@ -2445,7 +2478,8 @@ def cmd_report(args):
                 resolve_attachment(BUS, record).unlink(missing_ok=True)
             _report_not_saved(args, "blind_commit")
             raise SystemExit(str(exc)) from exc
-        set_presence(args.sender, "idle", project=state["project"])
+        if not audit_fields:
+            set_presence(args.sender, "idle", project=state["project"])
         committed_n = len(blind_review.get("commits", {})) + 1
         total_n = len(blind_review.get("expected_agents", ()))
         _log_event(
@@ -2465,7 +2499,12 @@ def cmd_report(args):
         )
         if all_committed_now:
             refreshed_events = _read_events(args.thread) or []
-            refreshed_blind = (_blind_state(refreshed_events) or {}).get("review")
+            refreshed_bstate = _blind_state(refreshed_events) or {}
+            refreshed_blind = next(
+                (item for item in reversed(refreshed_bstate.get("history") or ())
+                 if isinstance(item, dict) and item.get("blind_id") == blind_review["blind_id"]),
+                refreshed_bstate.get("review"),
+            )
             try:
                 reveal_ev, _ = reveal_batch(
                     BUS, _thread_path(args.thread), refreshed_events, refreshed_blind,
@@ -2574,11 +2613,28 @@ def cmd_decide(args):
             )
         except BlindError as exc:
             raise SystemExit(str(exc)) from exc
+    brake_fields = {}
+    raw_cap = getattr(args, "max_auto_cycles", None)
+    raw_conv = getattr(args, "convergence_gate", None)
+    if raw_cap is not None:
+        if args.by != "user" or not iterative or not resolved_assignees:
+            raise SystemExit("Trần vòng review tự động chỉ dành cho CHỐT của chủ có giao agent thực hiện và review.")
+        from traodoi_review import normalize_max_auto_cycles
+        try:
+            cap = normalize_max_auto_cycles(raw_cap)
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
+        if cap is not None:
+            brake_fields["max_auto_cycles"] = cap
+            brake_fields["convergence_gate"] = True if raw_conv is None else bool(raw_conv)
+    elif raw_conv is True and args.by == "user" and iterative and resolved_assignees:
+        brake_fields["convergence_gate"] = True
     _append(path, {"kind": decision_kind_for(selected_group), "from": args.by, "at": at,
                    "text": body, "assignee": persisted_assignee,
                    **extra_roles,
                    **attachment_fields,
                    **blind_fields,
+                   **brake_fields,
                    **({"review_policy": review_policy} if review_policy else {}),
                    **({"review_contract": contract} if contract and resolved_assignees else {})})
     _cleanup_cancelled_blind_rounds(args.thread)
@@ -2671,6 +2727,53 @@ def cmd_blind_reveal_early(args):
         f"TRAODOI_BLIND_REVEALED thread={args.thread} blind_id={reveal_ev['blind_id']} "
         f"trigger=owner_early_reveal agents={','.join(reveal_ev.get('revealed_agents') or ())}"
     )
+    return 0
+
+
+@_locked_thread_command
+def cmd_review_extend(args):
+    """Owner-only review cycle cap extension, churn resume, or accept-and-stop."""
+    _require_operator(args)
+    events = _read_events(args.thread)
+    if events is None:
+        raise SystemExit(f"Không tìm thấy thread: {args.thread}")
+    wf = iterative_state(events)
+    if not wf:
+        raise SystemExit("Không có CHỐT đang hoạt động để gia hạn hoặc chấp nhận.")
+    add_cycles = getattr(args, "add_cycles", None)
+    accept = bool(getattr(args, "accept", False))
+    clear_churn = bool(getattr(args, "clear_churn", False))
+    chosen = sum(bool(x) for x in (add_cycles is not None, accept, clear_churn))
+    if chosen != 1:
+        raise SystemExit("Chọn đúng một tùy chọn: --add-cycles N, --accept, hoặc --clear-churn.")
+    record = {
+        "kind": "review_cycles_extend",
+        "from": "user",
+        "at": _now(),
+        "decision_index": wf["decision_index"],
+    }
+    if wf.get("audit"):
+        record["origin"] = dict(wf["audit"]["origin"])
+    if accept:
+        if wf["phase"] not in ("needs_user", "execution", "review", "audit_preparing", "audit_scanning", "comparing"):
+            raise SystemExit("CHỐT hiện tại không ở trạng thái có thể chấp nhận dừng.")
+        record["accept_stop"] = True
+        action_label = "accept_stop"
+    elif clear_churn:
+        if wf["phase"] != "needs_user" or not wf.get("churn_paused"):
+            raise SystemExit("CHỐT hiện tại không đang tạm dừng vì cảnh báo phình diff (churn).")
+        record["clear_churn"] = True
+        action_label = "clear_churn"
+    else:
+        if isinstance(add_cycles, bool) or not isinstance(add_cycles, int) or not (1 <= add_cycles <= 10):
+            raise SystemExit("Số vòng thêm (--add-cycles) phải từ 1 đến 10.")
+        if wf["phase"] != "needs_user" or not wf.get("cycle_limit_reached"):
+            raise SystemExit("Chỉ gia hạn vòng khi CHỐT đang tạm dừng vì chạm trần vòng review tự động.")
+        record["add_cycles"] = add_cycles
+        action_label = f"add_cycles={add_cycles}"
+    _append(_thread_path(args.thread), record)
+    _log_event(f"REVIEW_EXTEND {args.thread} <- user decision={wf['decision_index']} {action_label}")
+    print(f"TRAODOI_REVIEW_EXTENDED thread={args.thread} decision={wf['decision_index']} action={action_label}")
     return 0
 
 
@@ -3388,7 +3491,12 @@ def cmd_audit_read(args,*,writer=None):
     if not task and canonical_project(args.project)==canonical_project(state['project']):
         preparation=dispatcher._prepared_locked(args.project,args.thread,args.agent,args.session)
         if preparation:task,audit=preparation['task'],preparation['audit']
-    if (not task or (args.scope=='review' and task['role']!='first') or task['origin']['kind']!=args.scope
+    review_compare_ok = (
+        args.scope == 'review' and task and task['role'] == 'compare'
+        and audit and audit.get('blind_mode') in ('peer_blind', 'strict_blind')
+    )
+    if (not task or (args.scope=='review' and task['role']!='first' and not review_compare_ok)
+            or task['origin']['kind']!=args.scope
             or canonical_project(args.project)!=canonical_project(state['project'])
             or args.task_key!=task['task_key']):
         raise SystemExit('Phiên/đợt/gói audit đã đổi hoặc không thuộc lượt này; không đọc lịch sử kênh thay thế.')
@@ -3399,6 +3507,22 @@ def cmd_audit_read(args,*,writer=None):
         raise InvalidStateError('Biên nhận đọc audit không khớp; không ghi đè hoặc reset cursor.')
     artifacts=expected_artifacts(audit['executions']) if args.scope=='review' else {}
     snapshot=artifact_digest(artifacts)
+    audit_blind_id=None
+    audit_blind_mode=audit.get('blind_mode','off') if isinstance(audit,dict) else 'off'
+    if task['role']=='first' and audit_blind_mode in ('peer_blind','strict_blind'):
+        from traodoi_blind import make_blind_id, mark_blind_active
+        audit_blind_id=make_blind_id(
+            args.scope,
+            task['origin']['owner_index'],
+            task['origin'].get('owner_action_id',''),
+            cycle=task['cycle'],
+            round_num=task['audit_round'],
+            attempt_id=task['attempt_id'],
+        )
+        mark_blind_active(
+            BUS, args.session, project=state['project'], thread=args.thread,
+            blind_id=audit_blind_id, agent=args.agent, scope=args.scope,
+        )
     output=io.StringIO()
     with redirect_stdout(output):
         print(('REVIEW ĐỘC LẬP' if args.scope=='review' else 'THẢO LUẬN ĐỘC LẬP')+
@@ -3410,6 +3534,9 @@ def cmd_audit_read(args,*,writer=None):
         print('TRAODOI_AUDIT_ROLE='+task['role'])
         print('TRAODOI_AUDIT_INPUT_DIGEST='+task['input_digest'])
         print('TRAODOI_AUDIT_SESSION='+args.session)
+        if audit_blind_id is not None:
+            print('TRAODOI_BLIND_MODE='+audit_blind_mode)
+            print('TRAODOI_BLIND_ID='+audit_blind_id)
         def package():
             # Printed after every file/PowerShell command: Codex keeps only the head and tail of a
             # long tool output, and a long locked CHỐT must not push submissions into the dropped middle.
@@ -3417,8 +3544,10 @@ def cmd_audit_read(args,*,writer=None):
             for line in json.dumps(task['input'],ensure_ascii=False,indent=2).splitlines():print('| '+line)
         if args.scope=='discussion':
             from traodoi_audit_discussion import emit
-            emit(sys.modules[__name__],args,task,package=package)
-        else:_audit_review_output(args,task,artifacts,snapshot,package=package)
+            emit(sys.modules[__name__],args,task,package=package,blind_id=audit_blind_id)
+        elif task['role']=='compare':
+            _audit_review_compare_output(args,task,package=package)
+        else:_audit_review_output(args,task,artifacts,snapshot,package=package,blind_id=audit_blind_id)
     if writer is None:
         def writer(text):sys.stdout.write(text);sys.stdout.flush()
     if preparation:dispatcher._freeze_read_locked(args.project,args.thread,task)
@@ -3429,7 +3558,7 @@ def cmd_audit_read(args,*,writer=None):
     return 0
 
 
-def _audit_review_output(args,task,artifacts,snapshot,*,package=None):
+def _audit_review_output(args,task,artifacts,snapshot,*,package=None,blind_id=None):
     if args.agent != "antigravity":
         print(_audit_powershell_guidance(),end='')
     else:
@@ -3441,17 +3570,27 @@ def _audit_review_output(args,task,artifacts,snapshot,*,package=None):
     for status,suffix,verdict in (('done','','pass'),('done','_CHANGES','changes_requested'),
                                   ('needs_user','_NEEDS_USER','needs_user')):
         options=dict(review=True,cycle=task['cycle'],verdict=verdict,audit=task)
-        body=_report_file(args.thread,args.agent,task['origin']['owner_index'],status,session=args.session,project=args.project,**options)
+        if blind_id:
+            from traodoi_blind import sealed_draft_file
+            body=str(sealed_draft_file(
+                BUS, blind_id, args.agent,
+                f"audit-rev-{task['task_key'][:12]}-{status}-{verdict}",
+                session=args.session,
+            ))
+        else:
+            body=_report_file(args.thread,args.agent,task['origin']['owner_index'],status,session=args.session,project=args.project,**options)
         prefix='TRAODOI_REVIEW'+suffix
         print(prefix+'_SUBMISSION_FILE='+body+'.json')
         print(prefix+'_FILE='+body)
         print(prefix+'_CHECK_FILE='+body)
         for check,label in ((False,'_COMMAND'),(True,'_CHECK_COMMAND')):
             command=_assigned_report_command(args,args.thread,task['origin']['owner_index'],status,
-                **options,evidence=True,artifact_snapshot=snapshot,check_only=check,project=args.project)
+                **options,evidence=True,artifact_snapshot=snapshot,check_only=check,project=args.project,
+                body_override=body if blind_id else None)
             if not command:raise SystemExit('Không tạo được lệnh audit đúng phiên; chưa giao gói.')
             native=_assigned_report_command(args,args.thread,task['origin']['owner_index'],status,
-                **options,evidence=True,artifact_snapshot=snapshot,check_only=check,powershell=True,project=args.project)
+                **options,evidence=True,artifact_snapshot=snapshot,check_only=check,powershell=True,project=args.project,
+                body_override=body if blind_id else None)
             line = prefix+label+'='+command
             if native:
                 print(prefix+label.replace('_COMMAND','_POWERSHELL_COMMAND')+'='+native)
@@ -3470,6 +3609,101 @@ def _audit_review_output(args,task,artifacts,snapshot,*,package=None):
           'Đợt sau là phiên/gói/lệnh khác; PASS ở đây chưa tự hoàn tất N. Không gửi chat/ACK thay review.')
 
 
+def _audit_review_compare_output(args,task,*,package=None):
+    """Emit verdict-reconciliation commands after a blind N-round review disagreement."""
+    from traodoi_audit import _digest as _audit_digest
+    if args.agent != "antigravity":
+        print(_audit_powershell_guidance(),end='')
+    else:
+        _ensure_antigravity_draft_dir(args.project)
+    print(f"TRAODOI_AUDIT_REVIEW_COMPARE_PENDING={args.thread}:{task['origin']['owner_index']}")
+    fallback=[]
+    for verdict,prefix in (
+        ('pass','TRAODOI_AUDIT_REVIEW_CONFIRM_PASS'),
+        ('changes_requested','TRAODOI_AUDIT_REVIEW_CONFIRM_CHANGES'),
+        ('needs_user','TRAODOI_AUDIT_REVIEW_CONFIRM_NEEDS_USER'),
+    ):
+        key=_audit_digest([args.thread,task['task_key'],'review_confirm',verdict])
+        if args.agent=='antigravity':
+            body=str(_antigravity_draft_dir(args.project)/('audit-rev-confirm-'+key+'.txt'))
+        else:
+            body=str(Path(BUS).absolute()/'audit_replies'/('rev-confirm-'+key+'.txt'))
+        print(prefix+'_FILE='+body)
+        print(prefix+'_CHECK_FILE='+body)
+        words=[*_agent_command_prefix(args,args.agent),'--home',BUS,'audit-review-confirm',args.thread,
+            '--as',args.agent,'--project',args.project,'--session',task['session_id'],
+            '--task-key',task['task_key'],'--verdict',verdict,'--file',body]
+        for check,label in ((False,'_COMMAND'),(True,'_CHECK_COMMAND')):
+            argv=[*words,*(['--check'] if check else [])]
+            if args.agent=='antigravity':
+                print(prefix+label+'='+_agent_command(argv,args.agent))
+            else:
+                native=_powershell_command(argv)
+                line=prefix+label+'='+_shell_command(argv)
+                if native:
+                    print(prefix+label.replace('_COMMAND','_POWERSHELL_COMMAND')+'='+native)
+                    fallback.append(line)
+                else:
+                    print(line)
+    if package:package()
+    for line in fallback:print(line)
+    print('Đối chiếu sau mở niêm phong rà mù CHỐT: đọc peer_findings và disagreement_matrix trong gói đầu vào. '
+          'Ghi đủ KẾT QUẢ, BẰNG CHỨNG, CÒN VƯỚNG rồi nộp kết luận cuối cùng (pass/changes_requested/needs_user). '
+          'Tuân thủ luật hội tụ [BLOCKER P0/P1] vs [NON-BLOCKING / NIT].')
+
+
+@_locked_thread_command
+def cmd_audit_review_confirm(args):
+    """Submit one reviewer's reconciled verdict after a blind N-round review disagreement."""
+    from traodoi_audit import audit_state, audit_task
+    from traodoi_bridge import read_mapping
+    from traodoi_review_contract import ReviewContractError, validate_convergence_gate
+    events=_read_events(args.thread)
+    if events is None:
+        raise SystemExit(f'Không tìm thấy thread: {args.thread}')
+    state=fold(events)
+    audit=audit_state(events,'review')
+    task=audit_task(audit,args.agent,args.session)
+    if (not task or task['role']!='compare' or task['task_key']!=args.task_key
+            or args.verdict not in ('pass','changes_requested','needs_user')
+            or canonical_project(args.project)!=canonical_project(state['project'])):
+        raise SystemExit('Lượt đối chiếu review mù đã đổi hoặc không thuộc phiên/agent này.')
+    receipt=read_mapping(_audit_read_file(args.thread,task))
+    if not _audit_read_receipt_matches(receipt,_audit_read_identity(args.thread,task)):
+        raise SystemExit('Chưa có biên nhận đọc đúng gói đối chiếu review mù; không nộp thay thế.')
+    body=Path(args.file).read_text(encoding='utf-8-sig').strip()
+    _validate_sections(body,('KẾT QUẢ','BẰNG CHỨNG','CÒN VƯỚNG'),'Đối chiếu review mù')
+    owner_index=task['origin']['owner_index']
+    decision=state['messages'][owner_index-1] if 1<=owner_index<=len(state['messages']) else {}
+    if args.verdict=='changes_requested':
+        try:
+            validate_convergence_gate(
+                body, verdict='changes_requested', cycle=task['cycle'],
+                convergence_gate=bool(decision.get('convergence_gate')),
+            )
+        except ReviewContractError as exc:
+            raise SystemExit('Đối chiếu review mù bị từ chối: ' + str(exc)) from exc
+    identity=dict(
+        thread=args.thread, sender=args.agent, operation='review_confirm', verdict=args.verdict,
+        task_key=task['task_key'], origin=task['origin'], audit_round=task['audit_round'],
+        attempt_id=task['attempt_id'], cycle=task['cycle'], session_id=args.session,
+        input_digest=task['input_digest'],
+    )
+    if getattr(args,'check_only',False):
+        print('TRAODOI_AUDIT_CHECKED='+json.dumps(dict(identity,ready=True,saved=False),ensure_ascii=False))
+        return 0
+    at=_now()
+    _append(_thread_path(args.thread), dict(
+        kind='audit_confirm', **{'from': args.agent}, at=at,
+        origin=task['origin'], audit_round=task['audit_round'], attempt_id=task['attempt_id'],
+        cycle=task['cycle'], input_digest=task['input_digest'], session_id=args.session,
+        verdict=args.verdict, text=body,
+    ))
+    _log_event(f"AUDIT_REVIEW_CONFIRM {args.thread} <- {args.agent} verdict={args.verdict} round={task['audit_round']}")
+    print('TRAODOI_AUDIT_SAVED='+json.dumps(dict(identity,saved=True,at=at),ensure_ascii=False))
+    return 0
+
+
 @_locked_thread_command
 def cmd_audit_discussion(args):
     from traodoi_audit_discussion import submit
@@ -3480,6 +3714,30 @@ def _iterative_task_output(args, thread_id, state, task, cursor, printed_message
     """Emit a pending task; only a fresh, consumed transition grants rework."""
     index, cycle, role = task["decision_index"], task["cycle"], task["role"]
     print(f"VÒNG THỰC HIỆN/REVIEW {cycle}: {role}; báo xong chưa phải nghiệm thu.")
+    if role == "review" and cycle >= 2:
+        cap = task.get("max_auto_cycles")
+        cap_note = f" (trần tự động: {cycle}/{cap})" if cap is not None else ""
+        print(
+            f"KHÓA PHẠM VI HỘI TỤ VÒNG {cycle}{cap_note}: "
+            "chỉ đánh CẦN SỬA cho [BLOCKER P0/P1] vòng trước chưa đóng hoặc hồi quy trực tiếp từ diff vừa sửa; "
+            "0 [BLOCKER] => bắt buộc PASS và giữ ghi chú [NON-BLOCKING / NIT]."
+        )
+        from traodoi_review_contract import _extract_body_section
+        pinned_lines = []
+        for fb in task.get("feedback") or ():
+            sec = _extract_body_section(str(fb.get("text") or ""), "CÒN VƯỚNG")
+            for ln in sec.splitlines():
+                s = ln.strip()
+                if s:
+                    pinned_lines.append(f"  - [{fb.get('from', '?').upper()}] {s[:180]}")
+                    if len(pinned_lines) >= 3:
+                        break
+            if len(pinned_lines) >= 3:
+                break
+        if pinned_lines:
+            print("DANH SÁCH CÒN VƯỚNG VÒNG TRƯỚC ĐÃ GHIM:")
+            for pl in pinned_lines:
+                print(pl)
     if index not in printed_messages:
         _print_message(task["decision"])
     blind_review = None
@@ -3517,7 +3775,8 @@ def _iterative_task_output(args, thread_id, state, task, cursor, printed_message
         trigger_fresh = (
             any(position > report_seen and report is trig
                 for position, report in enumerate(state["reports"], 1))
-            or (isinstance(trig, dict) and trig.get("kind") in PRESENCE_KINDS and trig.get("from") == "user")
+            or (isinstance(trig, dict) and trig.get("kind") in (*PRESENCE_KINDS, "review_cycles_extend")
+                and trig.get("from") == "user")
         )
         if trigger_fresh and int(cursor.get(key, 0)) < cycle:
             print(f"TRAODOI_REWORK={thread_id}:{index}:{cycle}")
@@ -6520,6 +6779,16 @@ def cmd_view(args):
     )
     decision_blind_box.pack(side='left')
     decision_blind_frame.pack(side='left')
+    _CYCLE_CAP_CHOICES = (('3 vòng', 3), ('5 vòng', 5), ('Không giới hạn', None))
+    decision_cap_frame = tk.Frame(decision_tools)
+    tk.Label(decision_cap_frame, text='Trần vòng:').pack(side='left', padx=(6, 2))
+    decision_cap_var = tk.StringVar(value='3 vòng')
+    decision_cap_box = ttk.Combobox(
+        decision_cap_frame, textvariable=decision_cap_var, state='readonly',
+        values=[lbl for lbl, _ in _CYCLE_CAP_CHOICES], width=13,
+    )
+    decision_cap_box.pack(side='left')
+    decision_cap_frame.pack(side='left')
     decision_suffix = SuffixControls(decision_tools, BUS, 'decision', DISCUSSION_REQUIREMENTS)
     decision_suffix.frame.pack(side="left", fill="y", padx=(0, 8), pady=0)
     msg_var = tk.StringVar(value="")
@@ -6563,6 +6832,48 @@ def cmd_view(args):
 
     blind_early_btn = tk.Button(blind_panel, text='Mở sớm', command=early_reveal_blind)
     blind_early_btn.pack(side='right', padx=(6, 0))
+    cycle_brake_panel = tk.Frame(composer_holder)
+    cycle_brake_label = tk.Label(cycle_brake_panel, text='', anchor='w', justify='left', fg=colors['warn'], font=('Segoe UI', 9, 'bold'))
+    cycle_brake_label.pack(side='left', fill='x', expand=True)
+    cycle_brake_label.bind('<Configure>', lambda event: event.widget.configure(wraplength=max(150, event.width - 4)), add='+')
+
+    def handle_cycle_brake(*, add_cycles=None, accept_stop=False, clear_churn=False):
+        thread_id = state_ref.get('current')
+        if not thread_id:
+            return
+        try:
+            from traodoi_owner import OwnerActions
+            owner = OwnerActions(sys.modules[__name__])
+            req = owner.prepare(
+                state_ref['project'], thread_id, 'review_cycles_extend',
+                add_cycles=add_cycles, accept_stop=accept_stop, clear_churn=clear_churn,
+            )
+            if accept_stop:
+                title, note = 'Chấp nhận & Dừng CHỐT?', 'Xác nhận chấp nhận trạng thái hiện tại và kết thúc vòng review CHỐT?'
+            elif clear_churn:
+                title, note = 'Tiếp tục review sau cảnh báo churn?', 'Bản sửa vòng muộn có diff lớn/tệp mới. Tiếp tục chuyển sang pha review?'
+            else:
+                title, note = f'Gia hạn thêm +{add_cycles} vòng?', f'Mở thêm +{add_cycles} vòng thực hiện/review tự động cho CHỐT hiện tại?'
+            if not _askyesno_safe(title, note, parent=root, default='no'):
+                return
+            answer = owner.execute(req, confirmation=req['confirmation'])
+            if answer['status'] != 'saved':
+                raise ValueError(answer['message'])
+            chat_msg.configure(fg=colors['user'])
+            chat_msg_var.set(
+                'Đã chấp nhận và dừng vòng review CHỐT.' if accept_stop
+                else 'Đã xác nhận tiếp tục pha review.' if clear_churn
+                else f'Đã gia hạn thêm +{add_cycles} vòng review.'
+            )
+            state_ref['sig'] = None
+        except (ValueError, OSError, SystemExit) as error:
+            chat_msg.configure(fg=colors['warn'])
+            chat_msg_var.set('LỖI: ' + str(error))
+
+    cycle_brake_accept_btn = tk.Button(cycle_brake_panel, text='Chấp nhận & Dừng', command=lambda: handle_cycle_brake(accept_stop=True))
+    cycle_brake_accept_btn.pack(side='right', padx=(6, 0))
+    cycle_brake_primary_btn = tk.Button(cycle_brake_panel, text='+2 vòng', command=lambda: handle_cycle_brake(add_cycles=2))
+    cycle_brake_primary_btn.pack(side='right', padx=(6, 0))
     audit_panel=tk.Frame(composer_holder)
     audit_rows={}
     reopen_buttons={}
@@ -6739,6 +7050,10 @@ def cmd_view(args):
                 rev_blind = dict(_REV_BLIND_CHOICES).get(decision_blind_var.get(), 'off')
             except NameError:
                 rev_blind = 'off'
+            try:
+                rev_cap = dict(_CYCLE_CAP_CHOICES).get(decision_cap_var.get(), 3)
+            except NameError:
+                rev_cap = 3
             if review_audit.level()!=1:
                 from traodoi_owner import OwnerActions
                 from traodoi_blind import BLIND_LABELS as _bl
@@ -6746,10 +7061,15 @@ def cmd_view(args):
                 req=owner.prepare(state_ref['project'],thread_id,'decision',body=body_text,plan=plan.get(),
                     assignee=doer.get(),attachments=decision_attachments.records(),audit_level=review_audit.level(),
                     auto_start=review_audit.auto_start(),force_start=review_audit.force_start(),
-                    participants=state_ref.get('participants'),blind_mode=rev_blind)
+                    participants=state_ref.get('participants'),blind_mode=rev_blind,
+                    blind_auto_fresh_cycle=2 if rev_blind != 'off' else None,
+                    max_auto_cycles=rev_cap,
+                    convergence_gate=True if rev_cap is not None else None)
                 if not _askyesno_safe('Xác nhận CHỐT và mức rà?',
                         'Nhóm: '+format_group_label(req['payload']['participants'])+
-                        '\nMức rà CHỐT: '+str(req['payload']['audit_level'])+auto_start_line(req)+force_start_line(req)+
+                        '\nMức rà CHỐT: '+str(req['payload']['audit_level'])+
+                        (f' · trần {rev_cap} vòng' if rev_cap is not None else '')+
+                        auto_start_line(req)+force_start_line(req)+
                         ('\nRà mù CHỐT: '+_bl.get(rev_blind, rev_blind) if rev_blind != 'off' else '')+
                         '\nPhương án: '+req['payload']['plan']+'\nGiao cho: '+req['payload']['doer']+
                         '\n\nLưu CHỐT với nội dung và tệp đã chọn?\nToàn văn nằm trong ô soạn.',parent=root,default='no'):
@@ -6771,6 +7091,8 @@ def cmd_view(args):
                 participants=state_ref.get('participants'),
                 blind_mode=rev_blind,
                 blind_auto_fresh_cycle=2 if rev_blind != 'off' else None,
+                max_auto_cycles=rev_cap,
+                convergence_gate=True if rev_cap is not None else None,
                 assignee=OWNER_ASSIGNEES.get(doer.get())))
             entry.delete("1.0", "end")
             decision_attachments.clear()
@@ -7549,6 +7871,8 @@ def cmd_view(args):
         if not state_ref["ids"]:
             if blind_panel.winfo_ismapped():
                 blind_panel.pack_forget()
+            if cycle_brake_panel.winfo_ismapped():
+                cycle_brake_panel.pack_forget()
             text.configure(state="normal")
             text.delete("1.0", "end")
             empty = legacy_notice() or ("Chưa có việc nào cho dự án này. Việc của "
@@ -7645,7 +7969,10 @@ def cmd_view(args):
             _active_blind = (st.get("blind") or {}).get("active")
             if isinstance(_active_blind, dict) and _active_blind.get("phase") == "collecting":
                 from traodoi_blind import format_blind_progress
-                blind_status_label.configure(text=format_blind_progress(_active_blind))
+                _btext = format_blind_progress(_active_blind)
+                if _active_blind.get("fresh_context_recommended"):
+                    _btext += " · 🔄 Tự làm mới ngữ cảnh"
+                blind_status_label.configure(text=_btext)
                 blind_early_btn.configure(
                     state='normal',
                     command=lambda s=_active_blind['scope'], b=_active_blind['blind_id']: early_reveal_blind(s, b),
@@ -7656,6 +7983,29 @@ def cmd_view(args):
             else:
                 if blind_panel.winfo_ismapped():
                     blind_panel.pack_forget()
+            _wf_now = iterative_state(st["events"])
+            if (isinstance(_wf_now, dict) and _wf_now.get("phase") == "needs_user"
+                    and (_wf_now.get("cycle_limit_reached") or _wf_now.get("churn_paused"))):
+                if _wf_now.get("churn_paused"):
+                    _warn = (_wf_now.get("churn_warning") or {}).get("warning") or "Phát hiện phình diff ở vòng muộn."
+                    cycle_brake_label.configure(text=f"⏸ {_warn}")
+                    cycle_brake_primary_btn.configure(
+                        text="Tiếp tục review",
+                        command=lambda: handle_cycle_brake(clear_churn=True),
+                    )
+                else:
+                    _note = _wf_now.get("cycle_limit_note") or "Đã chạm trần vòng review tự động."
+                    cycle_brake_label.configure(text=f"⏸ {_note}")
+                    cycle_brake_primary_btn.configure(
+                        text="+2 vòng",
+                        command=lambda: handle_cycle_brake(add_cycles=2),
+                    )
+                if not cycle_brake_panel.winfo_ismapped():
+                    cycle_brake_panel.pack(side='bottom', fill='x', before=composer)
+                    root.after_idle(fit_composer)
+            else:
+                if cycle_brake_panel.winfo_ismapped():
+                    cycle_brake_panel.pack_forget()
             # Chu ky noi dung: chi ve lai khi that su co gi doi. Truoc day ve
             # lai moi 2 giay roi text.see("end") -> dang doc o tren bi keo
             # xuong day lien tuc.
@@ -7663,10 +8013,14 @@ def cmd_view(args):
                 (_active_blind.get("blind_id"), tuple(_active_blind.get("committed_agents", ())))
                 if isinstance(_active_blind, dict) else None
             )
+            _brake_sig = (
+                (_wf_now.get("phase"), bool(_wf_now.get("cycle_limit_reached")), bool(_wf_now.get("churn_paused")))
+                if isinstance(_wf_now, dict) else None
+            )
             sig = (
                 thread_id, len(st["messages"]), len(st["reports"]), len(st["timeline"]), st["status"],
                 st.get("debate_allowed"), discussion_request(st), bool(state_ref.get("pending_new")),
-                absent_participants(st["events"]), _blind_sig,
+                absent_participants(st["events"]), _blind_sig, _brake_sig,
                 tuple(get_presence(a, state_ref['project']).get("state") for a in AI_AGENTS),
             )
             if sig == state_ref.get("sig"):
@@ -8327,6 +8681,17 @@ def build_parser():
     discussion.add_argument('--check',dest='check_only',action='store_true')
     discussion.set_defaults(func=cmd_audit_discussion)
 
+    rev_confirm=sub.add_parser('audit-review-confirm',help='Nộp kết luận đối chiếu cuối sau khi mở niêm phong rà mù CHỐT nhiều đợt')
+    rev_confirm.add_argument('thread')
+    rev_confirm.add_argument('--as',dest='agent',required=True,choices=AI_AGENTS)
+    rev_confirm.add_argument('--project',required=True)
+    rev_confirm.add_argument('--session',required=True)
+    rev_confirm.add_argument('--task-key',required=True)
+    rev_confirm.add_argument('--verdict',required=True,choices=('pass','changes_requested','needs_user'))
+    rev_confirm.add_argument('--file',required=True)
+    rev_confirm.add_argument('--check',dest='check_only',action='store_true')
+    rev_confirm.set_defaults(func=cmd_audit_review_confirm)
+
     rp = sub.add_parser("report", help="Báo cáo một chiều cho quyết định được giao")
     rp.add_argument("thread")
     rp.add_argument(
@@ -8360,6 +8725,10 @@ def build_parser():
                    help="Chế độ rà mù cho Review CHỐT (off, peer_blind, strict_blind)")
     d.add_argument("--blind-auto-fresh-cycle", type=int, default=None,
                    help="Ngưỡng vòng sửa khuyến nghị phiên mù sạch ngữ cảnh (mặc định 2)")
+    d.add_argument("--max-auto-cycles", type=int, default=None,
+                   help="Trần vòng review tự động (1..20; bỏ trống = không giới hạn)")
+    d.add_argument("--convergence-gate", action="store_true", default=None,
+                   help="Bắt buộc [BLOCKER P0/P1] cho CẦN SỬA từ vòng 2 trở đi")
     add_body(d)
     d.set_defaults(func=cmd_decide)
 
@@ -8369,6 +8738,15 @@ def build_parser():
     br.add_argument("--scope", choices=("discussion", "review"))
     br.add_argument("--blind-id")
     br.set_defaults(func=cmd_blind_reveal_early)
+
+    rext = sub.add_parser("review-extend", help="Chủ dự án gia hạn vòng review, tiếp tục sau cảnh báo churn, hoặc chấp nhận dừng")
+    rext.add_argument("thread")
+    rext.add_argument("--by", required=True, choices=AGENTS)
+    rext_mode = rext.add_mutually_exclusive_group(required=True)
+    rext_mode.add_argument("--add-cycles", type=int, default=None, help="Thêm 1..10 vòng review tự động")
+    rext_mode.add_argument("--accept", action="store_true", help="Chấp nhận kết quả hiện tại và kết thúc vòng review")
+    rext_mode.add_argument("--clear-churn", action="store_true", help="Tiếp tục pha review sau cảnh báo phình diff (churn)")
+    rext.set_defaults(func=cmd_review_extend)
 
     cl = sub.add_parser("close", help="Đóng việc và khóa chat")
     cl.add_argument("thread")

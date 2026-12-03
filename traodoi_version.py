@@ -6,9 +6,10 @@ import sys
 from traodoi_brand import DISPLAY_NAME
 
 # Windows and macOS share one release identity from the 3.2.8 union onward.
-VERSION = "4.1.1"
-RELEASE_DATE = "2026-11-24"
+VERSION = "4.2.0"
+RELEASE_DATE = "2026-12-03"
 RELEASE_NOTES = (
+    'Bản 4.2.0: Rà mù Commit–Reveal (Ẩn nhau cho Thảo luận/CHỐT và Mù hoàn toàn cho CHỐT) với niêm phong mật mã SHA-256, rào PreToolUse/agy-hook chặn đọc bài peer trước khi mở niêm phong, chống PASS rỗng, mở rộng cho rà độc lập nhiều đợt (mức 2/3/N) kèm đối chiếu disagreement_matrix khi lệch kết luận, và 3 phanh chống xoáy vòng lặp review (Trần vòng tự động mặc định 3 vòng trên GUI với nút +2 vòng / Chấp nhận & Dừng, Khóa phạm vi hội tụ [BLOCKER P0/P1] vs [NON-BLOCKING/NIT] từ vòng 2, và Cảnh báo phình diff CHURN_WARNING từ vòng 3). Giữ tương thích ngược Phương án A cho mọi việc cũ.',
     'Bản 4.1.1 (trên nền 4.1.0): lọc lựa chọn phương án, giao cho và mở phiên mới theo đúng nhóm đang hoạt động; thêm nút "Bật Antigravity cho dự án này" (toàn quyền kèm giải thích rõ ràng, backup cố định, chống hạ cấp và Gỡ sạch), tùy chọn "Tự bật cho dự án mới" (chỉ Desktop, chạy nền không đơ cửa sổ và có nút Dừng), công tắc "Tạm vắng" cho việc 3 thành viên (giữ review đã nộp và bản gốc R3b), và hỗ trợ CHỐT giao Antigravity chạy trực tiếp qua TraoDoi.',
     'Bản 4.1.0 (tích hợp nền 4.0.10): hỗ trợ ba agent (Claude, Codex, Antigravity) với bốn nhóm do chủ chọn rõ (Claude+Codex, Claude+Antigravity, Codex+Antigravity, Cả ba) cho Thảo luận thường/N và CHỐT/review lặp/N. Áp dụng phương án A bảo toàn schema bindings.json và apps/<hash>.json cũ để dự án hai agent và reader 4.0.9/4.0.10 vẫn hoạt động an toàn. Trạng thái nghiệm thu native và bản cài theo máy được ghi riêng trong hồ sơ.',
     'Windows x64: Setup tự xác minh và đóng bình thường các cửa sổ TraoDoi của đúng bản cài, chờ worker Telegram nhả khóa, thay runtime rồi mở lại các dự án. Lỗi cài được hoàn tác nếu byte runtime/cấu hình vẫn thuộc lần cài đó; giữ backup khi có sửa đổi đồng thời. Các phiên Claude/Codex, listener và dữ liệu trao đổi được giữ. Bộ cài Mac tự chứa đang được chuẩn bị riêng.',

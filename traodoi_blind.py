@@ -140,12 +140,14 @@ _SAFE_TRAODOI_SUBCOMMANDS = frozenset({
     "ack",
     "audit-read",
     "audit-discussion",
+    "audit-review-confirm",
     "compose",
 })
 _BLOCKED_TRAODOI_SUBCOMMANDS = frozenset({
     "show",
     "blind-reveal-early",
     "member-presence",
+    "review-extend",
     "close",
     "reopen",
     "decide",
@@ -314,17 +316,21 @@ def make_blind_id(
     cycle: int = 1,
     round_num: int = 1,
     at: str = "",
+    attempt_id: str | None = None,
 ) -> str:
     """Deterministic 16-hex identifier for one blind round."""
+    payload = {
+        "scope": scope,
+        "owner_index": owner_index,
+        "owner_action_id": owner_action_id or "",
+        "cycle": cycle,
+        "round": round_num,
+        "at": "" if owner_action_id else (at or ""),
+    }
+    if attempt_id:
+        payload["attempt_id"] = str(attempt_id)
     seed = json.dumps(
-        {
-            "scope": scope,
-            "owner_index": owner_index,
-            "owner_action_id": owner_action_id or "",
-            "cycle": cycle,
-            "round": round_num,
-            "at": "" if owner_action_id else (at or ""),
-        },
+        payload,
         ensure_ascii=False,
         sort_keys=True,
         separators=(",", ":"),
@@ -425,6 +431,7 @@ def blind_state(events) -> dict:
     disc_round = None
     review_round = None
     review_tracker = None
+    owner_blind_meta: dict[int, dict] = {}
     history: list[dict] = []
     by_id: dict[str, dict] = {}
 
@@ -555,9 +562,20 @@ def blind_state(events) -> dict:
                 disc_round["phase"] = "cancelled"
                 _refresh_round_lists(disc_round)
             mode = ev.get("blind_mode")
+            is_n_round = "audit_level" in ev and not (type(ev.get("audit_level")) is int and ev.get("audit_level") == 1)
             if ev.get("owner_intent") == "discussion" and mode == "peer_blind":
-                active_group = tuple(a for a in base_group if a not in absent)
                 owner_action_id = ev.get("owner_action_id") or ""
+                owner_blind_meta[conv_index] = {
+                    "scope": "discussion",
+                    "blind_mode": "peer_blind",
+                    "blind_auto_fresh_cycle": DEFAULT_AUTO_FRESH_CYCLE,
+                    "owner_action_id": owner_action_id,
+                    "at": ev.get("at") or "",
+                    "audit_level": ev.get("audit_level", 1),
+                }
+                if is_n_round:
+                    continue
+                active_group = tuple(a for a in base_group if a not in absent)
                 bid = make_blind_id(
                     "discussion",
                     conv_index,
@@ -607,6 +625,7 @@ def blind_state(events) -> dict:
                 _refresh_round_lists(review_round)
             review_tracker = None
             mode = ev.get("blind_mode")
+            is_n_round = "audit_level" in ev and not (type(ev.get("audit_level")) is int and ev.get("audit_level") == 1)
             if (
                 mode in ("peer_blind", "strict_blind")
                 and ev.get("review_policy") in ITERATIVE_POLICIES
@@ -620,12 +639,27 @@ def blind_state(events) -> dict:
                         if type(raw_fresh) is int and raw_fresh >= 1
                         else DEFAULT_AUTO_FRESH_CYCLE
                     )
+                    raw_cap = ev.get("max_auto_cycles")
+                    max_cap = raw_cap if type(raw_cap) is int and 1 <= raw_cap <= 20 else None
+                    owner_blind_meta[conv_index] = {
+                        "scope": "review",
+                        "blind_mode": mode,
+                        "blind_auto_fresh_cycle": auto_fresh,
+                        "owner_action_id": ev.get("owner_action_id") or "",
+                        "at": ev.get("at") or "",
+                        "audit_level": ev.get("audit_level", 1),
+                        "max_auto_cycles": max_cap,
+                    }
+                    if is_n_round:
+                        continue
                     review_tracker = {
                         "decision_index": conv_index,
                         "owner_action_id": ev.get("owner_action_id") or "",
                         "at": ev.get("at") or "",
                         "blind_mode": mode,
                         "blind_auto_fresh_cycle": auto_fresh,
+                        "max_auto_cycles": max_cap,
+                        "cycle_limit_reached": False,
                         "assignees": assignees,
                         "full_reviewers": full_reviewers,
                         "reviewers": full_reviewers,
@@ -634,6 +668,127 @@ def blind_state(events) -> dict:
                         "executions": {},
                         "reviews": {},
                     }
+            continue
+
+        if kind == "audit_round" and ev.get("from") == "app":
+            origin = ev.get("origin")
+            contexts = ev.get("contexts")
+            attempt_id = ev.get("attempt_id")
+            if isinstance(origin, dict) and isinstance(contexts, dict) and isinstance(attempt_id, str) and attempt_id:
+                owner_index = origin.get("owner_index")
+                meta = owner_blind_meta.get(owner_index)
+                if (
+                    meta
+                    and meta.get("scope") == origin.get("kind")
+                    and meta.get("blind_mode") in ("peer_blind", "strict_blind")
+                ):
+                    cycle_n = ev.get("cycle") if type(ev.get("cycle")) is int else 1
+                    round_n = ev.get("audit_round") if type(ev.get("audit_round")) is int else 1
+                    bid = make_blind_id(
+                        meta["scope"],
+                        owner_index,
+                        meta.get("owner_action_id") or "",
+                        cycle=cycle_n,
+                        round_num=round_n,
+                        at=meta.get("at") or "",
+                        attempt_id=attempt_id,
+                    )
+                    expected_agents = sorted(contexts.keys())
+                    auto_fresh = meta.get("blind_auto_fresh_cycle", DEFAULT_AUTO_FRESH_CYCLE)
+                    item = {
+                        "blind_id": bid,
+                        "scope": meta["scope"],
+                        "blind_mode": meta["blind_mode"],
+                        "blind_auto_fresh_cycle": auto_fresh,
+                        "fresh_context_recommended": bool(meta["scope"] == "review" and cycle_n >= auto_fresh),
+                        "origin": {
+                            "kind": meta["scope"],
+                            "owner_index": owner_index,
+                            "owner_action_id": meta.get("owner_action_id") or "",
+                            "attempt_id": attempt_id,
+                            "audit_round": round_n,
+                        },
+                        "decision_index": owner_index if meta["scope"] == "review" else None,
+                        "attempt_id": attempt_id,
+                        "audit_round": round_n,
+                        "cycle": cycle_n,
+                        "round": round_n,
+                        "phase": "collecting" if status == "open" else "cancelled",
+                        "expected_agents": expected_agents,
+                        "absent_agents": [],
+                        "commits": {},
+                        "committed_agents": [],
+                        "waiting_agents": list(expected_agents),
+                        "ready_to_reveal": False,
+                        "reveal_trigger": None,
+                        "trigger": None,
+                        "revealed_agents": [],
+                        "commit_digests": {},
+                        "disagreement_matrix": None,
+                        "started_at": ev.get("at") or "",
+                        "revealed_at": None,
+                    }
+                    if meta["scope"] == "discussion":
+                        if disc_round and disc_round["phase"] == "collecting":
+                            disc_round["phase"] = "cancelled"
+                            _refresh_round_lists(disc_round)
+                        registered = _register_round(item)
+                        disc_round = registered
+                    else:
+                        if review_round and review_round["phase"] == "collecting":
+                            review_round["phase"] = "cancelled"
+                            _refresh_round_lists(review_round)
+                        registered = _register_round(item)
+                        review_round = registered
+            continue
+
+        if kind == "audit_stop" and ev.get("from") == "user":
+            stop_origin = ev.get("origin")
+            if isinstance(stop_origin, dict):
+                stop_idx = stop_origin.get("owner_index")
+                stop_kind = stop_origin.get("kind")
+                if stop_kind == "discussion" and disc_round and disc_round["phase"] == "collecting":
+                    if (disc_round.get("origin") or {}).get("owner_index") == stop_idx:
+                        disc_round["phase"] = "cancelled"
+                        _refresh_round_lists(disc_round)
+                elif stop_kind == "review" and review_round and review_round["phase"] == "collecting":
+                    if (review_round.get("origin") or {}).get("owner_index") == stop_idx:
+                        review_round["phase"] = "cancelled"
+                        _refresh_round_lists(review_round)
+            continue
+
+        if kind == "review_cycles_extend" and ev.get("from") == "user":
+            if review_tracker is not None and ev.get("decision_index") == review_tracker["decision_index"]:
+                if ev.get("accept_stop") is True:
+                    review_tracker["phase"] = "complete"
+                    review_tracker["churn_paused"] = False
+                elif (
+                    ev.get("clear_churn") is True
+                    and review_tracker["phase"] == "needs_user"
+                    and review_tracker.get("churn_paused")
+                ):
+                    review_tracker["churn_paused"] = False
+                    review_tracker["phase"] = "review"
+                    active_group = tuple(a for a in base_group if a not in absent)
+                    eff = review_tracker["full_reviewers"]
+                    if len(base_group) == 3 and absent and all(a in active_group for a in review_tracker["assignees"]):
+                        eff = derive_reviewers(review_tracker["assignees"], active_group) or eff
+                    review_tracker["reviewers"] = eff
+                    review_tracker["reviews"] = {}
+                    _start_review_collecting(review_tracker, ev.get("at") or "")
+                elif (
+                    type(ev.get("add_cycles")) is int
+                    and 1 <= ev["add_cycles"] <= 10
+                ):
+                    review_tracker["max_auto_cycles"] = (
+                        review_tracker.get("max_auto_cycles") or review_tracker["cycle"]
+                    ) + ev["add_cycles"]
+                    if review_tracker["phase"] == "needs_user" and review_tracker.get("cycle_limit_reached"):
+                        review_tracker["cycle"] += 1
+                        review_tracker["phase"] = "execution"
+                        review_tracker["executions"] = {}
+                        review_tracker["reviews"] = {}
+                        review_tracker["cycle_limit_reached"] = False
             continue
 
         if kind in MESSAGE_KINDS and ev.get("from") != "user":
@@ -666,14 +821,26 @@ def blind_state(events) -> dict:
                     continue
                 review_tracker["executions"][agent] = ev
                 if len(review_tracker["executions"]) == len(review_tracker["assignees"]):
-                    review_tracker["phase"] = "review"
-                    active_group = tuple(a for a in base_group if a not in absent)
-                    eff = review_tracker["full_reviewers"]
-                    if len(base_group) == 3 and absent and all(a in active_group for a in review_tracker["assignees"]):
-                        eff = derive_reviewers(review_tracker["assignees"], active_group) or eff
-                    review_tracker["reviewers"] = eff
-                    review_tracker["reviews"] = {}
-                    _start_review_collecting(review_tracker, ev.get("at") or "")
+                    has_churn = any(
+                        isinstance(rep.get("churn_warning"), dict)
+                        for rep in review_tracker["executions"].values()
+                    )
+                    if (
+                        has_churn
+                        and review_tracker.get("max_auto_cycles") is not None
+                        and review_tracker["cycle"] >= 3
+                    ):
+                        review_tracker["phase"] = "needs_user"
+                        review_tracker["churn_paused"] = True
+                    else:
+                        review_tracker["phase"] = "review"
+                        active_group = tuple(a for a in base_group if a not in absent)
+                        eff = review_tracker["full_reviewers"]
+                        if len(base_group) == 3 and absent and all(a in active_group for a in review_tracker["assignees"]):
+                            eff = derive_reviewers(review_tracker["assignees"], active_group) or eff
+                        review_tracker["reviewers"] = eff
+                        review_tracker["reviews"] = {}
+                        _start_review_collecting(review_tracker, ev.get("at") or "")
                 continue
             if review_tracker["phase"] == "review":
                 if (
@@ -694,10 +861,17 @@ def blind_state(events) -> dict:
                             for r in review_tracker["reviewers"]
                         )
                         if has_changes:
-                            review_tracker["cycle"] += 1
-                            review_tracker["phase"] = "execution"
-                            review_tracker["executions"] = {}
-                            review_tracker["reviews"] = {}
+                            if (
+                                review_tracker.get("max_auto_cycles") is not None
+                                and review_tracker["cycle"] >= review_tracker["max_auto_cycles"]
+                            ):
+                                review_tracker["phase"] = "needs_user"
+                                review_tracker["cycle_limit_reached"] = True
+                            else:
+                                review_tracker["cycle"] += 1
+                                review_tracker["phase"] = "execution"
+                                review_tracker["executions"] = {}
+                                review_tracker["reviews"] = {}
                         else:
                             review_tracker["phase"] = "complete"
                 continue

@@ -107,7 +107,7 @@ def launch_mode_agents(mode):
 
 
 ACTIONS = frozenset(('chat', 'discussion', 'decision', 'new', 'close', 'reopen', 'allow', 'extend', 'autonomy', 'audit_stop',
-    'audit_reopen', 'audit_autostart', 'member_presence', 'blind_reveal_early'))
+    'audit_reopen', 'audit_autostart', 'member_presence', 'blind_reveal_early', 'review_cycles_extend'))
 _STAMP = ContextVar('traodoi_owner_action', default=None)
 
 
@@ -124,14 +124,20 @@ def stamp_event(path, record):
     if not stamp:
         return record
     kind = record.get('kind') if isinstance(record, dict) else None
-    if 'blind_mode' in stamp or 'blind_auto_fresh_cycle' in stamp:
+    if any(k in stamp for k in ('blind_mode', 'blind_auto_fresh_cycle', 'max_auto_cycles', 'convergence_gate')):
         is_blind_target = (
             (kind in MESSAGE_KINDS and record.get('from') == 'user' and record.get('owner_intent') == 'discussion')
             or (kind in DECISION_KINDS and record.get('from') == 'user')
         )
+        is_decision_target = (kind in DECISION_KINDS and record.get('from') == 'user')
+        filtered = dict(stamp)
         if not is_blind_target:
-            filtered = {k: v for k, v in stamp.items() if k not in ('blind_mode', 'blind_auto_fresh_cycle')}
-            return {**record, **filtered}
+            filtered.pop('blind_mode', None)
+            filtered.pop('blind_auto_fresh_cycle', None)
+        if not is_decision_target:
+            filtered.pop('max_auto_cycles', None)
+            filtered.pop('convergence_gate', None)
+        return {**record, **filtered}
     return {**record, **stamp}
 
 
@@ -165,7 +171,8 @@ def decision_payload(body, plan, assignee, setting, *, participants=None):
 def control_revision(events):
     # Agent replies/reports must not invalidate an owner's pending chat.
     controls = [e for e in events or []
-                if e.get('kind') in ('meta', 'meta_update', *DECISION_KINDS, 'audit_stop', 'blind_reveal_v1', *PRESENCE_KINDS)]
+                if e.get('kind') in ('meta', 'meta_update', *DECISION_KINDS, 'audit_stop', 'blind_reveal_v1',
+                                     'review_cycles_extend', *PRESENCE_KINDS)]
     latest = next((e for e in reversed(events or [])
                    if e.get('kind') in MESSAGE_KINDS and e.get('from') == 'user'), {})
     intent = latest.get('owner_intent','chat')
@@ -290,7 +297,9 @@ class OwnerActions:
                 on=True, discussion=False, action_id=None, attachments=None, launch_mode='current',
                 launch_source='local',audit_level=1,audit_scope=None,auto_start=None,
                 launch_auto_start=None,force_start=None,participants=None,agent=None,
-                blind_mode='off',blind_auto_fresh_cycle=None,blind_scope=None):
+                blind_mode='off',blind_auto_fresh_cycle=None,blind_scope=None,
+                max_auto_cycles=None,convergence_gate=None,add_cycles=None,
+                accept_stop=False,clear_churn=False):
         if action not in ACTIONS:
             raise ValueError('Thao tác không được hỗ trợ.')
         if launch_mode not in LAUNCH_MODE_AGENTS:
@@ -476,6 +485,41 @@ class OwnerActions:
                 'waiting_agents': list(active['waiting_agents']),
             }
             req['requires_confirmation'] = True
+        elif action == 'review_cycles_extend':
+            from traodoi_review import iterative_state
+            wf = iterative_state(state['events'])
+            if not wf:
+                raise ValueError('Không có CHỐT đang hoạt động để gia hạn hoặc chấp nhận.')
+            chosen = sum(bool(x) for x in (add_cycles is not None, accept_stop, clear_churn))
+            if chosen != 1:
+                raise ValueError('Chọn đúng một thao tác: thêm vòng (+N), chấp nhận dừng, hoặc tiếp tục sau cảnh báo churn.')
+            payload_ext = {'decision_index': wf['decision_index']}
+            if wf.get('audit'):
+                payload_ext['origin'] = dict(wf['audit']['origin'])
+            if accept_stop:
+                if wf['phase'] not in ('needs_user', 'execution', 'review', 'audit_preparing', 'audit_scanning', 'comparing'):
+                    raise ValueError('CHỐT hiện tại không ở trạng thái có thể chấp nhận dừng.')
+                payload_ext['accept_stop'] = True
+            elif clear_churn:
+                if wf['phase'] != 'needs_user' or not wf.get('churn_paused'):
+                    raise ValueError('CHỐT hiện tại không đang tạm dừng vì cảnh báo phình diff (churn).')
+                payload_ext['clear_churn'] = True
+            else:
+                if isinstance(add_cycles, bool) or not isinstance(add_cycles, int) or not (1 <= add_cycles <= 10):
+                    raise ValueError('Số vòng thêm phải từ 1 đến 10.')
+                if wf['phase'] != 'needs_user' or not wf.get('cycle_limit_reached'):
+                    raise ValueError('Chỉ gia hạn vòng khi CHỐT đang tạm dừng vì chạm trần vòng review tự động.')
+                payload_ext['add_cycles'] = add_cycles
+            req['payload'] = payload_ext
+            req['requires_confirmation'] = True
+        if kind == 'decision' and max_auto_cycles is not None:
+            from traodoi_review import normalize_max_auto_cycles
+            cap = normalize_max_auto_cycles(max_auto_cycles)
+            if cap is not None:
+                req['payload']['max_auto_cycles'] = cap
+                req['payload']['convergence_gate'] = True if convergence_gate is None else bool(convergence_gate)
+        elif kind == 'decision' and convergence_gate is True:
+            req['payload']['convergence_gate'] = True
         if blind_mode_norm != 'off':
             req['payload']['blind_mode'] = blind_mode_norm
             if kind == 'decision':
@@ -688,6 +732,9 @@ class OwnerActions:
                     and event.get('active') is req['payload']['active'])
                 or (action == 'blind_reveal_early' and kind == 'blind_reveal_v1'
                     and event.get('blind_id') == req['payload']['blind_id'])
+                or (action == 'review_cycles_extend' and kind == 'review_cycles_extend'
+                    and event.get('from') == 'user'
+                    and event.get('decision_index') == req['payload']['decision_index'])
                 or (kind == 'meta_update' and (
                     (action == 'close' and event.get('status') == 'closed')
                     or (action == 'reopen' and event.get('status') == 'open')
@@ -776,6 +823,10 @@ class OwnerActions:
                 stamp['blind_mode'] = req['payload']['blind_mode']
                 if 'blind_auto_fresh_cycle' in req['payload']:
                     stamp['blind_auto_fresh_cycle'] = req['payload']['blind_auto_fresh_cycle']
+            if 'max_auto_cycles' in req['payload']:
+                stamp['max_auto_cycles'] = req['payload']['max_auto_cycles']
+            if 'convergence_gate' in req['payload']:
+                stamp['convergence_gate'] = req['payload']['convergence_gate']
             if req['payload'].get('discussion_policy'):
                 stamp['discussion_policy']=req['payload']['discussion_policy']
             if req['payload'].get('audit_review_policy'):
@@ -865,7 +916,16 @@ class OwnerActions:
                 args.blind_mode = p['blind_mode']
                 if 'blind_auto_fresh_cycle' in p:
                     args.blind_auto_fresh_cycle = p['blind_auto_fresh_cycle']
+            if 'max_auto_cycles' in p:
+                args.max_auto_cycles = p['max_auto_cycles']
+            if 'convergence_gate' in p:
+                args.convergence_gate = p['convergence_gate']
             c.cmd_decide(args)
+        elif action == 'review_cycles_extend':
+            args.add_cycles = p.get('add_cycles')
+            args.accept = bool(p.get('accept_stop'))
+            args.clear_churn = bool(p.get('clear_churn'))
+            c.cmd_review_extend(args)
         elif action == 'blind_reveal_early':
             args.scope = p.get('scope')
             args.blind_id = p.get('blind_id')

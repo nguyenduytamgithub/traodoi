@@ -5,6 +5,32 @@ from traodoi_agents import (AI_AGENTS, CONVERSATION_KINDS, DECISION_KINDS, REPOR
 
 _AGENTS = AI_AGENTS
 ITERATIVE_POLICIES = frozenset(('iterative_v1', 'iterative_v2'))
+DEFAULT_MAX_AUTO_CYCLES = 3
+MAX_ALLOWED_AUTO_CYCLES = 20
+
+
+def normalize_max_auto_cycles(value):
+    """Normalize owner review cycle cap (None = unlimited for legacy Option A; 1..20 = hard cap)."""
+    if value is None or value == '' or value == 0 or value == '0':
+        return None
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in ('', '0', 'unlimited', 'off', 'none', 'không giới hạn', 'khong gioi han'):
+            return None
+        if low.isdigit():
+            value = int(low)
+        else:
+            raise ValueError('Trần vòng review tự động phải từ 1 đến 20 hoặc không giới hạn.')
+    if isinstance(value, bool) or not isinstance(value, int) or not (1 <= value <= MAX_ALLOWED_AUTO_CYCLES):
+        raise ValueError(f'Trần vòng review tự động phải từ 1 đến {MAX_ALLOWED_AUTO_CYCLES} hoặc không giới hạn.')
+    return value
+
+
+def _safe_max_auto_cycles(value):
+    try:
+        return normalize_max_auto_cycles(value)
+    except ValueError:
+        return None
 
 # Shared by consuming joins/Claude hooks and Codex wake notifications.
 ITERATIVE_GUIDANCE = """CHẾ ĐỘ REVIEW ĐẾN KHI ĐẠT (chỉ khi có TRAODOI_TASK):
@@ -60,7 +86,19 @@ nội dung log hoặc bảo đảm kết luận đúng. Không tuyên bố khác
 bản/không bị ảnh hưởng; không ép tìm lỗi, không ép sửa hoặc chạy lại mọi test.
 CẦN SỬA chỉ lỗi cụ thể, cách tái hiện, tiêu chí chưa đạt và cách kiểm lại. Quyết định
 iterative_v1 cũ không có review_contract tiếp tục nguyên lệnh/quy tắc cũ."""
-ITERATIVE_GUIDANCE += "\n" + EVIDENCE_GUIDANCE
+CONVERGENCE_GUIDANCE = """LUẬT HỘI TỤ CHỐNG VÒNG LẶP VÔ TẬN (v4.2):
+- Vòng 1: rà toàn diện theo tiêu chí CHỐT và diff thực tế.
+- Từ Vòng 2 trở đi (Khóa phạm vi hội tụ): chỉ đánh CẦN SỬA (changes_requested) cho đúng 2 loại:
+  (a) lỗi [BLOCKER] đã nêu ở vòng trước chưa đóng, HOẶC
+  (b) lỗi hồi quy [BLOCKER P0/P1] mới sinh trực tiếp từ chính diff vừa sửa.
+- Phân hạng bắt buộc trong mục CÒN VƯỚNG: gắn nhãn [BLOCKER P0/P1] (vỡ tiêu chí/bất biến CHỐT,
+  rò dữ liệu thật, sai logic/crash trên luồng người dùng bình thường, hồi quy test) hoặc
+  [NON-BLOCKING / NIT] (tối ưu nhỏ, phong cách, kịch bản tấn công ngoài threat model như attacker
+  đã có quyền ghi ngang user sửa file nội bộ). 0 [BLOCKER] = BẮT BUỘC trả pass và giữ ghi chú
+  [NON-BLOCKING / NIT] trong báo cáo.
+- Nếu CHỐT có trần vòng tự động (max_auto_cycles), chạm trần mà chưa đạt sẽ tự dừng chuyển
+  needs_user để Chủ quyết định (+2 vòng hoặc Chấp nhận & Dừng)."""
+ITERATIVE_GUIDANCE += "\n" + EVIDENCE_GUIDANCE + "\n" + CONVERGENCE_GUIDANCE
 
 
 def iterative_state(events):
@@ -106,7 +144,13 @@ def iterative_state(events):
             all_reviewers=derive_reviewers(audit['assignees'], audit.get('group')),
             executions=audit['executions'],
             reviews=audit['findings'],feedback=[report for report in audit['findings'].values()
-                if report.get('verdict')=='changes_requested'],trigger=audit['trigger'],audit=audit)
+                if report.get('verdict')=='changes_requested'],trigger=audit['trigger'],audit=audit,
+            max_auto_cycles=audit.get('max_auto_cycles'),
+            cycle_limit_reached=bool(audit.get('cycle_limit_reached')),
+            cycle_limit_note=audit.get('cycle_limit_note'),
+            churn_paused=bool(audit.get('churn_paused')),
+            churn_warning=audit.get('churn_warning'),
+            accepted_by_owner=bool(audit.get('accepted_by_owner')))
     base_group = work_participants(events)
     absent: set[str] = set()
     status, index = 'open', 0
@@ -153,16 +197,75 @@ def iterative_state(events):
                                     active_reviews = [state['reviews'][r] for r in remaining]
                                     feedback = [r for r in active_reviews if r['verdict'] == 'changes_requested']
                                     if feedback:
-                                        next_rev = derive_reviewers(state['assignees'], active_group) or remaining
-                                        state.update(
-                                            cycle=state['cycle'] + 1, phase='execution',
-                                            reviewers=next_rev,
-                                            absent_reviewers=tuple(r for r in state['all_reviewers'] if r not in next_rev),
-                                            executions={}, reviews={}, sealed_review_commits=set(),
-                                            feedback=feedback, trigger=event,
-                                        )
+                                        if state.get('max_auto_cycles') is not None and state['cycle'] >= state['max_auto_cycles']:
+                                            state.update(
+                                                phase='needs_user',
+                                                cycle_limit_reached=True,
+                                                cycle_limit_note=(
+                                                    f"Đã chạm trần {state['max_auto_cycles']} vòng review tự động "
+                                                    f"(vòng {state['cycle']}); dừng chờ Chủ chọn +2 vòng hoặc Chấp nhận & Dừng."
+                                                ),
+                                                feedback=feedback,
+                                                trigger=event,
+                                            )
+                                        else:
+                                            next_rev = derive_reviewers(state['assignees'], active_group) or remaining
+                                            state.update(
+                                                cycle=state['cycle'] + 1, phase='execution',
+                                                reviewers=next_rev,
+                                                absent_reviewers=tuple(r for r in state['all_reviewers'] if r not in next_rev),
+                                                prev_execution_artifacts={
+                                                    a: rep.get('artifacts') for a, rep in state['executions'].items()
+                                                },
+                                                executions={}, reviews={}, sealed_review_commits=set(),
+                                                feedback=feedback, trigger=event,
+                                            )
                                     else:
                                         state['phase'], state['trigger'] = 'complete', event
+            continue
+        if kind == 'review_cycles_extend' and event.get('from') == 'user':
+            if state is not None and event.get('decision_index') == state['decision_index']:
+                if event.get('accept_stop') is True and state['phase'] in ('needs_user', 'execution', 'review'):
+                    state.update(
+                        phase='complete',
+                        accepted_by_owner=True,
+                        cycle_limit_reached=False,
+                        cycle_limit_note=None,
+                        churn_paused=False,
+                        trigger=event,
+                    )
+                elif (event.get('clear_churn') is True
+                      and state['phase'] == 'needs_user' and state.get('churn_paused')):
+                    state.update(
+                        phase='review',
+                        churn_paused=False,
+                        trigger=event,
+                    )
+                elif (type(event.get('add_cycles')) is int
+                      and 1 <= event['add_cycles'] <= 10):
+                    new_cap = (state.get('max_auto_cycles') or state['cycle']) + event['add_cycles']
+                    state['max_auto_cycles'] = new_cap
+                    if state['phase'] == 'needs_user' and state.get('cycle_limit_reached'):
+                        next_rev = state['reviewers']
+                        if len(base_group) == 3:
+                            active_group = tuple(a for a in base_group if a not in absent)
+                            if all(a in active_group for a in state['assignees']):
+                                next_rev = derive_reviewers(state['assignees'], active_group) or state['reviewers']
+                        state.update(
+                            cycle=state['cycle'] + 1,
+                            phase='execution',
+                            reviewers=next_rev,
+                            absent_reviewers=tuple(r for r in state['all_reviewers'] if r not in next_rev),
+                            prev_execution_artifacts={
+                                a: rep.get('artifacts') for a, rep in state['executions'].items()
+                            },
+                            executions={},
+                            reviews={},
+                            sealed_review_commits=set(),
+                            cycle_limit_reached=False,
+                            cycle_limit_note=None,
+                            trigger=event,
+                        )
             continue
         if kind == 'blind_commit_v1':
             if (state is not None and state['phase'] == 'review'
@@ -188,11 +291,17 @@ def iterative_state(events):
                     if derived:
                         eff_reviewers = derived
                         absent_reviewers = tuple(r for r in full_reviewers if r not in derived)
+            max_cycles = _safe_max_auto_cycles(event.get('max_auto_cycles'))
             state = {'decision': event, 'decision_index': index, 'cycle': 1,
                      'phase': 'execution', 'assignees': assignees,
                      'reviewers': eff_reviewers, 'all_reviewers': full_reviewers,
                      'absent_reviewers': absent_reviewers, 'executions': {}, 'reviews': {},
                      'sealed_review_commits': set(),
+                     'max_auto_cycles': max_cycles,
+                     'cycle_limit_reached': False, 'cycle_limit_note': None,
+                     'churn_paused': False, 'churn_warning': None,
+                     'accepted_by_owner': False,
+                     'prev_execution_artifacts': None,
                      'feedback': [], 'trigger': event}
             if status != 'open':
                 state['phase'] = 'cancelled'
@@ -223,7 +332,22 @@ def iterative_state(events):
             if event['status'] == 'needs_user':
                 state['phase'], state['trigger'] = 'needs_user', event
             elif len(state['executions']) == len(state['assignees']):
-                state['phase'], state['trigger'] = 'review', event
+                churn_hit = next(
+                    (rep.get('churn_warning') for rep in state['executions'].values()
+                     if isinstance(rep.get('churn_warning'), dict)),
+                    None,
+                )
+                if (churn_hit is not None
+                        and state.get('max_auto_cycles') is not None
+                        and state['cycle'] >= 3):
+                    state.update(
+                        phase='needs_user',
+                        churn_paused=True,
+                        churn_warning=churn_hit,
+                        trigger=event,
+                    )
+                else:
+                    state['phase'], state['trigger'] = 'review', event
             continue
         if (report_type != 'review' or agent not in state['reviewers']
                 or agent in state['reviews']):
@@ -251,18 +375,33 @@ def iterative_state(events):
             feedback = [state['reviews'][r] for r in state['reviewers']
                         if state['reviews'][r]['verdict'] == 'changes_requested']
             if feedback:
-                next_rev = state['reviewers']
-                if len(base_group) == 3:
-                    active_group = tuple(a for a in base_group if a not in absent)
-                    if all(a in active_group for a in state['assignees']):
-                        next_rev = derive_reviewers(state['assignees'], active_group) or state['reviewers']
-                state.update(
-                    cycle=state['cycle'] + 1, phase='execution',
-                    reviewers=next_rev,
-                    absent_reviewers=tuple(r for r in state['all_reviewers'] if r not in next_rev),
-                    executions={}, reviews={}, sealed_review_commits=set(),
-                    feedback=feedback, trigger=event,
-                )
+                if state.get('max_auto_cycles') is not None and state['cycle'] >= state['max_auto_cycles']:
+                    state.update(
+                        phase='needs_user',
+                        cycle_limit_reached=True,
+                        cycle_limit_note=(
+                            f"Đã chạm trần {state['max_auto_cycles']} vòng review tự động "
+                            f"(vòng {state['cycle']}); dừng chờ Chủ chọn +2 vòng hoặc Chấp nhận & Dừng."
+                        ),
+                        feedback=feedback,
+                        trigger=event,
+                    )
+                else:
+                    next_rev = state['reviewers']
+                    if len(base_group) == 3:
+                        active_group = tuple(a for a in base_group if a not in absent)
+                        if all(a in active_group for a in state['assignees']):
+                            next_rev = derive_reviewers(state['assignees'], active_group) or state['reviewers']
+                    state.update(
+                        cycle=state['cycle'] + 1, phase='execution',
+                        reviewers=next_rev,
+                        absent_reviewers=tuple(r for r in state['all_reviewers'] if r not in next_rev),
+                        prev_execution_artifacts={
+                            a: rep.get('artifacts') for a, rep in state['executions'].items()
+                        },
+                        executions={}, reviews={}, sealed_review_commits=set(),
+                        feedback=feedback, trigger=event,
+                    )
             else:
                 state['phase'], state['trigger'] = 'complete', event
     return state
