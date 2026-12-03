@@ -54,6 +54,7 @@ DEFAULT_SESSION_TTL_SECONDS = 7200
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}\Z")
 _SEALED_FILENAME_RE = re.compile(r"^[0-9a-f]{32}\.json\Z")
 _DRAFT_DIR_NAME_RE = re.compile(r"^[0-9a-f]{32}\Z")
+_DRAFT_REGISTRY_NAME_RE = re.compile(r"^\.round-([0-9a-f]{16})\.json\Z")
 _BLIND_ID_RE = re.compile(r"^[0-9a-f]{16}\Z")
 _VERDICT_LABELS = {
     "pass": "ĐẠT",
@@ -1068,11 +1069,83 @@ def _read_draft_marker_blind_id(marker: Path) -> tuple[str | None, bool]:
     return raw, True
 
 
+def _dirs_owned_by_other_verified_registries(home, blind_id: str) -> set[str]:
+    """Return 32-hex draft dir names claimed by a verified registry of another round (``other_bid != blind_id``).
+
+    Only registries that pass full ``_read_sealed_draft_registry`` validation contribute.
+    Corrupt/unreadable registries contribute nothing so ambiguous directories fail closed.
+    """
+    drafts_root = Path(home) / "sealed_drafts"
+    owned: set[str] = set()
+    try:
+        if not drafts_root.is_dir():
+            return owned
+        for entry in drafts_root.iterdir():
+            m = _DRAFT_REGISTRY_NAME_RE.fullmatch(entry.name)
+            if not m:
+                continue
+            other_bid = m.group(1)
+            if other_bid == blind_id:
+                continue
+            other_dirs, other_ok = _read_sealed_draft_registry(home, other_bid)
+            if other_ok:
+                owned.update(other_dirs)
+    except OSError:
+        return set()
+    return owned
+
+
+def list_unverified_blind_draft_paths(
+    home, blind_id: str, *, include_remaining_target: bool = True,
+) -> list[str]:
+    """Return sorted home-relative POSIX paths of unverified/blocking draft or sealed artifacts for ``blind_id``."""
+    found: set[str] = set()
+    try:
+        if not isinstance(blind_id, str) or not _BLIND_ID_RE.fullmatch(blind_id):
+            return []
+        drafts_root = Path(home) / "sealed_drafts"
+        tracked_dirs, reg_ok = _read_sealed_draft_registry(home, blind_id)
+        if not reg_ok:
+            found.add(f"sealed_drafts/.round-{blind_id}.json")
+        other_owned = _dirs_owned_by_other_verified_registries(home, blind_id)
+        if include_remaining_target:
+            try:
+                if sealed_submissions_dir(home, blind_id).exists():
+                    found.add(f"sealed_submissions/{blind_id}")
+            except (BlindError, OSError):
+                found.add(f"sealed_submissions/{blind_id}")
+            for dname in tracked_dirs:
+                try:
+                    if (drafts_root / dname).exists():
+                        found.add(f"sealed_drafts/{dname}")
+                except OSError:
+                    found.add(f"sealed_drafts/{dname}")
+        if drafts_root.is_dir():
+            for child in drafts_root.iterdir():
+                try:
+                    if not child.is_dir():
+                        continue
+                    marker_bid, marker_ok = _read_draft_marker_blind_id(child / ".blind_id")
+                    if not marker_ok:
+                        if child.name in other_owned and child.name not in tracked_dirs:
+                            continue
+                        found.add(f"sealed_drafts/{child.name}")
+                    elif marker_bid == blind_id and (include_remaining_target or child.name in other_owned):
+                        found.add(f"sealed_drafts/{child.name}")
+                except OSError:
+                    found.add(f"sealed_drafts/{child.name}")
+    except OSError:
+        found.add("sealed_drafts")
+    return sorted(found)
+
+
 def _has_sealed_artifacts_on_disk(home, blind_id: str, *, include_index: bool = True) -> bool:
     """Return True if any sealed payload, draft, or (optionally) index/registry for ``blind_id`` remains on disk.
 
     Fails closed (returns True) on ``OSError``, ``UnicodeError``, or unreadable registry/marker so
-    unknown cleanup state never drops isolation or crashes callers.
+    unknown cleanup state never drops isolation or crashes callers. Corrupt markers inside draft
+    directories proven by a verified registry to belong exclusively to another round are ignored
+    for ``blind_id`` so unrelated projects in a shared home do not deadlock each other.
     """
     try:
         if sealed_submissions_dir(home, blind_id).exists():
@@ -1105,6 +1178,7 @@ def _has_sealed_artifacts_on_disk(home, blind_id: str, *, include_index: bool = 
                 pass
     except OSError:
         return True
+    other_owned = _dirs_owned_by_other_verified_registries(home, blind_id)
     try:
         if drafts_root.exists():
             for child in drafts_root.iterdir():
@@ -1113,6 +1187,8 @@ def _has_sealed_artifacts_on_disk(home, blind_id: str, *, include_index: bool = 
                         continue
                     marker_bid, marker_ok = _read_draft_marker_blind_id(child / ".blind_id")
                     if not marker_ok:
+                        if child.name in other_owned and child.name not in tracked_dirs:
+                            continue
                         return True
                     if marker_bid == blind_id:
                         return True
@@ -2639,6 +2715,7 @@ def cleanup_sealed_round(home, blind_id: str) -> bool:
                 matched_dirs[dname] = cand
         except OSError:
             cleanup_unknown = True
+    other_owned = _dirs_owned_by_other_verified_registries(home, blind_id)
     try:
         if drafts_root.is_dir():
             for child in list(drafts_root.iterdir()):
@@ -2647,10 +2724,14 @@ def cleanup_sealed_round(home, blind_id: str) -> bool:
                         continue
                     marker_bid, marker_ok = _read_draft_marker_blind_id(child / ".blind_id")
                     if not marker_ok:
+                        if child.name in other_owned and child.name not in tracked_names:
+                            continue
+                        matched_dirs.pop(child.name, None)
                         cleanup_unknown = True
                         continue
                     if marker_bid == blind_id:
-                        if not _DRAFT_DIR_NAME_RE.fullmatch(child.name):
+                        if child.name in other_owned or not _DRAFT_DIR_NAME_RE.fullmatch(child.name):
+                            matched_dirs.pop(child.name, None)
                             cleanup_unknown = True
                             continue
                         matched_dirs[child.name] = child

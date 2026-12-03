@@ -3531,7 +3531,7 @@ def _iterative_task_output(args, thread_id, state, task, cursor, printed_message
             print(prefix + "_ARTIFACTS=" + json.dumps(expected_artifacts(task["executions"]), ensure_ascii=False))
         body_override = None
         if blind_review is not None and review:
-            from traodoi_blind import BlindError, sealed_draft_file
+            from traodoi_blind import BlindError, list_unverified_blind_draft_paths, sealed_draft_file
             try:
                 body_override = str(sealed_draft_file(
                     BUS, blind_review["blind_id"], args.agent,
@@ -3540,14 +3540,22 @@ def _iterative_task_output(args, thread_id, state, task, cursor, printed_message
                 ))
             except (BlindError, OSError, UnicodeError) as exc:
                 bid = blind_review["blind_id"]
-                print(f"TRAODOI_BLIND_DRAFT_UNVERIFIED={bid} scope=review agent={args.agent} reason={type(exc).__name__}")
+                unverified = list_unverified_blind_draft_paths(BUS, bid, include_remaining_target=False)
+                paths_part = (
+                    " paths=" + ",".join(unverified[:4]) + (f",+{len(unverified) - 4}" if len(unverified) > 4 else "")
+                ) if unverified else ""
+                paths_note = f" Đường dẫn chưa xác minh: {', '.join(unverified)}." if unverified else ""
+                print(
+                    f"TRAODOI_BLIND_DRAFT_UNVERIFIED={bid} scope=review agent={args.agent} "
+                    f"reason={type(exc).__name__}{paths_part}"
+                )
                 print(
                     f"CẢNH BÁO RÀ MÙ: Không thể xác minh sổ theo dõi thư mục nháp kín (blind_id={bid}); "
-                    "giữ nguyên khóa cách ly và bản kín trên đĩa, chưa cấp lệnh nộp review cho đến khi khắc phục."
+                    f"giữ nguyên khóa cách ly và bản kín trên đĩa, chưa cấp lệnh nộp review cho đến khi khắc phục.{paths_note}"
                 )
                 _log_event(
                     f"BLIND_DRAFT_UNVERIFIED thread={thread_id} blind_id={bid} "
-                    f"scope=review agent={args.agent} error={type(exc).__name__}"
+                    f"scope=review agent={args.agent} error={type(exc).__name__}{paths_part}"
                 )
                 return
         command = _assigned_report_command(args, thread_id, index, status, **options,
@@ -3864,17 +3872,26 @@ def _render_read(args):
                 else:
                     body_file = _body_file(thread_id, agent, "post", snapshot, session=args.session, project=state["project"])
                 if blind_draft_error is not None:
+                    from traodoi_blind import list_unverified_blind_draft_paths
                     bid = active_blind_round["blind_id"]
+                    unverified = list_unverified_blind_draft_paths(BUS, bid, include_remaining_target=False)
+                    paths_part = (
+                        " paths=" + ",".join(unverified[:4]) + (f",+{len(unverified) - 4}" if len(unverified) > 4 else "")
+                    ) if unverified else ""
+                    paths_note = f" Đường dẫn chưa xác minh: {', '.join(unverified)}." if unverified else ""
                     print(f"TRAODOI_BLIND_MODE={active_blind_round['blind_mode']}")
                     print(f"TRAODOI_BLIND_ID={bid}")
-                    print(f"TRAODOI_BLIND_DRAFT_UNVERIFIED={bid} scope=discussion agent={agent} reason={type(blind_draft_error).__name__}")
+                    print(
+                        f"TRAODOI_BLIND_DRAFT_UNVERIFIED={bid} scope=discussion agent={agent} "
+                        f"reason={type(blind_draft_error).__name__}{paths_part}"
+                    )
                     print(
                         f"CẢNH BÁO RÀ MÙ: Không thể xác minh sổ theo dõi thư mục nháp kín (blind_id={bid}); "
-                        "giữ nguyên khóa cách ly và bản kín trên đĩa, chưa cấp lệnh gửi cho đến khi khắc phục."
+                        f"giữ nguyên khóa cách ly và bản kín trên đĩa, chưa cấp lệnh gửi cho đến khi khắc phục.{paths_note}"
                     )
                     _log_event(
                         f"BLIND_DRAFT_UNVERIFIED thread={thread_id} blind_id={bid} "
-                        f"scope=discussion agent={agent} error={type(blind_draft_error).__name__}"
+                        f"scope=discussion agent={agent} error={type(blind_draft_error).__name__}{paths_part}"
                     )
                 else:
                     post_parts = [*_agent_command_prefix(args, agent), "--home", BUS,
@@ -4334,6 +4351,7 @@ def cmd_join(args):
             BlindError,
             _has_sealed_artifacts_on_disk as _has_sealed_on_disk,
             blind_state as _blind_state,
+            list_unverified_blind_draft_paths,
             reconcile_blind_reveal,
             sealed_index_path as _sealed_index_path,
         )
@@ -4369,14 +4387,19 @@ def cmd_join(args):
                     )
             for _cbid in _cancelled_with_artifacts:
                 if _has_sealed_on_disk(BUS, _cbid, include_index=True):
+                    _unverified = list_unverified_blind_draft_paths(BUS, _cbid, include_remaining_target=True)
+                    _paths_part = (
+                        " paths=" + ",".join(_unverified[:4]) + (f",+{len(_unverified) - 4}" if len(_unverified) > 4 else "")
+                    ) if _unverified else ""
+                    _paths_note = f" Đường dẫn chưa xác minh: {', '.join(_unverified)}." if _unverified else ""
                     connection += (
-                        f"TRAODOI_BLIND_DRAFT_UNVERIFIED={_cbid} scope=cleanup reason=unverified_or_locked\n"
+                        f"TRAODOI_BLIND_DRAFT_UNVERIFIED={_cbid} scope=cleanup reason=unverified_or_locked{_paths_part}\n"
                         f"CẢNH BÁO RÀ MÙ: Chưa thể xác minh/dọn sạch bản kín hoặc dấu nhận diện nháp của đợt đã hủy "
-                        f"(blind_id={_cbid}); giữ nguyên khóa cách ly và chỉ mục trên đĩa.\n"
+                        f"(blind_id={_cbid}); giữ nguyên khóa cách ly và chỉ mục trên đĩa.{_paths_note}\n"
                     )
                     _log_event(
                         f"BLIND_DRAFT_UNVERIFIED thread={thread_id} blind_id={_cbid} "
-                        "scope=cleanup error=unverified_or_locked"
+                        f"scope=cleanup error=unverified_or_locked{_paths_part}"
                     )
         except (BlindError, OSError, ValueError) as exc:
             connection += (

@@ -3167,6 +3167,171 @@ class Gate3HardIsolationPreToolUseTests(unittest.TestCase):
         self.assertIsNotNone(blind.active_blind_session(h_rev, "t68-sid-cl-rev"))
         self.assertEqual("{corrupt-json", reg_r.read_text(encoding="utf-8"))
 
+    def test_69_cross_round_verified_registry_isolates_other_corrupt_marker_and_reports_unverified_paths(self):
+        td_script = str(ROOT / "traodoi.py")
+        nowin = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+        def _make_shared_round(home_dir: Path, proj_dir: Path, sid_cl: str, sid_cx: str, tag: str):
+            proj_dir.mkdir(parents=True, exist_ok=True)
+            with _patch_home(home_dir):
+                paths = RuntimePaths(home_dir)
+                owner = OwnerActions(core)
+                req = owner.prepare(str(proj_dir), None, "new", body=f"Thảo luận mù {tag}", discussion=True, blind_mode="peer_blind")
+                owner.execute(req, confirmation=req["confirmation"])
+                tid = req["thread"]
+                touch_app(paths, str(proj_dir), tid, pid=os.getpid())
+                bind_session(paths, "claude", str(proj_dir), sid_cl)
+                bind_session(paths, "codex", str(proj_dir), sid_cx)
+                with redirect_stdout(io.StringIO()):
+                    core.cmd_join(argparse.Namespace(agent="claude", project=str(proj_dir), session=sid_cl, bind=False))
+                    core.cmd_post(argparse.Namespace(
+                        thread=tid, sender="codex", agree=False, text=f"CANARY_{tag}_9922", file=None,
+                        reply_through=1, session=sid_cx, discussion=False,
+                    ))
+                bid = blind.active_blind_session(home_dir, sid_cl)["blind_id"]
+                dirs, ok = blind._read_sealed_draft_registry(home_dir, bid)
+                self.assertTrue(ok and len(dirs) == 1)
+                draft_dir = home_dir / "sealed_drafts" / next(iter(dirs))
+            return tid, bid, draft_dir
+
+        def _join_cli(home_dir: Path, proj_dir: Path, sid: str) -> tuple[int, str]:
+            proc = subprocess.run(
+                [sys.executable, "-B", "-X", "utf8", td_script, "--home", str(home_dir),
+                 "join", "--as", "claude", "--project", str(proj_dir), "--session", sid],
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=60, creationflags=nowin,
+            )
+            return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+
+        def _hook_read(home_dir: Path, proj_dir: Path, sid: str, tid: str) -> str:
+            proc = subprocess.run(
+                [sys.executable, "-B", td_script, "--home", str(home_dir), "hook"],
+                input=json.dumps({
+                    "hook_event_name": "PreToolUse", "cwd": str(proj_dir), "session_id": sid,
+                    "tool_name": "Read", "tool_input": {"file_path": str(home_dir / "threads" / f"{tid}.jsonl")},
+                }),
+                capture_output=True, text=True, encoding="utf-8", timeout=60, creationflags=nowin,
+            )
+            out = json.loads(proc.stdout) if proc.stdout.strip() else {}
+            return (out.get("hookSpecificOutput") or {}).get("permissionDecision") or "allow"
+
+        # 1) Two projects sharing one home: corrupt marker inside Project B (valid .round-B.json)
+        #    must NOT deadlock Project A when A is cancelled, while keeping Project B protected.
+        for label, bad_bytes in (("invalid_utf8", b"\xff\xfe\x80bad"), ("malformed_ascii", b"Unreadable legacy metadata")):
+            with self.subTest(shared_home_other_corrupt=label):
+                shome = Path(self._tmp.name) / f"t69-pair-{label}"
+                (shome / "threads").mkdir(parents=True)
+                pa = shome / "proj-a"
+                pb = shome / "proj-b"
+                tid_a, bid_a, dir_a = _make_shared_round(shome, pa, "t69-a-cl", "t69-a-cx", "A")
+                tid_b, bid_b, dir_b = _make_shared_round(shome, pb, "t69-b-cl", "t69-b-cx", "B")
+                self.assertNotEqual(bid_a, bid_b)
+                (dir_b / ".blind_id").write_bytes(bad_bytes)
+
+                with _patch_home(shome), redirect_stdout(io.StringIO()):
+                    core.cmd_post(argparse.Namespace(
+                        thread=tid_a, sender="user", agree=False, text="Chủ hủy A",
+                        file=None, reply_through=None, session=None, discussion=False,
+                    ))
+                self.assertFalse(blind.sealed_submissions_dir(shome, bid_a).exists())
+                self.assertFalse(dir_a.exists())
+                self.assertFalse(blind._sealed_draft_registry_path(shome, bid_a).exists())
+                self.assertFalse(blind.sealed_index_path(shome, bid_a).exists())
+                self.assertIsNone(blind.active_blind_session(shome, "t69-a-cl"))
+                self.assertEqual("allow", _hook_read(shome, pa, "t69-a-cl", tid_a))
+                rc_a, out_a = _join_cli(shome, pa, "t69-a-cl")
+                self.assertEqual(0, rc_a, out_a)
+                self.assertNotIn("TRAODOI_BLIND_DRAFT_UNVERIFIED=", out_a)
+
+                # Project B stays completely intact and protected.
+                reg_b_dirs, reg_b_ok = blind._read_sealed_draft_registry(shome, bid_b)
+                self.assertTrue(reg_b_ok and dir_b.name in reg_b_dirs)
+                self.assertTrue(dir_b.is_dir())
+                self.assertEqual(bad_bytes, (dir_b / ".blind_id").read_bytes())
+                self.assertTrue(blind.sealed_index_path(shome, bid_b).is_file())
+                self.assertIsNotNone(blind.active_blind_session(shome, "t69-b-cl"))
+
+                # Cancelling Project B itself MUST still fail closed and report sealed_drafts/<dir_b>.
+                with _patch_home(shome), redirect_stdout(io.StringIO()):
+                    core.cmd_post(argparse.Namespace(
+                        thread=tid_b, sender="user", agree=False, text="Chủ hủy B",
+                        file=None, reply_through=None, session=None, discussion=False,
+                    ))
+                self.assertTrue(dir_b.is_dir())
+                self.assertTrue(blind.sealed_index_path(shome, bid_b).is_file())
+                self.assertIsNotNone(blind.active_blind_session(shome, "t69-b-cl"))
+                rc_b, out_b = _join_cli(shome, pb, "t69-b-cl")
+                self.assertEqual(0, rc_b, out_b)
+                diag_b = [ln for ln in out_b.splitlines() if ln.startswith(f"TRAODOI_BLIND_DRAFT_UNVERIFIED={bid_b}")]
+                self.assertTrue(diag_b, out_b)
+                self.assertIn(f"sealed_drafts/{dir_b.name}", diag_b[0][:160])
+
+        # 2) Unowned stray dir (not in any registry) with corrupt marker keeps lock and reports relative dir path.
+        uhome = Path(self._tmp.name) / "t69-unowned"
+        (uhome / "threads").mkdir(parents=True)
+        pu = uhome / "proj-u"
+        tid_u, bid_u, _ = _make_shared_round(uhome, pu, "t69-u-cl", "t69-u-cx", "U")
+        stray_name = "e" * 32
+        stray_dir = uhome / "sealed_drafts" / stray_name
+        stray_dir.mkdir(parents=True, exist_ok=True)
+        (stray_dir / ".blind_id").write_bytes(b"\xff\xfe\x80bad")
+        with _patch_home(uhome), redirect_stdout(io.StringIO()):
+            core.cmd_post(argparse.Namespace(
+                thread=tid_u, sender="user", agree=False, text="Chủ hủy U",
+                file=None, reply_through=None, session=None, discussion=False,
+            ))
+        self.assertTrue(blind.sealed_index_path(uhome, bid_u).is_file())
+        self.assertIsNotNone(blind.active_blind_session(uhome, "t69-u-cl"))
+        self.assertEqual("deny", _hook_read(uhome, pu, "t69-u-cl", tid_u))
+        rc_u, out_u = _join_cli(uhome, pu, "t69-u-cl")
+        self.assertEqual(0, rc_u, out_u)
+        diag_u = [ln for ln in out_u.splitlines() if ln.startswith(f"TRAODOI_BLIND_DRAFT_UNVERIFIED={bid_u}")]
+        self.assertTrue(diag_u, out_u)
+        self.assertIn(f"sealed_drafts/{stray_name}", diag_u[0][:160])
+
+        # 3) Contradictory ownership: verified .round-B.json claims dir_x while dir_x/.blind_id == bid_c -> fail closed.
+        chome = Path(self._tmp.name) / "t69-conflict"
+        (chome / "threads").mkdir(parents=True)
+        pc = chome / "proj-c"
+        tid_c, bid_c, _ = _make_shared_round(chome, pc, "t69-c-cl", "t69-c-cx", "C")
+        other_bid = "b" * 16
+        conflict_dir = chome / "sealed_drafts" / ("d" * 32)
+        conflict_dir.mkdir(parents=True, exist_ok=True)
+        (conflict_dir / ".blind_id").write_text(bid_c, encoding="utf-8")
+        (chome / "sealed_drafts" / f".round-{other_bid}.json").write_text(
+            json.dumps({"blind_id": other_bid, "dirs": [conflict_dir.name]}), encoding="utf-8",
+        )
+        with _patch_home(chome), redirect_stdout(io.StringIO()):
+            core.cmd_post(argparse.Namespace(
+                thread=tid_c, sender="user", agree=False, text="Chủ hủy C",
+                file=None, reply_through=None, session=None, discussion=False,
+            ))
+        self.assertTrue(conflict_dir.is_dir())
+        self.assertTrue(blind.sealed_index_path(chome, bid_c).is_file())
+        self.assertIsNotNone(blind.active_blind_session(chome, "t69-c-cl"))
+
+        # 4) Normal reveal cleanup: stray corrupt dir owned by verified other registry does NOT leave target registry/index behind.
+        rhome = Path(self._tmp.name) / "t69-reveal-owned"
+        (rhome / "threads").mkdir(parents=True)
+        pr = rhome / "proj-r"
+        tid_r, bid_r, _ = _make_shared_round(rhome, pr, "t69-r-cl", "t69-r-cx", "R")
+        other_r = "c" * 16
+        owned_stray = rhome / "sealed_drafts" / ("f" * 32)
+        owned_stray.mkdir(parents=True, exist_ok=True)
+        (owned_stray / ".blind_id").write_bytes(b"\xff\xfe\x80bad")
+        (rhome / "sealed_drafts" / f".round-{other_r}.json").write_text(
+            json.dumps({"blind_id": other_r, "dirs": [owned_stray.name]}), encoding="utf-8",
+        )
+        with _patch_home(rhome), redirect_stdout(io.StringIO()):
+            core.cmd_post(argparse.Namespace(
+                thread=tid_r, sender="claude", agree=False, text="Claude reveal R",
+                file=None, reply_through=1, session="t69-r-cl", discussion=False,
+            ))
+        self.assertFalse(blind.sealed_index_path(rhome, bid_r).exists())
+        self.assertFalse(blind._sealed_draft_registry_path(rhome, bid_r).exists())
+        self.assertIsNone(blind.active_blind_session(rhome, "t69-r-cl"))
+        self.assertTrue(owned_stray.is_dir())
+
 
 def _is_valid_jsonl_bytes(raw_line: bytes) -> bool:
     try:
