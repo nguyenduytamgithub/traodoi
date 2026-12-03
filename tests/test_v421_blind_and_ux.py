@@ -1446,6 +1446,109 @@ class TestItem6And8DesktopGuiUx(_V421BaseCase):
         self.assertTrue(obs2["fired"] and obs2["arm_ms"] < 250.0 and obs2["fired"][0] < 200.0)
         self.assertEqual("Claude + Codex", obs2["after_slow_group"])
 
+    def test_8e_pending_probe_locks_send_and_enter_without_saving_provisional_group(self):
+        import threading, time
+        import traodoi_autonomy as auto_mod
+        self.assertTrue(traodoi._new_work_readiness_pending({"pending_new": True, "group_user_picked": False, "_agy_arm_probe_gen": 2, "_agy_probe_applied_gen": 1}))
+        self.assertFalse(traodoi._new_work_readiness_pending({"pending_new": True, "group_user_picked": False, "_agy_arm_probe_gen": 2, "_agy_probe_applied_gen": 3}))
+        self.assertFalse(traodoi._new_work_readiness_pending({"pending_new": True, "group_user_picked": True, "_agy_arm_probe_gen": 2, "_agy_probe_applied_gen": 0}))
+        cfg_dir = self.tmp / "gemini-c4"
+        _setup_ready_antigravity_config(self.home, self.project, cfg_dir)
+        fake_home = self.tmp / "fake-home-c4"
+        (fake_home / ".claude").mkdir(parents=True)
+        (fake_home / ".claude" / "settings.json").write_text("{}\n", encoding="utf-8")
+        traodoi.ANTIGRAVITY_CONFIG_DIR = str(cfg_dir)
+        orig_ready = auto_mod.check_antigravity_runtime_ready
+        gate, delay_s = threading.Event(), [0.35]
+        gate.set()
+        def slow_ready(*a, **kw):
+            if not gate.is_set():
+                gate.wait(3.0)
+            elif delay_s[0] > 0:
+                time.sleep(delay_s[0])
+            return orig_ready(*a, **kw)
+        def _ui(root):
+            ws = list(self._walk_widgets(root))
+            gcb = next(w for w in ws if w.winfo_class() == "TCombobox" and "Cả ba" in tuple(w.cget("values")))
+            btns = {str(w.cget("text")): w for w in ws if w.winfo_class() == "Button"}
+            say = next((w for w in ws if w.winfo_class() == "Text" and str(w.cget("state")) == "normal"), None)
+            lbls = [str(w.cget("text")) for w in ws if w.winfo_class() == "Label"]
+            return gcb, btns, say, lbls
+
+        # Case 1 (F1 + superseding force=True probe): GỬI/THẢO LUẬN/Enter while pending save 0 works & keep draft; force probe >= arm_gen unlocks & saves Cả ba!
+        obs1 = {"fired": []}
+        def c1_early_send(root):
+            _, btns, _, _ = _ui(root)
+            t0 = time.monotonic()
+            root.after(15, lambda: obs1["fired"].append((time.monotonic() - t0) * 1000))
+            btns["Việc mới"].invoke()
+            obs1["arm_ms"] = (time.monotonic() - t0) * 1000
+            _, btns, say, _ = _ui(root)
+            obs1["send_pending"], obs1["disc_pending"] = str(btns["GỬI"].cget("state")), str(btns["THẢO LUẬN"].cget("state"))
+            say.insert("1.0", "Nháp chờ dò")
+            btns["GỬI"].invoke(); btns["THẢO LUẬN"].invoke()
+            say.focus_force(); say.event_generate("<Return>"); root.update()
+            obs1["draft_kept"] = say.get("1.0", "end-1c")
+            obs1["open_pending"] = traodoi.filtered_thread_ids(str(self.project), "open")
+            # Superseding force=True probe mid-flight via Antigravity setup dialog (closes dialog right away).
+            if "Bật Antigravity" in btns:
+                btns["Bật Antigravity"].invoke()
+                for child in list(root.winfo_children()):
+                    if child.winfo_class() == "Toplevel":
+                        child.destroy()
+            return {}
+        def c1_after_probe(root):
+            gcb, btns, _, _ = _ui(root)
+            obs1["group_ready"], obs1["send_ready"] = gcb.get(), str(btns["GỬI"].cget("state"))
+            btns["GỬI"].invoke()
+            return {}
+        def c1_verify(root):
+            obs1["saved"] = [list(traodoi.work_participants(traodoi._read_events(t))) for t in traodoi.filtered_thread_ids(str(self.project), "open")]
+            return obs1
+        with patch.object(Path, "home", return_value=fake_home), patch.object(auto_mod, "check_antigravity_runtime_ready", side_effect=slow_ready), patch("tkinter.messagebox.askyesno", return_value=True):
+            self._drive_view([(40, c1_early_send), (1100, c1_after_probe), (300, c1_verify)])
+        self.assertEqual(("disabled", "disabled", "Nháp chờ dò", [], "Cả ba", "normal", [["claude", "codex", "antigravity"]]),
+                         (obs1["send_pending"], obs1["disc_pending"], obs1["draft_kept"], obs1["open_pending"], obs1["group_ready"], obs1["send_ready"], obs1["saved"]))
+        self.assertTrue(obs1["fired"] and obs1["fired"][0] < 200.0 and obs1["arm_ms"] < 250.0)
+
+        # Case 2: Cancel while stalled returns immediately to Option A unlocked & sends 2-agent; slow warn stays locked until manual pick unlocks & saves 2-agent!
+        for tid in traodoi.filtered_thread_ids(str(self.project), "open"):
+            _run_capture(traodoi.cmd_close, argparse.Namespace(thread=tid, by="user", reason="c1"))
+        opt_a = self._new_thread(tid="t-optA-c4", participants="claude+codex")
+        obs2 = {}
+        def c2_cancel_and_opt_a(root):
+            gate.clear()
+            gcb, btns, _, _ = _ui(root)
+            btns["Việc mới"].invoke()
+            obs2["locked_0"] = str(btns["GỬI"].cget("state"))
+            btns["Việc mới"].invoke()
+            gcb, btns, say, _ = _ui(root)
+            obs2["unlocked_cancel"], obs2["opt_a_group"] = str(btns["GỬI"].cget("state")), gcb.get()
+            say.insert("1.0", "Tin vào việc cũ Option A")
+            btns["GỬI"].invoke()
+            obs2["opt_a_msgs"] = len([e for e in traodoi._read_events(opt_a) if e.get("from") == "user"])
+            obs2["opt_a_parts"] = list(traodoi.work_participants(traodoi._read_events(opt_a)))
+            btns["Việc mới"].invoke()
+            return {}
+        def c2_slow_then_manual(root):
+            gcb, btns, say, lbls = _ui(root)
+            obs2["locked_slow"] = str(btns["GỬI"].cget("state"))
+            obs2["slow_warn"] = any("quá lâu" in s for s in lbls)
+            gcb.set("Claude + Codex"); gcb.event_generate("<<ComboboxSelected>>")
+            obs2["unlocked_manual"] = str(btns["GỬI"].cget("state"))
+            say.insert("1.0", "Chủ chọn tay hai bên")
+            btns["GỬI"].invoke()
+            return {}
+        def c2_verify(root):
+            obs2["manual_saved"] = [list(traodoi.work_participants(traodoi._read_events(t))) for t in traodoi.filtered_thread_ids(str(self.project), "open")]
+            gate.set()
+            return obs2
+        with patch.object(Path, "home", return_value=fake_home), patch.object(auto_mod, "check_antigravity_runtime_ready", side_effect=slow_ready), patch.object(traodoi, "_NEW_WORK_PROBE_SLOW_WARN_SEC", 0.12), patch("tkinter.messagebox.askyesno", return_value=True):
+            self._drive_view([(150, c2_cancel_and_opt_a), (300, c2_slow_then_manual), (300, c2_verify)])
+        self.assertEqual(("disabled", "normal", "Claude + Codex", ["claude", "codex"], "disabled", True, "normal", [["claude", "codex"]]),
+                         (obs2["locked_0"], obs2["unlocked_cancel"], obs2["opt_a_group"], obs2["opt_a_parts"], obs2["locked_slow"], obs2["slow_warn"], obs2["unlocked_manual"], obs2["manual_saved"]))
+        self.assertGreaterEqual(obs2["opt_a_msgs"], 2)
+
 
 class TestItem7OrphanedProjectIdSelfHeal(_V421BaseCase):
     """Mục 7: Tự chữa projectId mồ côi khi bật standalone Sidecar Antigravity."""
