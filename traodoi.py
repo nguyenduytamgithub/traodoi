@@ -6465,12 +6465,12 @@ def cmd_view(args):
                 else 'Đã mở việc mới và nối các phiên đã chọn.')
             chat_msg.configure(fg=colors['user'])
         else:
-            if answer['status']=='expired':
-                # SPEC V6.5 C: terminal; release the composer without a manual cancel, keep the draft.
+            if answer['status'] in ('expired','invalidated','cancelled'):
+                # SPEC V6.5 C / launch invalidation: terminal; release the composer without a manual cancel, keep the draft.
                 state_ref['desktop_request']=None
                 apply_item_controls(fold(_read_events(state_ref['current'])) if state_ref['current'] else None)
             chat_msg_var.set(answer['message'])
-            chat_msg.configure(fg=colors['warn'] if answer['status'] in ('failed','uncertain','rejected','expired') else colors['user'])
+            chat_msg.configure(fg=colors['warn'] if answer['status'] in ('failed','uncertain','rejected','expired','invalidated') else colors['user'])
         desktop_controls(answer)
 
     def _prepare_and_start_desktop_new(body,discussion):

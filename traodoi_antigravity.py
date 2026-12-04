@@ -487,12 +487,14 @@ def compact_antigravity_wake(paths: RuntimePaths, instructions: str, *, operatio
 
 def touch_sidecar(paths: RuntimePaths, project=None, *, agentapi_ready: bool, pid: int | None = None,
                   project_id: str | None = None, now: float | None = None) -> dict:
+    from traodoi_version import VERSION
     record = {
         'version': 1,
         'pid': os.getpid() if pid is None else int(pid),
         'heartbeat_at': time.time() if now is None else now,
         'agentapi_ready': bool(agentapi_ready),
         'project_id': project_id,
+        'runtime_version': VERSION,
     }
     if project is not None:
         record['project'] = canonical_project(project)
@@ -1045,6 +1047,7 @@ def _dispatch_antigravity_launches(paths: RuntimePaths, cmd: list[str], *,
         import traodoi as core_mod
         core = core_mod
     from traodoi_owner import OwnerActions
+    from traodoi_launch import LaunchExpired
     from traodoi_launch_dispatch import LaunchDispatcher
     from traodoi_audit_dispatch import AuditDispatcher
 
@@ -1100,7 +1103,34 @@ def _dispatch_antigravity_launches(paths: RuntimePaths, cmd: list[str], *,
         )
         try:
             claimed = dispatcher.claim(project, request_id, 'antigravity', item['attempt_id'], parent_session)
-        except (InvalidStateError, OSError, ValueError) as exc:
+        except LaunchExpired as exc:
+            _record_sidecar_error(paths, stats, 'launch_claim', f'{request_id}: {exc}')
+            try:
+                dispatcher.manager.expire_due(project)
+            except (InvalidStateError, OSError, ValueError):
+                pass
+            continue
+        except (InvalidStateError, ValueError) as exc:
+            _record_sidecar_error(paths, stats, 'launch_claim', f'{request_id}: {exc}')
+            try:
+                fresh = dispatcher.manager.read(project, request_id)
+                fresh_item = (fresh.get('agents') or {}).get('antigravity') if isinstance(fresh, dict) else None
+                if (isinstance(fresh, dict)
+                        and fresh.get('status') in ('pending', 'failed', 'uncertain')
+                        and isinstance(fresh_item, dict)
+                        and fresh_item.get('status') == 'pending'
+                        and fresh_item.get('attempt_id') == item['attempt_id']
+                        and fresh_item.get('dispatch') is None):
+                    if purpose == 'new':
+                        dispatcher.manager.invalidate_stale(project, request_id, str(exc))
+                    else:
+                        dispatcher.manager.fail(
+                            project, request_id, 'antigravity', item['attempt_id'], str(exc), uncertain=False,
+                        )
+            except (InvalidStateError, OSError, ValueError):
+                pass
+            continue
+        except OSError as exc:
             _record_sidecar_error(paths, stats, 'launch_claim', f'{request_id}: {exc}')
             continue
 
@@ -1474,13 +1504,44 @@ def process_sidecar_once(paths: RuntimePaths, *, project=None, runner=subprocess
     return stats
 
 
+def _installed_runtime_identity() -> tuple[str, str] | None:
+    """Return ``(version, build_id)`` from the on-disk ``runtime-manifest.json`` if present."""
+    candidates = []
+    if getattr(sys, 'frozen', False):
+        candidates.append(Path(sys.executable).resolve().parent / 'runtime-manifest.json')
+    candidates.append(Path(__file__).resolve().parent / 'runtime-manifest.json')
+    for manifest_path in candidates:
+        if not manifest_path.is_file():
+            continue
+        try:
+            data = json.loads(manifest_path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict) and isinstance(data.get('version'), str) and data['version']:
+            return (data['version'], str(data.get('build_id') or ''))
+    return None
+
+
 def run_sidecar(paths: RuntimePaths, *, project=None, interval: float = 1.0, once: bool = False,
                 runner=subprocess.run, env=None, config_dir=None, core=None) -> int:
     """Entrypoint for ``traodoi agy-sidecar`` supervised by Antigravity 2.0."""
+    from traodoi_version import VERSION
+    startup_identity = _installed_runtime_identity()
     last_heartbeat_at = -1e9
     while True:
         try:
             need_heartbeat = (time.monotonic() - last_heartbeat_at) >= 8.0
+            if need_heartbeat and not once:
+                disk_identity = _installed_runtime_identity()
+                if disk_identity is not None and (
+                    (startup_identity is not None and disk_identity != startup_identity)
+                    or disk_identity[0] != VERSION
+                ):
+                    _record_sidecar_error(
+                        paths, None, 'sidecar_upgrade_exit',
+                        f'Runtime trên đĩa đã đổi ({disk_identity[0]}); thoát sidecar cũ ({VERSION}) để tự khởi chạy lại.',
+                    )
+                    return 0
             stats = process_sidecar_once(
                 paths, project=project, runner=runner, env=env, config_dir=config_dir, core=core,
                 touch_heartbeat=need_heartbeat,

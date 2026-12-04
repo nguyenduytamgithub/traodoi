@@ -758,6 +758,16 @@ class DesktopLaunchWorkflow:
         except (InvalidStateError,OSError,ValueError) as error:
             return self._answer(req,'rejected',str(error))
 
+    def _invalidated_answer(self,req,record,reason,*,start_blocked=False):
+        agents={agent:item['status'] for agent,item in record['agents'].items()}
+        if record.get('status')=='uncertain':
+            prefix='Không tự Start: ' if start_blocked else 'Chuẩn bị phiên không còn hợp lệ: '
+            msg=prefix+reason+'; có phiên chưa rõ kết quả, hãy đối chiếu rồi bấm Hủy mở phiên trước khi gửi lại.'
+            return self._answer(req,'uncertain',msg,agents=agents,open_parent=False)
+        prefix='Không tự Start: ' if start_blocked else 'Đã hủy mở phiên do trạng thái thay đổi: '
+        msg=prefix+reason+'; đã tự hủy chuẩn bị phiên (không cần bấm Hủy mở phiên); giữ bản nháp và chọn/xem trước lại.'
+        return self._answer(req,'invalidated',msg,agents=agents,open_parent=False)
+
     def poll(self,req,*,codex_home=None,claude_home=None,antigravity_app_data=None):
         try:
             if req.get('fingerprint')!=self.owner._fingerprint(req):
@@ -768,6 +778,11 @@ class DesktopLaunchWorkflow:
             record=self._validate(req,check=False)
             if record['status'] in ('publishing','published'):
                 return self._controls(req,self.owner.publish_launch(req,confirmation=req['confirmation']))
+            if record['status']=='cancelled':
+                if record.get('invalidated_reason'):
+                    return self._invalidated_answer(req,record,record['invalidated_reason'])
+                return self._answer(req,'cancelled','Đã hủy mở phiên; giữ bản nháp và việc/kết nối cũ.',
+                    agents={agent:item['status'] for agent,item in record['agents'].items()},open_parent=False)
             # SPEC V6.5 C/I: a request past its deadline ends as expired, with the last reason.
             current=self.manager.expire_due(req['project'])
             if current and current['request_id']==req['action_id'] and current['status']=='expired':
@@ -781,6 +796,17 @@ class DesktopLaunchWorkflow:
                 return self._controls(req,self.owner.publish_launch(req,confirmation=req['confirmation']))
             # SPEC 4.0.3 M2: press the owner-granted Claude card at most once, only when safe.
             self._autostart(req)
+            # Detect stale/invalidated owner preview immediately instead of locking GUI until 600s deadline.
+            stale_reason=None
+            try:
+                self.owner._check(req,attachments=False)
+            except (InvalidStateError,ValueError) as error:
+                stale_reason=str(error)
+            if stale_reason:
+                latest=self.manager.read(req['project'],req['action_id'])
+                had_start_note=bool(self._manual_start(latest) or self._start_note(latest,'blocked'))
+                invalidated=self.manager.invalidate_stale(req['project'],req['action_id'],stale_reason)
+                return self._invalidated_answer(req,invalidated,stale_reason,start_blocked=had_start_note)
             self._notify(req)
             return self._progress(req,self.manager.read(req['project'],req['action_id']))
         except (InvalidStateError,OSError,ValueError,KeyError,TypeError) as error:

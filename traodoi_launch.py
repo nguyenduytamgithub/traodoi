@@ -427,6 +427,31 @@ class LaunchManager:
             record['status'] = 'cancelled'
             return self._save(project, record)
 
+    def invalidate_stale(self, project, request_id, reason):
+        """Terminate an open preparation whose owner preview/snapshot is no longer valid.
+
+        Never overwrites publishing/published/activated records or discards an uncertain send:
+        any still-pending agent is marked failed with ``reason`` so sidecars/dispatchers stop
+        retrying immediately; if no agent is uncertain, the launch becomes terminal ``cancelled``
+        with ``invalidated_reason`` so bindings and the GUI composer unlock immediately.
+        """
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError('Thiếu lý do vô hiệu hóa chuẩn bị phiên.')
+        clean_reason = ' '.join(reason.split())[:400]
+        with _project_state_transaction(self.paths, project):
+            record = self._current(project, request_id)
+            if record['status'] in {'publishing', 'published', 'activated'}:
+                raise ValueError('Đang/đã công bố việc; không hủy như một yêu cầu chuẩn bị.')
+            for item in record['agents'].values():
+                if item['status'] == 'pending':
+                    item.update(status='failed', error=clean_reason)
+            record['invalidated_reason'] = clean_reason
+            if any(item['status'] == 'uncertain' for item in record['agents'].values()):
+                record['status'] = 'uncertain'
+            else:
+                record['status'] = 'cancelled'
+            return self._save(project, record)
+
     def require_ready(self, project, request_id, *, owner_action_hash, now=None,purpose='new'):
         with _project_state_transaction(self.paths, project):
             record = self._current(project, request_id)

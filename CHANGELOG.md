@@ -1,5 +1,16 @@
 # Thay đổi phiên bản
 
+## 4.2.2 — 2026-12-04
+
+- **Vá dứt điểm treo 600s khi mở phiên mới nhiều agent (`traodoi_launch.py`, `traodoi_launch_dispatch.py`, `traodoi.py`)**:
+  - Thêm `LaunchManager.invalidate_stale(project, request_id, reason)` chuyển ngay các agent còn `pending` sang `failed` kèm lý do và đóng yêu cầu chuẩn bị sang `cancelled` kèm `invalidated_reason` (giữ nguyên `uncertain` nếu có agent chưa rõ kết quả gửi ngoài, giữ tương thích schema Phương án A).
+  - `DesktopLaunchWorkflow.poll()` kiểm nhẹ `owner._check(req, attachments=False)` sau `_autostart` để phát hiện bản xem trước bị vô hiệu hóa ngay lập tức thay vì giữ `pending` suốt 600s.
+  - `desktop_answer()` trên GUI mở khóa ngay ô soạn thảo/nút `GỬI` khi nhận `expired` / `invalidated` / `cancelled`, giữ nguyên bản nháp và hiển thị rõ lý do.
+- **Chặn vòng lặp lỗi 1s/lần và tự cập nhật `agy-sidecar` (`traodoi_antigravity.py`)**:
+  - `_dispatch_antigravity_launches()` dừng ngay vòng lặp `launch_claim` sau 1 lần khi gặp lỗi bất biến (`ValueError` / `InvalidStateError` / `LaunchExpired`) bằng `invalidate_stale` / `fail` / `expire_due`.
+  - Ghi `runtime_version` trong heartbeat của `touch_sidecar()` và cho `run_sidecar()` tự thoát sạch (`return 0`) khi `runtime-manifest.json` trên đĩa đã nâng cấp để supervisor khởi chạy lại đúng bản mới, triệt tận gốc lệch `control_revision` giữa sidecar cũ trong RAM và GUI mới.
+- **Unit test hồi quy (`tests/test_launch_claim_stuck_regression.py`)**: bổ sung 5 ca hồi quy tái hiện đầy đủ kịch bản 3 agent (`codex` ready, đổi `control_revision` việc cũ trước khi `claude`/`antigravity` claim), xác minh sidecar không lặp vô hạn, GUI Tk thật tự mở khóa ngay và giữ bản nháp, bảo toàn trạng thái `uncertain`, và tự thoát khi nâng cấp runtime.
+
 ## 4.2.1 — 2026-12-03
 
 - **Tự đánh thức khi mở rộng/đóng vòng review (`traodoi_bridge.py`)**: bổ sung sự kiện `review_cycles_extend` của chủ dự án vào `_is_wake_revision_event`, chống lặp cursor khi chuyển vòng rework, đánh thức reviewer một lần khi `--clear-churn`, và dọn sạch nhiệm vụ chờ khi `--accept`.
