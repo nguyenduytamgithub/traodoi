@@ -30,6 +30,7 @@ RUNTIME_FILES = ("traodoi.py", "traodoi_agents.py", "traodoi_antigravity.py", "t
                  "traodoi_view_ui.py", "traodoi_conversation.py", "traodoi_drop.py",
                  "traodoi_hub_ctl.py", "traodoi_sync.py", "traodoi_sync_hub_v2.py", "traodoi_sync_ui.py",
                  "traodoi_sync_drive.py", "traodoi_sync_apply.py", "traodoi_sync_external.py",
+                 "traodoi_session_lock.py", "traodoi_sessions.py", "traodoi_session_lock_ui.py",
                  # Pinned tkdnd builds for file drop (GĐ2); source installs load them by path.
                  *("vendor/tkdnd/" + _name for _name in _TKDND_PINNED))
 CODEX_START = "<!-- TRAODOI_CONNECT_START -->"

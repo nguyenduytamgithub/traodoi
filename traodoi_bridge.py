@@ -127,6 +127,11 @@ class RuntimePaths:
         key = hashlib.sha256(identity.encode("utf-8")).hexdigest()
         return self.home / "antigravity_listeners" / f"{key}.json"
 
+    def session_lock_file(self, project) -> Path:
+        canonical = str(_project(project))
+        key = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        return self.home / "session_locks" / f"{key}.json"
+
     @classmethod
     def resolve(cls) -> RuntimePaths:
         override = os.environ.get("TRAODOI_HOME")
@@ -822,7 +827,7 @@ def touch_app(paths, project, channel, *, pid=None, now=None, select=False):
 
 def bind_session(paths, agent, project, session, *, now=None, return_changed=False,
                  require_existing=False, trace=None, expected_owner=..., submitted_ns=None,
-                 turn_id=None):
+                 turn_id=None, allow_capture=False):
     if agent not in AI_AGENTS or not session:
         return (None, False) if return_changed else None
     canonical = str(_project(project))
@@ -831,22 +836,36 @@ def bind_session(paths, agent, project, session, *, now=None, return_changed=Fal
         if not _app_live(state, now):
             _notify_hook_trace(trace, "unbound", reason="heartbeat_stale" if state else "app_missing")
             return (None, False) if return_changed else None
+        from traodoi_session_lock import (
+            complete_capture_locked,
+            is_bind_blocked_by_lock,
+        )
+        lock_blocked, lock_detail = is_bind_blocked_by_lock(
+            paths, canonical, agent, session,
+            now=now, submitted_ns=submitted_ns, allow_capture=allow_capture,
+        )
+        if lock_blocked:
+            _notify_hook_trace(trace, "session_locked", reason="session_locked", locked_session=lock_detail)
+            return (None, False) if return_changed else None
+        capture_matched = (lock_detail == "capture")
         session_key = f"{agent}_session"
         handover_file = (
             paths.antigravity_handover_file(canonical)
             if agent == "antigravity"
             else paths.home / 'prompt_handovers' / paths.app_file(canonical).name
         )
-        owner_matches = expected_owner is ... or state.get(session_key) == expected_owner
+        owner_matches = expected_owner is ... or state.get(session_key) == expected_owner or capture_matched
         if submitted_ns is not None:
             if agent not in ('claude', 'antigravity') or type(submitted_ns) is not int or submitted_ns <= 0:
                 return (None, False) if return_changed else None
             previous = read_mapping(handover_file)
             if (agent == 'antigravity' and turn_id is not None
-                    and previous.get('session') == session and previous.get('turn_id') == turn_id):
+                    and previous.get('session') == session and previous.get('turn_id') == turn_id
+                    and not capture_matched):
                 return (None, False) if return_changed else None
             if (previous.get('session') == state.get(session_key)
-                    and type(previous.get('submitted_ns')) is int):
+                    and type(previous.get('submitted_ns')) is int
+                    and not capture_matched):
                 if submitted_ns <= previous['submitted_ns']:
                     return (None, False) if return_changed else None
                 # A newer verified human may follow an older verified human,
@@ -888,6 +907,9 @@ def bind_session(paths, agent, project, session, *, now=None, return_changed=Fal
         if not same_sid_human:
             _remember_binding(paths, canonical, state.get("claude_session"), state.get("codex_session"))
             _write_app_file(paths, canonical, state)
+        if capture_matched:
+            complete_capture_locked(paths, canonical, agent, session, now=now)
+            _notify_hook_trace(trace, "capture_locked", captured=True, captured_session=session)
         channel = state["channel"]
     return (channel, changed) if return_changed else channel
 def bound_channel(paths, agent, project, session, *, now=None, trace=None):

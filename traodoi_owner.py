@@ -550,11 +550,13 @@ class OwnerActions:
             req['payload']['attachments'] = records
         if launch_mode != 'current':
             from traodoi_bridge import RuntimePaths, _app_live, _project_state_transaction, _read_app
+            from traodoi_session_lock import check_launch_allowed
             paths = RuntimePaths(Path(self.core.BUS))
             with _project_state_transaction(paths, project):
                 app = _read_app(paths, project)
                 if not _app_live(app):
                     raise ValueError('Cửa sổ dự án chưa sẵn sàng; giữ bản nháp và kết nối cũ.')
+                check_launch_allowed(paths, project, launch_mode_agents(launch_mode))
                 snap_keys = ['channel', 'claude_session', 'codex_session', 'binding_revision']
                 if uses_antigravity(selected_participants) or 'antigravity' in launch_mode_agents(launch_mode) or 'antigravity_session' in app:
                     snap_keys.extend(('antigravity_session', 'antigravity_binding_revision'))
@@ -649,13 +651,16 @@ class OwnerActions:
             validate_attachments(self.core.BUS, req['payload'].get('attachments', []))
         if 'launch_snapshot' in req:
             from traodoi_bridge import RuntimePaths, _app_live, _read_app
-            app = _read_app(RuntimePaths(Path(self.core.BUS)), req['project'])
+            from traodoi_session_lock import check_launch_allowed
+            paths = RuntimePaths(Path(self.core.BUS))
+            app = _read_app(paths, req['project'])
             current = {
                 key: app.get(key, 0 if key in ('binding_revision', 'antigravity_binding_revision') else None)
                 for key in req['launch_snapshot']
             }
             if not _app_live(app) or current != req['launch_snapshot']:
                 raise ValueError('Dự án/việc/kết nối đã thay đổi; giữ nháp và xem trước lại.')
+            check_launch_allowed(paths, req['project'], launch_mode_agents(req['payload'].get('launch_mode', 'current')))
 
     def _stage_launch(self, req):
         """Persist the confirmed preview; readiness alone cannot publish owner work."""

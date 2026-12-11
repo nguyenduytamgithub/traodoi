@@ -1201,6 +1201,7 @@ class TelegramController:
         state = self.core.fold(self.core._read_events(c['thread']) or []) if c['thread'] else {}
         paths = RuntimePaths(self.store.home)
         from traodoi_antigravity import antigravity_queue_error, sidecar_is_live
+        from traodoi_session_lock import format_lock_summary_tag
         connections = {
             'claude': listener_status(paths, 'claude', c['project']),
             'codex': listener_status(
@@ -1211,6 +1212,10 @@ class TelegramController:
                 paths, 'antigravity', c['project'],
                 wake_error=antigravity_queue_error(paths, c['project']) or False,
             ),
+        }
+        lock_tags = {
+            agent: format_lock_summary_tag(paths, c['project'], agent)
+            for agent in ('claude', 'codex', 'antigravity')
         }
         work_group = work_participants(state.get('events', []))
         show_agy = (
@@ -1223,8 +1228,9 @@ class TelegramController:
         lines = [f"TraoDoi {getattr(self.core, 'VERSION', '')}", f"Mã build: {release_info().get('build_id')}",
             f"Dự án: {c['project']}", f"Công việc: {c['thread'] or 'Chưa chọn'}",
             'Giao diện PC: đang kết nối',
-            f"Claude: {connections['claude']}", f"Codex: {connections['codex']}",
-            *([f"Antigravity: {connections['antigravity']}"] if show_agy else []),
+            f"Claude: {lock_tags['claude']}{connections['claude']}",
+            f"Codex: {lock_tags['codex']}{connections['codex']}",
+            *([f"Antigravity: {lock_tags['antigravity']}{connections['antigravity']}"] if show_agy else []),
             *([f"Thành viên tạm vắng: {format_absent_summary(absent)}"] if absent else []),
             'Kết nối không chứng minh agent đã thực hiện hoặc hoàn thành công việc.']
         if workflow:

@@ -1746,6 +1746,20 @@ def handle_hook(paths: RuntimePaths, payload: dict, *, core=None, command_prefix
             if sidecar_is_live(paths, project=project)
             else 'Sidecar: chưa thấy nhịp cho dự án này (bật plugin TraoDoi hoặc chạy agy-listen nền).'
         )
+        lock_note = ''
+        try:
+            from traodoi_session_lock import is_bind_blocked_by_lock, short_session_id
+            lock_blocked, locked_sid = is_bind_blocked_by_lock(
+                paths, project, 'antigravity', session, allow_capture=True,
+            )
+            if lock_blocked:
+                lock_note = (
+                    f'\nTrạng thái khóa phiên: Dự án đang khóa nhận tin chính vào phiên Antigravity khác '
+                    f'({short_session_id(locked_sid)}); phiên này sẽ không tự dành lượt TraoDoi trừ khi chủ mở khóa '
+                    'hoặc là phiên rà độc lập.'
+                )
+        except (InvalidStateError, OSError, ValueError):
+            lock_note = ''
         text = (
             f'TRAODOI ANTIGRAVITY CONTEXT | project={canonical_project(project)} | session={session}\n'
             f'{sidecar_note}\n'
@@ -1753,8 +1767,20 @@ def handle_hook(paths: RuntimePaths, payload: dict, *, core=None, command_prefix
             'Khi nhận [TRAODOI_WAKE] hoặc được chủ yêu cầu kiểm tra TraoDoi, chạy đúng lệnh join một lần '
             '(không thêm --bind trừ khi chủ yêu cầu nối thủ công).\n'
             + auto_ctx
+            + lock_note
         )
         return {'injectSteps': [{'systemMessage': {'systemMessage': text}}]}
+
+    # Fast early-exit when another Antigravity session is locked (and Capture-then-Lock is not armed).
+    try:
+        from traodoi_session_lock import is_bind_blocked_by_lock
+        lock_blocked, _locked_sid = is_bind_blocked_by_lock(
+            paths, project, 'antigravity', session, allow_capture=True,
+        )
+        if lock_blocked:
+            return {}
+    except (InvalidStateError, OSError, ValueError):
+        return {}
 
     # PreInvocation: verify native human turn identity and original turn timestamp before touching state.
     from traodoi_prompt import antigravity_prompt_origin
@@ -1779,12 +1805,15 @@ def handle_hook(paths: RuntimePaths, payload: dict, *, core=None, command_prefix
     except (InvalidStateError, OSError, ValueError):
         return {}
 
+    cap_trace: dict = {}
     channel, changed = bind_session(
         paths, 'antigravity', project, session,
         return_changed=True,
         expected_owner=app.get('antigravity_session'),
         submitted_ns=turn['submitted_ns'],
         turn_id=turn['id'],
+        allow_capture=True,
+        trace=lambda phase, **fields: cap_trace.update(fields),
     )
     if channel is None:
         return {}
@@ -1801,14 +1830,15 @@ def handle_hook(paths: RuntimePaths, payload: dict, *, core=None, command_prefix
         except (OSError, ValueError, InvalidStateError):
             pass
 
-    if changed:
+    if changed or cap_trace.get('captured'):
         join_cmd = core._agent_command([
             *core._agent_command_prefix(SimpleNamespace(command_prefix=command_prefix), 'antigravity'),
             '--home', str(paths.home), 'join', '--as', 'antigravity',
             '--project', canonical_project(project), '--session', session,
         ], 'antigravity')
+        action_phrase = 'đã BẮT & KHÓA làm phiên nhận tin chính' if cap_trace.get('captured') else 'đã tự gắn làm phiên nhận tin chính'
         notice = (
-            f'TraoDoi: phiên Antigravity ({session}) đã tự gắn làm phiên nhận tin chính cho dự án '
+            f'TraoDoi: phiên Antigravity ({session}) {action_phrase} cho dự án '
             f'{canonical_project(project)}.\nTRAODOI_JOIN_COMMAND={join_cmd}'
         )
         return {'injectSteps': [{'systemMessage': {'systemMessage': notice}}]}

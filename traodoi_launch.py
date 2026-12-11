@@ -285,6 +285,9 @@ class LaunchManager:
                 raise ValueError('Cửa sổ dự án chưa sẵn sàng; giữ nguyên việc và kết nối cũ.')
             if purpose=='audit' and work_id!=app['channel']:
                 raise ValueError('Audit chỉ chuẩn bị phiên phụ cho đúng việc đang được chọn.')
+            if purpose == 'new':
+                from traodoi_session_lock import check_launch_allowed
+                check_launch_allowed(self.paths, canonical, agents)
             record = dict(version=1, project=canonical, request_id=request_id, work_id=work_id,
                 owner_action_hash=owner_action_hash, status='pending', created_at=stamp,
                 deadline=deadline, binding_revision=app.get('binding_revision', 0),

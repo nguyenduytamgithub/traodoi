@@ -4557,9 +4557,16 @@ def cmd_join(args):
             return 0
         if binding:
             operation = "bind_session"
+            allow_capture = bool(auto_bind)
+            if allow_capture and args.agent == "codex":
+                from traodoi_session_lock import active_capture, verify_codex_capture_turn
+                cap = active_capture(paths, project, agent="codex")
+                if cap and not verify_codex_capture_turn(paths, project, args.session, cap):
+                    allow_capture = False
             thread_id, binding_changed = bind_session(
                 paths, args.agent, project, args.session,
                 return_changed=True,
+                allow_capture=allow_capture,
                 trace=lambda phase, **fields: bind_failure.update(fields),
             )
         else:
@@ -4599,12 +4606,36 @@ def cmd_join(args):
     if thread_id is None:
         # The app can close after preflight. Only ordinary absence is quiet;
         # state/I/O errors above and unexpected bind failures remain visible.
+        if auto_bind and bind_failure.get("reason") == "session_locked":
+            _hook_log(
+                BUS, "join_session_locked", project=project, session=args.session,
+                agent=args.agent, locked_session=bind_failure.get("locked_session"),
+            )
+            return 0
         if auto_bind and bind_failure.get("reason") in ("app_missing", "heartbeat_stale"):
             return 0
         if binding:
+            reason = bind_failure.get("reason", "binding_unavailable")
             diagnostic = dict(operation="bind_session", error="NotConnected",
-                              reason=bind_failure.get("reason", "binding_unavailable"),
+                              reason=reason,
                               home=str(paths.home), path=str(paths.app_file(project)))
+            if reason == "session_locked":
+                locked_sid = bind_failure.get("locked_session")
+                diagnostic["locked_session"] = locked_sid
+                from traodoi_session_lock import locked_entry, short_session_id
+                try:
+                    entry = locked_entry(paths, project, args.agent)
+                except (InvalidStateError, OSError, ValueError):
+                    entry = None
+                hint = (entry.get("label") if entry else "") or short_session_id(locked_sid)
+                print("TRAODOI_JOIN_ERROR=" + json.dumps(diagnostic, ensure_ascii=False), file=sys.stderr)
+                print(
+                    f"Phiên nhận tin của {AGENT_DISPLAY.get(args.agent, args.agent)} cho dự án này đang bị KHÓA "
+                    f"vào phiên khác ({hint}). Không thể tự đổi bằng --bind; hãy mở khóa hoặc đổi phiên trong "
+                    "cửa sổ TraoDoi Desktop.",
+                    file=sys.stderr,
+                )
+                return 2
             print("TRAODOI_JOIN_ERROR=" + json.dumps(diagnostic, ensure_ascii=False), file=sys.stderr)
             print("Chưa kết nối TraoDoi: mở app đúng dự án và chờ app phản hồi. "
                   "Không tự sửa binding, reset cursor hay gửi lại bài.", file=sys.stderr)
@@ -4615,6 +4646,11 @@ def cmd_join(args):
         return 0
     connection = (_connection_notice(args.agent, project, args.session,
                                      thread_id, binding_changed) if binding else "")
+    if bind_failure.get("captured"):
+        connection += (
+            f"TraoDoi: đã BẮT & KHÓA phiên {AGENT_DISPLAY.get(args.agent, args.agent)} "
+            f"({args.session}) làm phiên nhận tin chính cho dự án {project}.\n"
+        )
     writer = getattr(args, "output_writer", None) or _stdout_delivery
     connection += autonomy_context(project, args.agent, args.session,
                                    command_prefix=getattr(args, "command_prefix", None))
@@ -4713,9 +4749,11 @@ def cmd_join(args):
                 f"BLIND_DRAFT_UNVERIFIED thread={thread_id} blind_id={_exc_bid or thread_id} "
                 f"scope=reconcile error={type(exc).__name__}{_paths_part}"
             )
+    from traodoi_session_lock import clear_pending_context, needs_pending_context
+    pending_ctx_rev = needs_pending_context(paths, project, args.agent, args.session)
     read_args = argparse.Namespace(
         agent=args.agent, project=project, peek=False, quiet=True,
-        thread=thread_id, full=binding_changed, history_budget=HISTORY_BUDGET,
+        thread=thread_id, full=(binding_changed or pending_ctx_rev is not None), history_budget=HISTORY_BUDGET,
         session=args.session,
         command_prefix=getattr(args, "command_prefix", None),
     )
@@ -4751,6 +4789,11 @@ def cmd_join(args):
                   context_length=len(output), **getattr(read_args, "history_stats", {}))
     writer(output)
     _save_cursor(agent, delivered)
+    if pending_ctx_rev is not None:
+        try:
+            clear_pending_context(paths, project, args.agent, args.session, pending_ctx_rev)
+        except (InvalidStateError, OSError, ValueError):
+            pass
     if actionable_thread:
         set_presence(agent, "thinking", actionable_thread, project=project)
     else:
@@ -5111,10 +5154,30 @@ def cmd_hook(args):
                 return finish("blind_isolation_deny")
         if payload.get('agent_id'):
             return finish('subagent')
-        from traodoi_prompt import prompt_handover
-        handover = prompt_guard.enter_context(prompt_handover(paths, payload))
         if _is_scheduled_session(paths, project, session):
             return finish("scheduled")
+        if event == "UserPromptSubmit":
+            raw_prompt = payload.get("prompt")
+            if (isinstance(raw_prompt, str) and raw_prompt.strip()
+                    and not raw_prompt.lstrip().startswith(("<scheduled-task ", "<task-notification>", "[TRAODOI_WAKE]"))):
+                probe_project = resolve_claude_hook_project(
+                    paths, payload, session, for_bind=True, resolver=session_project,
+                )
+                from traodoi_session_lock import is_bind_blocked_by_lock
+                lock_blocked, locked_sid = is_bind_blocked_by_lock(
+                    paths, probe_project, "claude", session, allow_capture=True,
+                )
+                if lock_blocked:
+                    recipient = _audit_recipient_state(paths, probe_project, session)
+                    if recipient:
+                        trace("audit_recipient", state=recipient)
+                        print(json.dumps({"hookSpecificOutput": {"hookEventName": event,
+                            "additionalContext": _AUDIT_RECIPIENT_NOTICE[recipient]}}, ensure_ascii=False))
+                        return finish("audit_recipient")
+                    trace("session_locked", locked_session=locked_sid)
+                    return finish("session_locked")
+        from traodoi_prompt import prompt_handover
+        handover = prompt_guard.enter_context(prompt_handover(paths, payload))
         prompt = payload.get("prompt")
         direct_prompt = False
         if event == "UserPromptSubmit" and isinstance(prompt, str) and prompt.strip():
@@ -5198,11 +5261,19 @@ def cmd_hook(args):
             # using. Refresh a stale persisted binding here so this same turn's
             # Stop hook can arm the listener. Stop itself stays exact-owner-only
             # below, preventing a delayed hook from an old session taking over.
+            hook_bind_meta = {}
             channel, changed = bind_session(paths, "claude", project, session,
-                return_changed=True, **({'expected_owner': handover['expected_owner'],
-                                        'submitted_ns': handover['submitted_ns']} if handover else {}))
+                return_changed=True, allow_capture=True,
+                trace=lambda phase, **fields: hook_bind_meta.update(fields),
+                **({'expected_owner': handover['expected_owner'],
+                    'submitted_ns': handover['submitted_ns']} if handover else {}))
             if channel is None:
+                if hook_bind_meta.get("reason") == "session_locked":
+                    trace("session_locked", locked_session=hook_bind_meta.get("locked_session"))
+                    return finish("session_locked")
                 return finish("prompt_no_channel")
+            if hook_bind_meta.get("captured"):
+                trace("capture_locked", channel=channel)
             trace("connected", channel=channel, changed=changed)
             if channel and handover:
                 from traodoi_autonomy import read_policy
@@ -5228,6 +5299,8 @@ def cmd_hook(args):
             join_command = _shell_command([*_reply_command_prefix(args), "--home", BUS,
                 "join", "--as", "claude", "--project", project, "--session", session])
             advisory = _connection_notice("claude", project, session, channel, changed)
+            if hook_bind_meta.get("captured"):
+                advisory += f"TraoDoi: đã BẮT & KHÓA phiên Claude ({session}) làm phiên nhận tin chính cho dự án {project}.\n"
             advisory += _launch_due_line(paths, session, args, project, join=False, payload=payload)
             if join_command:
                 advisory += ("Chạy TRAODOI_JOIN_COMMAND ngay trong lượt này để đọc tin; "
@@ -7902,6 +7975,39 @@ def cmd_view(args):
     tk.Button(version_header, textvariable=agy_btn_var, command=show_antigravity_setup).pack(side='right', padx=5)
     root.after(0, refresh_agy_button)
 
+    lock_btn_var = tk.StringVar(value='KHÓA PHIÊN')
+
+    def refresh_lock_button():
+        try:
+            from traodoi_session_lock import active_capture, read_session_locks
+            lstate = read_session_locks(bridge_paths, state_ref['project'])
+            cap = active_capture(bridge_paths, state_ref['project'])
+            locks = lstate.get('locks') or {}
+            if cap:
+                lock_btn_var.set(f'🎯 ĐANG BẮT: {AGENT_DISPLAY.get(cap["agent"], cap["agent"])}')
+            elif locks:
+                names = [AGENT_DISPLAY[a] for a in AI_AGENTS if a in locks]
+                lock_btn_var.set(f'🔒 KHÓA ({len(names)}): ' + ', '.join(names))
+            else:
+                lock_btn_var.set('KHÓA PHIÊN')
+        except (InvalidStateError, OSError, ValueError):
+            lock_btn_var.set('⚠ LỖI KHÓA PHIÊN')
+
+    def open_session_lock_manager():
+        from traodoi_session_lock_ui import open_session_lock_dialog
+        open_session_lock_dialog(
+            root,
+            bridge_paths,
+            state_ref['project'],
+            colors=colors,
+            on_changed=lambda: (refresh_lock_button(), state_ref.__setitem__('sig', None)),
+            copy_callback=copy_text,
+            core=sys.modules[__name__],
+        )
+
+    tk.Button(version_header, textvariable=lock_btn_var, command=open_session_lock_manager).pack(side='right', padx=5)
+    root.after(0, refresh_lock_button)
+
     def apply_item_controls(state):
         controls = work_item_controls(
             state, pending_new=bool(state_ref.get("pending_new")),
@@ -8179,22 +8285,28 @@ def cmd_view(args):
                 state_ref["queued"][agy_key] = agy_queued
                 if agy_queued.status == "WAKE_ERROR":
                     agy_wake_error = antigravity_queue_error(bridge_paths, state_ref["project"]) or True
+        from traodoi_session_lock import format_lock_summary_tag
+        refresh_lock_button()
+        claude_lock_tag = format_lock_summary_tag(bridge_paths, state_ref["project"], "claude")
+        codex_lock_tag = format_lock_summary_tag(bridge_paths, state_ref["project"], "codex")
+        agy_lock_tag = format_lock_summary_tag(bridge_paths, state_ref["project"], "antigravity")
         agy_status = ""
         current_events = (_read_events(thread_id) or ()) if thread_id else ()
         current_absent = absent_participants(current_events) if thread_id else ()
         if (app_state.get("antigravity_session")
                 or sidecar_is_live(bridge_paths, project=state_ref["project"])
                 or "antigravity" in current_absent
-                or uses_antigravity(work_participants(current_events))):
+                or uses_antigravity(work_participants(current_events))
+                or bool(agy_lock_tag)):
             agy_label = listener_status(
                 bridge_paths, "antigravity", state_ref["project"],
                 baseline=baselines["antigravity"], wake_error=agy_wake_error)
-            agy_status = "  |  ANTIGRAVITY: " + agy_label
+            agy_status = "  |  ANTIGRAVITY: " + agy_lock_tag + agy_label
         status_var.set(f"Dự án: {Path(state_ref['project']).name} — "
-            f"{state_ref['project']}  |  CLAUDE: " + listener_status(bridge_paths, "claude",
+            f"{state_ref['project']}  |  CLAUDE: " + claude_lock_tag + listener_status(bridge_paths, "claude",
             state_ref["project"], baseline=baselines["claude"])
             + " · " + claude_listener_observation(bridge_paths, state_ref["project"])
-            + "  |  CODEX: " + listener_status(
+            + "  |  CODEX: " + codex_lock_tag + listener_status(
             bridge_paths, "codex", state_ref["project"], baseline=baselines["codex"], wake_error=wake_error)
             + agy_status)
         if thread_id:
@@ -8827,6 +8939,142 @@ def cmd_agy_listen(args):
     )
 
 
+def cmd_session_lock(args):
+    from traodoi_bridge import _read_app
+    from traodoi_session_lock import (
+        DEFAULT_CAPTURE_TIMEOUT,
+        active_capture,
+        cancel_capture,
+        lock_agent_session,
+        read_session_locks,
+        reset_corrupted_session_locks,
+        short_session_id,
+        start_capture,
+        unlock_agent_session,
+    )
+    from traodoi_sessions import discover_sessions, format_relative_time, lookup_session_info
+
+    paths = RuntimePaths(Path(BUS))
+    project = canonical_project(args.project)
+    action = args.lock_action
+
+    if action == "status":
+        state = read_session_locks(paths, project)
+        app = _read_app(paths, project)
+        cap = active_capture(paths, project)
+        summary = {"project": project, "lock_revision": state["lock_revision"], "agents": {}, "pending_capture": cap}
+        for agent in AI_AGENTS:
+            bound = app.get(f"{agent}_session") if app else None
+            entry = state["locks"].get(agent)
+            target_sid = entry["session"] if entry else bound
+            info = lookup_session_info(project, agent, target_sid, paths=paths, core=sys.modules[__name__]) if target_sid else None
+            summary["agents"][agent] = {
+                "locked": bool(entry),
+                "locked_session": entry["session"] if entry else None,
+                "bound_session": bound,
+                "label": (info or {}).get("title") or (entry.get("label") if entry else ""),
+                "listener_live": (info or {}).get("listener_live"),
+                "updated_at": (info or {}).get("updated_at"),
+            }
+        if getattr(args, "as_json", False):
+            print(json.dumps(summary, ensure_ascii=False, indent=2))
+            return 0
+        print(f"Khóa phiên dự án: {project} (rev={state['lock_revision']})")
+        for agent in AI_AGENTS:
+            row = summary["agents"][agent]
+            status_txt = f"🔒 KHÓA ({short_session_id(row['locked_session'])})" if row["locked"] else "🔓 Tự động"
+            bound_txt = short_session_id(row["bound_session"]) or "chưa nối"
+            lbl = f" — {row['label']}" if row["label"] else ""
+            print(f"  {AGENT_DISPLAY[agent]}: {status_txt} | đang nối: {bound_txt}{lbl}")
+        if cap:
+            remain = max(0, int(cap["expires_at"] - time.time()))
+            print(f"  🎯 Đang bắt phiên: {AGENT_DISPLAY[cap['agent']]} (còn {remain}s)")
+        return 0
+
+    if action == "list":
+        agents = AI_AGENTS if args.agent == "all" else (args.agent,)
+        out = {}
+        for agent in agents:
+            out[agent] = discover_sessions(
+                project, agent, paths=paths,
+                include_archived=bool(args.include_archived),
+                limit=int(args.limit),
+                core=sys.modules[__name__],
+            )
+        if getattr(args, "as_json", False):
+            print(json.dumps({"project": project, "sessions": out}, ensure_ascii=False, indent=2))
+            return 0
+        for agent in agents:
+            items = out[agent]
+            print(f"=== {AGENT_DISPLAY[agent]} ({len(items)} phiên) ===")
+            for it in items:
+                flags = []
+                if it.get("is_locked"):
+                    flags.append("KHÓA")
+                if it.get("is_bound"):
+                    flags.append("ĐANG NỐI")
+                if agent == "claude" and it.get("listener_live"):
+                    flags.append("ĐANG NGHE")
+                tag = f"[{' · '.join(flags)}] " if flags else ""
+                print(f"  {tag}{it.get('title') or '(Không tiêu đề)'} | {it['session_id']} | {format_relative_time(it.get('updated_at'))}")
+                if it.get("first_prompt") and it["first_prompt"] != it.get("title"):
+                    print(f"      Câu đầu: {it['first_prompt']}")
+        return 0
+
+    if getattr(args, "by", None) != "user":
+        raise SystemExit("Chỉ chủ dự án (--by user) mới được thay đổi khóa phiên.")
+
+    if action == "lock":
+        if args.agent == "all":
+            if args.session:
+                raise SystemExit("Không thể truyền --session khi chọn --agent all.")
+            results = []
+            for agent in AI_AGENTS:
+                try:
+                    results.append(lock_agent_session(paths, project, agent, session=None, core=sys.modules[__name__]))
+                except ValueError:
+                    continue
+            if not results:
+                raise SystemExit("Chưa có mô hình nào đang nối phiên để khóa.")
+            for r in results:
+                print(f"Đã KHÓA {AGENT_DISPLAY[r['agent']]} -> {r['session']} ({r['label'] or short_session_id(r['session'])})")
+            return 0
+        res = lock_agent_session(
+            paths, project, args.agent, session=args.session, label=args.label, core=sys.modules[__name__],
+        )
+        switched = " (đã chuyển phiên)" if res["switched"] else ""
+        print(f"Đã KHÓA {AGENT_DISPLAY[args.agent]} -> {res['session']}{switched}")
+        return 0
+
+    if action == "unlock":
+        targets = AI_AGENTS if args.agent == "all" else (args.agent,)
+        for agent in targets:
+            res = unlock_agent_session(paths, project, agent)
+            if res["was_locked"]:
+                print(f"Đã MỞ KHÓA {AGENT_DISPLAY[agent]} (giữ nguyên phiên đang nối).")
+            else:
+                print(f"{AGENT_DISPLAY[agent]} đã ở chế độ tự động.")
+        return 0
+
+    if action == "capture":
+        cap = start_capture(paths, project, args.agent, timeout=float(args.timeout or DEFAULT_CAPTURE_TIMEOUT))
+        print(f"Đã bật BẮT PHIÊN cho {AGENT_DISPLAY[args.agent]} trong {int(cap['expires_at'] - cap['started_at'])}s. "
+              f"Hãy gõ 1 câu trong đúng cửa sổ chat {AGENT_DISPLAY[args.agent]} bạn muốn khóa.")
+        return 0
+
+    if action == "cancel-capture":
+        ok = cancel_capture(paths, project, agent=None if args.agent == "all" else args.agent)
+        print("Đã hủy chế độ bắt phiên." if ok else "Không có chế độ bắt phiên nào đang chờ.")
+        return 0
+
+    if action == "reset-corrupt":
+        backup = reset_corrupted_session_locks(paths, project)
+        print(f"Đã đặt lại tệp khóa lỗi (sao lưu: {backup})." if backup else "Không có tệp khóa để đặt lại.")
+        return 0
+
+    raise SystemExit(f"Thao tác khóa phiên không hợp lệ: {action}")
+
+
 # ---------------------------------------------------------------- main
 
 
@@ -9154,6 +9402,49 @@ def build_parser():
     c.add_argument("--max-rounds", type=int, dest="max_rounds", help=argparse.SUPPRESS)
     c.add_argument("--decider", choices=AGENTS)
     c.set_defaults(func=cmd_config)
+
+    sl = sub.add_parser("session-lock", help="Quản lý khóa phiên nhận tin theo từng mô hình (Claude/Codex/Antigravity)")
+    sl_sub = sl.add_subparsers(dest="lock_action", required=True)
+
+    sl_st = sl_sub.add_parser("status", help="Xem trạng thái khóa phiên của dự án")
+    sl_st.add_argument("--project", required=True)
+    sl_st.add_argument("--json", dest="as_json", action="store_true")
+
+    sl_ls = sl_sub.add_parser("list", help="Liệt kê các phiên hợp lệ của dự án kèm tiêu đề và câu đầu")
+    sl_ls.add_argument("--project", required=True)
+    sl_ls.add_argument("--agent", choices=(*AI_AGENTS, "all"), default="all")
+    sl_ls.add_argument("--include-archived", action="store_true")
+    sl_ls.add_argument("--limit", type=int, default=20)
+    sl_ls.add_argument("--json", dest="as_json", action="store_true")
+
+    sl_lk = sl_sub.add_parser("lock", help="Khóa phiên đang nối hoặc gán & khóa một phiên chỉ định (chỉ chủ)")
+    sl_lk.add_argument("--project", required=True)
+    sl_lk.add_argument("--agent", required=True, choices=(*AI_AGENTS, "all"))
+    sl_lk.add_argument("--session", default=None)
+    sl_lk.add_argument("--label", default=None)
+    sl_lk.add_argument("--by", required=True, choices=AGENTS)
+
+    sl_un = sl_sub.add_parser("unlock", help="Mở khóa để quay về tự động nhận phiên (chỉ chủ)")
+    sl_un.add_argument("--project", required=True)
+    sl_un.add_argument("--agent", required=True, choices=(*AI_AGENTS, "all"))
+    sl_un.add_argument("--by", required=True, choices=AGENTS)
+
+    sl_cap = sl_sub.add_parser("capture", help="Bật chế độ Bắt phiên bằng 1 câu chat trong cửa sổ muốn khóa (chỉ chủ)")
+    sl_cap.add_argument("--project", required=True)
+    sl_cap.add_argument("--agent", required=True, choices=AI_AGENTS)
+    sl_cap.add_argument("--timeout", type=float, default=90.0)
+    sl_cap.add_argument("--by", required=True, choices=AGENTS)
+
+    sl_cc = sl_sub.add_parser("cancel-capture", help="Hủy chế độ bắt phiên đang chờ (chỉ chủ)")
+    sl_cc.add_argument("--project", required=True)
+    sl_cc.add_argument("--agent", choices=(*AI_AGENTS, "all"), default="all")
+    sl_cc.add_argument("--by", required=True, choices=AGENTS)
+
+    sl_rc = sl_sub.add_parser("reset-corrupt", help="Sao lưu và đặt lại tệp khóa phiên bị hỏng (chỉ chủ)")
+    sl_rc.add_argument("--project", required=True)
+    sl_rc.add_argument("--by", required=True, choices=AGENTS)
+
+    sl.set_defaults(func=cmd_session_lock)
 
     sy = sub.add_parser("sync", help="Đồng bộ dự án và lịch sử bàn giao qua Hub VPS")
     sy.add_argument("--hub-root", help="Đường dẫn Hub cục bộ (dùng kiểm thử cô lập)")

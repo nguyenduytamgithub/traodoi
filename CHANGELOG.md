@@ -1,5 +1,20 @@
 # Thay đổi phiên bản
 
+## 4.3.0 — 2026-12-11 (macOS trước; mã nguồn sẵn sàng build Windows)
+
+- **Khóa phiên nhận tin chính theo từng mô hình (`traodoi_session_lock.py`, `traodoi_bridge.py`, `traodoi.py`, `traodoi_antigravity.py`)**:
+  - Cho phép bật/tắt khóa độc lập từng mô hình (`Claude`, `Codex`, `Antigravity`) theo từng dự án (mặc định tắt = giữ nguyên 100% cơ chế tự nối cũ).
+  - Tuân thủ Phương án A bảo toàn nguyên byte `bindings.json`, `apps/<hash>.json`, `antigravity_bindings/<hash>.json`; lưu thuần cục bộ tại `~/.traodoi/session_locks/<sha256(project)>.json` (không đồng bộ qua TraoDoi Sync, fail-closed khi tệp hỏng).
+  - Khi đang khóa vào phiên A: chat Claude mới thoát im lặng ở `UserPromptSubmit`/`Stop` (không ghi `pending_prompts`, vẫn chạy rào Rà mù `PreToolUse` và phiên phụ rà độc lập); Codex `--auto-bind` thoát `0` im lặng khớp `AGENTS.md`, còn `--bind` chủ động bị chặn cứng `exit 2` (`reason=session_locked`); Antigravity `PreInvocation` trả `{}` im lặng, `SessionStart` giữ nguyên dòng 1 `TRAODOI ANTIGRAVITY CONTEXT` để không ảnh hưởng xác minh READY của Rà độc lập.
+  - Chặn `Việc mới → Phiên mới` (`traodoi_owner.py`, `traodoi_launch.py`) nếu nhắm vào mô hình đang khóa, đồng thời giữ nguyên 100% Rà độc lập Mức 2/3/N (`purpose='audit'`). Ghi hàng rào timestamp khi khóa/mở khóa và cấp ngữ cảnh lịch sử 60.000 ký tự một lần (`pending_context`) khi chủ chuyển phiên thủ công.
+- **Nhận diện phiên chống gán nhầm & giao diện Desktop/CLI/Telegram (`traodoi_sessions.py`, `traodoi_session_lock_ui.py`, `traodoi.py`, `traodoi_telegram.py`)**:
+  - Đọc metadata native chỉ-đọc cho cả 3 mô hình trên macOS và Windows (Claude Desktop `local_*.json` + CLI `.jsonl` + trạng thái listener; Codex `state_*.sqlite` + `session_index.jsonl` + `rollout-*.jsonl`; Antigravity `conversation_summaries.db` + `transcript.jsonl`), tự loại trừ subagent và phiên phụ rà độc lập.
+  - Thêm nút **`KHÓA PHIÊN`** trên cửa sổ Desktop, nhãn `🔒` trên thanh trạng thái và `/status` Telegram, hộp thoại **Quản lý Khóa Phiên** với 3 cách khóa: **Khóa phiên đang nối**, **Bắt phiên bằng 1 câu chat** (*Capture-then-Lock* 90 giây), và **Chọn từ danh sách** kèm xem trước câu đầu/cuối + nút **Mở đúng chat Claude**.
+  - Bổ sung CLI chỉ dành cho chủ: `traodoi session-lock status|list|lock|unlock|capture|cancel-capture|reset-corrupt` (`--by user`).
+  - Đăng ký `traodoi_session_lock.py`, `traodoi_sessions.py`, `traodoi_session_lock_ui.py` vào `install.py` (`RUNTIME_FILES`) và `install_mac.py` (`verify_installed`).
+  - **Lưu ý triển khai Windows**: đợt này cài nghiệm thu trên MacBook trước; khi nâng cấp máy chính Windows cần đồng bộ commit này, chạy `build_exe.py` / `release_exe.py` tạo bộ cài Windows mới (Nuitka tự kéo 3 module mới qua import tĩnh trong `traodoi.py`/`traodoi_bridge.py`) và test đường dẫn `%LOCALAPPDATA%\Claude-Data` + nút `Mở đúng chat Claude` trên Windows.
+- **Unit test hồi quy (`tests/test_session_lock.py`)**: 12 nhóm kiểm thử bao phủ đầy đủ 3 mô hình, Capture-then-Lock, fail-closed, Rà mù, Launch/Audit, discovery native, CLI và GUI Tk thật.
+
 ## 4.2.2 — 2026-12-04
 
 - **Vá dứt điểm treo 600s khi mở phiên mới nhiều agent (`traodoi_launch.py`, `traodoi_launch_dispatch.py`, `traodoi.py`)**:
