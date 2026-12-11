@@ -485,6 +485,53 @@ class CaptureThenLockTests(SessionLockBaseTest):
         self.assertTrue(cancel_capture(self.paths, self.project, agent='codex'))
         self.assertIsNone(active_capture(self.paths, self.project))
 
+    def test_antigravity_capture_same_second_whole_second_iso_and_label_backfill(self):
+        from traodoi_session_lock import locked_entry, update_lock_label_if_empty
+
+        tid = self._create_open_thread()
+        self._touch_live_project(tid)
+        bind_session(self.paths, 'antigravity', self.project, 'agy-old')
+        lock_agent_session(self.paths, self.project, 'antigravity', label='AGY Old')
+
+        cap = start_capture(self.paths, self.project, 'antigravity', timeout=90.0)
+        sec_floor = int(cap['started_ns'] // 1_000_000_000)
+
+        # Turn from 1 second BEFORE capture started MUST be rejected!
+        prev_sec_iso = datetime.fromtimestamp(sec_floor - 1, tz=timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+        t_stale = self.root / 'agy-prev-sec.jsonl'
+        t_stale.write_text(json.dumps({
+            'type': 'USER_INPUT', 'source': 'USER_EXPLICIT', 'step_index': 0,
+            'created_at': prev_sec_iso, 'content': '<USER_REQUEST>\nlượt cũ\n</USER_REQUEST>',
+        }) + '\n', encoding='utf-8')
+        res_stale = agy.handle_hook(self.paths, {
+            'hookEventName': 'PreInvocation', 'conversationId': 'agy-stale',
+            'cwd': self.project, 'transcriptPath': str(t_stale),
+        }, core=traodoi)
+        self.assertEqual({}, res_stale)
+        self.assertEqual('agy-old', locked_session(self.paths, self.project, 'antigravity'))
+
+        # Turn truncated to the SAME whole second as started_ns MUST succeed!
+        same_sec_iso = datetime.fromtimestamp(sec_floor, tz=timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+        t_ok = self.root / 'agy-same-sec.jsonl'
+        t_ok.write_text(json.dumps({
+            'type': 'USER_INPUT', 'source': 'USER_EXPLICIT', 'step_index': 2,
+            'created_at': same_sec_iso, 'content': '<USER_REQUEST>\nkhóa ngay\n</USER_REQUEST>',
+        }) + '\n', encoding='utf-8')
+        with mock.patch('traodoi_sessions.lookup_session_info', return_value={'title': 'REA VIDEO'}):
+            res_ok = agy.handle_hook(self.paths, {
+                'hookEventName': 'PreInvocation', 'conversationId': 'agy-same-sec',
+                'cwd': self.project, 'transcriptPath': str(t_ok),
+            }, core=traodoi)
+        self.assertIn('BẮT & KHÓA', res_ok['injectSteps'][0]['systemMessage']['systemMessage'])
+        self.assertEqual('agy-same-sec', locked_session(self.paths, self.project, 'antigravity'))
+        entry = locked_entry(self.paths, self.project, 'antigravity')
+        self.assertEqual('REA VIDEO', entry['label'])
+        self.assertEqual('🔒[REA VIDEO] ', format_lock_summary_tag(self.paths, self.project, 'antigravity'))
+
+        # Non-empty label is preserved by update_lock_label_if_empty.
+        kept = update_lock_label_if_empty(self.paths, self.project, 'antigravity', 'agy-same-sec', label='Khác')
+        self.assertEqual('REA VIDEO', kept)
+
 
 class LaunchAndAuditInteractionTests(SessionLockBaseTest):
     def test_new_work_launch_blocked_for_locked_agent_but_audit_launch_allowed(self):

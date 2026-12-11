@@ -478,6 +478,27 @@ def discover_claude_sessions(
                 'local_id': None,
             }
 
+        # Ensure matched Claude Desktop sessions of THIS project always get prompt previews
+        # even when global transcript count across all projects exceeds 150.
+        enriched = 0
+        for sid, item in by_sid.items():
+            if enriched >= 25:
+                break
+            if item.get('first_prompt'):
+                continue
+            jf = _find_claude_jsonl(sid, claude_home=base_claude)
+            if jf:
+                enriched += 1
+                meta = _inspect_claude_jsonl(jf)
+                if not item['title'] and meta['title']:
+                    item['title'] = _clean_snippet(meta['title'])
+                if meta['first_prompt']:
+                    item['first_prompt'] = meta['first_prompt']
+                if meta['last_prompt']:
+                    item['last_prompt'] = meta['last_prompt']
+                if meta['updated_at'] and (item['updated_at'] or 0.0) < meta['updated_at']:
+                    item['updated_at'] = meta['updated_at']
+
     return _finalize_discovered('claude', target, by_sid, paths=paths, limit=limit, core=core)
 
 
@@ -623,8 +644,14 @@ def discover_codex_sessions(
                 )
                 if c in cols
             ]
+            where_parts = []
+            if 'archived' in cols and not include_archived:
+                where_parts.append('(archived IS NULL OR archived = 0)')
+            if 'thread_source' in cols:
+                where_parts.append("(thread_source IS NULL OR thread_source = '' OR thread_source = 'user')")
+            where_sql = (' WHERE ' + ' AND '.join(where_parts)) if where_parts else ''
             order_col = 'updated_at_ms' if 'updated_at_ms' in cols else ('updated_at' if 'updated_at' in cols else 'rowid')
-            rows = con.execute(f'SELECT {", ".join(wanted)} FROM threads ORDER BY {order_col} DESC LIMIT 500').fetchall()
+            rows = con.execute(f'SELECT {", ".join(wanted)} FROM threads{where_sql} ORDER BY {order_col} DESC LIMIT 2000').fetchall()
             sqlite_ok = True
             for raw_row in rows:
                 rec = dict(zip(wanted, raw_row))
@@ -827,9 +854,17 @@ def discover_antigravity_sessions(
                 )
                 if c in cols
             ]
+            where_parts = []
+            if 'parent_conversation_id' in cols:
+                where_parts.append("(parent_conversation_id IS NULL OR parent_conversation_id = '')")
+            if 'nesting_depth' in cols:
+                where_parts.append('(nesting_depth IS NULL OR nesting_depth = 0)')
+            if 'killed' in cols and not include_archived:
+                where_parts.append('(killed IS NULL OR killed = 0)')
+            where_sql = (' WHERE ' + ' AND '.join(where_parts)) if where_parts else ''
             order_col = 'last_modified_time' if 'last_modified_time' in cols else 'rowid'
             rows = con.execute(
-                f'SELECT {", ".join(wanted)} FROM conversation_summaries ORDER BY {order_col} DESC LIMIT 400'
+                f'SELECT {", ".join(wanted)} FROM conversation_summaries{where_sql} ORDER BY {order_col} DESC LIMIT 1500'
             ).fetchall()
 
             archived_map: dict[str, bool] = {}

@@ -9,6 +9,7 @@ Provides 3 anti-misbinding workflows:
 """
 from __future__ import annotations
 
+from pathlib import Path
 import sys
 import threading
 import time
@@ -35,6 +36,7 @@ from traodoi_session_lock import (
     short_session_id,
     start_capture,
     unlock_agent_session,
+    update_lock_label_if_empty,
 )
 from traodoi_sessions import (
     discover_sessions,
@@ -132,7 +134,7 @@ def open_session_lock_dialog(
     win = tk.Toplevel(parent)
     win._traodoi_project = canonical
     parent._traodoi_session_lock_win = win
-    win.title(f'Khóa phiên nhận tin — {canonical.split("/")[-1].split(chr(92))[-1]}')
+    win.title(f'Khóa phiên nhận tin — {Path(canonical).name}')
     win.geometry('760x640')
     win.minsize(640, 520)
     win.configure(bg=palette['bg'])
@@ -308,7 +310,7 @@ def open_session_lock_dialog(
 
     def _open_picker(agent: str):
         picker = tk.Toplevel(win)
-        picker.title(f'Chọn phiên {AGENT_DISPLAY[agent]} — {canonical.split("/")[-1].split(chr(92))[-1]}')
+        picker.title(f'Chọn phiên {AGENT_DISPLAY[agent]} — {Path(canonical).name}')
         picker.geometry('760x540')
         picker.minsize(620, 440)
         picker.configure(bg=palette['bg'])
@@ -337,7 +339,10 @@ def open_session_lock_dialog(
         search_row.pack(fill='x', padx=10, pady=(0, 6))
         tk.Label(search_row, text='Lọc nhanh:', bg=palette['bg'], fg=palette['muted']).pack(side='left')
         search_var = tk.StringVar(value='')
-        search_entry = tk.Entry(search_row, textvariable=search_var)
+        search_entry = tk.Entry(
+            search_row, textvariable=search_var,
+            bg=palette['panel'], fg=palette['fg'], insertbackground=palette['fg'],
+        )
         search_entry.pack(side='left', fill='x', expand=True, padx=(6, 0))
 
         list_frame = tk.Frame(picker, bg=palette['bg'])
@@ -614,7 +619,10 @@ def open_session_lock_dialog(
             for agent, sid in sessions_map.items():
                 if sid:
                     try:
-                        found[(agent, sid)] = lookup_session_info(canonical, agent, sid, paths=paths, core=core)
+                        info = lookup_session_info(canonical, agent, sid, paths=paths, core=core)
+                        found[(agent, sid)] = info
+                        if info and info.get('title'):
+                            update_lock_label_if_empty(paths, canonical, agent, sid, label=info['title'])
                     except Exception:
                         found[(agent, sid)] = None
 

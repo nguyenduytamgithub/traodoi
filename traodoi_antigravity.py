@@ -1830,6 +1830,10 @@ def handle_hook(paths: RuntimePaths, payload: dict, *, core=None, command_prefix
         except (OSError, ValueError, InvalidStateError):
             pass
 
+    if cap_trace.get('captured'):
+        from traodoi_session_lock import update_lock_label_if_empty
+        update_lock_label_if_empty(paths, project, 'antigravity', session)
+
     if changed or cap_trace.get('captured'):
         join_cmd = core._agent_command([
             *core._agent_command_prefix(SimpleNamespace(command_prefix=command_prefix), 'antigravity'),

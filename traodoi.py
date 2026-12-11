@@ -4647,6 +4647,8 @@ def cmd_join(args):
     connection = (_connection_notice(args.agent, project, args.session,
                                      thread_id, binding_changed) if binding else "")
     if bind_failure.get("captured"):
+        from traodoi_session_lock import update_lock_label_if_empty
+        update_lock_label_if_empty(paths, project, args.agent, args.session)
         connection += (
             f"TraoDoi: đã BẮT & KHÓA phiên {AGENT_DISPLAY.get(args.agent, args.agent)} "
             f"({args.session}) làm phiên nhận tin chính cho dự án {project}.\n"
@@ -5273,6 +5275,8 @@ def cmd_hook(args):
                     return finish("session_locked")
                 return finish("prompt_no_channel")
             if hook_bind_meta.get("captured"):
+                from traodoi_session_lock import update_lock_label_if_empty
+                update_lock_label_if_empty(paths, project, "claude", session)
                 trace("capture_locked", channel=channel)
             trace("connected", channel=channel, changed=changed)
             if channel and handover:
@@ -7977,11 +7981,14 @@ def cmd_view(args):
 
     lock_btn_var = tk.StringVar(value='KHÓA PHIÊN')
 
-    def refresh_lock_button():
+    def refresh_lock_button(lstate=None):
         try:
             from traodoi_session_lock import active_capture, read_session_locks
-            lstate = read_session_locks(bridge_paths, state_ref['project'])
-            cap = active_capture(bridge_paths, state_ref['project'])
+            if lstate is None:
+                lstate = read_session_locks(bridge_paths, state_ref['project'])
+            cap = lstate.get('pending_capture')
+            if isinstance(cap, dict) and time.time() >= cap['expires_at']:
+                cap = None
             locks = lstate.get('locks') or {}
             if cap:
                 lock_btn_var.set(f'🎯 ĐANG BẮT: {AGENT_DISPLAY.get(cap["agent"], cap["agent"])}')
@@ -7990,8 +7997,10 @@ def cmd_view(args):
                 lock_btn_var.set(f'🔒 KHÓA ({len(names)}): ' + ', '.join(names))
             else:
                 lock_btn_var.set('KHÓA PHIÊN')
+            return lstate
         except (InvalidStateError, OSError, ValueError):
             lock_btn_var.set('⚠ LỖI KHÓA PHIÊN')
+            return None
 
     def open_session_lock_manager():
         from traodoi_session_lock_ui import open_session_lock_dialog
@@ -8286,10 +8295,10 @@ def cmd_view(args):
                 if agy_queued.status == "WAKE_ERROR":
                     agy_wake_error = antigravity_queue_error(bridge_paths, state_ref["project"]) or True
         from traodoi_session_lock import format_lock_summary_tag
-        refresh_lock_button()
-        claude_lock_tag = format_lock_summary_tag(bridge_paths, state_ref["project"], "claude")
-        codex_lock_tag = format_lock_summary_tag(bridge_paths, state_ref["project"], "codex")
-        agy_lock_tag = format_lock_summary_tag(bridge_paths, state_ref["project"], "antigravity")
+        lstate_now = refresh_lock_button()
+        claude_lock_tag = format_lock_summary_tag(bridge_paths, state_ref["project"], "claude", lock_state=lstate_now)
+        codex_lock_tag = format_lock_summary_tag(bridge_paths, state_ref["project"], "codex", lock_state=lstate_now)
+        agy_lock_tag = format_lock_summary_tag(bridge_paths, state_ref["project"], "antigravity", lock_state=lstate_now)
         agy_status = ""
         current_events = (_read_events(thread_id) or ()) if thread_id else ()
         current_absent = absent_participants(current_events) if thread_id else ()

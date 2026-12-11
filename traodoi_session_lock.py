@@ -292,7 +292,12 @@ def is_bind_blocked_by_lock(
     ):
         # For hooks with verified human turn timestamps (Claude / Antigravity),
         # reject turns submitted BEFORE Capture was armed so delayed hooks cannot hijack.
-        if submitted_ns is None or (type(submitted_ns) is int and submitted_ns >= capture['started_ns']):
+        # Antigravity transcripts record whole-second ISO timestamps (subsecond truncated
+        # to 0), so compare against the whole-second floor of started_ns for Antigravity.
+        min_ns = capture['started_ns']
+        if agent == 'antigravity':
+            min_ns = (min_ns // 1_000_000_000) * 1_000_000_000
+        if submitted_ns is None or (type(submitted_ns) is int and submitted_ns >= min_ns):
             return False, 'capture'
     entry = state['locks'].get(agent)
     if entry is None:
@@ -715,10 +720,50 @@ def reset_corrupted_session_locks(paths: RuntimePaths, project) -> Path | None:
         return backup
 
 
-def format_lock_summary_tag(paths: RuntimePaths, project, agent: str, *, max_label: int = 24) -> str:
+def update_lock_label_if_empty(
+    paths: RuntimePaths,
+    project,
+    agent: str,
+    session: str,
+    *,
+    label: str | None = None,
+    now=None,
+) -> str:
+    """Populate cached display label outside hot hook locks (e.g. right after Capture-then-Lock)."""
+    if agent not in AI_AGENTS or not _valid_session_id(session):
+        return ''
+    canonical = str(_project(project))
+    resolved = _clean_label(label) if label is not None else _auto_label_for_session(paths, canonical, agent, session)
+    if not resolved:
+        return ''
+    stamp = _now_ts(now)
+    try:
+        with _project_state_transaction(paths, canonical):
+            lock_state = read_session_locks(paths, canonical)
+            entry = lock_state['locks'].get(agent)
+            if not entry or entry['session'] != session or entry.get('label'):
+                return entry.get('label', '') if entry else ''
+            entry['label'] = resolved
+            _write_state(paths, canonical, lock_state, now=stamp)
+            return resolved
+    except (InvalidStateError, OSError, ValueError):
+        return ''
+
+
+def format_lock_summary_tag(
+    paths: RuntimePaths,
+    project,
+    agent: str,
+    *,
+    max_label: int = 24,
+    lock_state: dict | None = None,
+) -> str:
     """Short display prefix for GUI status bar and Telegram /status (read-only)."""
     try:
-        entry = locked_entry(paths, project, agent)
+        if lock_state is not None:
+            entry = (lock_state.get('locks') or {}).get(agent)
+        else:
+            entry = locked_entry(paths, project, agent)
     except (InvalidStateError, OSError, ValueError):
         return '🔒 [LỖI KHÓA] '
     if not entry:

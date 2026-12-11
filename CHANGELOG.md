@@ -1,5 +1,12 @@
 # Thay đổi phiên bản
 
+## 4.3.1 — 2026-12-11 (vá sau deep audit; macOS trước)
+
+- **Sửa lỗi Capture-then-Lock Antigravity trong cùng giây (`traodoi_session_lock.py`)**: transcript Antigravity ghi `created_at` theo giây nguyên (`YYYY-MM-DDTHH:MM:SSZ`), nay đối chiếu theo mốc giây nguyên `floor(started_ns)` cho Antigravity (vẫn chặn mọi lượt từ giây trước trở về trước).
+- **Tự điền tên hiển thị phiên sau Bắt phiên (`traodoi_session_lock.py`, `traodoi.py`, `traodoi_antigravity.py`, `traodoi_session_lock_ui.py`)**: bổ sung `update_lock_label_if_empty` chạy ngoài transaction hot của hook để thanh trạng thái GUI và Telegram `/status` hiện ngay `🔒[Tên phiên]` thay vì đuôi UUID.
+- **Tối ưu quét phiên quy mô lớn & GUI (`traodoi_sessions.py`, `traodoi.py`, `traodoi_session_lock_ui.py`)**: lọc `archived`/`subagent` ngay trong SQLite + tăng cửa sổ đọc (Codex 2000, Antigravity 1500), bổ sung tra cứu đích danh `.jsonl` cho phiên Claude Desktop của dự án, gom đọc file khóa trong `refresh()` xuống 1 lần/tick và chuẩn màu Dark Mode cho ô lọc phiên.
+- **Test hồi quy (`tests/test_session_lock.py`)**: bổ sung ca kiểm chứng Antigravity whole-second capture + backfill label.
+
 ## 4.3.0 — 2026-12-11 (macOS trước; mã nguồn sẵn sàng build Windows)
 
 - **Khóa phiên nhận tin chính theo từng mô hình (`traodoi_session_lock.py`, `traodoi_bridge.py`, `traodoi.py`, `traodoi_antigravity.py`)**:
