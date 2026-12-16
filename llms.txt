@@ -1,0 +1,41 @@
+# TraoDoi (`ClaudeGPT - MÃI LÀ ANH EM`) — v4.3.1
+
+> Local-first, zero-third-party-dependency multi-agent orchestration desktop & CLI platform for coordinating **Claude Code**, **OpenAI Codex**, and **Google Antigravity** under strict human-in-the-loop governance.
+
+## Snapshot
+- **Repository:** https://github.com/nguyenduytamgithub/traodoi
+- **Version:** `4.3.1` (released `2026-12-11`)
+- **Platforms:** Windows 10/11 x64 & macOS Apple Silicon (arm64), single shared Python codebase
+- **Runtime Dependencies:** Zero third-party pip packages — pure Python 3.11+ (3.14 recommended) standard library + Tkinter + vendored TkDND 2.10.3
+- **Scale:** 62 production Python modules (~53,211 LOC), 176 automated test/acceptance files (~58,258 LOC), 489+ commits since `2026-09-04`
+- **Author / Publisher:** NDT
+
+## Core Capabilities (Up to v4.3.1)
+1. **3-Agent Team Orchestration (`v4.1.0–4.1.1`)**: Selectable groups (`Claude + Codex`, `Claude + Antigravity`, `Codex + Antigravity`, `All three / Cả ba`), temporary member absence (`Tạm vắng`), 1-click Antigravity enable/remove via sanctioned plugin + Sidecar `agentapi`.
+2. **Strict Authority Separation (`v1.0–v2.2`)**: Append-only JSONL threads (`~/.traodoi/threads/`), Chat (`GỬI`) vs unlimited read-only investigation (`THẢO LUẬN` / `owner_intent=discussion`) vs owner-signed execution grants (`CHỐT` / `TRAODOI_DECISION` at col 0) vs iterative execution → cross-review → rework (`TRAODOI_REWORK`) with `evidence_v1` artifact verification (`git HEAD/clean` or file SHA-256) and standing `TỰ THẢO LUẬN` autonomy + proactive `compose`.
+3. **Independent Multi-Round Audit & Auto-Start (`v4.0.0–4.0.10`)**: Levels `1`, `2`, `3`, `N` launching fresh isolated Desktop/Antigravity sessions per round (`exchange_v1/v2`, `pass_rounds_v1/v2`), owner-granted Auto-Start via Windows UIA / macOS Accessibility (`AXUIElement`) + `Bấm ngay` mode, 60K-char context budget on new bindings, Claude 9-hour Stop `[TRAODOI_REARM]`.
+4. **Cryptographic Blind Commit–Reveal & 3 Anti-Spiral Brakes (`v4.2.0–4.2.2`)**: `peer_blind` and `strict_blind` modes with SHA-256 sealed submissions (`sealed_submissions/`), `PreToolUse` / `agy-hook` hard isolation blocking peer reads until atomic `blind_reveal_v1` + `disagreement_matrix`, owner `Mở sớm` override, and 3 review loop brakes (`max_auto_cycles` default 3 + `+2 vòng` / `Chấp nhận & Dừng`, `convergence_gate` `[BLOCKER P0/P1]` vs `[NON-BLOCKING/NIT]`, and cycle-3+ `CHURN_WARNING` diff bloat detection).
+5. **Per-Agent Session Lock & Native Discovery (`v4.3.0–4.3.1`)**: Machine-local fail-closed session pinning (`~/.traodoi/session_locks/<hash>.json`) per model & project with 3 lock modes: 1-click lock current session, 90-second Capture-then-Lock, and read-only native session discovery across Claude Desktop/CLI, Codex SQLite/rollout, and Antigravity `conversation_summaries.db`.
+6. **Desktop UX, Attachments & Telegram Remote (`v2.0–v4.3.1`)**: Multi-project Tkinter windows, Light/Dark themes, 10–28pt zoom, TkDND drag-and-drop, clipboard image paste, SHA-256 attachment copies (10 files, 25 MiB/file, 50 MiB total), optional private Telegram bot interface (DPAPI / macOS Keychain encrypted token), and standalone `claude_tele/` Claude-to-Telegram mirror.
+7. **Cross-Machine Sync — TraoDoi Sync R44 (`traodoi sync`)**: Single-writer `active_host` lease via zero-daemon SSH forced-command VPS Hub v2 (`traodoi_hub_ctl.py`), external Google Drive blob checkpoints via `rclone`, built-in secret/PII scanner, journalled recovery, read-only synced history, and background-threaded Sync UI.
+
+## Key Engineering Invariants
+- **Option A Backwards Compatibility:** Never mutate legacy `bindings.json`, `apps/<hash>.json`, or `antigravity_bindings/<hash>.json` schemas; extend via `*_v2` events and sidecar/project extension files.
+- **Fail-Closed Security:** Corrupt lock files, missing receipts, tampered SHA-256 sealed submissions, or unauthorized peers fail closed without silent fallback or auto-retry.
+- **Test Isolation:** Always test against temporary `TRAODOI_HOME` directories; never touch real `~/.traodoi` or real macOS Login Keychain.
+
+## Authoritative Documentation Index
+- [README.md](README.md): Main overview, feature matrix, quick start, Antigravity integration & upgrade guide, and doc map.
+- [AGENTS.md](AGENTS.md): Complete AI Agent Engineering Handbook — module lookup, invariants, maintenance guardrails, and test commands.
+- [CLAUDE.md](CLAUDE.md): Concise Claude Code repository onboarding guide.
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): Deep technical architecture, Mermaid diagrams, `~/.traodoi/` schema, and full 62-module catalog.
+- [docs/TIMELINE.md](docs/TIMELINE.md): Full project evolution across 8 eras (489 commits, `2026-09-04` → `2026-12-11`).
+- [docs/CLI-REFERENCE.md](docs/CLI-REFERENCE.md): Complete CLI subcommand reference and `TRAODOI_*` protocol metadata catalog.
+- [docs/HUONG-DAN.md](docs/HUONG-DAN.md): End-user manual for Desktop, Telegram, Blind Audit, Session Lock, and Sync (`v4.3.1`).
+- [docs/TRAODOI.md](docs/TRAODOI.md): Core protocol & design specification (`v4.3.1`).
+- [docs/CAI-DAT.md](docs/CAI-DAT.md): Installation guide (Windows & macOS).
+- [README-MAC.md](README-MAC.md): macOS Apple Silicon installation, architecture notes, and testing guide (`v4.3.1`).
+- [README-EXE.md](README-EXE.md): Windows standalone Nuitka + NSIS build and verification guide (`v4.3.1`).
+- [docs/RELEASING.md](docs/RELEASING.md): Public release workflow for Windows & macOS packages.
+- [CHANGELOG.md](CHANGELOG.md): Detailed version-by-version changelog (`v1.0.1` → `v4.3.1`).
+- [claude_tele/README.md](claude_tele/README.md): Standalone Claude-to-Telegram mirror documentation.

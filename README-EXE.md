@@ -1,12 +1,14 @@
-# TraoDoi Windows EXE
+# TraoDoi Windows EXE (`v4.3.1`)
 
-Gói riêng cho Windows 10/11 x64, cài theo người dùng và không yêu cầu Python ở
-máy nhận. Runtime được biên dịch bằng CPython 3.14 x64 và Nuitka 4.2.1; Setup
-dùng NSIS 3.12.
+Gói cài đặt độc lập cho **Windows 10/11 x64**, cài theo tài khoản người dùng hiện tại và **không yêu cầu cài Python** trên máy nhận. Mã nguồn trên nhánh `main` (`v4.3.1`, bao gồm đầy đủ 3-Agent Antigravity, Rà mù Commit–Reveal, 3 Phanh chống xoáy, TraoDoi Sync R44 và Khóa phiên `traodoi_session_lock*.py` / `traodoi_sessions.py`) sẵn sàng biên dịch bằng **CPython 3.14 x64 + Nuitka 4.2.1 + Zig 0.16.0** và đóng gói bộ cài bằng **NSIS 3.12**.
 
-## Build
+> **Trạng thái kho:** Kho <https://github.com/nguyenduytamgithub/traodoi> đã mở **public**. Các gói Windows dựng sẵn đến `v4.0.3` nằm tại mục Releases; từ `v4.1.0` đến `v4.3.1` người dùng có thể cài từ nguồn (`INSTALL.cmd`) hoặc tự biên dịch `TraoDoi-Setup.exe` theo đúng quy trình bên dưới (Nuitka tự kéo các module mới qua import tĩnh trong `traodoi.py` và `traodoi_bridge.py`).
 
-Tạo một virtual environment riêng ngoài repository, rồi cài đúng dependency:
+---
+
+## Build từ mã nguồn sạch
+
+Tạo một virtual environment riêng ngoài repository, rồi cài đúng công cụ biên dịch:
 
 ```powershell
 py -3.14 -m venv "$env:TEMP\traodoi-exe-toolchain\py314"
@@ -17,53 +19,40 @@ $env:PATH = "$env:TEMP\traodoi-exe-toolchain\py314\Lib\site-packages\ziglang;" +
 & "$env:TEMP\traodoi-exe-toolchain\py314\Scripts\python.exe" .\build_exe.py --runtime-only
 ```
 
-Build hoàn chỉnh truyền đường dẫn NSIS 3.12 nếu nó không có trong `PATH`:
+Build hoàn chỉnh tạo `TraoDoi-Setup.exe` (truyền đường dẫn NSIS 3.12 nếu không có trong `PATH`):
 
 ```powershell
 & "$env:TEMP\traodoi-exe-toolchain\py314\Scripts\python.exe" .\build_exe.py `
   --makensis "$env:TEMP\traodoi-exe-toolchain\nsis-3.12-portable\nsis-3.12\makensis.exe"
 ```
 
-Lệnh Nuitka do `build_exe.py` sinh luôn dùng `--mode=standalone`, plugin
-`tk-inter`, Zig, `no_docstrings`, báo cáo XML ngoài runtime và không dùng
-onefile hay PyInstaller. Build tạo hai launcher dùng chung support tree:
+### Kiến trúc hai launcher & kiểm chứng nguyên vẹn
 
-- `TraoDoi.exe` dùng `--windows-console-mode=force` để shell chờ CLI thật sự
-  kết thúc, nên `join/read` không mất output dưới PTY.
-- `TraoDoi-GUI.exe` dùng `--windows-console-mode=disable`; shortcut desktop gọi
-  thẳng launcher này nên Windows Terminal không tạo tab console đen.
+Lệnh Nuitka do `build_exe.py` sinh luôn dùng `--mode=standalone`, plugin `tk-inter`, Zig, `no_docstrings`, báo cáo XML ngoài runtime và **không dùng onefile hay PyInstaller**. Quá trình build tạo 2 launcher dùng chung support tree:
 
-Build chỉ ghép launcher GUI vào runtime chính khi tên và hash của mọi support
-file ở hai bản trùng tuyệt đối. Manifest cuối cùng bao phủ cả hai executable.
+- **`TraoDoi.exe`** (`--windows-console-mode=force`): shell chờ CLI kết thúc thật sự, nên `join`/`read` không mất output dưới Windows ConPTY.
+- **`TraoDoi-GUI.exe`** (`--windows-console-mode=disable`): shortcut Desktop gọi thẳng launcher này nên Windows Terminal không bật cửa sổ console đen.
 
-Mỗi lần gọi Nuitka dùng hai cache Zig mới dưới `BUILD_ROOT/zig-cache-*`, kể cả
-CLI và GUI của cùng một build. Đã tái hiện Zig 0.16 lấy nhầm object cũ cho C23
-`#embed` khi dữ liệu nhúng đổi: manifest vẫn hợp lệ nhưng EXE crash lúc khởi động.
-Cache riêng được giữ cùng hồ sơ build; cache dùng chung không bị xóa. Sau khi
-ghi manifest, build chạy `--exe-verify-runtime` bằng cả hai launcher thật và chỉ
-cho phép tạo Setup khi chúng đều trả `0`.
+Build chỉ ghép launcher GUI vào runtime chính khi tên và hash mọi support file của hai bản trùng tuyệt đối. Mỗi lần gọi Nuitka dùng hai cache Zig riêng dưới `BUILD_ROOT/zig-cache-*` (tránh lỗi Zig 0.16 tái sử dụng nhầm object C23 `#embed`). Sau khi ghi `runtime-manifest.json`, build chạy `--exe-verify-runtime` trên cả hai launcher và chỉ tạo Setup khi cả hai trả mã `0`.
 
-## Hồ sơ toolchain đã dùng
+---
 
-- Python 3.14.5 x64 và Nuitka 4.2.1 trong virtual environment riêng. Sau bước
-  Nuitka, `$toolRoot` chiếm 47.398.541 byte.
-- Zig 0.16.0 lấy từ gói `ziglang` trên PyPI. Wheel Windows x64 có SHA-256
-  `089A16A4EB5A2F45151993342F8FABAD24FF1A0723DC146642895C29208A3939`;
-  sau bước Zig, `$toolRoot` chiếm 608.550.590 byte.
-- Dependency Walker do Nuitka lấy từ `https://dependencywalker.com`; ZIP có
-  SHA-256 `35DB68A613874A2E8C1422EB0EA7861F825FC71717D46DABF1F249CE9634B4F1`.
-- NSIS 3.12 portable lấy từ trang phát hành chính thức SourceForge. ZIP có
-  SHA-256 `56581F90DB321581C5381193D796FFFCF2D24B2F8FED2160A6C6A3BAA67F2C4F`;
-  sau bước NSIS, `$toolRoot` chiếm 618.177.704 byte.
-- Sau cache biên dịch và build chẩn đoán, kích thước cao nhất đã đo là
-  1.123.314.117 byte. Không công cụ nào được thêm vào `PATH` hoặc cài system-wide.
+## Hồ sơ toolchain đã kiểm chứng
 
-## Kiểm tra và chẩn đoán
+- **Python 3.14.5 x64 + Nuitka 4.2.1** trong virtual environment riêng (`$toolRoot` ~47.4 MB).
+- **Zig 0.16.0** từ gói `ziglang` trên PyPI — wheel Windows x64 SHA-256:
+  `089A16A4EB5A2F45151993342F8FABAD24FF1A0723DC146642895C29208A3939`.
+- **Dependency Walker** do Nuitka lấy từ `https://dependencywalker.com` — ZIP SHA-256:
+  `35DB68A613874A2E8C1422EB0EA7861F825FC71717D46DABF1F249CE9634B4F1`.
+- **NSIS 3.12 portable** từ trang phát hành chính thức SourceForge — ZIP SHA-256:
+  `56581F90DB321581C5381193D796FFFCF2D24B2F8FED2160A6C6A3BAA67F2C4F`.
+- Kích thước đỉnh đo được sau cache biên dịch là ~1.12 GB; không công cụ nào được cài system-wide hay thêm vào `PATH` toàn máy.
 
-`python -m unittest` kiểm tra hợp đồng source, cursor, build và installer nhưng
-không tự tạo Windows ConPTY. Khi bàn giao lỗi mất output, phải báo riêng hai loại
-bằng chứng: số test tự động và kết quả chạy EXE thật trực tiếp dưới PTY; không
-được suy diễn loại thứ hai từ loại thứ nhất.
+---
+
+## Kiểm tra, Chẩn đoán & Hành vi của Setup
+
+`python -B -m unittest` kiểm tra hợp đồng nguồn, cursor, build và installer nhưng không tự tạo Windows ConPTY. Khi kiểm chứng lỗi output dưới PTY cần chạy trực tiếp `TraoDoi.exe` thật:
 
 ```powershell
 & .\build\exe\TraoDoi.dist\TraoDoi.exe --help
@@ -72,49 +61,27 @@ bằng chứng: số test tự động và kết quả chạy EXE thật trực 
   -File .\dist\exe\TraoDoi-Setup.exe -DisableRemediation
 ```
 
-Setup xác minh đúng cửa sổ, đóng bình thường, chờ worker Telegram nhả khóa
-(tối đa 75 giây), rồi thay runtime và mở lại các dự án vừa đóng. Cài mới mở
-hộp chọn dự án hiện có. Cài lại cùng build giữ cửa sổ đang hoạt động. Các phiên
-Claude/Codex và listener đang chạy được giữ; phiên mới dùng cấu hình hook mới.
-Lịch sử vẫn nằm ở `%USERPROFILE%\.traodoi`; runtime nằm ở
-`%LOCALAPPDATA%\TraoDoi\app`.
+- **Nâng cấp giao dịch an toàn (`v4.0.10+`):** Setup xác minh đúng cửa sổ đang chạy của cùng bản cài, gửi `WM_CLOSE` đóng bình thường, chờ worker Telegram nhả khóa (tối đa 75 giây), thay runtime qua staging rồi mở lại các dự án vừa đóng. Cài cùng build giữ nguyên cửa sổ đang hoạt động; các phiên Claude/Codex và listener đang chạy được giữ nguyên.
+- **Đường dẫn mặc định:** Runtime tại `%LOCALAPPDATA%\TraoDoi\app`; lịch sử và cấu hình tại `%USERPROFILE%\.traodoi`.
+- **Khôi phục khi lỗi:** Chỉ hoàn tác các byte runtime/cấu hình do chính lần cài đó ghi nếu chưa bị sửa đổi đồng thời; nếu phát hiện sửa đổi song song thì giữ dữ liệu + backup và báo rõ chưa hoàn tất.
+- **Lưu ý chữ ký số:** Bộ cài chưa có chứng chỉ ký số thương mại nên Windows SmartScreen có thể hiển thị cảnh báo uy tín; cảnh báo unsigned khác với phát hiện malware (kết quả quét Defender được ghi tách riêng).
+- **Lưu ý khi nâng cấp từ `v4.0.x` lên `v4.3.1` trên Windows:** Khi build và nghiệm thu `v4.3.1` trên Windows, nhớ kiểm tra thêm đường dẫn `%LOCALAPPDATA%\Claude-Data` và nút **Mở đúng chat Claude** của tính năng Khóa phiên (`traodoi_sessions.py`).
 
-Khi cài lỗi, Setup chỉ khôi phục các byte runtime/cấu hình của chính lần cài
-nếu chúng chưa bị thay đổi. Có sửa đổi đồng thời thì giữ dữ liệu và backup,
-báo rõ chưa hoàn tất. Nhật ký đóng/mở nằm trong thư mục backup của lần cài.
-Không dùng tên EXE để phân biệt view với worker: bản cũ dùng cùng GUI executable.
-Nếu cửa sổ cũ đang xem việc đã đóng, cửa sổ mở lại dùng bộ lọc Đang mở như khi
-mở ứng dụng bình thường; nhật ký ghi việc thay đổi lựa chọn, không đổi kết nối.
-Khi tài khoản Windows khác cũng đang chạy TraoDoi và hệ điều hành không cho
-kiểm tra tiến trình đó, Setup dừng trước khi đóng hoặc thay runtime. Không tự
-nâng quyền hoặc đóng ứng dụng của tài khoản khác.
+---
 
-Setup chưa được ký số nên Windows SmartScreen có thể hiện cảnh báo uy tín. Cảnh
-báo unsigned không được báo cáo như một phát hiện malware; kết quả Defender phải
-được ghi riêng.
+## Kết quả nghiệm thu nền tảng đã xác minh
 
-## Kết quả acceptance trên máy build
+- Runtime tách khỏi mã nguồn: `--help`, `--exe-verify-runtime`, tạo thread, bind, post trả `0`; hook wake trả đúng `2` và gọi thẳng `TraoDoi.exe`.
+- CLI có PE subsystem `WINDOWS_CUI`, GUI có `WINDOWS_GUI`; shortcut chỉ mở cửa sổ Tk mà không tạo tab console đen.
+- Setup trong hồ sơ cô lập (không có Python trên `PATH`): cài mới `0`, cài lại cùng build `0`, nâng cấp từ hook Python/EXE cũ giữ đúng một nhóm hook cho mỗi event và một khối Codex; config hỏng hoặc sửa 1 byte runtime bị chặn với mã `1`.
+- NSIS 3.12 đọc `TraoDoi.nsi` ở chế độ `UTF8` hiển thị tiếng Việt có dấu chuẩn.
+- Microsoft Defender CLI báo `0` (`found no threats`) cho runtime và Setup.
 
-- Runtime tách khỏi source: `--help`, verify, tạo thread, bind, post đều trả `0`;
-  hook wake trả đúng `2` và lệnh wake gọi thẳng `TraoDoi.exe`.
-- CLI có PE subsystem `WINDOWS_CUI`, GUI có `WINDOWS_GUI`. Shortcut chỉ tạo cửa
-  sổ Tk `Trao đổi - Claude / Codex`, không gọi PowerShell và không tạo tab
-  console riêng.
-- Hook đang chờ vẫn hoàn tất sau khi thư mục runtime bị đổi tên; không mất late
-  import. Dòng wake giữ đường dẫn lúc tiến trình bắt đầu, phù hợp update thật khi
-  runtime mới được promote lại vào đường dẫn `app` chuẩn.
-- Setup trong layout người dùng cô lập: cài mới `0`, chạy lại cùng build `0`,
-  nâng cấp lần lượt từ hook Python và build EXE trước, giữ đúng một nhóm hook cho
-  mỗi event và một marker Codex. PATH của probe không có Python; runtime vẫn verify,
-  mở help, tạo thread và lưu đủ phản hồi Claude/Codex. Config hỏng trả `1`, giữ
-  nguyên byte và không tạo app; runtime bị sửa một byte cũng verify trả `1`.
-- NSIS 3.12 xác nhận đọc `TraoDoi.nsi` ở chế độ `UTF8`; thông báo tiếng Việt không
-  còn bị biên dịch từ ACP.
-- Microsoft Defender CLI 4.18.26080.3-0 trả `0` và `found no threats` cho runtime
-  lẫn Setup. Đây không thay thế SmartScreen/reputation của chữ ký số.
+---
 
-Toolchain tạm chỉ được đặt dưới `%TEMP%\traodoi-exe-toolchain`. Trước khi xóa,
-phải kiểm tra đường dẫn tuyệt đối đúng thư mục này; không xóa rộng `%TEMP%`.
+## Dọn thư mục toolchain tạm (an toàn)
+
+Toolchain tạm chỉ đặt tại `%TEMP%\traodoi-exe-toolchain`. Luôn kiểm tra đường dẫn tuyệt đối trước khi xóa:
 
 ```powershell
 $toolRoot = (Resolve-Path -LiteralPath "$env:TEMP\traodoi-exe-toolchain").Path

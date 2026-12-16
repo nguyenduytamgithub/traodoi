@@ -1,305 +1,252 @@
-# ClaudeGPT - MÃI LÀ ANH EM cho Windows
+# TraoDoi (`ClaudeGPT - MÃI LÀ ANH EM`) — v4.3.1
 
-TraoDoi là kênh trao đổi cục bộ giữa Claude Code và Codex, cài vào tài khoản
-Windows hiện tại. Bản Setup không cần Python, Git, GitHub, `pip` hay mạng lúc cài.
+> **Local-first, zero-third-party-dependency multi-agent orchestration platform** giúp chủ dự án điều phối đồng thời **Claude Code**, **OpenAI Codex** và **Google Antigravity** trong cùng một thư mục dự án — với ranh giới thẩm quyền chặt chẽ (Human-in-the-Loop), **Rà mù mật mã Commit–Reveal**, **Review lặp kèm 3 phanh chống xoáy**, **Khóa phiên theo từng mô hình**, **điều khiển từ xa qua Telegram** và **Đồng bộ đa máy TraoDoi Sync R44**.
 
-**Phiên bản mã nguồn 4.0.4 dùng chung cho Windows x64 và macOS arm64.** Xem bản đang chạy, mã build và commit nguồn ở nút **GIỚI THIỆU**.
-Nhánh `codex/telegram-v2` thêm Telegram làm giao diện thứ hai; desktop và Telegram
-dùng chung lịch sử, CHỐT và review. Cấu hình tại nút **TELEGRAM**, nhập token cục bộ,
-ghép đúng tài khoản và chỉ bật các dự án bạn cho phép. Máy và cửa sổ dự án phải đang chạy.
-Sau khi ghép, bot tự hiện hội thoại đang xem trên PC nếu chỉ có một dự án được phép.
-Bàn phím chính có **Chat, Thảo luận, CHỐT, Việc mới, Danh sách việc, Xem tin nhắn, Cấu hình**.
-Chat là gửi tin thường; Danh sách việc chuyển việc, Xem tin nhắn mở lịch sử gần nhất.
-Nếu đang soạn Thảo luận/CHỐT, bấm Chat sẽ cho chọn giữ hoặc hủy nháp trước khi chuyển.
-Tùy chọn dự án/hậu tố đặt trong Cấu hình.
-Bản 2.0.0 đã cài dùng thử theo yêu cầu của chủ; biên nhận nguồn, cài đặt, API và
-nghiệm thu điện thoại/agent được ghi riêng trong `docs/receipts`. Không tự công bố EXE.
+- **Phiên bản hiện hành:** **`4.3.1`** (`2026-12-11`) — một mã nguồn dùng chung cho **Windows 10/11 x64** và **macOS Apple Silicon (arm64)**.
+- **Phụ thuộc runtime bên thứ ba:** **0** — thuần thư viện chuẩn Python (`3.11+`, khuyến nghị `3.14`) + Tkinter + TkDND `2.10.3` ghim sẵn theo SHA-256.
+- **Quy mô dự án:** **62 module Python sản phẩm** (~53,211 dòng) · **176 tệp kiểm thử tự động & nghiệm thu** (~58,258 dòng) · **489+ commit** phát triển thực chiến từ `2026-09-04`.
+- **Trạng thái kho:** **Public** tại <https://github.com/nguyenduytamgithub/traodoi> — phát triển và phát hành bởi **NDT**, không tích hợp bộ đếm dùng thử, mã máy hay cơ chế kích hoạt.
 
-Agent có bằng chứng mới có thể xin một lượt chủ động
-bằng `compose` khi cuộc trao đổi đang im; giữ snapshot và chống lặp.
-CHỐT mới theo dõi thực hiện → review chéo → sửa lại,
-chỉ hoàn tất khi kết quả hiện hành được đủ reviewer đánh giá đạt. Giữ Thảo luận
-không giới hạn và các bảo vệ phiên, quyền, lịch sử. Xem [thay đổi](CHANGELOG.md) và
-[kế hoạch 1.0.14](docs/superpowers/plans/2026-10-01-iterative-decision-review.md).
-Đây là nhánh CHÍNH THỨC `2.x.x`, luôn private như `1.x.x`. Kênh DEMO `0.x.x` phát triển riêng trên `codex/traodoi-demo`, với [link tải thẳng EXE](https://github.com/nguyenduytamgithub/claudegpt-demo-exe/raw/refs/heads/codex/downloads/TraoDoi-Demo-Setup.exe). Xem [quy ước hai kênh](docs/RELEASING.md).
-Tên hiển thị mới; định danh kỹ thuật TraoDoi và lịch sử được giữ nguyên.
-Bộ cài được phát hành riêng với một đường dẫn hiện hành ổn định:
-`D:\TraoDoi-PhatHanh\current\TraoDoi-Setup.exe` trên máy bàn giao.
-Shortcut **Cài đặt TraoDoi** mở bộ cài; shortcut **ClaudeGPT - MÃI LÀ ANH EM** mở ứng dụng đang dùng.
-Kho Git lưu mã nguồn và tài liệu; các file EXE và cache biên dịch không nằm trong Git.
-Mã nguồn luôn **private**. Trang tải bản CHÍNH THỨC `1.x.x` cũng **private**, cần tài khoản được cấp quyền: [ClaudeGPT - MÃI LÀ ANH EM](https://github.com/nguyenduytamgithub/traodoi-download/releases/latest). Chỉ một file EXE DEMO `0.x.x` được công khai; kho DEMO Releases cũ, tài liệu và metadata đều private.
+---
 
-## Yêu cầu
+## Tại sao xây dựng TraoDoi?
 
-- Windows với Claude Code và Codex đã được cài, đăng nhập và chạy được.
-- Nếu dùng gói nguồn ZIP với `INSTALL.cmd`: cần Python 3.11 trở lên từ python.org,
-  có Tkinter; giải nén toàn bộ ZIP trước khi cài.
+Khi làm việc thực tế với nhiều AI coding agent mạnh nhất hiện nay (Claude Code, OpenAI Codex, Google Antigravity), chủ dự án thường gặp 5 vấn đề lặp đi lặp lại:
 
-## Cài và mở
+1. **Copy-paste thủ công tốn sức** qua lại giữa các cửa sổ để các agent phản biện và kiểm chéo nhau.
+2. **Mập mờ thẩm quyền:** agent tự lao vào tranh luận khi chưa được hỏi, hoặc tự sửa mã nguồn sản phẩm chỉ vì vừa "đồng thuận" với nhau mà chưa có quyết định của chủ.
+3. **Hiệu ứng hùa theo (sycophancy / anchoring) & review hình thức:** agent sau đọc bài agent trước rồi gật đầu cho xong thay vì tự kiểm chứng độc lập trên code/log thật.
+4. **Xoáy vòng lặp review vô hạn & cướp phiên:** các vòng góp ý vụn vặt (nitpick) kéo dài bất tận, hoặc một cửa sổ chat phụ mở thêm vô tình chiếm kênh nhận tin chính của dự án.
+5. **Khó làm việc xuyên thiết bị:** rời máy tính là đứt mạch theo dõi; đổi giữa máy Windows và MacBook dễ lệch code/lịch sử bàn giao.
 
-1. Đóng TraoDoi và các phiên Claude/Codex đang dùng TraoDoi.
-2. Chạy bản Setup hiện tại trên Windows bên ngoài container, làm theo trình cài.
-3. Mở lại shortcut **ClaudeGPT - MÃI LÀ ANH EM** và các phiên agent, rồi kiểm tra runtime theo mục dưới.
+**TraoDoi** giải quyết trọn bộ 5 bài toán đó ngay trên máy cục bộ — không dựng server cloud trung gian, không dùng framework AI cồng kềnh, và giữ toàn bộ lịch sử công việc dưới dạng nhật ký JSONL chỉ-ghi-nối-đuôi (`append-only`) tại `~/.traodoi/`.
 
-Ứng dụng nằm tại `%LOCALAPPDATA%\TraoDoi\app`. Lịch sử nằm riêng tại
-`%USERPROFILE%\.traodoi` (hoặc biến `TRAODOI_HOME` nếu bạn đã đặt). Sau khi cài
-xong có thể xóa thư mục đã giải nén.
+---
 
-Để cập nhật, làm lại ba bước trên với Setup mới. Trình cài giữ hook/cấu hình khác
-và tạo backup trước khi thay đổi. Setup từ 1.0.1 hiển thị phiên bản đang có và
-phiên bản sẽ cài trước khi thay đổi, cho phép cài lại cùng phiên bản và chặn cài
-một phiên bản thấp hơn. Bộ cài cũ được tạo trước cơ chế này không tự có thêm
-khả năng chặn hạ bản; vì vậy chỉ dùng bộ cài hiện hành. Không tự xóa `app.previous`
-khi gặp lỗi; trình cài giữ nguyên
-trạng thái chưa xác định để kiểm tra và phục hồi. Gói nguồn vẫn có thể cài bằng
-`INSTALL.cmd` sau khi giải nén đầy đủ.
+## Kiến trúc tổng quan
 
-Số phiên bản xuất hiện lớn ở đầu cửa sổ và trong thanh tiêu đề. **GIỚI THIỆU**
-cho biết ngày phát hành, thay đổi và mã build; **Sao chép thông tin hỗ trợ** lấy toàn
-bộ thông tin để gửi khi báo lỗi. Thông tin này nhận diện bản đang chạy, không tự
-khẳng định đó là bản mới nhất trên mọi máy.
-
-Quy trình dành cho người phát hành: [build, kiểm tra và cập nhật bộ cài hiện hành](docs/RELEASING.md).
-
-Hướng dẫn dành cho người dùng: [cài đặt](docs/CAI-DAT.md), [sử dụng](docs/HUONG-DAN.md).
-Phát triển và phát hành bởi NDT. Không tích hợp bộ đếm dùng thử, mã máy hoặc kích hoạt.
-
-Nếu EXE `join`/`read` trả rỗng khi thu output, hãy giữ cả **stdout và stderr**;
-nội dung giao thức của EXE nằm trên stderr. Không bỏ luồng này bằng `2>/dev/null`
-hoặc `2>$null`. Rỗng cũng có thể đúng khi hết nợ hoặc không có phiên phù hợp.
-Xem [bằng chứng và cách xử lý join rỗng](docs/diagnostics/2026-09-12-empty-join.md).
-
-Nếu Codex chưa nạp chat, mở đúng chat Desktop để nhận tin đang chờ. Lệnh xếp
-tin thành công chỉ xác nhận đã xếp tin. TraoDoi cập nhật trạng thái đã đọc khi
-phiên thực sự đọc tin.
-
-## Lấy bản cài cho máy khác
-
-Bộ cài 4.0.4 của Windows và macOS dùng chung commit nguồn. Bộ cài phát
-hành trong mục **Releases** của chính repository private `nguyenduytamgithub/traodoi`;
-mỗi bản có tag `vX.Y.Z` trỏ đúng commit trên `main`. Một Release gồm
-`TraoDoi-Setup.exe` (Windows 10/11 x64), gói `TraoDoi-<phiên bản>-macOS-arm64-<commit>.zip`,
-`SHA256SUMS` và manifest của từng nền tảng (phiên bản, commit nguồn,
-nền tảng, kiến trúc, mã build và hash từng tệp). Bản mới nhất:
-<https://github.com/nguyenduytamgithub/traodoi/releases/latest>.
-
-Repository là private nên cần tài khoản GitHub đã được chủ dự án cấp quyền. Dùng
-một trong hai cách:
-
-- **Trình duyệt:** đăng nhập GitHub bằng tài khoản có quyền, mở trang Releases ở
-  trên, tải tệp cài của máy mình cùng `SHA256SUMS`. Chưa đăng nhập hoặc chưa có
-  quyền thì GitHub báo 404: xin chủ dự án cấp quyền, không đổi repository sang public.
-- **GitHub CLI (`gh`):** nếu `gh auth status` đã báo đăng nhập tài khoản có quyền thì
-  dùng luôn, không phải tạo thêm token. Nếu chưa, chạy `gh auth login`, chọn
-  GitHub.com và đăng nhập qua trình duyệt.
-
-```powershell
-gh auth status
-$dir = Join-Path $env:USERPROFILE 'Downloads\TraoDoi-4.0.4'
-gh release download v4.0.4 -R nguyenduytamgithub/traodoi -p TraoDoi-Setup.exe -p SHA256SUMS -D $dir
+```mermaid
+flowchart LR
+    Owner["Chủ dự án\nDesktop GUI (Tkinter)\nTelegram Bot · CLI"] --> Core["Lõi TraoDoi (~/.traodoi)\nAppend-Only JSONL Threads\nOption A v1/v2 · File Locks"]
+    Core --> Gov["Quản trị & Kiểm định\n• Blind Commit-Reveal (SHA-256)\n• Rà độc lập Mức 2/3/N & Tự Start\n• Review lặp + evidence_v1 + 3 Phanh\n• Khóa phiên (Session Lock v4.3)"]
+    Core <--> Claude["Claude Code\nHooks · Stop Re-arm\nResume Worker"]
+    Core <--> Codex["OpenAI Codex\ncodex queue\nSHA-256 Wake · AGENTS.md"]
+    Core <--> Agy["Google Antigravity\nProject Plugin\nSidecar agentapi"]
+    Core -.-> Sync["TraoDoi Sync R44\nVPS Hub v2 (SSH Forced-Command)\n+ Google Drive (rclone)"]
 ```
 
-Không chép token, mật khẩu hay mã ghép Telegram vào tài liệu, lệnh chia sẻ hoặc tin nhắn.
+Xem phân tích kiến trúc chi tiết, sơ đồ trạng thái và danh mục đủ 62 module tại **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
 
-Kiểm SHA256 trước khi cài. Windows, PowerShell trong thư mục đã tải:
+---
 
-```powershell
-$want = (Select-String -Path SHA256SUMS -Pattern 'TraoDoi-Setup\.exe$').Line.Split(' ')[0]
-$got = (Get-FileHash .\TraoDoi-Setup.exe -Algorithm SHA256).Hash
-if ($got -ieq $want) { 'SHA256 khớp' } else { throw "SHA256 KHÔNG khớp: $got" }
-```
+## 7 trụ cột tính năng (cập nhật đầy đủ tới `v4.3.1`)
 
-macOS, Terminal trong thư mục đã tải (phải in `OK`):
+### 1. Phối hợp 3 AI Agent (`v4.1.0 – v4.1.1`)
+- Hỗ trợ 4 nhóm do chủ dự án chọn tường minh cho từng công việc: **`Claude + Codex`**, **`Claude + Antigravity`**, **`Codex + Antigravity`**, và **`Cả ba`**.
+- **Phương án A tương thích ngược:** giữ nguyên byte `bindings.json` và `apps/<hash>.json`; công việc có Antigravity dùng loại sự kiện `*_v2` và phần mở rộng tách riêng.
+- **Công tắc `Tạm vắng`:** tạm cho 1 thành viên nghỉ trong việc 3 bên (giữ tối thiểu 2 bên hoạt động, bảo toàn lịch sử và review đã nộp).
+- **Bật/gỡ Antigravity 1 chạm** trên Desktop (cài plugin theo dự án + standalone Sidecar qua `agentapi` chính thức, có backup để rollback sạch).
+
+### 2. Phân tách thẩm quyền chặt chẽ (`Chat · THẢO LUẬN · CHỐT · TỰ THẢO LUẬN`)
+- **`GỬI` (Chat):** yêu cầu trả lời hữu hình trực tiếp trong TraoDoi; dừng chế độ Thảo luận đang chạy.
+- **`THẢO LUẬN` (`owner_intent=discussion`, `read_only`):** mở phiên điều tra chỉ-đọc và phản biện có bằng chứng **không giới hạn lượt**; đồng thuận giữa các agent dùng khối 5 mục chuẩn (`CHỐT`, `BẰNG CHỨNG`, `ĐÃ LOẠI`, `CHƯA CHẮC`, `CHỦ DỰ ÁN CẦN LÀM`) nhưng **không tự kết thúc thảo luận và không cấp quyền sửa code**.
+- **`CHỐT` (`TRAODOI_DECISION` ở cột 0):** chỉ quyết định mới do chủ dự án bấm, giao rõ `assignee` (`claude`, `codex`, `antigravity`, cặp, `all`, hoặc `none`) mới cấp quyền thực thi. Tự bật vòng **Thực hiện → Review chéo → Sửa lại (`TRAODOI_REWORK`)** cho tới khi mọi reviewer cùng vòng đều `PASS`.
+- **Hợp đồng bằng chứng `evidence_v1`:** buộc định danh artifact thật (`git HEAD` sạch hoặc danh sách tệp kèm `SHA-256`), khai mức xác minh (`nguon` / `co_lap` / `runtime` / `da_cai`) và đủ 3 mục `TỰ KIỂM / PHẢN VÍ DỤ / CHƯA CHỨNG MINH`.
+- **`TỰ THẢO LUẬN` & `compose`:** quyền bền theo dự án do chủ bật/tắt để agent xin 1 lượt báo bằng chứng chỉ-đọc khi cuộc trao đổi đang im.
+
+### 3. Rà mù Commit–Reveal, Rà độc lập nhiều đợt & 3 Phanh chống xoáy (`v4.0.0 – v4.2.2`)
+- **Rà độc lập Mức 2 / 3 / N:** tự khởi tạo phiên Desktop/Antigravity mới sạch cho từng đợt rà (`exchange_v1/v2` cho Thảo luận, `pass_rounds_v1/v2` cho CHỐT), hỗ trợ **Tự Start** có rào an toàn trên Windows UIA & macOS Accessibility cùng tùy chọn **`Bấm ngay`**.
+- **Rà mù Commit–Reveal (`Tắt` / `Ẩn nhau — peer_blind` / `Mù toàn phần — strict_blind`):**
+  - Bài nộp được niêm phong riêng trong `sealed_submissions/<blind_id>/` kèm chữ ký `SHA-256`; kênh chỉ ghi `blind_commit_v1` cho tới khi đủ thành viên nộp (hoặc chủ bấm **`Mở sớm`**).
+  - Rào `PreToolUse` / `agy-hook` chặn cứng việc đọc lịch sử hay bản nháp của đồng đội khi đang khóa kín; khi đủ bài thì mở niêm phong nguyên tử `blind_reveal_v1` kèm **`disagreement_matrix`** và pha đối chiếu `comparing` (`audit-review-confirm`).
+- **3 phanh tối giản chống xoáy vòng lặp review:**
+  1. **Trần vòng tự động (`max_auto_cycles`):** mặc định `3 vòng` trên GUI (`3` / `5` / `Không giới hạn`); chạm trần dừng về `needs_user` để chủ chọn **`+2 vòng`** hoặc **`Chấp nhận & Dừng`**.
+  2. **Khóa phạm vi hội tụ (`convergence_gate`):** từ vòng 2 bắt buộc tối thiểu 1 mục `[BLOCKER P0/P1]` cho `changes_requested` (chặn trả về chỉ gồm `[NON-BLOCKING/NIT]`) và ghim tóm tắt `CÒN VƯỚNG` lên đầu lời mời review.
+  3. **Cảnh báo phình diff vòng muộn (`CHURN_WARNING`):** từ vòng 3 đo `git diff --numstat`; nếu thêm >200 dòng hoặc thêm tệp mới sẽ tạm dừng chờ chủ xác nhận `--clear-churn` hoặc `--accept`.
+
+### 4. Khóa phiên nhận tin theo từng mô hình & Khám phá phiên Native (`v4.3.0 – v4.3.1`)
+- Bật/tắt khóa độc lập từng mô hình (`Claude`, `Codex`, `Antigravity`) cho từng dự án (mặc định **TẮT**).
+- Lưu thuần cục bộ tại `~/.traodoi/session_locks/<sha256(project)>.json`, fail-closed khi tệp hỏng, không đồng bộ qua TraoDoi Sync.
+- Nút **`KHÓA PHIÊN`** trên Desktop cung cấp 3 cách khóa chống gán nhầm UUID:
+  1. **Khóa phiên đang nối** (1 chạm);
+  2. **Bắt phiên bằng 1 câu chat** (*Capture-then-Lock* 90 giây, đối chiếu toàn giây cho Antigravity ở `v4.3.1`);
+  3. **Chọn từ danh sách phiên native** đọc chỉ-đọc metadata của Claude Desktop/CLI, Codex SQLite/rollout và Antigravity `conversation_summaries.db` kèm tiêu đề, trích đoạn câu đầu/cuối và nút **Mở đúng chat Claude**.
+- Có đủ lệnh CLI `traodoi session-lock ...` và hiển thị nhãn `🔒[Tên phiên]` trên thanh trạng thái GUI lẫn `/status` Telegram.
+
+### 5. Giao diện Desktop đa dự án & Đính kèm (`v2.1 – v4.3.1`)
+- Mỗi dự án một cửa sổ riêng (**MỞ DỰ ÁN KHÁC…**), hỗ trợ giao diện **Sáng / Tối**, zoom chữ `10–28pt` (`Ctrl`/Cmd + cuộn chuột), thu gọn tin dài, sao chép riêng từng khối lệnh/SPEC.
+- **Kéo-thả tệp native** qua TkDND `2.10.3`, dán ảnh/tệp trực tiếp từ clipboard (`Ctrl+V` trên Windows, `Cmd+V` trên macOS), lưu bản sao độc lập kiểm `SHA-256` (tối đa 10 tệp, 25 MiB/tệp, tổng 50 MiB/tin).
+- Hậu tố yêu cầu tùy chỉnh riêng cho Thảo luận và CHỐT; giữ nguyên vị trí đọc khi có tin mới; ngân sách ngữ cảnh 60.000 ký tự khi phiên mới kết nối.
+
+### 6. Điều khiển từ xa qua Telegram & `ClaudeTele` (`v2.0+`)
+- Giao diện thứ hai tùy chọn trên điện thoại (bàn phím cố định: **Chat, Thảo luận, CHỐT, Việc mới, Danh sách việc, Xem tin nhắn, Cấu hình**), dùng chung lịch sử/CHỐT/review với Desktop, hỗ trợ gửi ảnh/tệp (tối đa 20 MiB/tệp).
+- Token lưu cục bộ được mã hóa bằng **Windows DPAPI** hoặc **macOS Keychain** (`Security.framework`); ghép tài khoản bằng mã hết hạn 5 phút và xác nhận trên máy.
+- Đi kèm công cụ độc lập [`claude_tele/`](claude_tele/README.md) để gương hai chiều cuộc trò chuyện Claude Code sang một bot Telegram riêng nếu cần.
+
+### 7. Đồng bộ đa máy — TraoDoi Sync R44 (`traodoi sync`)
+- Đồng bộ dự án Git/tài liệu và lịch sử bàn giao chỉ-đọc giữa nhiều máy (macOS ↔ Windows) với cơ chế **quyền ghi duy nhất (`active_host` lease)**.
+- **VPS Hub v2 (`traodoi_hub_ctl.py`):** chạy bằng SSH forced-command, không daemon, không `sudo`; hỗ trợ lưu blob/checkpoint lớn ngoài VPS trên **Google Drive qua `rclone`** (`external_blob`) có kiểm tra `SHA-256` và nhật ký phục hồi (`sync recover`).
+- **Trình quét bí mật/PII tích hợp:** chặn gửi nếu phát hiện token, API key, private key, mật khẩu hoặc dữ liệu nhạy cảm.
+- Nút **`ĐỒNG BỘ`** trên Desktop chạy hoàn toàn ở luồng nền, không làm đơ cửa sổ Tkinter.
+
+---
+
+## Cài đặt & Bắt đầu nhanh
+
+### Yêu cầu chung
+- Đã cài đặt và đăng nhập ít nhất 2 trong 3 công cụ AI trên máy: **Claude Code** (`Claude.app` / CLI), **OpenAI Codex** (`ChatGPT.app` / Codex Desktop & CLI), hoặc **Google Antigravity**.
+- **macOS (Apple Silicon arm64):** Python `3.14` bản chính thức từ **python.org** (có sẵn Tk 9 tại `/Library/Frameworks/Python.framework/Versions/3.14/bin/python3`; Python hệ thống 3.9 và Homebrew thiếu `_tkinter` không dùng được).
+- **Windows 10/11 x64:** Python `3.11+` (khuyến nghị `3.14` từ python.org có Tkinter) khi chạy/cài từ mã nguồn; bản cài `TraoDoi-Setup.exe` không cần Python trên máy nhận.
+
+### Cách 1: Cài trực tiếp từ mã nguồn (`v4.3.1` mới nhất trên `main`)
 
 ```sh
-grep 'macOS.*\.zip$' SHA256SUMS | shasum -a 256 -c -
+git clone https://github.com/nguyenduytamgithub/traodoi.git
+cd traodoi
 ```
 
-Hash không khớp thì xóa tệp vừa tải và tải lại; không cài tệp đó. Khớp rồi mới
-cài: Windows theo mục **Cài và mở** ở trên; macOS giải nén gói rồi làm theo
-[README-MAC](README-MAC.md).
+- **Trên macOS (Apple Silicon):**
+  ```sh
+  ./INSTALL-MAC.command
+  ```
+  Trình cài sao lưu cấu hình vào `~/.traodoi/backups/`, cài runtime vào `~/Library/Application Support/TraoDoi/app`, ghép hook Claude + khối Codex, và tạo ứng dụng tại `~/Applications/ClaudeGPT - MÃI LÀ ANH EM.app`. Chi tiết xem **[README-MAC.md](README-MAC.md)**.
 
-**Pull mã nguồn không cập nhật bản đang chạy.** `git pull` chỉ đổi checkout. Ứng
-dụng chạy từ bản đã cài: `%LOCALAPPDATA%\TraoDoi\app` trên Windows,
-`~/Library/Application Support/TraoDoi/app` trên macOS. Muốn dùng bản mới phải chạy
-đúng bộ cài của Release, rồi đóng và mở lại cửa sổ TraoDoi cùng các phiên
-Claude/Codex. Sau khi cài, **GIỚI THIỆU** phải hiện đúng phiên bản; trên Windows chạy
-thêm khối **Kiểm tra runtime thủ công** bên dưới và so mã build với ghi chú Release.
+- **Trên Windows (từ mã nguồn):**
+  Chạy `INSTALL.cmd` (hoặc build gói cài độc lập không cần Python bằng Nuitka + NSIS theo **[README-EXE.md](README-EXE.md)**).
 
-## Trao đổi và giao việc
+- **Chạy thử cửa sổ Desktop trực tiếp không cần cài đặt:**
+  ```sh
+  # macOS
+  /Library/Frameworks/Python.framework/Versions/3.14/bin/python3 traodoi.py view --project "<project-path>"
 
-- **GỬI** đăng yêu cầu thông thường và dừng phiên THẢO LUẬN đang chạy.
-  Agent phải trả lời hữu hình trong TraoDoi, kể cả khi chưa được phản biện nhau;
-  nếu thiếu thông tin hoặc bị chặn thì nêu rõ điều đó.
-- **THẢO LUẬN** yêu cầu hai agent kiểm bằng chứng, phản biện không giới hạn
-  lượt; đồng thuận của một hoặc cả hai agent không tự dừng chế độ. Chỉ bạn dừng
-  qua GỬI, DỪNG THẢO LUẬN, CHỐT hoặc ĐÓNG VIỆC. Agent chủ động đọc code/log/dữ liệu liên quan,
-  kiểm chứng cô lập và phản biện có chứng cứ; không cần CHỐT mới được điều tra.
-  Chế độ này không giao quyền sửa mã sản phẩm, triển khai hoặc ghi dữ liệu nghiệp vụ.
-- **CHỐT** chọn người thực hiện và giao đúng phạm vi; việc vẫn mở cho tới khi
-  chủ dự án bấm **ĐÓNG VIỆC**. Chỉ quyết định
-  mới, giao đúng agent, kèm metadata `TRAODOI_DECISION` của ứng dụng mới cấp
-  quyền; xem lại lịch sử không giao lại việc. Mọi trao đổi được cho phép đều
-  không giới hạn lượt; không cần bấm cấp thêm lượt.
-- Mỗi dự án có một cửa sổ và tối đa một việc hoạt động. Danh sách lọc theo
-  **ĐANG MỞ / ĐÃ ĐÓNG / TẤT CẢ**; **MỞ LẠI** là hành động riêng.
+  # Windows (PowerShell)
+  python -X utf8 traodoi.py view --project "<project-path>"
+  ```
 
-Thao tác Thảo luận ghi `owner_intent=discussion` trong sự kiện chủ dự án. Lượt đọc
-tiêu thụ mới sinh `TRAODOI_DISCUSSION=thread:index` và `TRAODOI_DISCUSSION_SCOPE=read_only`
-ngay trước nội dung tương ứng. Tiền tố trong văn bản, trích dẫn, tin agent, peek và
-lịch sử đã đọc không cấp quyền mới; tin cũ chỉ có tiền tố cần thao tác Thảo luận mới.
-Quyền người dùng giao trực tiếp trong phiên vẫn giữ nguyên.
+### Cách 2: Tải gói dựng sẵn trên GitHub Releases
+- Trang Releases công khai: <https://github.com/nguyenduytamgithub/traodoi/releases>
+- **Lưu ý trạng thái bản dựng:** Các bản dựng nhị phân lịch sử đến **`v4.0.3`** đã có sẵn trong mục Releases (kèm `SHA256SUMS`). Các tính năng từ **`v4.1.0` đến `v4.3.1`** (3-Agent Antigravity, Sync R44, Blind Commit–Reveal, Anti-Spiral Brakes, Session Lock) hiện nằm đầy đủ trên nhánh `main` dưới dạng mã nguồn (macOS cài trực tiếp qua `./INSTALL-MAC.command`; Windows build EXE độc lập qua `build_exe.py`).
+- **Luôn kiểm SHA-256 trước khi cài gói tải về** và nhớ rằng `git pull` chỉ cập nhật checkout nguồn, không tự thay runtime đã cài (`%LOCALAPPDATA%\TraoDoi\app` trên Windows; `~/Library/Application Support/TraoDoi/app` trên macOS).
+- Nếu `TraoDoi.exe` (`join`/`read`) trả output rỗng trên Windows, luôn giữ cả **stdout và stderr** (không bỏ `2>/dev/null` hay `2>$null`). Xem [docs/diagnostics/2026-09-12-empty-join.md](docs/diagnostics/2026-09-12-empty-join.md).
 
-Mỗi lượt `read`, `next` hoặc `join` có quyền trả lời sẽ sinh `TRAODOI_REPLY_FILE`,
-`TRAODOI_POST_COMMAND` và `TRAODOI_CONSENSUS_COMMAND` cùng snapshot. Chỉ khi không
-nợ phản hồi chủ dự án mới có `TRAODOI_ACK_COMMAND` cho lượt phản biện không cần
-đăng tin. Lệnh ACK cũng kiểm tra lại và từ chối nếu tin chủ dự án đến giữa lượt.
-Agent ghi UTF-8 bằng công cụ ghi file rồi chạy nguyên lệnh POST, hoặc lệnh đồng
-thuận có sẵn `--agree`. Không nhúng văn bản trả lời vào cú pháp shell.
+---
 
-Trên Windows, lệnh sinh ra bắt đầu bằng
-`powershell.exe -NoProfile -NonInteractive -EncodedCommand`. Launcher này chạy
-nguyên vẹn từ cả Git Bash lẫn PowerShell. Không dịch cú pháp, giải mã để chạy lại,
-hay thay mốc đóng băng. Đường dẫn file nội dung được in thành metadata riêng.
+## Tích hợp Google Antigravity (nhóm 3 bên & bộ quyền Sidecar)
 
-Bài của agent phải có mốc vượt watermark đã xử lý của chính agent trong kênh;
-ACK lịch sử không tính là câu trả lời cho chủ dự án và không chặn câu trả lời đó.
-Một tin mới đến lúc đang soạn vẫn còn nợ; bài từ snapshot cũ hợp lệ vẫn được giữ.
-Dùng lại mốc đã xử lý bị từ chối, không tự nâng mốc hoặc tự gửi lại. Các lệnh ghi
-cùng kênh dùng chung khóa đọc–kiểm–ghi, chờ tối đa 5 giây rồi báo bận nếu chưa lấy
-được khóa. `TRAODOI_POST_SAVED` xác nhận ghi; `TRAODOI_POST_STATE` mô tả snapshot,
-nợ còn lại và trạng thái thảo luận, không cấp quyền hành động mới.
+TraoDoi kết nối với **Google Antigravity** 100% qua các giao diện chính thức: plugin theo dự án (`.agents/plugins/traodoi/`), standalone Sidecar theo cặp `(TRAODOI_HOME, dự án)`, và lệnh `agentapi`.
 
-Đồng thuận cần thao tác có cấu trúc và đủ năm mục có nội dung: CHỐT, BẰNG CHỨNG,
-ĐÃ LOẠI, CHƯA CHẮC, CHỦ DỰ ÁN CẦN LÀM. Trích nhãn trong bài thường không kết thúc
-thảo luận. Đồng thuận từ snapshot chưa bao phủ tin mới của chủ dự án hoặc agent kia
-không tắt phần thảo luận còn nợ. Lịch sử cũ vẫn giữ cách diễn giải ban đầu.
+- **Trên Desktop GUI:** bấm nút **Bật Antigravity (toàn quyền)** trong cửa sổ dự án (tự cài plugin, Sidecar, ghi backup cố định và hỗ trợ **Gỡ khỏi dự án** sạch).
+- **Xem trước quyền và kiểm tra sẵn sàng chỉ-đọc qua CLI:**
 
-Quyết định được giao còn sinh lệnh báo cáo một chiều với `--decision-index` và
-file nội dung riêng: `done` khi hoàn tất hoặc `needs_user` khi cần chủ dự án.
-Báo cáo vẫn vào timeline nếu việc đã đóng và không tự mở lại chat.
+```sh
+# Xem trước bộ quyền READY tối thiểu (chỉ-đọc, không ghi file)
+python3 traodoi.py --home "$HOME/.traodoi" agy-permissions --project "<project-path>"
 
-Sau báo cáo thực thi `done`, agent còn lại tự nhận **một lượt review** nếu việc
-còn mở, đó là CHỐT mới nhất và reviewer chưa báo cáo gì cho quyết định đó.
-`TRAODOI_REVIEW_PENDING` cùng cặp file/lệnh sinh sẵn chỉ cho phép đọc kiểm tra và
-gửi một báo cáo review; không giao quyền sửa code. Kết quả `done` hoặc
-`needs_user` đều dùng hết lượt. CHỐT mới hoặc đóng việc hủy lượt cũ; mở lại không
-khôi phục. Review hiển thị riêng và không mở chat hay tạo vòng review tiếp.
+# Xem trước bộ quyền cả vòng (--full-loop) hoặc toàn quyền (--full-access)
+python3 traodoi.py --home "$HOME/.traodoi" agy-permissions --project "<project-path>" --full-loop
 
-Xem [hướng dẫn TraoDoi](docs/TRAODOI.md) để biết quy tắc giao việc, CLI
-`decide --assignee codex|claude|both|none` và giới hạn nhận diện marker khi dán tin.
-
-## Antigravity (nhóm 3 bên và bộ quyền Sidecar)
-
-TraoDoi hỗ trợ nhóm có **Antigravity** (Claude + Antigravity, Codex + Antigravity, Cả ba)
-thông qua plugin project-scoped (`.agents/plugins/traodoi/`) và Sidecar độc lập theo từng
-cặp `(TRAODOI_HOME, dự án)`. Phiên Antigravity dùng lệnh CLI trực tiếp (không bọc
-`powershell -EncodedCommand`) và ghi nháp/đọc hướng dẫn wake trong thư mục riêng theo
-`<sha256(canonical project)>`.
-
-### Xem trước và duyệt bộ quyền (`agy-permissions`)
-
-Chủ dự án xem chính xác cấu trúc `agent_permissions` trước khi duyệt và áp vào `sidecar.json`
-bằng lệnh chỉ đọc (không tự ghi file):
-
-```powershell
-# Bộ quyền READY tối thiểu (mặc định khi cài Sidecar per-project):
-python -X utf8 traodoi.py --home "$env:USERPROFILE\.traodoi" agy-permissions --project "<đường dẫn dự án>"
-
-# Bộ quyền cả vòng (READY + 7 lệnh TraoDoi + thư mục nháp/wake — chủ duyệt riêng, chưa bật mặc định):
-python -X utf8 traodoi.py --home "$env:USERPROFILE\.traodoi" agy-permissions --project "<đường dẫn dự án>" --full-loop
-
-# Kiểm tra sẵn sàng chỉ đọc (đối chiếu config.json resolvedPermissions + projects/<managed>.json allow):
-python -X utf8 traodoi.py --home "$env:USERPROFILE\.traodoi" agy-readiness --project "<đường dẫn dự án>" [--full-loop]
+# Kiểm tra sẵn sàng toàn diện (runtime, plugin, sidecar, quyền, xung đột hook)
+python3 traodoi.py --home "$HOME/.traodoi" agy-readiness --project "<project-path>" [--full-loop]
 ```
 
-*(Với bản EXE, thay `python -X utf8 traodoi.py` bằng `TraoDoi.exe`.)*
-
-1. **Bộ quyền READY tối thiểu** (ghi mặc định vào `sidecar.json` per-project):
-   - `workspace_uris`: `[file URI của dự án P]`.
-   - `command(regex:\(Get-Location\)\.Path)` trên Windows (hoặc `command(regex:^pwd$)` trên POSIX).
-   - `write_file(<home>/launches_v2/<sha256(canonical P)>/dispatch)` — trên Windows **giữ nguyên
-     ký tự ổ đĩa và đổi `\` thành `/`** (ví dụ `C:/Users/.../.traodoi/launches_v2/<hash>/dispatch`);
-     dạng bỏ ổ đĩa `/Users/...` không có hiệu lực trên Windows và bị cổng readiness từ chối.
-2. **Bộ quyền cả vòng (full-loop)** (danh sách cấu hình riêng, **chưa bật mặc định**, chủ duyệt lúc cài):
-   - Đủ 7 lệnh CLI trực tiếp (`join`, `post`, `ack`, `report`, `audit-read`, `audit-discussion`, `compose`).
-     Trên Windows dùng full-line regex đã kiểm chứng native:
-     `command(regex:<re.escape từng token nối bằng khoảng trắng> [^;&|\r\n]+)` — khóa chặt đúng
-     executable/script, `--home`, từng lệnh con và chặn nối lệnh (`;`, `|`, `&&`, xuống dòng).
-     Nếu đường dẫn cài đặt, Python hoặc `TRAODOI_HOME` chứa khoảng trắng hoặc ngoặc `()`, bộ sinh
-     quyền từ chối an toàn (fail-closed) thay vì tự nới sang regex rộng.
-   - `write_file(<home>/antigravity_drafts/<sha256(canonical P)>)`.
-   - `read_file(<home>/antigravity_wake_instructions/<sha256(canonical P)>)`.
-
-### Giới hạn đã biết
-
-- **Phiên chính có sẵn của người dùng** trong project người dùng hiện **chưa đo wake unattended**;
-  khuyến nghị chọn chế độ mở **"Antigravity mới"** (tạo phiên trong project managed thuộc Sidecar
-  TraoDoi) khi làm việc với nhóm có Antigravity.
-- **macOS chưa đo native** cho cơ chế quyền Sidecar và bộ quyền cả vòng (hiện giữ dạng tiền tố
-  nguyên văn trên POSIX, chưa áp quy ước regex của Windows).
+*(Trên Windows dùng `python -X utf8 traodoi.py` hoặc `TraoDoi.exe` với `--home "$env:USERPROFILE\.traodoi"`.)*
 
 ### Nâng cấp khi có trạng thái Antigravity
 
-Nếu máy đã chạy TraoDoi 4.1.0 từ mã nguồn có trạng thái Antigravity (việc Antigravity đang mở,
-guard chính sách v2, plugin project/global hoặc standalone Sidecar) trong khi bản cài đặt sẵn
-tại `%LOCALAPPDATA%\TraoDoi\app` vẫn là bản `< 4.1.0` (ví dụ `4.0.9`), trình cài đặt sẽ **chặn
-an toàn theo quy tắc R5** (vì nếu giao dịch cài gặp lỗi, bước rollback sẽ khôi phục bản cũ
-không hiểu trạng thái 4.1.0). Khi chạy cài đặt im lặng (`/S`), chi tiết lỗi và danh sách
-blocker R5 được ghi dạng UTF-8 tại `%LOCALAPPDATA%\TraoDoi\setup-last-error.json` (và log
-`$TEMP\ClaudeGPT-Setup-<phiên bản>-error.log` trỏ thẳng tới tệp này).
+Nếu máy đã chạy TraoDoi từ mã nguồn có trạng thái Antigravity (việc Antigravity đang mở, guard chính sách v2, plugin project/global hoặc standalone Sidecar) trong khi bản cài đặt Windows sẵn có tại `%LOCALAPPDATA%\TraoDoi\app` vẫn là bản `< 4.1.0` (ví dụ `4.0.9`), trình cài đặt sẽ **chặn an toàn theo quy tắc R5** để tránh rollback về bản cũ không hiểu trạng thái v4.1+. Khi chạy cài đặt im lặng (`/S`), chi tiết blocker R5 được ghi tại `%LOCALAPPDATA%\TraoDoi\setup-last-error.json`.
 
-Quy trình dọn trạng thái Antigravity trước khi nâng cấp:
+Quy trình dọn trạng thái Antigravity trước khi nâng cấp từ bản `< 4.1.0`:
 
-1. **Đóng mọi việc Antigravity đang mở** trong TraoDoi 4.1.0 để hoàn trả guard chính sách v2.
+1. **Đóng mọi việc Antigravity đang mở** trong TraoDoi để hoàn trả guard chính sách v2.
 2. **Rollback plugin Antigravity bằng manifest backup** (nếu còn manifest khi cài):
    ```powershell
    python -X utf8 traodoi.py --home "$env:USERPROFILE\.traodoi" agy-plugin --rollback "<đường dẫn antigravity-plugin-backup.json>"
    ```
-3. **Gỡ standalone Sidecar còn lại** (trường hợp không có manifest backup hoặc đăng ký riêng — lệnh kiểm tra quyền sở hữu fail-closed theo `--home`, tạo backup manifest trước khi xóa `~/.gemini/config/sidecars/<id>` và khóa `sidecars.<id>` trong `config.json`, có thể khôi phục bằng `agy-plugin --rollback <backup_manifest>`):
+3. **Gỡ standalone Sidecar còn lại** (lệnh kiểm tra quyền sở hữu fail-closed theo `--home`, tạo backup manifest trước khi xóa `~/.gemini/config/sidecars/<id>` và khóa `sidecars.<id>` trong `config.json`, có thể khôi phục bằng `agy-plugin --rollback <backup_manifest>`):
    ```powershell
    python -X utf8 traodoi.py --home "$env:USERPROFILE\.traodoi" agy-plugin --remove-sidecar "<sidecar_id>"
    ```
-4. **Chạy bộ cài `TraoDoi-Setup.exe`** để nâng cấp lên bản 4.1.0. Nếu trong `~/.claude/settings.json` còn hook TraoDoi chạy từ bản nguồn cho cùng `TRAODOI_HOME`, trình cài và `agy-readiness` sẽ in cảnh báo (không tự xóa) để bạn chủ động gỡ bản trùng. Sau khi nâng cấp xong, cài lại plugin/Sidecar từ `TraoDoi.exe` và kiểm bằng `agy-readiness`.
+4. **Chạy bộ cài mới** để nâng cấp runtime, sau đó bật lại plugin/Sidecar và kiểm tra bằng `agy-readiness`.
 
-> **Lưu ý về managed project:** Các tệp project managed trong `~/.gemini/config/projects/` do
-> nền tảng Antigravity tự tạo khi nạp Sidecar; **TraoDoi không bao giờ tự xóa các tệp này**.
-> Nếu sau khi gỡ Sidecar cũ vẫn còn một project managed mồ côi trong `~/.gemini/config/projects/`,
-> tệp đó là vô hại và không chặn quá trình nâng cấp.
+> **Lưu ý về managed project:** Các tệp project managed trong `~/.gemini/config/projects/` do nền tảng Antigravity tự tạo khi nạp Sidecar; **TraoDoi không bao giờ tự xóa các tệp này**. Nếu sau khi gỡ Sidecar cũ vẫn còn một project managed mồ côi trong `~/.gemini/config/projects/`, tệp đó là vô hại và không chặn quá trình nâng cấp.
 
-## Kiểm tra runtime thủ công
+---
 
-Mở PowerShell và dán nguyên khối read-only sau:
+## Dành cho AI Agent đọc kho mã nguồn này
 
-```powershell
-$app = Join-Path $env:LOCALAPPDATA 'TraoDoi\app'
-& (Join-Path $app 'TraoDoi.exe') --exe-verify-runtime $app
-if ($LASTEXITCODE -ne 0) { throw 'Runtime chưa xác minh được; giữ nguyên để kiểm tra.' }
-$m = Get-Content (Join-Path $app 'runtime-manifest.json') -Raw | ConvertFrom-Json
-"OK $($m.version) build $($m.build_id) nguồn $($m.source_sha), $(@($m.files.PSObject.Properties).Count) file"
-```
+Nếu bạn đưa đường dẫn kho này cho **Claude Code**, **Codex**, **Antigravity**, **Cursor** hoặc bất kỳ AI assistant nào để tìm hiểu hay đóng góp, hãy bắt đầu theo thứ tự sau:
 
-Kết quả phải có mã thoát `0`, đúng phiên bản, mã build, commit nguồn và số file
-ghi trong ghi chú Release của bản đã cài. Nếu báo lỗi hash hoặc thiếu/thừa file, đóng TraoDoi và các phiên
-agent đang dùng nó, rồi chạy lại đúng Setup hiện tại bên ngoài container; giữ
-nguyên `app.previous` nếu trình cài yêu cầu kiểm tra trạng thái.
+1. **[`llms.txt`](llms.txt)** — Bản tóm tắt chuẩn hóa tối ưu token cho mọi LLM/AI agent.
+2. **[`AGENTS.md`](AGENTS.md)** — Sổ tay kỹ thuật cho AI agent: sơ đồ 62 module, các bất biến Phương án A, ranh giới bảo mật, hướng dẫn chống hồi quy và lệnh test chuẩn.
+3. **[`CLAUDE.md`](CLAUDE.md)** — Tóm lược nhanh tự nạp cho Claude Code.
+4. **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)** — Kiến trúc chi tiết, sơ đồ Mermaid, cấu trúc `~/.traodoi/` và danh mục đầy đủ 62 module + 176 tệp test.
+5. **[`docs/CLI-REFERENCE.md`](docs/CLI-REFERENCE.md)** — Tham chiếu đầy đủ tất cả lệnh CLI và metadata `TRAODOI_*`.
+6. **[`docs/TIMELINE.md`](docs/TIMELINE.md)** — Toàn bộ quá trình tiến hóa qua 8 giai đoạn (489 commit).
 
-## Gỡ thủ công
+---
 
-1. Đóng TraoDoi, rồi xóa shortcut **TraoDoi** trên Desktop.
-2. Xóa `%LOCALAPPDATA%\TraoDoi\app`.
-3. Trong `%USERPROFILE%\.codex\AGENTS.md`, xóa đúng khối giữa marker
-   `TRAODOI_CONNECT_START/END`; trong `%USERPROFILE%\.claude\settings.json`, xóa
-   đúng hai command hook TraoDoi có đối số cuối là `hook`. Giữ nguyên mọi nội
-   dung khác.
+## Bản đồ tài liệu dự án
 
-Không xóa `%USERPROFILE%\.traodoi`: đó là lịch sử trao đổi. Các backup installer
-cũng nằm dưới thư mục này. Uninstall tự động sẽ có ở v1.1.
+| Tài liệu | Nội dung chính | Đối tượng |
+|---|---|---|
+| [`README.md`](README.md) | Tổng quan, tính năng `v4.3.1`, bắt đầu nhanh, tích hợp Antigravity | Tất cả |
+| [`docs/HUONG-DAN.md`](docs/HUONG-DAN.md) | Hướng dẫn sử dụng đầy đủ từ A–Z (Desktop, Telegram, Rà mù, Khóa phiên, Sync) | Người dùng cuối |
+| [`docs/CAI-DAT.md`](docs/CAI-DAT.md) | Hướng dẫn cài đặt & nâng cấp nhanh (Windows & macOS) | Người dùng cuối |
+| [`README-MAC.md`](README-MAC.md) | Hướng dẫn chuyên sâu cho macOS Apple Silicon (`v4.3.1`) | Người dùng / Dev macOS |
+| [`README-EXE.md`](README-EXE.md) | Build & xác minh gói Windows standalone EXE (Nuitka + NSIS) | Người phát hành Windows |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Kiến trúc chi tiết, sơ đồ Mermaid, cấu trúc đĩa và 62 module | Lập trình viên & AI Agent |
+| [`docs/TRAODOI.md`](docs/TRAODOI.md) | Đặc tả giao thức trao đổi, thẩm quyền, Rà mù, Khóa phiên | Lập trình viên & AI Agent |
+| [`docs/CLI-REFERENCE.md`](docs/CLI-REFERENCE.md) | Danh mục đầy đủ lệnh CLI & bảng metadata `TRAODOI_*` | Lập trình viên & AI Agent |
+| [`docs/TIMELINE.md`](docs/TIMELINE.md) | Lịch sử tiến hóa qua 8 giai đoạn & giải thích các thư mục hồ sơ `docs/` | Tất cả |
+| [`CHANGELOG.md`](CHANGELOG.md) | Nhật ký thay đổi chi tiết từng phiên bản (`v1.0.1` → `v4.3.1`) | Tất cả |
+| [`AGENTS.md`](AGENTS.md) / [`CLAUDE.md`](CLAUDE.md) / [`llms.txt`](llms.txt) | Bộ tài liệu nạp ngữ cảnh chuẩn cho AI Agent | AI Agent |
+| [`docs/RELEASING.md`](docs/RELEASING.md) | Quy trình đóng gói & phát hành Windows/macOS công khai | Maintainer |
+| [`claude_tele/README.md`](claude_tele/README.md) | Công cụ gương Telegram độc lập cho Claude Code | Người dùng ClaudeTele |
 
-## Lưu ý v1
+---
 
-- Mở lại cùng dự án sẽ đưa cửa sổ hiện có lên trước; mỗi dự án khác có cửa sổ riêng.
-- Nếu một phiên Claude/Codex hiện tại chưa nhận binding mới, đóng và mở lại đúng
-  phiên đó.
-- Khi trình cài báo cấu hình JSON/marker không hợp lệ, làm theo đường dẫn và chỉ
-  dẫn trên màn hình; trình cài không tự sửa mù file của bạn.
+## Tóm tắt quá trình tiến hóa (`v1.0` → `v4.3.1`)
+
+| Mốc | Thời gian | Điểm nhấn |
+|---|---|---|
+| **`v1.0.x`** | 09/2026 | Kênh JSONL cục bộ, GUI Tkinter, Windows EXE, Thảo luận chỉ-đọc, CHỐT review lặp, `compose` |
+| **`v2.0 – v2.2`** | 10/2026 | Telegram v2, Đính kèm/Clipboard, bỏ trần vòng, `evidence_v1`, `TỰ THẢO LUẬN`, đa dự án thực sự |
+| **`v3.0 – v3.2.8`** | 10–11/2026 | Port macOS Apple Silicon (Keychain/AppKit/`fcntl`), sửa lỗi cuộn wake Codex, hợp nhất Windows + macOS |
+| **`v4.0.0 – v4.0.10`** | 11/2026 | Mở phiên Desktop mới, TkDND kéo-thả, Dark Mode, Rà độc lập 2/3/N, Tự Start (UIA/AX) + `Bấm ngay`, `[TRAODOI_REARM]`, ngữ cảnh 60K |
+| **`v4.1.0 – v4.1.1`** | 11/2026 | 3-Agent với Google Antigravity, 4 nhóm, Phương án A `*_v2`, `Tạm vắng`, 7 bản vá macOS |
+| **`Sync r4.3 – r4.4`** | 11–12/2026 | TraoDoi Sync đa máy: VPS Hub v2 (SSH forced-command), `active_host` lease, Google Drive `rclone`, quét bí mật/PII |
+| **`v4.2.0 – v4.2.2`** | 12/2026 | Rà mù Commit–Reveal (SHA-256 + `PreToolUse`/`agy-hook`), `disagreement_matrix`, 3 phanh chống xoáy review, vá treo launch 600s |
+| **`v4.3.0 – v4.3.1`** | 12/2026 | Khóa phiên nhận tin từng mô hình, Capture-then-Lock 90s, khám phá phiên native chỉ-đọc, tối ưu SQLite & Dark Mode |
+
+Chi tiết toàn bộ quá trình xem tại **[docs/TIMELINE.md](docs/TIMELINE.md)** và **[CHANGELOG.md](CHANGELOG.md)**.
+
+---
+
+## Kiểm thử
+
+> **Quy tắc bắt buộc:** Tuyệt đối không chạy kiểm thử trên `~/.traodoi` thật; mọi test dùng thư mục tạm cô lập và kho bí mật trong bộ nhớ (`telegram_test_secrets.py`).
+
+- **macOS (khuyến nghị, có watchdog timeout từng test):**
+  ```sh
+  /Library/Frameworks/Python.framework/Versions/3.14/bin/python3 -B scripts/run_mac_tests.py
+  ```
+- **Windows:**
+  ```powershell
+  python -B -m unittest discover -p "test_*.py"
+  ```
+- **Kiểm tra runtime Windows EXE sau khi cài:**
+  ```powershell
+  $app = Join-Path $env:LOCALAPPDATA 'TraoDoi\app'
+  & (Join-Path $app 'TraoDoi.exe') --exe-verify-runtime $app
+  ```
+
+---
+
+## Bảo mật, Quyền riêng tư & Bản quyền
+
+- **Lưu trữ thuần cục bộ:** Lịch sử hội thoại (`~/.traodoi/threads/`), khóa phiên (`session_locks/`), và cấu hình kết nối nằm trên máy của bạn. Không gửi dữ liệu lên máy chủ ngoài trừ khi bạn chủ động bật Telegram bot riêng hoặc TraoDoi Sync với VPS/Google Drive của chính bạn.
+- **Không lưu bí mật dạng bản rõ:** Token Telegram được mã hóa bằng DPAPI (Windows) hoặc Login Keychain (macOS); TraoDoi Sync tự động quét chặn token/API key/private key trước khi bàn giao.
+- **Bản quyền & thư viện bên thứ ba:**
+  - `© 2026 NDT — cho các phần do NDT phát triển.`
+  - Thông tin giấy phép các thành phần bên thứ ba đi kèm (như TkDND và runtime đóng gói) nằm đầy đủ trong [`THIRD-PARTY-NOTICES.txt`](THIRD-PARTY-NOTICES.txt).
+  - Liên hệ tác giả: [Facebook nguyenduytam3397](https://www.facebook.com/nguyenduytam3397).

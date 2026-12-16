@@ -1,121 +1,95 @@
-# ClaudeGPT - MÃI LÀ ANH EM cho macOS (4.0.9)
+# TraoDoi (`ClaudeGPT - MÃI LÀ ANH EM`) cho macOS — v4.3.1
 
-Bản 4.0.9 dùng chung nguồn với máy chính Windows (CHỐT #360, trên nền 4.0.8 của CHỐT #327). Bản này
-tra cứu thao tác Trợ năng trước lần kiểm cuối rồi mới bấm, và rút gọn lịch sử in ra khi một phiên mới
-kết nối (xem CHANGELOG.md). Tự Start trên Mac
-xác định app đang ở trước bằng LaunchServices cộng Trợ năng của chính app đó và tạm bật
-chế độ Trợ năng web của Claude (AXManualAccessibility) cho đúng một lần bấm rồi trả
-lại, nên bấm được trên macOS 26; launcher chạy view arm64 trên Apple Silicon để kéo thả hoạt
-động. Ô **Bấm ngay** (mặc định bật) cho phép bấm Start lời mời rà độc lập cả khi bạn
-đang dùng máy, với cùng rủi ro phím gõ như mô tả trong docs/HUONG-DAN.md. Mac dùng thẻ Claude Desktop native. Phiên Claude chính phải ở thư mục dự án
-gốc, This computer, tắt Worktree. Phiên chính đang nằm trong Worktree cần được
-thay bằng phiên tại thư mục gốc trước khi mở phiên con cho cùng dự án.
+Bản **`4.3.1`** (`2026-12-11`) dùng chung một mã nguồn thống nhất giữa **macOS Apple Silicon (arm64)** và **Windows 10/11 x64** trên kho công khai <https://github.com/nguyenduytamgithub/traodoi>.
 
-Việc mới và rà độc lập có ô **Tự Start**, mặc định bật. Quyền chỉ áp dụng cho
-yêu cầu đã xác nhận: khi máy rảnh ít nhất 120 giây (hoặc, với lời mời rà có ô Bấm
-ngay, sau tối đa 20 giây chờ yên tay), TraoDoi có thể mở đúng chat, bấm đúng một
-Start rồi trả lại màn hình nếu bạn chưa thao tác lại. Trợ năng phải được cấp
-cho Python đang chạy TraoDoi; quyền của Claude không thay thế quyền này.
-Giao diện lạ, khóa màn hình, lời nhắc bảo mật, thẻ trùng hoặc kết quả chưa rõ
-đều dừng; không tự gõ, Send hay thử lại một intent đã tạo.
+---
 
-Phiên con phải có nguồn native, SID/cwd, bootstrap và READY khớp trước khi đổi
-kết nối. Hết quota Claude vẫn chặn phiên chạy. Không coi trạng thái đã gửi hoặc
-test cô lập là bằng chứng phiên đã đọc, trả lời hay sẵn sàng.
+## Điểm nổi bật trên macOS (`v4.1.0 → v4.3.1`)
 
-Mở lại đúng phiên Claude đã nối, khi quyền dự án đang bật, có thể tạo một worker
-có thời hạn nghe tin qua inbox riêng của phiên. Worker thoát khi backend đóng,
-quyền/binding đổi hoặc Stop tiếp quản. Inbox thiếu hay bị native inbound policy
-chặn thì không có bảo đảm đánh thức; không tự đổi chính sách hoặc nâng quyền.
+- **Phối hợp 3 AI Agent (`v4.1.0 – v4.1.1`):** Hỗ trợ đầy đủ **Claude Code**, **OpenAI Codex** và **Google Antigravity** (4 nhóm lựa chọn, công tắc **Tạm vắng**, nút **Bật Antigravity (toàn quyền)** / **Gỡ khỏi dự án** trực tiếp trên cửa sổ Desktop).
+- **Rà mù Commit–Reveal & 3 Phanh chống xoáy (`v4.2.0 – v4.2.2`):** Chế độ `Ẩn nhau (peer_blind)` / `Mù toàn phần (strict_blind)` với niêm phong `SHA-256`, rào cô lập `PreToolUse` / `agy-hook`, `disagreement_matrix`, nút **Mở sớm**, trần vòng review tự động (`+2 vòng` / `Chấp nhận & Dừng`), cổng hội tụ `[BLOCKER P0/P1]` và cảnh báo phình diff `CHURN_WARNING`, kèm vá treo mở phiên 600s và tự thoát `agy-sidecar` khi nâng cấp runtime.
+- **Khóa phiên nhận tin theo từng mô hình (`v4.3.0 – v4.3.1`, nghiệm thu macOS trước):** Nút **`KHÓA PHIÊN`** trên Desktop + CLI `traodoi session-lock`, hỗ trợ 3 cách khóa (**Khóa phiên đang nối**, **Capture-then-Lock 90s** đã chuẩn hóa mốc giây nguyên cho Antigravity, **Chọn từ danh sách phiên native** đọc chỉ-đọc Claude Desktop/CLI, Codex SQLite/rollout và Antigravity `conversation_summaries.db`), tự điền lại tên hiển thị phiên và tối ưu Dark Mode.
+- **Đồng bộ đa máy TraoDoi Sync R44:** Nút **`ĐỒNG BỘ`** và CLI `traodoi sync` đồng bộ dự án/tài liệu/lịch sử chỉ-đọc giữa MacBook và Windows qua VPS Hub v2 (SSH forced-command) + Google Drive (`rclone`), khóa quyền ghi `active_host` và quét bí mật/PII tự động.
+- **Tự Start & Rà độc lập Mức 2/3/N (`v4.0.5 – v4.0.9`):** Xác định app đang ở trước bằng LaunchServices (`lsappinfo`) + Accessibility (`AXUIElement`), tạm bật `AXManualAccessibility` cho đúng một lần bấm rồi hoàn nguyên, hỗ trợ **`Bấm ngay`** có rào an toàn, giữ nguyên 7 bản vá thực địa cho macOS hiện đại + Python `3.14` ([`docs/diagnostics/2026-11-28-mac-audit-7-fixes.md`](docs/diagnostics/2026-11-28-mac-audit-7-fixes.md)).
+- **Ngân sách ngữ cảnh 60.000 ký tự (`v4.0.9`)** khi kết nối phiên mới và **tin đánh thức Codex ngắn theo SHA-256** chống lỗi giật cuộn ([`docs/diagnostics/2026-10-21-codex-wake-scroll.md`](docs/diagnostics/2026-10-21-codex-wake-scroll.md)).
 
-Tải gói Mac từ Release private `nguyenduytamgithub/traodoi` bằng trình duyệt
-hoặc `gh` đã đăng nhập có quyền repo; không cần tạo token mới. Kiểm SHA256 theo
-SHA256SUMS của cùng Release rồi giải nén và chạy INSTALL-MAC.command. Pull nguồn
-không cập nhật runtime đã cài. Không reset/pull đè checkout hoặc dữ liệu cũ.
+---
 
-Gói ứng viên được tạo bằng `python build_mac.py --repo <checkout-sạch>
---commit <SHA-đầy-đủ> --version 4.0.9 --output <thư-mục-mới>`. Gói chứa build-manifest.json với
-version/source_sha/platform/architecture/build_id và hash mọi tệp, gồm toàn bộ
-TkDND đã ghim. Bộ cài xác minh gói trước khi ghi cấu hình, giữ định danh này trong
-`~/Library/Application Support/TraoDoi/app/install-manifest.json`. Đối chiếu
-version/source_sha/build_id và các hash với biên nhận nghiệm thu của chính gói
-đã cài. Cài trực tiếp từ nguồn phát triển không có build-manifest.json vẫn được
-hỗ trợ, nhưng không thay bằng chứng cài đúng gói release.
+## Yêu cầu hệ thống
 
-Lịch sử trước 3.2.8: nguồn Windows được nhập vào `upstream/windows`, rồi merge sang `macos/3.x`.
-Bản 2.2.6 lấy từ snapshot build `official-2.2.6-notice-codex-20261021` (commit
-`74813e3`). Commit Mac `e2785e8` đã được hợp nhất trở lại nguồn chung cho 3.2.8.
-Repository là private: tải Release bằng trình duyệt đã đăng nhập tài khoản có quyền
-hoặc `gh` đã đăng nhập; không cần tạo token mới nếu đã có quyền. Kiểm SHA256 của
-gói tải về theo tệp hashes của Release trước khi cài, không chép bí mật vào lệnh/tài liệu.
+- **Mac Apple Silicon** (arm64).
+- **Python `3.14` bản chính thức từ python.org** có Tk 9 tại:
+  `/Library/Frameworks/Python.framework/Versions/3.14/bin/python3`
+  *(Python 3.9 mặc định của hệ thống và Python cài qua Homebrew thiếu `_tkinter` không dùng được.)*
+- Đã cài và đăng nhập các công cụ AI bạn muốn phối hợp:
+  - **Claude.app / Claude Code** (phiên Claude chính nên ở đúng thư mục dự án gốc, `This computer`, tắt Worktree khi dùng Rà độc lập nhiều đợt).
+  - **ChatGPT.app / Codex Desktop** (Codex CLI nằm trong `ChatGPT.app/Contents/Resources/codex-cli/bin/codex`; nếu chat Codex chưa nạp, mở đúng chat để nhận tin).
+  - **Google Antigravity** (tùy chọn cho nhóm 3 bên).
 
-Khi bảo trì wake/Codex, đọc [hồ sơ lỗi cuộn và quy tắc chống tái phạm](docs/diagnostics/2026-10-21-codex-wake-scroll.md).
-Tin đánh thức phải ngắn; hướng dẫn đầy đủ nằm trong tệp cục bộ, không nhúng lại
-toàn bộ vào nội dung hiển thị của Codex.
+---
 
-## Yêu cầu
+## Cài đặt & Cập nhật
 
-- Mac Apple Silicon. Đã kiểm trên macOS 26.6.2, M1.
-- Python bản python.org 3.14 có Tk 9 tại
-  `/Library/Frameworks/Python.framework/Versions/3.14/bin/python3`.
-  Python 3.9 của hệ thống và Python Homebrew (thiếu `_tkinter`) không dùng được.
-- Claude.app (Claude Code) và ChatGPT.app (Codex) đã cài và đăng nhập. Codex CLI
-  được tìm thấy trong `ChatGPT.app/Contents/Resources/codex-cli/bin/codex`. TraoDoi 4.0.4
-  không dùng `queue --resume`. Nếu chat Codex chưa được nạp, mở đúng chat trước khi nhận tin.
-
-## Cài và cập nhật
-
-Cài từ gói ZIP (Mac Apple Silicon), một lệnh sau khi kiểm SHA256:
+### Cách 1 — Cài trực tiếp từ mã nguồn (`v4.3.1` mới nhất)
 
 ```sh
-shasum -a 256 TraoDoi-4.0.9-macOS-arm64-<sha7>.zip   # phải khớp SHA256 được bàn giao
-ditto -x -k TraoDoi-4.0.9-macOS-arm64-<sha7>.zip ~/Downloads/TraoDoi-4.0.9 && ~/Downloads/TraoDoi-4.0.9/TraoDoi-4.0.9-macOS-arm64/INSTALL-MAC.command
+git clone https://github.com/nguyenduytamgithub/traodoi.git
+cd traodoi
+./INSTALL-MAC.command
 ```
 
-Hoặc chạy trong thư mục nguồn: `./INSTALL-MAC.command`.
+### Cách 2 — Cài từ gói Release ZIP (nếu tải từ GitHub Releases)
 
-Lỗi điều kiện thường gặp (bộ cài dừng, không ghi gì và in cách sửa):
+Tải gói `TraoDoi-<version>-macOS-arm64-<sha>.zip` và `SHA256SUMS` từ <https://github.com/nguyenduytamgithub/traodoi/releases>, kiểm tra `SHA-256` trước khi giải nén:
 
-- `Python ... thiếu Tk hoặc thấp hơn 3.11` hoặc không chạy được Python: cài Python 3.14 bản python.org.
-- `Không tìm thấy Codex CLI (ChatGPT.app)`: cài hoặc mở ChatGPT/Codex.
+```sh
+grep 'macOS.*\.zip$' SHA256SUMS | shasum -a 256 -c -   # phải in OK
+ditto -x -k TraoDoi-<version>-macOS-arm64-<sha>.zip ~/Downloads/TraoDoi-install
+~/Downloads/TraoDoi-install/TraoDoi-<version>-macOS-arm64/INSTALL-MAC.command
+```
+
+> **Lưu ý:** `git pull` chỉ cập nhật thư mục mã nguồn, không tự cập nhật runtime đang chạy. Muốn áp dụng mã mới, chạy lại `./INSTALL-MAC.command` rồi đóng và mở lại các cửa sổ TraoDoi đang chạy.
+
+### Trình cài đặt thực hiện những gì?
+1. Kiểm tra Python.org 3.14 + Tk 9, Codex CLI và tính toàn vẹn gói (nếu có `build-manifest.json`).
+2. Sao lưu `~/.claude/settings.json` và `~/.codex/AGENTS.md` vào `~/.traodoi/backups/`.
+3. Cài đặt runtime vào `~/Library/Application Support/TraoDoi/app` (kèm `install-manifest.json` và kiểm chứng `verify_installed`).
+4. Ghép hook Claude và khối chỉ dẫn Codex (idempotent — chạy lại nhiều lần không tạo hook trùng, giữ nguyên cấu hình khác của bạn).
+5. Tạo ứng dụng mở tại `~/Applications/ClaudeGPT - MÃI LÀ ANH EM.app` và liên kết trên Desktop.
+
+### Thiết lập một lần sau khi cài
+- Mở ứng dụng **ClaudeGPT - MÃI LÀ ANH EM**, chọn thư mục dự án.
+- Mở phiên Claude chính đúng thư mục gốc của dự án và gửi 1 câu chào để gắn kết nối.
+- Nếu muốn dùng **Tự Start** cho Rà độc lập / Việc mới mở phiên mới: cấp quyền **Trợ năng (Accessibility)** cho trình Python đang chạy TraoDoi trong *System Settings → Privacy & Security → Accessibility* (quyền của Claude.app không thay thế quyền này).
+
+### Lỗi điều kiện thường gặp khi cài
+- `Python ... thiếu Tk hoặc thấp hơn 3.11`: cài Python `3.14` từ [python.org](https://www.python.org/downloads/macos/).
+- `Không tìm thấy Codex CLI (ChatGPT.app)`: cài hoặc mở ChatGPT/Codex ít nhất một lần.
 - `Đã có ứng dụng khác tại ...`: đổi tên ứng dụng trùng tên trong `~/Applications`.
-- `Không có quyền ghi tại ...`: chạy bằng đúng tài khoản người dùng.
-- Gói sai hash hoặc thiếu tệp: tải lại gói và kiểm lại SHA256.
+- Gói sai hash hoặc thiếu tệp: tải lại gói và kiểm tra `SHA-256`.
 
-Việc một lần sau khi cài: mở phiên Claude chính của dự án tại thư mục gốc
-(This computer, tắt Worktree) rồi gõ "kết nối"; nếu macOS hỏi Trợ năng cho
-Python đang chạy TraoDoi thì cho phép để Tự Start hoạt động.
+### Đóng gói ứng viên macOS (cho người phát hành)
+```sh
+# Gói ZIP ứng viên từ checkout sạch
+/Library/Frameworks/Python.framework/Versions/3.14/bin/python3 build_mac.py \
+  --repo <clean-checkout> --commit <full-sha> --version 4.3.1 --output <output-dir>
 
-Quay lại bản trước: chạy `INSTALL-MAC.command` của gói (hoặc nguồn sạch) bản
-trước. Bộ cài thay toàn bộ runtime trong một bước và ghép lại hook/khối Codex
-với cùng đường dẫn; dữ liệu `~/.traodoi` không bị đổi. Bản sao cấu hình trước
-mỗi lần cài nằm trong `~/.traodoi/backups/`.
+# Hoặc đóng gói .app tự chứa arm64
+/Library/Frameworks/Python.framework/Versions/3.14/bin/python3 build_mac_app.py --help
+```
 
-Bộ cài làm các bước sau:
+---
 
-- Kiểm Python/Tk, Codex CLI và cấu hình hiện có.
-- Sao lưu `~/.claude/settings.json` và `~/.codex/AGENTS.md` vào `~/.traodoi/backups/`.
-- Cài runtime vào `~/Library/Application Support/TraoDoi/app`.
-- Ghép hook Claude và khối hướng dẫn Codex. Cấu hình khác của bạn được giữ nguyên.
-- Tạo ứng dụng mở `~/Applications/ClaudeGPT - MÃI LÀ ANH EM.app` và một liên kết
-  trên Desktop.
+## Mở nhiều dự án & Khác biệt trên macOS
 
-Chạy lại lệnh trên để cập nhật. Chạy lại nhiều lần không tạo hook trùng.
-Sau khi cập nhật, đóng rồi mở lại các cửa sổ TraoDoi đang chạy để dùng mã mới.
+- **Đa dự án:** Bấm **MỞ DỰ ÁN KHÁC…** để mở cửa sổ riêng cho từng dự án. Bấm lại biểu tượng ứng dụng trên Dock/Desktop chỉ đưa cửa sổ hiện có lên trước; mỗi dự án giữ lịch sử, kết nối, khóa phiên và cảnh báo riêng.
+- **Định danh đường dẫn APFS:** Chuẩn hóa theo tên thật lưu trên đĩa (`F_GETPATH`), nên đường dẫn khác chữ hoa/thường trên APFS vẫn cùng một kênh.
+- **Clipboard & Kéo-thả:** Dán ảnh/tệp bằng **`Cmd+V`** (qua `AppKit`); kéo-thả tệp native bằng vendored TkDND `2.10.3` (launcher chạy arm64 trên Apple Silicon).
+- **Bảo mật Telegram:** Token lưu trong **macOS Login Keychain** (`Security.framework`); tệp cấu hình chỉ giữ tên mục Keychain.
+- **Lệnh sinh sẵn cho agent:** Là lệnh **POSIX shell** đã quote sẵn; agent chạy nguyên văn 1 lần, không chỉnh sửa.
+- **Thư mục dữ liệu:** Lịch sử nằm tại `~/.traodoi` (hoặc `$TRAODOI_HOME`), độc lập giữa các máy (dùng **TraoDoi Sync** khi muốn bàn giao dự án giữa MacBook và Windows).
 
-## Mở nhiều dự án
-
-- Mỗi dự án có một cửa sổ riêng. Trong cửa sổ đang mở, bấm **MỞ DỰ ÁN KHÁC...**
-  để mở thêm cửa sổ cho dự án khác.
-- Bấm lại ứng dụng trên Desktop hoặc Dock chỉ đưa cửa sổ đang chạy lên trước
-  (macOS không mở thêm bản thứ hai). Mở lại đúng dự án đã có cửa sổ cũng chỉ đưa
-  cửa sổ đó lên, không tạo cửa sổ trùng.
-- Trong Claude.app và ChatGPT.app, mở một phiên mới đúng thư mục của từng dự án.
-  Phiên ở thư mục con không có Git được gắn về dự án cha gần nhất đang có cửa sổ.
-- Agent chỉ nhận tin của việc đang được chọn trong cửa sổ của dự án đó.
-
-Lịch sử trao đổi nằm ở `~/.traodoi` (hoặc `TRAODOI_HOME`). Trên Mac, đây là lịch sử
-riêng; không lấy binding hay cursor từ máy Windows.
+---
 
 ## Gỡ tích hợp
 
@@ -123,28 +97,16 @@ riêng; không lấy binding hay cursor từ máy Windows.
 ./INSTALL-MAC.command --uninstall
 ```
 
-Lệnh này gỡ hook, khối Codex, ứng dụng mở và runtime. Dữ liệu `~/.traodoi` được giữ.
+Gỡ sạch hook Claude, khối chỉ dẫn Codex, ứng dụng mở trong `~/Applications` và thư mục runtime. **Dữ liệu lịch sử trong `~/.traodoi` được giữ nguyên.**
 
-## Khác biệt so với Windows
+---
 
-- Dán ảnh hoặc tệp từ clipboard bằng **Command+V**.
-- Token Telegram lưu trong **Keychain** của người dùng. File chỉ ghi tên mục Keychain.
-- Lệnh sinh sẵn cho agent là lệnh **POSIX shell**. Agent chạy nguyên văn một lần, không sửa.
-- Định danh dự án theo đúng tên lưu trên đĩa, nên `Desktop/code` và `Desktop/CODE`
-  là một kênh.
-- Cửa sổ chạy bằng Python.org, nên Dock và thanh menu có thể hiện chữ "Python".
-
-## Kiểm thử
+## Kiểm thử trên macOS
 
 ```sh
 /Library/Frameworks/Python.framework/Versions/3.14/bin/python3 -B scripts/run_mac_tests.py
 ```
 
-Runner đóng stdin của test và có watchdog cho từng test (`TRAODOI_TEST_TIMEOUT`,
-mặc định 120 giây): test chạy quá giờ thì in stack và trả mã thoát 3. Unit test
-không ghi vào Keychain thật. Hai phép thử thật phải bật riêng:
-
-- `TRAODOI_TEST_CASE_SENSITIVE_VOLUME=1`: tạo và gắn tạm một ảnh đĩa APFS phân
-  biệt hoa thường, sau đó tháo ra.
-- `TRAODOI_TEST_KEYCHAIN=1`: ghi, đọc rồi xóa mục `TraoDoi Telegram Test`. Phải
-  chạy trong phiên đăng nhập GUI; phiên SSH bị macOS chặn (-25308).
+Runner đóng stdin và gắn watchdog cho từng bài kiểm thử (`TRAODOI_TEST_TIMEOUT`, mặc định `120` giây; quá giờ in stack trace và thoát mã `3`). Unit test không bao giờ đụng `~/.traodoi` thật hay Login Keychain thật. Hai bài kiểm tra môi trường thật cần bật riêng:
+- `TRAODOI_TEST_CASE_SENSITIVE_VOLUME=1`: tạo và gắn tạm ảnh đĩa APFS phân biệt hoa thường rồi tháo ra.
+- `TRAODOI_TEST_KEYCHAIN=1`: ghi/đọc/xóa mục `TraoDoi Telegram Test` (phải chạy trong phiên GUI đăng nhập; phiên SSH bị macOS chặn mã `-25308`).

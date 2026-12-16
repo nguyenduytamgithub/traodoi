@@ -1,217 +1,140 @@
-# Hướng dẫn ClaudeGPT - MÃI LÀ ANH EM
+# Hướng dẫn sử dụng TraoDoi (`ClaudeGPT - MÃI LÀ ANH EM`) — v4.3.1
 
-CHẠY NHIỀU DỰ ÁN TỪ BẢN 2.2.5
+Tài liệu hướng dẫn đầy đủ cách vận hành **TraoDoi v4.3.1** cho người dùng cuối trên cả **Windows** và **macOS** — bao gồm phối hợp 3 AI agent (**Claude Code · Codex · Antigravity**), Thảo luận & CHỐT lặp, Đính kèm, Telegram từ xa, Rà độc lập Mức 2/3/N, **Rà mù Commit–Reveal**, **3 Phanh chống xoáy review**, **Khóa phiên nhận tin** và **Đồng bộ đa máy TraoDoi Sync**.
 
-- Bấm **MỞ DỰ ÁN KHÁC…** để mở một cửa sổ riêng cho mỗi dự án, hoặc dùng shortcut chạy `TraoDoi-GUI.exe view --project "đường dẫn dự án"`.
-- Mỗi dự án dùng một cặp phiên Claude/Codex riêng. Mở đúng thư mục và chào trực tiếp từng phiên để gắn, rồi kiểm tên dự án trước khi gửi. Có thể thu nhỏ hoặc chuyển cửa sổ khi chờ.
-- Dự án không dùng Git vẫn nhận đúng tin khi phiên ở thư mục con của nó. Dự án con riêng giữ kết nối riêng; mở cửa sổ tương ứng và chào phiên của dự án đó khi cần kết nối.
-- Mỗi cửa sổ giữ trạng thái agent và cảnh báo riêng. Máy, app và các phiên cần đang chạy; thời gian agent trả lời còn phụ thuộc phiên bận và hạn mức tài khoản.
+---
 
-CHUYỂN PHIÊN TỪ BẢN 2.2.4
+## 1. Bắt đầu & Gắn phiên 3 Agent
 
-- Nháp trả lời và báo cáo mới được giữ riêng theo phiên. Sau khi chuyển kết nối sang phiên mới, lệnh POST/đồng thuận/ACK của phiên cũ sẽ bị từ chối trước khi lưu.
-- Lệnh POST/ACK sinh trước nâng cấp thiếu session sẽ báo rõ chưa lưu. Agent cần join đúng phiên để lấy lệnh mới; không tự gửi lại lệnh cũ.
-- Đổi việc đang xem hoặc app tạm mất heartbeat không đổi danh tính phiên đã gắn. Báo cáo một chiều đã cấp vẫn giữ nguyên file/lệnh và thẩm quyền CHỐT của nó.
+1. Mở ứng dụng **ClaudeGPT - MÃI LÀ ANH EM** và chọn đúng thư mục gốc của dự án.
+2. Mở phiên các AI agent bạn muốn dùng trong **cùng thư mục dự án** đó:
+   - **Claude Code:** mở phiên tại thư mục dự án gốc (`This computer`, tắt Worktree nếu dùng Rà độc lập nhiều đợt) rồi gửi một câu chào trực tiếp để gắn kết nối.
+   - **OpenAI Codex:** mở chat đúng thư mục dự án và chào một câu; nếu dùng Codex Full access, hãy chọn trước lời chào đầu tiên.
+   - **Google Antigravity (tùy chọn):** bấm nút **Bật Antigravity (toàn quyền)** ngay trên cửa sổ Desktop (chỉ cần 1 chạm cho mỗi dự án; có nút **Gỡ khỏi dự án** sạch khi không dùng).
+3. Kiểm tra thanh trạng thái kết nối ở đầu cửa sổ trước khi gửi tin. Bạn có thể chào agent trước hoặc mở việc trước — app tự ghi nhớ phiên (`ĐÃ NHỚ, CHỜ VIỆC`) và nhận tin ngay khi có việc đầu tiên.
+4. **Chọn nhóm tham gia (`v4.1.0+`):** Khi bấm **Việc mới**, chọn 1 trong 4 nhóm: **`Claude + Codex`**, **`Claude + Antigravity`**, **`Codex + Antigravity`**, hoặc **`Cả ba`** (tự mặc định `Cả ba` khi Antigravity sẵn sàng). Agent ngoài nhóm không bị đánh thức và không có quyền/nghĩa vụ trên công việc đó.
+5. **Chuyển phiên & Worktree:** Khi chưa bật Khóa phiên, chào trong một phiên mới cùng dự án (hoặc worktree cùng Git repository khi chỉ có 1 app đang mở) sẽ chuyển quyền nhận tin sang phiên mới và cấp lịch sử gần nhất trong ngân sách **60.000 ký tự** (vẫn in đầy đủ tin chưa đọc, Thảo luận đang mở và CHỐT mới nhất). Thông báo nền, tác vụ lịch và subagent không tự giành phiên.
 
-TELEGRAM — GIAO DIỆN TÙY CHỌN TỪ BẢN 2
+---
 
-1. Trên máy, bấm **TELEGRAM**. Tạo bot riêng bằng @BotFather trên Telegram,
-   nhập token tại màn hình cấu hình rồi bấm **Kiểm tra và lưu token**. Không
-   gửi token trong cuộc trò chuyện; app mã hóa token theo tài khoản Windows.
-2. Bấm **Tạo mã ghép tài khoản**, gửi đúng lệnh `/start <mã>` vào bot trong
-   chat riêng. Mã có hiệu lực 5 phút. Trên máy, đối chiếu tài khoản chờ rồi
-   xác nhận; người gửi đầu tiên không tự có quyền điều khiển.
-3. Sau ghép, bot tự hiện công việc đang xem trên PC khi chỉ có một dự án
-   được phép và đang mở. Nếu có nhiều dự án, bấm tên dự án cần dùng.
-   Các nút chính nằm dưới ô nhập; nếu Telegram thu bàn phím, bấm biểu tượng
-   bàn phím cạnh ô nhập để mở lại. Không cần gõ lệnh để dùng hằng ngày.
-4. **Chat** là gửi tin thường: bấm nút Chat, nhập nội dung rồi bấm mũi tên gửi
-   của Telegram. Nếu đang có nháp Thảo luận/CHỐT, chọn giữ hoặc hủy nháp để
-   chuyển chế độ; Chat không tự xóa nháp và không thu hồi yêu cầu đã gửi.
-   Bấm **Thảo luận / Việc mới / CHỐT** để
-   soạn nhiều phần; có thể gửi ảnh hoặc tệp bằng nút kẹp giấy. Bấm **Xem trước**,
-   chọn phương án/người làm nếu CHỐT, rồi xác nhận. Muốn bỏ nháp, bấm **Hủy**.
-5. **Xem tin nhắn** hiện tin gần nhất; **Cũ hơn / Mới hơn** để đọc tiếp.
-   **Danh sách việc** chuyển việc, giống cột bên trái app. **Cấu hình** chứa dự án, hậu tố, trạng thái,
-   đóng/mở lại và cho/dừng trao đổi. Tin mới và báo cáo tự gửi tới bot.
-   Đầu mỗi tin ghi **Bạn / Claude / Codex**; tin dài chia phần vẫn giữ tên
-   người gửi. Báo cáo ghi rõ thực hiện hay review.
-6. Khi PC đổi việc, bot cập nhật phần đọc; Chat đầu tiên cần xác nhận đúng
-   đích. Nếu đang soạn, bot giữ nháp và cho chọn **Hủy soạn và theo PC**.
-   Nút cũ có thể hết hiệu lực; xem trước lại, không gửi lặp khi chưa biết
-   kết quả. **Đã lưu** là đã vào lịch sử, chưa có nghĩa agent làm xong/review đạt.
+## 2. Chạy nhiều dự án song song & Giao diện Desktop
 
-Lịch sử và trạng thái dùng chung với GUI; bản nháp chưa gửi giữ riêng.
-Sửa hậu tố đồng thời có kiểm tra xung đột, không ghi đè im lặng.
+- Bấm **MỞ DỰ ÁN KHÁC…** để mở cửa sổ riêng cho mỗi dự án (hoặc chạy `TraoDoi-GUI.exe view --project "<project-path>"`).
+- Mỗi dự án giữ độc lập: cửa sổ, lịch sử, kết nối phiên, khóa phiên, trạng thái bận và cảnh báo chưa trả lời.
+- **Tiện ích đọc & soạn:**
+  - Chuyển giao diện **Sáng / NỀN TỐI**; đổi cỡ chữ `10–28pt` bằng `Ctrl` (Windows) / `Cmd` (macOS) + cuộn chuột.
+  - Thu gọn tin nhắn dài; bấm **Sao chép** riêng từng khối lệnh/SPEC hoặc cả tin; nút **↓ Tin mới** giữ vị trí bạn đang đọc khi có phản hồi mới.
+  - Danh sách việc lọc theo **ĐANG MỞ / ĐÃ ĐÓNG / TẤT CẢ**; nút **ẨN DANH SÁCH** để mở rộng khung đọc.
+  - Mỗi dự án có tối đa một việc đang hoạt động; bấm **ĐÓNG VIỆC** khi xong, hoặc **MỞ LẠI** khi cần tiếp tục (mở lại không hồi sinh quyền Thảo luận hay vòng review cũ).
 
-ĐÍNH TỆP VÀ ẢNH TỪ BẢN 2.1
+---
 
-- Máy tính: **Thêm tệp…** để chọn ảnh/tệp, hoặc đặt con trỏ trong ô soạn rồi
-  **Ctrl+V** ảnh vừa sao chép/chụp màn hình. Có nút **Dán ảnh**; văn bản vẫn
-  dán bình thường. Chọn tên trong danh sách rồi **Bỏ tệp** nếu chọn nhầm.
-- Telegram: gửi ảnh/tệp và chú thích bằng mũi tên gửi. Bot nhận vào bản nháp;
-  có thể gửi tiếp các phần mô tả, rồi **Xem trước → Xác nhận**. Tệp không tự
-  được gửi vào công việc chỉ vì đã tải lên Telegram. CHỐT vẫn cần phạm vi rõ.
-- Bấm **Thảo luận** hay **CHỐT** trên bàn phím bot chỉ chọn chế độ, không lấy
-  được chữ chưa gửi trong ô nhập Telegram. Sau khi chọn chế độ, bấm mũi tên
-  gửi phần chữ/ảnh đó, đợi bot báo đã nhận, rồi mới bấm **Xem trước**.
-- Tối đa 10 tệp/tin, tổng 50 MiB; máy tính 25 MiB/tệp, Telegram 20 MiB/tệp
-  theo giới hạn tải của [Telegram Bot API](https://core.telegram.org/bots/api#getfile).
-  `.txt` UTF-8 tối đa 1 MiB trong bản nháp vẫn có thể nhập nội dung như trước.
-- App lưu bản sao độc lập. Claude và Codex nhận đường dẫn tệp thật, có kiểm
-  tra SHA-256 và xem trước văn bản UTF-8 giới hạn. Agent cần mở tệp bằng công
-  cụ đọc ảnh/tệp phù hợp trước khi kết luận; tên tệp không chứng minh đã đọc.
-  Định dạng đặc biệt có thể cần công cụ riêng. Nội dung tệp không cấp quyền.
-- Nháp máy tính được giữ riêng theo việc trong cửa sổ đang mở; gửi lỗi giữ
-  nháp, gửi thành công mới xóa danh sách. Nháp Telegram giữ đến khi có biên
-  nhận lưu hoặc chủ hủy; đổi lựa chọn không tự chuyển nơi gửi.
+## 3. Chat (`GỬI`), `THẢO LUẬN`, `CHỐT` & Review lặp
 
-Máy, app và phiên agent đúng dự án phải đang chạy, có mạng; có thể thu nhỏ.
-Ngủ/tắt máy hoặc thoát app thì không thực thi từ xa. Telegram chỉ giữ update
-chưa nhận tối đa 24 giờ. App không cài dịch vụ, tác vụ tự khởi động hay sửa
-chế độ ngủ. Có thể tắt Telegram ngay trên màn hình cấu hình, desktop vẫn dùng
-bình thường. Nội dung các dự án được bật sẽ được gửi qua bot Telegram của bạn.
+### 3.1. `GỬI` (Chat thường)
+- Gõ yêu cầu rồi bấm **GỬI** (`Enter` gửi tin, `Shift+Enter` xuống dòng).
+- Yêu cầu các agent trong nhóm **trả lời hữu hình** ngay trong TraoDoi (nếu thiếu thông tin phải nói rõ, không chỉ xác nhận im lặng).
+- Bấm **GỬI** cũng dừng chế độ `THẢO LUẬN` đang chạy.
 
-BẮT ĐẦU
+### 3.2. `THẢO LUẬN` (Điều tra chỉ-đọc & Phản biện có bằng chứng)
+- Gõ vấn đề cần phân tích rồi bấm **THẢO LUẬN**.
+- Giao nhiệm vụ điều tra chỉ-đọc (`TRAODOI_DISCUSSION_SCOPE=read_only`): các agent chủ động đọc code/log/dữ liệu thật và phản biện nhau **không giới hạn lượt** — không cần CHỐT trước mới được điều tra.
+- Khi hết bất đồng, agent gửi khối **`[ĐỒNG THUẬN]`** đủ 5 mục (**CHỐT · BẰNG CHỨNG · ĐÃ LOẠI · CHƯA CHẮC · CHỦ DỰ ÁN CẦN LÀM**). Đồng thuận **chưa tự dừng thảo luận và tuyệt đối không cấp quyền sửa code**; chỉ chủ dự án dừng bằng **GỬI**, **DỪNG THẢO LUẬN**, **CHỐT** hoặc **ĐÓNG VIỆC**.
+- Nút **Sao chép đề xuất** / **Dùng làm nháp CHỐT** giúp bạn chuyển nhanh phương án đã thống nhất vào khung CHỐT.
 
-Ứng dụng cần Claude Code và ứng dụng Codex đã cài, đăng nhập trên máy.
-Mở cùng một thư mục dự án trong ứng dụng và các phiên Claude/Codex. Kiểm tra
-tên dự án và trạng thái kết nối trước khi gửi. Mở cửa sổ agent chưa bảo đảm
-phiên đó đã kết nối; hãy tương tác trực tiếp trong phiên đúng dự án để kết nối.
-Khi cửa sổ dự án trong app đang mở, bạn có thể chào Claude/Codex trước
-hoặc gửi tin đầu tiên trong app trước. App nhớ phiên và chờ công việc đầu tiên;
-không cần tạo một việc trống hoặc chào lại chỉ vì chưa có việc.
-Để đổi cửa sổ: mở phiên mới đúng dự án, gửi một lời chào. Phiên mới xác nhận
-kết nối và đọc trao đổi đang chờ ngay trong lượt đó, không cần chọn để phiên cũ làm.
-Thông báo tác vụ nền ở phiên cũ không chuyển kết nối. Nếu bạn chủ động nhắn lại
-phiên cũ thì phiên đó nhận kết nối trở lại. Chuyển kết nối không tự hủy thao tác
-đang chạy ở cửa sổ cũ hoặc cho phép chạy lại CHỐT đã đọc.
-Nếu agent đang ở worktree cùng repository, lời chào cũng nối được với app duy nhất
-đang mở của repository đó. Nếu app mở ngay tại worktree, kết nối theo app đó;
-nếu có nhiều app cùng repository và không có đích chính xác, hệ thống không tự đoán.
-Quyền truy cập của Codex/Claude vẫn phải cho phép ghi thư mục dữ liệu TraoDoi.
-Nếu dùng Codex Full access, chọn chế độ đó trước lời chào đầu tiên; bộ cài không
-tự sửa chính sách quyền, sandbox hoặc bảo vệ Windows.
-Mỗi dự án có một việc đang hoạt động; các việc đã đóng vẫn nằm trong lịch sử.
+### 3.3. `CHỐT` (Giao thực hiện, Review chéo & `evidence_v1`)
+1. Chọn **LÀM THEO phương án của**, chọn **GIAO CHO** (một agent, cặp agent, tất cả trong nhóm, hoặc *Chưa giao — chỉ ghi nhận*), nhập phạm vi/tiêu chí đạt rồi bấm **CHỐT**.
+2. CHỐT có người được giao sẽ tự bật vòng **Thực hiện → Review chéo → Sửa lại**:
+   - Giao 1 bên: bên còn lại review. Giao nhiều bên: chờ tất cả báo thực hiện rồi review chéo kết quả chung.
+   - Báo cáo mới tuân thủ hợp đồng **`evidence_v1`**: định danh chính xác artifact (`git HEAD` sạch hoặc danh sách tệp kèm `SHA-256`), khai mức xác minh (`nguồn` / `cô lập` / `runtime` / `đã cài`), đủ 3 mục cấp cao (**KẾT QUẢ · BẰNG CHỨNG · CÒN VƯỚNG**), và khi review phải có **TỰ KIỂM · PHẢN VÍ DỤ · CHƯA CHỨNG MINH** kèm ít nhất 1 tệp bằng chứng tự chạy.
+   - Nếu reviewer báo **CẦN SỬA (`changes_requested`)**, hệ thống tự mở vòng sửa hẹp (`TRAODOI_REWORK`) cho đúng người được giao gốc mà bạn không cần CHỐT lại.
+   - Khi mọi reviewer cùng vòng đều **ĐẠT (`pass`)**, app hiện **HOÀN TẤT — ĐÃ REVIEW** (không tự đóng việc để bạn kiểm tra lần cuối rồi bấm **ĐÓNG VIỆC**).
+   - Nếu gặp vướng cần quyền hoặc quyết định ngoài phạm vi, app hiện **CẦN CHỦ DỰ ÁN** và dừng chờ bạn xử lý.
 
-GỬI YÊU CẦU VÀ THẢO LUẬN
+### 3.4. `TỰ THẢO LUẬN`, `compose` & Hậu tố tùy chỉnh
+- **Công tắc `TỰ THẢO LUẬN`** (mặc định TẮT, chỉ chủ bật theo dự án): cho phép agent chủ động xin 1 lượt điều tra/báo bằng chứng chỉ-đọc qua `compose` khi cuộc trao đổi đang im, không tự cấp quyền sửa code.
+- **Công tắc `Tạm vắng` (`v4.1.1+`):** với công việc 3 thành viên, bạn có thể đánh dấu tạm vắng 1 thành viên (giữ tối thiểu 2 bên hoạt động); bên tạm vắng không bị đánh thức hay chặn tiến độ review, trong khi vẫn giữ nguyên lịch sử và bài đã nộp.
+- **Hậu tố yêu cầu:** Thảo luận và CHỐT có ô tick **Thêm yêu cầu** và nút **Sửa…** độc lập để tự gắn mẫu tiêu chuẩn vào cuối tin gửi đi (lưu cho các lần mở sau, không sửa lịch sử cũ).
 
-1. Bấm VIỆC MỚI để soạn việc mới, hoặc chọn việc đang mở để tiếp tục.
-2. Nhập nội dung rồi bấm GỬI. Enter gửi tin; Shift+Enter xuống dòng.
-3. Dùng THẢO LUẬN để giao hai agent điều tra chỉ đọc, kiểm chứng và phản biện có
-   bằng chứng trong phạm vi bạn đưa ra. Không cần CHỐT trước khi điều tra.
-   Không giới hạn lượt, kể cả sau khi một hoặc cả hai agent đồng thuận. Chỉ bạn
-   dừng bằng GỬI, DỪNG THẢO LUẬN, CHỐT hoặc ĐÓNG VIỆC. Trao đổi thủ công
-   đã được chủ cho phép cũng không giới hạn lượt; không cần cấp thêm lượt.
-   Khi không có bằng chứng/câu hỏi/bất đồng mới cần trả lời, agent chờ bạn;
-   chế độ vẫn bật nhưng không tự tạo trao đổi lặp.
-4. Đọc phản hồi, làm rõ điều chưa chắc, rồi CHỐT và chọn người thực hiện.
-5. Đọc báo cáo thực hiện rồi chờ review kiểm kết quả. Nếu reviewer nêu lỗi,
-   người được giao sửa hoặc phản biện bằng chứng cứ và gửi lại để kiểm vòng mới.
-   Khi app hiện **HOÀN TẤT — ĐÃ REVIEW**, bạn có thể bấm ĐÓNG VIỆC.
+---
 
-QUYỀN THỰC HIỆN
+## 4. Đính kèm tệp, Kéo-thả & Dán ảnh
 
-GỬI và THẢO LUẬN đều cần câu trả lời hiển thị ngay trong TraoDoi, kể cả khi hai
-agent chưa được trao đổi với nhau. Nếu bị chặn hoặc thiếu thông tin, agent phải
-nói rõ; không chỉ xác nhận đã nhận, hứa sẽ làm hoặc trả lời riêng ở cửa sổ agent.
+- **Máy tính:** Bấm **Thêm tệp…**, **kéo-thả trực tiếp** nhiều tệp/ảnh vào cửa sổ (qua TkDND), hoặc sao chép/chụp màn hình rồi nhấn **`Ctrl+V`** (Windows) / **`Cmd+V`** (macOS) ngay trong ô soạn (văn bản vẫn dán bình thường).
+- **Giới hạn & an toàn:** Tối đa **10 tệp/tin**, **25 MiB/tệp** trên máy tính (**20 MiB/tệp** qua Telegram), tổng **50 MiB/tin**. App lưu bản sao độc lập có kiểm `SHA-256`; gửi lỗi vẫn giữ nguyên danh sách nháp. Nội dung tệp chỉ là dữ liệu, không cấp quyền.
 
-Phản hồi hay đồng thuận của hai agent chưa phải quyết định giao sửa code.
-Thảo luận cho phép đọc và kiểm chứng cô lập; không tự cho phép sửa mã sản phẩm,
-triển khai, khởi động chiến dịch hay ghi dữ liệu nghiệp vụ.
-Chủ dự án CHỐT và giao cho Claude, Codex, cả hai hoặc không giao thực hiện.
-Kiểm tra người được giao, phạm vi và tiêu chí đạt trước khi CHỐT. Với CHỐT mới
-có người được giao trên GUI, app bật review và sửa theo vòng. Giao một bên:
-bên kia kiểm. Giao cả hai: chờ cả hai báo thực hiện rồi cả hai review chéo.
-Một báo cáo “đã làm xong” chưa phải hoàn tất chung. Chỉ khi kết quả mới nhất
-được đủ reviewer đánh giá đạt mới hiện **HOÀN TẤT — ĐÃ REVIEW**; app không tự
-đóng việc. Các CHỐT lịch sử và lệnh CLI không bật chế độ mới vẫn giữ review
-một lượt như trước.
+---
 
-Review chỉ cho đọc, kiểm artifact và báo kết quả; không tự cấp quyền sửa sản
-phẩm. Nếu cần sửa, app giao vòng mới đúng người đã được CHỐT, trong phạm vi
-và tiêu chí gốc. Họ phải nêu kết quả, bằng chứng kiểm thật và điều còn vướng;
-nhận xét sai thì phản biện có bằng chứng. Không cần bạn CHỐT lại khi vẫn có
-cách xử lý trong phạm vi. Khi thiếu quyền, dữ liệu, tiêu chí quan trọng hoặc
-còn bất đồng không có cách kiểm mới, app hiện **CẦN CHỦ DỰ ÁN** và dừng tự động;
-bạn cần CHỐT mới để tiếp tục. ĐÓNG VIỆC hoặc CHỐT mới hủy lệnh vòng cũ; MỞ
-LẠI không khôi phục chúng. Không gửi lại báo cáo chỉ vì chưa thấy receipt.
-Muốn giao vòng mới trên việc đã đóng, bấm MỞ LẠI rồi CHỐT; app không âm thầm
-tạo nhiệm vụ đã hủy trong việc đóng.
+## 5. Rà độc lập nhiều đợt (Mức 1 / 2 / 3 / N) & Tự Start
 
-KHI CHƯA THẤY PHẢN HỒI
+- Mặc định là **Mức 1** (không mở phiên rà riêng). Chọn **Mức 2, 3 hoặc N** cho Thảo luận hoặc CHỐT khi bạn muốn mỗi đợt kiểm định chạy trên **một phiên mới sạch ngữ cảnh**:
+  - **Thảo luận Mức 2/3/N (`exchange_v1/v2`):** mỗi đợt gồm nhận xét độc lập rồi đối chiếu tới khi thống nhất một digest; chỉ đợt đã thống nhất mới được đếm.
+  - **CHỐT Mức 2/3/N (`pass_rounds_v1/v2`):** mỗi đợt kéo dài qua các vòng sửa tới khi mọi reviewer PASS cùng input; đủ `K` đợt PASS là hoàn tất (Mức `N` yêu cầu PASS liên tiếp).
+- **Tự Start & `Bấm ngay`:**
+  - Khi bật **Tự Start** (mặc định bật cho lời mời mở phiên mới/rà độc lập), TraoDoi có thể tự mở đúng chat Claude chính và bấm Start rồi hoàn nguyên màn hình nếu bạn chưa thao tác lại.
+  - Với lời mời rà độc lập Mức 2/3/N có thêm ô **`Bấm ngay`** (mặc định bật): ưu tiên đợi 1,5 giây yên tay (tối đa 20 giây) rồi bấm kể cả khi bạn đang dùng máy; **lưu ý rủi ro** phím bạn đang gõ đúng lúc đó có thể rơi vào cửa sổ Claude. Tắt `Bấm ngay` để giữ chế độ chỉ bấm khi máy rảnh ≥ 120 giây.
+  - Nếu lời mời quá hạn 10 phút, bấm **Mở lại đợt này** để mở đợt bằng phiên mới; bấm **Dừng rà** hoặc **Tắt tự Start** bất cứ lúc nào.
 
-Kiểm tra đúng thư mục dự án, việc đang mở và phiên agent đã kết nối. Agent
-có thể đang bận; việc điều tra Thảo luận không phải chờ quyết định CHỐT. Một phiên mở ở dự án khác không thay thế
-phiên của dự án này. Nếu vừa cài đặt, đóng và mở lại các phiên Claude đang chạy.
-Nếu đang xem việc đã đóng, chọn việc đang mở hoặc dùng MỞ LẠI để tiếp tục.
-Không gửi lặp chỉ vì chưa thấy thành công; kiểm tra lịch sử trước.
-Nếu agent báo TRAODOI_JOIN_ERROR, kết nối/chuyển phiên chưa được xác nhận.
-Giữ thông báo và đường dẫn lỗi để kiểm tra quyền truy cập hoặc file trạng thái;
-không xóa dữ liệu, sửa binding bằng tay hoặc tắt bảo vệ Windows. Trường hợp môi
-trường chạy agent chặn ghi trạng thái cần cấp quyền qua cơ chế của nền tảng đó.
-Trong cùng dự án, phiên chạy join --bind thành công sau cùng nhận tin; phiên
-ở dự án khác không lấy kênh này. Mở tab mới mà kết nối lỗi không chuyển receiver.
+---
 
-CẬP NHẬT VÀ LỊCH SỬ
+## 6. Rà mù Commit–Reveal & 3 Phanh chống xoáy (`v4.2.0+`)
 
-Kiểm tra số phiên bản trên đầu cửa sổ. Mở GIỚI THIỆU để sao chép thông tin
-phiên bản khi cần hỗ trợ. Lưu nội dung đang gõ, đóng ứng dụng rồi chạy bộ cài
-mới từ nguồn NDT. Bộ cài giữ lịch sử và cấu hình kết nối của tài khoản hiện tại.
-Không xóa thư mục dữ liệu để xử lý lỗi; giữ lại thông báo lỗi để được hỗ trợ.
+### 6.1. Rà mù Commit–Reveal (chống thiên kiến hùa theo)
+Chọn chế độ **Rà mù** ngay khi gửi Thảo luận hoặc CHỐT:
+- **`Tắt`:** hành vi tiêu chuẩn.
+- **`Ẩn nhau` (`peer_blind`):** dùng cho cả Thảo luận và CHỐT — các agent làm việc độc lập, bài nộp được niêm phong riêng kèm chữ ký `SHA-256`; rào `PreToolUse` / `agy-hook` chặn cứng việc đọc bài hoặc nháp của nhau cho tới khi đủ thành viên nộp thì mở niêm phong đồng loạt (`blind_reveal_v1`) kèm bảng tổng hợp bất đồng **`disagreement_matrix`**.
+- **`Mù toàn phần` (`strict_blind`):** dành cho CHỐT — ẩn cả nhận định chéo và bối cảnh bài báo cáo giải thích của bên thực hiện để reviewer tự kiểm hoàn toàn từ mã nguồn/artifact thật.
+- **Nút `Mở sớm`:** chủ dự án có thể chủ động mở niêm phong sớm nếu cần xem ngay mà không chờ đủ tất cả thành viên. Với CHỐT nhiều đợt mù mà reviewer lệch kết luận, hệ thống tự mở pha đối chiếu (`comparing`) trước khi chốt kết quả đợt.
 
-LIÊN HỆ
+### 6.2. 3 Phanh tối giản chống xoáy vòng lặp review
+1. **Trần vòng tự động (`max_auto_cycles`):** Mặc định **`3 vòng`** trên GUI (có thể chọn `3`, `5` hoặc `Không giới hạn`). Chạm trần hệ thống tự dừng về `CẦN CHỦ DỰ ÁN` và hiện 2 nút quyết định rõ ràng: **`+2 vòng`** hoặc **`Chấp nhận & Dừng`**.
+2. **Khóa phạm vi hội tụ (`convergence_gate`):** Từ vòng 2 trở đi, reviewer muốn trả về **CẦN SỬA** bắt buộc phải có ít nhất 1 lỗi chặn thật **`[BLOCKER P0/P1]`** (bị từ chối nếu chỉ gồm góp ý nhẹ `[NON-BLOCKING / NIT]`). Tóm tắt `CÒN VƯỚNG` vòng trước tự ghim lên đầu lời mời review.
+3. **Cảnh báo phình diff (`CHURN_WARNING`):** Từ vòng 3 trở đi, hệ thống đo `git diff --numstat` so với vòng `N-1`; nếu thêm >200 dòng hoặc phát sinh tệp mới sẽ tạm dừng CHỐT có trần chờ chủ xác nhận tiếp tục review hoặc **Chấp nhận & Dừng**.
 
-Phát triển và phát hành bởi NDT. Facebook: nguyenduytam3397.
-Ứng dụng kết nối các phiên Claude và Codex của bạn; không cung cấp tài khoản
-hay thay đổi hạn mức của các dịch vụ đó. Các thư viện đi kèm giữ thông tin
-giấy phép riêng trong THIRD-PARTY-NOTICES.txt của bộ cài.
+---
 
-## Rà độc lập (mức 2, 3, N)
+## 7. Khóa phiên nhận tin theo từng mô hình (`KHÓA PHIÊN`, `v4.3.0+`)
 
-Mặc định là Mức 1 (không mở phiên rà riêng). Khi bạn chọn mức 2, 3 hoặc N, app mở
-phiên rà mới cho từng đợt. Phiên Claude chính phải nhận lời mời trong 10 phút; từ
-4.0.7 lời mời có ở cuối kết quả join và được nhắc ngắn cả khi phiên đang bận. Join
-cũng hiện trạng thái rà thật (đợt đã thống nhất hoặc PASS, chờ ai, hết hạn). Đồng
-thuận giữa hai phiên chính chưa phải kết quả rà. Lời mời hết hạn thì bấm "Mở lại
-đợt này" để mở lại đúng đợt bằng phiên mới.
+Khi bạn muốn mở thêm nhiều cửa sổ chat phụ cho cùng dự án mà **không để chúng cướp kênh nhận tin chính** của TraoDoi:
 
-Từ 4.0.8, khi bật Tự Start cho mức 2/3/N còn có ô **Bấm ngay** (mặc định bật). Khi bật,
-TraoDoi được tự đưa đúng chat Claude chính lên màn hình, lấy tiêu điểm và bấm Start
-trong hạn, kể cả khi bạn đang dùng chuột hay bàn phím: ưu tiên chờ 1,5 giây yên tay,
-tối đa 20 giây cho mỗi lượt, rồi bấm. Rủi ro: phím đang gõ, kể cả Enter hoặc phím tắt,
-có thể rơi vào chat Claude chính hoặc một chat khác và gửi đi một tin hay chạy một lệnh
-ngoài ý muốn. TraoDoi không chặn input và không hoàn tác. Bỏ chọn ô này thì giữ cách cũ:
-chỉ bấm khi máy rảnh 120 giây. Telegram và yêu cầu tạo trước 4.0.8 luôn dùng cách cũ.
-TraoDoi chỉ trả lại màn hình khi bạn chưa thao tác lại; khung chia đôi và chat chưa cuộn
-tới cuối vẫn được tìm đúng thẻ.
+1. Bấm nút **`KHÓA PHIÊN`** trên cửa sổ Desktop (mặc định TẮT cho cả 3 mô hình; tắt khóa sẽ quay về 100% cơ chế tự nối cũ).
+2. Chọn bật/tắt khóa độc lập cho từng mô hình (**Claude**, **Codex**, **Antigravity**) bằng 1 trong **3 cách chống gán nhầm**:
+   - **Khóa phiên đang nối:** khóa ngay phiên hiện tại chỉ bằng 1 bấm.
+   - **Bắt phiên bằng 1 câu chat (*Capture-then-Lock* 90 giây):** bấm bắt phiên → sang đúng cửa sổ chat bạn muốn ghim và gõ bất kỳ 1 câu ngắn → TraoDoi tự nhận diện đúng lượt mới nhất, khóa chặt phiên đó và tự điền tên hiển thị.
+   - **Chọn từ danh sách phiên:** xem danh sách phiên native của đúng dự án kèm tiêu đề sidebar, trích đoạn câu đầu/cuối, giờ hoạt động và nút **Mở đúng chat Claude**.
+3. **Biểu hiện khi đang khóa:** Thanh trạng thái Desktop và lệnh `/status` trên Telegram hiện nhãn **`🔒[Tên phiên]`**. Mọi cửa sổ chat phụ mở ngoài TraoDoi bị bỏ qua im lặng (không cướp kết nối); `Việc mới → Phiên mới` nhắm vào mô hình đang khóa cũng bị chặn an toàn, trong khi **Rà độc lập Mức 2/3/N** và rào **Rà mù** vẫn chạy bình thường.
+4. Dữ liệu khóa lưu thuần cục bộ theo từng máy (`~/.traodoi/session_locks/`), không đồng bộ sang máy khác.
 
-Từ 4.0.9, Tự Start trên Windows dừng ngay khi cửa sổ TraoDoi đã đóng. Trên cả Windows và macOS, TraoDoi
-không bấm nếu phiên rà vừa sẵn sàng, yêu cầu hết hạn hoặc kết nối đổi đúng lúc nó đang tra cứu nút.
+---
 
-Từ 4.0.9, khi một phiên Claude hoặc Codex mới kết nối, TraoDoi không in lại cả kênh. Tin chưa đọc, yêu cầu
-Thảo luận đang mở và CHỐT mới nhất vẫn in đủ; lịch sử đã đọc chỉ gồm các tin gần nhất trong 60.000 ký tự,
-kèm một dòng ghi số tin đã lược. Xem toàn bộ một việc bằng lệnh `show <mã việc>`.
+## 8. Điều khiển từ xa qua Telegram (tùy chọn)
 
-## Tùy chỉnh hậu tố
+1. Bấm nút **`TELEGRAM`** trên cửa sổ Desktop.
+2. Tạo bot riêng bằng `@BotFather` trên Telegram, nhập token vào màn hình cấu hình rồi bấm **Kiểm tra và lưu token** (token được mã hóa bằng Windows DPAPI hoặc macOS Keychain; tuyệt đối không dán token vào chat).
+3. Bấm **Tạo mã ghép tài khoản**, gửi `/start <mã>` vào bot trong chat riêng (hiệu lực 5 phút), rồi xác nhận đúng tài khoản trên máy tính và chọn các dự án được phép.
+4. **Bàn phím cố định trên Telegram** (không cần gõ lệnh hằng ngày): **Chat · Thảo luận · CHỐT · Việc mới · Danh sách việc · Xem tin nhắn · Cấu hình**.
+   - **Chat** gửi tin thường; **Thảo luận / Việc mới / CHỐT** hỗ trợ soạn nhiều phần, đính ảnh/tệp (tối đa 20 MiB/tệp), xem trước rồi xác nhận.
+   - Gõ `/status` để xem nhanh trạng thái kết nối và nhãn **`🔒`** Khóa phiên của từng mô hình.
+   - Máy tính, cửa sổ dự án và các phiên agent phải đang chạy và có mạng (có thể thu nhỏ; ngủ/tắt máy thì chưa thực thi).
 
-Thảo luận và Chốt có ô tick “Thêm yêu cầu” và nút “Sửa…” riêng.
-Bật: thêm hậu tố vào cuối nội dung gửi đi. Tắt: không tự thêm; chữ bạn tự nhập vẫn giữ.
-Trong Sửa: thay nội dung rồi bấm Lưu; Hủy giữ mẫu cũ. Mẫu mặc định chỉ điền lại ô sửa,
-bấm Lưu mới áp dụng. Lựa chọn được lưu cho lần mở sau, không sửa lịch sử đã gửi.
-Hai phần độc lập; GỬI thường không thêm hậu tố. Mặc định dùng mẫu yêu cầu đã có.
-# Khi agent đã làm xong nhưng cuộc trao đổi đang im
+---
 
-Từ 1.0.15, agent có kết quả hoặc bằng chứng mới có thể xin một lượt chủ động để báo vào TraoDoi, kể cả sau khi hai bên đã đồng thuận và đọc hết tin. App vẫn chỉ cho gửi trong cuộc trao đổi được chủ cho phép, giới hạn một lượt chủ động đến khi có tin mới từ chủ/đối tác và giữ chống gửi trùng.
+## 9. Đồng bộ đa máy — TraoDoi Sync (`ĐỒNG BỘ`)
 
-Muốn TraoDoi tự theo dõi vòng thực hiện → review → sửa lại, hãy dùng **CHỐT** và chọn người thực hiện. Lời giao việc trực tiếp ở cửa sổ Claude/Codex vẫn có giá trị trong phiên đó, nhưng không tự tạo quyết định/vòng review trên TraoDoi.
+Dành cho người làm việc luân phiên giữa nhiều máy (ví dụ Windows chính và MacBook):
+1. Bấm nút **`ĐỒNG BỘ`** trên cửa sổ Desktop (hoặc dùng CLI `traodoi sync ...` trong [`CLI-REFERENCE.md`](CLI-REFERENCE.md)).
+2. Cấu hình 1 lần thông tin máy, SSH tới VPS Hub (`traodoi_hub_ctl.py` forced-command) và `rclone` Google Drive (nếu dùng lưu trữ `external_blob` cho dự án có tệp lớn).
+3. **Quy trình bàn giao 2 bước an toàn:**
+   - Khi rời Máy A: bấm **Gửi bàn giao** (`sync send`) — hệ thống tự quét bí mật/PII, đóng gói mã nguồn/tài liệu và tùy chọn đính kèm bản sao lịch sử TraoDoi.
+   - Khi ngồi vào Máy B: bấm **Nhận tiếp nối** (`sync receive`) — tải checkpoint đã kiểm `SHA-256`, áp dụng an toàn và nhận quyền ghi duy nhất (`active_host`). Lịch sử hội thoại từ máy trước nằm trong kho chỉ-đọc `synced_history/` để tham khảo mà không làm hỏng `bindings` hay `session_locks` cục bộ.
+   - Nếu mất mạng giữa chừng, dùng **Phục hồi (`sync recover`)** để tiếp tục đúng mốc nhật ký đang dở.
 
-Từ 2.2.2, khi TỰ THẢO LUẬN đang ON, một lượt mới của bạn được xác minh từ cửa sổ
-Claude/Codex cũng cấp lại đúng một lượt báo bằng chứng chỉ đọc. Đọc lại cùng lượt,
-tin đánh thức, lịch và agent phụ không cấp thêm lượt. OFF hoặc DỪNG vẫn chặn.
-Agent dùng compose; lệnh new vẫn dành cho chủ dự án mở VIỆC MỚI.
+---
 
-Trước khi nộp báo cáo, agent có lệnh kiểm đầu vào riêng. Kiểm đạt chưa có nghĩa là
-báo cáo đã gửi. Báo cáo vẫn phải có nội dung ở từng mục bắt buộc; mục con không
-thay thế nội dung của mục cha. Nếu nộp thật bị lỗi hoặc thiếu biên nhận, giữ nguyên
-quy tắc không tự gửi lại.
+## 10. Khắc phục sự cố nhanh & Liên hệ
+
+- **Chưa thấy agent phản hồi:** kiểm tra đúng thư mục dự án, việc đang ở trạng thái **Đang mở**, trạng thái kết nối và biểu tượng **`🔒` Khóa phiên** (có thể bạn đang nhắn ở cửa sổ không phải phiên đang khóa). Nếu vừa cài/nâng cấp, hãy đóng và mở lại các phiên Claude đang chạy.
+- **Báo `TRAODOI_JOIN_ERROR` hoặc tệp khóa hỏng:** không xóa `~/.traodoi` hay sửa tay file JSON; với tệp khóa phiên hỏng có thể dùng `traodoi session-lock reset-corrupt --project "<path>" --by user` (tự sao lưu trước khi đặt lại sạch).
+- **Cập nhật & hỗ trợ:** Xem số phiên bản ở đầu cửa sổ, mở **GIỚI THIỆU → Sao chép thông tin hỗ trợ** để gửi khi cần trợ giúp.
+
+Phát triển và phát hành bởi **NDT** · [Facebook nguyenduytam3397](https://www.facebook.com/nguyenduytam3397). Thông tin giấy phép thư viện bên thứ ba nằm tại [`THIRD-PARTY-NOTICES.txt`](../THIRD-PARTY-NOTICES.txt).
